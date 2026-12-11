@@ -97,6 +97,7 @@ pub struct ClassifyRequest {
 
 /// Per-file intermediate state for the classify hot path: classification result
 /// plus pre-collected file identity (stat done outside any DB transaction).
+#[derive(Clone)]
 struct FileWork {
     fc: FileClassification,
     /// Read in the same blocking batch as `fc`, so it describes this file.
@@ -257,17 +258,44 @@ fn scan_folder_blocking(
     );
 
     let norm_table = v1_normalization_table();
-    let mut file_work: Vec<FileWork> = Vec::with_capacity(file_paths.len());
-    for (abs_path, identity) in &identities {
-        let fc = classify_one_file(abs_path, root_absolute_path, &norm_table);
-        // #549/#1286: a detected master is its own inbox item (the scan stores
-        // it), so no entry point groups it into the folder's children.
-        if fc.is_master && !is_master_item {
-            continue;
-        }
-        file_work.push(FileWork { fc, identity: identity.clone() });
-    }
+    // Every file, detected masters included: whether a master is left out of
+    // the children depends on the master rows the scan stored, which only the
+    // write transaction reads ([`drop_stored_masters`]).
+    let file_work: Vec<FileWork> = identities
+        .iter()
+        .map(|(abs_path, identity)| FileWork {
+            fc: classify_one_file(abs_path, root_absolute_path, &norm_table),
+            identity: identity.clone(),
+        })
+        .collect();
     Ok(FolderScan { file_paths, identities, content_signature, file_work })
+}
+
+/// `file_work` without the detected masters the scan stored as items of
+/// their own (`stored_masters`, their stored text): #549/#1286, a master is
+/// its own inbox item, never one of the folder's children.
+///
+/// A master-named file stays a child when the scan did not store it (its
+/// header could not be read, or it was added since the scan), so no file is
+/// hidden (astro_plan-cdth7). It also stays when `keep` holds for its text:
+/// a saved correction on it from before masters left the children is kept on
+/// its child rather than dropped with that child. The item of a master
+/// itself keeps its file. No I/O.
+fn drop_stored_masters(
+    file_work: &[FileWork],
+    stored_masters: &[String],
+    keep: impl Fn(&str) -> bool,
+) -> Vec<FileWork> {
+    let stored: std::collections::HashSet<&str> =
+        stored_masters.iter().map(String::as_str).collect();
+    file_work
+        .iter()
+        .filter(|w| {
+            let rel = w.fc.relative_path.as_str();
+            !(w.fc.is_master && stored.contains(rel) && !keep(rel))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Phases 1 and 2, shared by [`classify`] and [`classify_source_group`]:
@@ -413,9 +441,6 @@ pub async fn classify(
         identities.iter().map(|(p, id)| (p.as_path(), id)).collect();
     let current = current_files(&file_paths, &req.root_absolute_path);
 
-    // Owned storage for the batch payloads built in phase 3.
-    let ev_ids: Vec<String> = file_work.iter().map(|_| Uuid::new_v4().to_string()).collect();
-
     // ── PHASE 3: write ───────────────────────────────────────────────────────
     //
     // ONE transaction reads the user's overrides as they are NOW, plans from
@@ -441,13 +466,22 @@ pub async fn classify(
     }
     // The group's children as the fence read them; no write comes before
     // their reuse below.
+    // The master items the scan stored under the folder, read in the same
+    // statement as the group fence when there is a group.
     let mut children = None;
+    let mut masters = Vec::new();
     if let (Some(sg_id), Some(before)) = (item.source_group_id.as_deref(), &revision_before) {
         // A group with a plan-linked child is never rescanned, from any entry.
-        children = Some(fence_group(conn, sg_id, before, &req.inbox_item_id).await?);
+        let read = fence_group_items(conn, sg_id, before, &req.inbox_item_id).await?;
+        masters = read.masters;
+        children = Some(read.children);
         if !item.group_key.is_empty() && !is_master_item && item.state == "plan_open" {
             return Err(has_open_plan(&item.id));
         }
+    } else if !is_master_item {
+        masters = repo::list_folder_master_paths_conn(conn, &item.root_id, &item.relative_path)
+            .await
+            .map_err(|e| db_internal_ctx(e, "classify: read folder masters"))?;
     }
 
     // A materialized child is not an aggregate: it gets the folder pipeline's
@@ -461,6 +495,7 @@ pub async fn classify(
             root_id: &item.root_id,
             relative_path: &item.relative_path,
             lane: &item.lane,
+            masters: &masters,
         };
         let resp = classify_child_conn(
             conn,
@@ -499,6 +534,22 @@ pub async fn classify(
         ),
         None => None,
     };
+    // A master the scan stored is its own item; a saved correction on it
+    // keeps it here rather than lose the correction.
+    let file_work = if is_master_item {
+        file_work
+    } else {
+        drop_stored_masters(&file_work, &masters, |rel| {
+            override_snapshot
+                .iter()
+                .any(|o| o.relative_file_path == rel && o.manual_override.is_some())
+                || group_overrides.as_ref().is_some_and(|g| {
+                    g.child_manual.get(rel).is_some_and(|r| r.manual_override.is_some())
+                })
+        })
+    };
+    // Owned storage for the batch payloads built below.
+    let ev_ids: Vec<String> = file_work.iter().map(|_| Uuid::new_v4().to_string()).collect();
     let file_records = effective_records(&file_work, group_overrides.as_ref(), &override_snapshot);
 
     // Identity per record, positionally aligned with `file_records` (both come
@@ -650,6 +701,7 @@ pub async fn classify(
             root_id: &item.root_id,
             relative_path: &item.relative_path,
             lane: &item.lane,
+            masters: &masters,
         };
         write_group_conn(conn, &group, overrides, &current, &identity_by_path, sub_plan.as_ref())
             .await?;
@@ -806,6 +858,9 @@ struct GroupItems {
     children: Vec<persistence_inbox::repositories::inbox::InboxItemRow>,
     /// The folder's own legacy rows (group key `''`, not a master).
     legacy: Vec<persistence_inbox::repositories::inbox::InboxItemRow>,
+    /// The stored text of every master item under the group's folder, for
+    /// [`drop_stored_masters`].
+    masters: Vec<String>,
 }
 
 impl GroupItems {
@@ -827,9 +882,11 @@ async fn fence_group_items(
     before: &str,
     key: &str,
 ) -> Result<GroupItems, ContractError> {
-    let items = repo::list_group_items_with_plan_links_conn(conn, source_group_id)
+    let read = repo::list_group_items_with_plan_links_conn(conn, source_group_id)
         .await
         .map_err(|e| db_internal_ctx(e, "classify: re-read group revision"))?;
+    let mut masters = read.folder_masters;
+    let items = read.items;
     let linked = items.iter().filter(|(_, l)| *l).map(|(r, _)| r.id.clone()).min();
     let (children, legacy): (Vec<_>, Vec<_>) =
         items.into_iter().map(|(r, _)| r).partition(|r| !r.group_key.is_empty());
@@ -839,8 +896,10 @@ async fn fence_group_items(
     if let Some(id) = linked {
         return Err(has_open_plan(&id));
     }
-    let legacy = legacy.into_iter().filter(|r| r.is_master_item == 0).collect();
-    Ok(GroupItems { children, legacy })
+    let (master_rows, legacy): (Vec<_>, Vec<_>) =
+        legacy.into_iter().partition(|r| r.is_master_item != 0);
+    masters.extend(master_rows.into_iter().map(|r| r.relative_path));
+    Ok(GroupItems { children, legacy, masters })
 }
 
 /// The refusal for a rescan that would change a child an open plan uses.
@@ -943,18 +1002,19 @@ pub async fn classify_source_group(
     let identity_by_path: HashMap<&Path, &FileIdentity> =
         scan.identities.iter().map(|(p, id)| (p.as_path(), id)).collect();
     let current = current_files(&scan.file_paths, root_absolute_path);
-    let group = GroupTarget {
-        source_group_id: &sg.id,
-        root_id: &sg.root_id,
-        relative_path: &sg.relative_path,
-        lane,
-    };
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| db_internal_ctx(e, "classify source group: begin transaction"))?;
     // A group not split yet takes the frame types saved on its legacy row.
     let before = fence_group_items(&mut tx, &sg.id, &revision_before, &sg.id).await?;
+    let group = GroupTarget {
+        source_group_id: &sg.id,
+        root_id: &sg.root_id,
+        relative_path: &sg.relative_path,
+        lane,
+        masters: &before.masters,
+    };
     let children = classify_group_conn(
         &mut tx,
         &group,
@@ -1000,6 +1060,9 @@ struct GroupTarget<'a> {
     relative_path: &'a str,
     /// The `inbox_items` lane the children carry (`fits` / `video`).
     lane: &'a str,
+    /// The stored text of the master items under the folder, which never
+    /// become children ([`drop_stored_masters`]).
+    masters: &'a [String],
 }
 
 /// The overrides of one source group, read in a classify's write transaction.
@@ -1188,7 +1251,10 @@ async fn classify_group_conn(
     let overrides = read_group_overrides_conn(conn, group.source_group_id, current, Some(children))
         .await
         .map_err(|e| db_internal_ctx(e, "classify: read file overrides"))?;
-    let records = effective_records(file_work, Some(&overrides), &[]);
+    let file_work = drop_stored_masters(file_work, group.masters, |rel| {
+        overrides.child_manual.get(rel).is_some_and(|r| r.manual_override.is_some())
+    });
+    let records = effective_records(&file_work, Some(&overrides), &[]);
     let identities: Vec<FileIdentity> = file_work.iter().map(|w| w.identity.clone()).collect();
     let plan = plan_sub_items(&identities, &records).with_previews(preview_ctx);
     Ok(write_group_conn(conn, group, &overrides, current, identity_by_path, Some(&plan))
@@ -1326,15 +1392,56 @@ fn stale_generic_override_paths(
     stale
 }
 
-/// Where a file's raw frame type came from: its FITS `IMAGETYP` or XISF
-/// keyword, or nowhere when the header carries none.
-fn scanned_source(relative_path: &str, raw_value: Option<&str>) -> EvidenceSource {
-    match raw_value {
-        None => EvidenceSource::None,
-        Some(_) if relative_path.to_ascii_lowercase().ends_with(".xisf") => {
-            EvidenceSource::XisfProperty
-        }
-        Some(_) => EvidenceSource::ImagetypHeader,
+/// What a file's own scanned header and name say about it, before any
+/// override: the one rule for item classify, the group command and every
+/// rebuild of a child's evidence, so an edit elsewhere never rewrites a
+/// file's recorded header (raw `IMAGETYP` and its source).
+struct HeaderEvidence {
+    frame_type: Option<FrameType>,
+    evidence_source: EvidenceSource,
+    raw_value: Option<String>,
+    is_unclassified: bool,
+    is_master: bool,
+    master_detector: Option<&'static str>,
+}
+
+/// Master detection first (spec 040 FR-004), then the `IMAGETYP`
+/// normalization table (T014/T016), from the scanned header `raw` of the
+/// file at wire text `rel`. No I/O.
+fn header_evidence(
+    rel: &str,
+    raw: Option<&metadata_core::RawFileMetadata>,
+    norm_table: &ImageTypNormalizationTable,
+) -> HeaderEvidence {
+    let image_typ_raw = raw.and_then(|m| m.image_typ.as_deref());
+    let stack_count = raw.and_then(|m| m.stack_count);
+    let file_name = rel.rsplit('/').next().unwrap_or(rel);
+    let header_source = if rel.to_ascii_lowercase().ends_with(".xisf") {
+        EvidenceSource::XisfProperty
+    } else {
+        EvidenceSource::ImagetypHeader
+    };
+    let detect_input =
+        DetectInput { imagetyp: image_typ_raw, stack_count, file_name, rel_path: rel };
+    let raw_value = image_typ_raw.map(str::to_owned);
+    if let Some(det) = detect_master(&detect_input) {
+        return HeaderEvidence {
+            frame_type: Some(det.frame_type),
+            evidence_source: header_source,
+            raw_value,
+            is_unclassified: false,
+            is_master: det.is_master,
+            master_detector: Some(det.detector),
+        };
+    }
+    let frame_type = image_typ_raw.and_then(|r| norm_table.normalize(r));
+    HeaderEvidence {
+        frame_type,
+        evidence_source: if frame_type.is_some() { header_source } else { EvidenceSource::None },
+        raw_value,
+        is_unclassified: frame_type.is_none(),
+        is_master: false,
+        master_detector: None,
     }
 }
 
@@ -1343,6 +1450,7 @@ fn scanned_source(relative_path: &str, raw_value: Option<&str>) -> EvidenceSourc
 /// has no `inbox_item_id` to persist evidence against and keeps only
 /// `relative_path`/`frame_type`/`raw_meta`. Carries every field `classify()`
 /// needs for `InsertEvidence`.
+#[derive(Clone)]
 pub(crate) struct FileClassification {
     pub relative_path: String,
     pub frame_type: Option<FrameType>,
@@ -1373,63 +1481,18 @@ pub(crate) fn classify_one_file(
             .map_or_else(|| abs_path.display().to_string(), |u| u.as_str().to_owned()),
     };
 
-    let ext = abs_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-
     // Extract raw metadata (F0 cached-extract: memoized by path/mtime/size).
     let raw_meta = cached_extract(abs_path).ok();
-
-    let image_typ_raw = raw_meta.as_ref().and_then(|m| m.image_typ.as_deref());
-    let stack_count = raw_meta.as_ref().and_then(|m| m.stack_count);
-    let file_name = abs_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-    // Run master detection first (spec 040 FR-004).
-    // detect_master provides both frame_type and is_master when it matches.
-    let detect_input =
-        DetectInput { imagetyp: image_typ_raw, stack_count, file_name, rel_path: &rel };
-    let master_result = detect_master(&detect_input);
-
-    let (frame_type, evidence_source, raw_value, is_unclassified, is_master, master_detector) =
-        if let Some(ref det) = master_result {
-            // Detector produced a classification — use it directly.
-            let src = if ext == "xisf" {
-                EvidenceSource::XisfProperty
-            } else {
-                EvidenceSource::ImagetypHeader
-            };
-            (
-                Some(det.frame_type),
-                src,
-                image_typ_raw.map(str::to_owned),
-                false,
-                det.is_master,
-                Some(det.detector),
-            )
-        } else if let Some(raw) = image_typ_raw {
-            // No master detector matched; fall back to the normalization table.
-            match norm_table.normalize(raw) {
-                Some(ft) => {
-                    let src = if ext == "xisf" {
-                        EvidenceSource::XisfProperty
-                    } else {
-                        EvidenceSource::ImagetypHeader
-                    };
-                    (Some(ft), src, Some(raw.to_owned()), false, false, None)
-                }
-                None => (None, EvidenceSource::None, Some(raw.to_owned()), true, false, None),
-            }
-        } else {
-            (None, EvidenceSource::None, None, true, false, None)
-        };
-
+    let h = header_evidence(&rel, raw_meta.as_deref(), norm_table);
     FileClassification {
         relative_path: rel,
-        frame_type,
+        frame_type: h.frame_type,
         raw_meta,
-        evidence_source,
-        raw_value,
-        is_unclassified,
-        is_master,
-        master_detector,
+        evidence_source: h.evidence_source,
+        raw_value: h.raw_value,
+        is_unclassified: h.is_unclassified,
+        is_master: h.is_master,
+        master_detector: h.master_detector,
     }
 }
 
@@ -2260,6 +2323,7 @@ async fn write_child_rows(
         .iter()
         .map(|s| s.group.files.iter().map(|_| Uuid::new_v4().to_string()).collect())
         .collect();
+    let norm_table = v1_normalization_table();
     let ev_batch: Vec<repo::InsertEvidence<'_>> = seeds
         .iter()
         .zip(&ev_ids)
@@ -2267,14 +2331,18 @@ async fn write_child_rows(
             let g = s.group;
             // Each file's scanned evidence, whatever the group's review flag:
             // a review asks for a missing value, not for the frame type.
+            let norm_table = &norm_table;
             g.files.iter().zip(ids).map(move |((rel, _, raw), id)| {
+                // The raw header and its source as the scan read them; the
+                // records carry the scanned `IMAGETYP`, never an edit.
                 let raw_value = raw.as_ref().and_then(|m| m.image_typ.as_deref());
+                let source = header_evidence(rel, raw.as_deref(), norm_table).evidence_source;
                 repo::InsertEvidence {
                     id: id.as_str(),
                     inbox_item_id: s.persisted_id.as_str(),
                     relative_file_path: rel.as_str(),
                     frame_type: g.file_frame_type(),
-                    evidence_source: scanned_source(rel, raw_value).as_str(),
+                    evidence_source: source.as_str(),
                     raw_value,
                     unclassified: g.file_frame_type().is_none(),
                     manual_override: None,
@@ -2598,6 +2666,50 @@ mod tests {
         f.write_all(&data).unwrap();
     }
 
+    /// Run the real scan over `root` and store a master item for every master
+    /// it extracts, as the scan's persist does; returns their paths. A file
+    /// the scan could not read gets no row.
+    async fn store_scanned_masters(db: &Database, root_id: &str, root: &Path) -> Vec<String> {
+        sqlx::query(
+            "INSERT INTO registered_sources \
+             (id, path, kind, scan_depth, created_at, created_via) \
+             VALUES (?, ?, 'inbox', 'recursive', '2026-01-01T00:00:00Z', 'first_run') \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(root_id)
+        .bind(format!("/test/masters/{root_id}"))
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let items = crate::scan::scan_root(root, &crate::scan::ScanOptions::default()).unwrap();
+        let mut paths = Vec::new();
+        for m in items.items.iter().flat_map(|i| &i.masters) {
+            persistence_targets::repositories::q_desktop::insert_inbox_master_item(
+                db.pool(),
+                &format!("master-{root_id}-{}", m.relative_path),
+                root_id,
+                &m.relative_path,
+                "fits",
+                "fits",
+                m.detection.frame_type.as_str(),
+                m.filter.as_deref(),
+                m.exposure_s,
+            )
+            .await
+            .unwrap();
+            paths.push(m.relative_path.clone());
+        }
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM inbox_items WHERE root_id = ? AND is_master_item = 1",
+        )
+        .bind(root_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(usize::try_from(stored).unwrap(), paths.len(), "every master row stored");
+        paths
+    }
+
     #[tokio::test]
     async fn classify_missing_item_is_not_found() {
         let db = test_db().await;
@@ -2907,6 +3019,7 @@ mod tests {
         .await
         .unwrap();
 
+        assert_eq!(store_scanned_masters(&db, "root-1", tmp.path()).await, ["master_dark.fits"]);
         let req = ClassifyRequest {
             inbox_item_id: item_id.to_owned(),
             root_absolute_path: tmp.path().to_owned(),
@@ -4373,40 +4486,50 @@ mod tests {
         let master_size = i64::try_from(std::fs::metadata(&master_abs).unwrap().len()).unwrap();
         assert_ne!(flat_size, master_size);
 
-        let db = test_db().await;
-        insert_source_group_with_item(&db, "sg-skip-master", "item-skip-master", "root-sm", "")
-            .await;
-        classify(
-            db.pool(),
-            ClassifyRequest {
-                inbox_item_id: "item-skip-master".to_owned(),
-                root_absolute_path: tmp.path().to_owned(),
-                force_rescan: false,
-            },
-        )
-        .await
-        .unwrap();
+        // Item classify, then the group command: each skips the stored master
+        // and gives the flat its own identity.
+        for (sg, by_group) in [("sg-skip-master", false), ("sg-skip-master-g", true)] {
+            let db = test_db().await;
+            insert_source_group_with_item(&db, sg, "item-skip-master", "root-sm", "").await;
+            assert_eq!(
+                store_scanned_masters(&db, "root-sm", tmp.path()).await,
+                ["a_master_dark.fits"]
+            );
+            if by_group {
+                classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            } else {
+                classify(
+                    db.pool(),
+                    ClassifyRequest {
+                        inbox_item_id: "item-skip-master".to_owned(),
+                        root_absolute_path: tmp.path().to_owned(),
+                        force_rescan: false,
+                    },
+                )
+                .await
+                .unwrap();
+            }
 
-        let sub_items =
-            inbox_repo::list_inbox_sub_items(db.pool(), "sg-skip-master").await.unwrap();
-        assert_eq!(sub_items.len(), 1, "only the flat becomes a child");
-        let child = &sub_items[0];
+            let sub_items = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+            assert_eq!(sub_items.len(), 1, "{sg}: only the flat becomes a child");
+            let child = &sub_items[0];
 
-        let flat_sig = crate::signature::file_signature(&flat_abs).unwrap();
-        assert_eq!(
-            child.content_signature.as_deref(),
-            Some(crate::signature::folder_signature(vec![flat_sig]).as_str()),
-            "the child signature must be the flat's, not the master's"
-        );
-        let meta = inbox_repo::get_file_metadata_conn(
-            db.pool().acquire().await.unwrap().as_mut(),
-            &child.id,
-            "b_flat.fits",
-        )
-        .await
-        .unwrap()
-        .expect("child metadata row for b_flat.fits");
-        assert_eq!(meta.file_size_bytes, Some(flat_size), "the child size must be the flat's");
+            let flat_sig = crate::signature::file_signature(&flat_abs).unwrap();
+            assert_eq!(
+                child.content_signature.as_deref(),
+                Some(crate::signature::folder_signature(vec![flat_sig]).as_str()),
+                "{sg}: the child signature must be the flat's, not the master's"
+            );
+            let meta = inbox_repo::get_file_metadata_conn(
+                db.pool().acquire().await.unwrap().as_mut(),
+                &child.id,
+                "b_flat.fits",
+            )
+            .await
+            .unwrap()
+            .expect("child metadata row for b_flat.fits");
+            assert_eq!(meta.file_size_bytes, Some(flat_size), "{sg}: the child size is the flat's");
+        }
     }
 
     /// astro_plan-2xe8i review: the child-row writer does no filesystem I/O.
@@ -5854,6 +5977,7 @@ mod tests {
         write_fits_with_imagetyp(tmp.path(), "a_master_dark.fits", "Master Dark");
         write_fits_with_filter(tmp.path(), "b_flat.fits", "Flat Frame", "Ha");
         insert_source_group_with_item(&db, sg, item, "root-empty-plan", "").await;
+        store_scanned_masters(&db, "root-empty-plan", tmp.path()).await;
         classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
         assert_eq!(inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap().len(), 1);
 
@@ -6801,6 +6925,7 @@ mod tests {
             );
             write_fits_with_imagetyp(tmp.path(), "master_dark.fits", "Master Dark");
             insert_source_group_with_item(&db, sg, "item-cdth7", "root-cdth7", "").await;
+            store_scanned_masters(&db, "root-cdth7", tmp.path()).await;
 
             classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
             let first = keys(&inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap());
@@ -6880,6 +7005,228 @@ mod tests {
             assert_eq!(files[0].frame_type_effective.as_deref(), Some("light"));
             assert!(files[0].missing_mandatory.iter().any(|k| k == "filter"), "{files:#?}");
             assert!(!files[0].missing_mandatory.iter().any(|k| k == "frameType"), "{files:#?}");
+        }
+
+        /// The group's evidence rows, by file: (item, raw, source, manual).
+        async fn group_evidence(
+            db: &Database,
+            sg: &str,
+        ) -> Vec<(String, Option<String>, String, Option<String>)> {
+            let mut out = Vec::new();
+            for child in inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap() {
+                for ev in inbox_repo::list_evidence(db.pool(), &child.id).await.unwrap() {
+                    out.push((
+                        ev.relative_file_path,
+                        ev.raw_value,
+                        ev.evidence_source,
+                        ev.manual_override,
+                    ));
+                }
+            }
+            out.sort();
+            out
+        }
+
+        /// Review 2115-1, blocker 1: a master-named file whose header the scan
+        /// could not read has no master row, so it stays a child of its
+        /// folder from both entry points instead of vanishing.
+        #[tokio::test]
+        async fn unread_master_named_file_stays_a_child() {
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_with_imagetyp(tmp.path(), "light_a.fits", "Light Frame");
+            std::fs::write(tmp.path().join("masterDark.fits"), b"not a fits header").unwrap();
+
+            for (sg, by_group) in [("sg-unread-g", true), ("sg-unread-i", false)] {
+                let db = test_db().await;
+                insert_source_group_with_item(&db, sg, "item-unread", "root-unread", "").await;
+                assert!(
+                    store_scanned_masters(&db, "root-unread", tmp.path()).await.is_empty(),
+                    "the scan extracts no master from an unreadable header"
+                );
+                if by_group {
+                    classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+                } else {
+                    classify(db.pool(), force("item-unread", tmp.path())).await.unwrap();
+                }
+                let files: Vec<String> =
+                    group_evidence(&db, sg).await.into_iter().map(|e| e.0).collect();
+                assert_eq!(files, ["light_a.fits", "masterDark.fits"], "{sg}: no file is hidden");
+            }
+        }
+
+        /// Review 2115-1, blocker 1: a valid master added since the last scan
+        /// has no row of its own yet, so it stays a child until a scan stores it.
+        #[tokio::test]
+        async fn master_added_since_the_scan_stays_a_child() {
+            let db = test_db().await;
+            let sg = "sg-new-master";
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_with_imagetyp(tmp.path(), "light_a.fits", "Light Frame");
+            insert_source_group_with_item(&db, sg, "item-new-master", "root-new-master", "").await;
+            store_scanned_masters(&db, "root-new-master", tmp.path()).await;
+            write_fits_with_imagetyp(tmp.path(), "master_dark.fits", "Master Dark");
+
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let files: Vec<String> =
+                group_evidence(&db, sg).await.into_iter().map(|e| e.0).collect();
+            assert_eq!(files, ["light_a.fits", "master_dark.fits"]);
+
+            // Once a scan stores it, the master leaves the children.
+            store_scanned_masters(&db, "root-new-master", tmp.path()).await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let files: Vec<String> =
+                group_evidence(&db, sg).await.into_iter().map(|e| e.0).collect();
+            assert_eq!(files, ["light_a.fits"]);
+        }
+
+        /// Review 2115-1, blocker 2: before masters left the children, a
+        /// master could be a child with a saved correction. The rescan after
+        /// the upgrade keeps that child and its correction, from both entries.
+        #[tokio::test]
+        async fn upgrade_keeps_a_correction_on_an_old_master_child() {
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+            write_fits_with_imagetyp(tmp.path(), "master_dark.fits", "Master Dark");
+
+            for (sg, by_group) in [("sg-upg-g", true), ("sg-upg-i", false)] {
+                let db = test_db().await;
+                let root = "root-upg";
+                insert_source_group_with_item(&db, sg, "item-upg", root, "").await;
+                // The pre-upgrade rows: the master as a child of the folder,
+                // with an evidence-only correction.
+                let old = format!("{sg}-old-dark");
+                inbox_repo::upsert_inbox_sub_item(
+                    db.pool(),
+                    &inbox_repo::UpsertInboxSubItem {
+                        id: &old,
+                        root_id: root,
+                        relative_path: "",
+                        source_group_id: sg,
+                        group_key: "type=dark",
+                        group_label: "(root) · dark",
+                        frame_type: Some("dark"),
+                        content_signature: "old",
+                        file_count: 1,
+                        lane: "fits",
+                        needs_review: false,
+                    },
+                )
+                .await
+                .unwrap();
+                let mut conn = db.pool().acquire().await.unwrap();
+                repo::insert_evidence_batch(
+                    &mut conn,
+                    &[repo::InsertEvidence {
+                        id: &format!("{sg}-ev"),
+                        inbox_item_id: &old,
+                        relative_file_path: "master_dark.fits",
+                        frame_type: Some("dark"),
+                        evidence_source: "imagetyp_header",
+                        raw_value: Some("Master Dark"),
+                        unclassified: false,
+                        manual_override: None,
+                        is_master: true,
+                        master_detector: None,
+                    }],
+                )
+                .await
+                .unwrap();
+                drop(conn);
+                repo::set_overrides(
+                    db.pool(),
+                    &old,
+                    "master_dark.fits",
+                    Some("bias"),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                store_scanned_masters(&db, root, tmp.path()).await;
+
+                if by_group {
+                    classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+                } else {
+                    let rows = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+                    let _ = classify(db.pool(), force(&rows[0].id, tmp.path())).await;
+                    classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+                }
+
+                let saved: Vec<_> = group_evidence(&db, sg)
+                    .await
+                    .into_iter()
+                    .filter(|e| e.3.is_some())
+                    .map(|e| (e.0, e.3))
+                    .collect();
+                assert_eq!(
+                    saved,
+                    [("master_dark.fits".to_owned(), Some("bias".to_owned()))],
+                    "{sg}: the correction is never dropped"
+                );
+            }
+        }
+
+        /// Review 2115-1, blocker 3: an edit never rewrites a file's recorded
+        /// header. The edited light keeps its raw `Light Frame`, an untouched
+        /// sibling keeps its raw `mystery`, and a file with no assigned type
+        /// has no header source, from the group command and after the edit.
+        #[tokio::test]
+        async fn an_edit_keeps_every_files_scanned_header() {
+            use contracts_core::inbox::{InboxReclassifyFileOverride, InboxReclassifyV2Request};
+            let db = test_db().await;
+            let sg = "sg-raw-header";
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_with_imagetyp(tmp.path(), "light_a.fits", "Light Frame");
+            write_fits_with_imagetyp(tmp.path(), "odd_b.fits", "mystery");
+            insert_source_group_with_item(&db, sg, "item-raw", "root-raw", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+            let expect_odd =
+                ("odd_b.fits".to_owned(), Some("mystery".to_owned()), "none".to_owned(), None);
+            let after_group = group_evidence(&db, sg).await;
+            assert_eq!(after_group[1], expect_odd, "no type, no header source: {after_group:#?}");
+
+            let mut props = std::collections::HashMap::new();
+            props.insert("frameType".to_owned(), serde_json::json!("bias").into());
+            crate::reclassify::reclassify_v2(
+                db.pool(),
+                InboxReclassifyV2Request {
+                    root_absolute_path: tmp.path().to_string_lossy().into_owned(),
+                    source_group_id: Some(sg.to_owned()),
+                    inbox_item_id: None,
+                    overrides: vec![InboxReclassifyFileOverride {
+                        file_path: "light_a.fits".to_owned(),
+                        properties: props,
+                    }],
+                    bulk: vec![],
+                },
+            )
+            .await
+            .unwrap();
+
+            let after_edit = group_evidence(&db, sg).await;
+            assert_eq!(
+                after_edit,
+                [
+                    (
+                        "light_a.fits".to_owned(),
+                        Some("Light Frame".to_owned()),
+                        "manual_override".to_owned(),
+                        Some("bias".to_owned())
+                    ),
+                    expect_odd,
+                ],
+                "{after_edit:#?}"
+            );
         }
     }
 }
