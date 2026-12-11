@@ -12,10 +12,10 @@
 use std::collections::HashMap;
 
 use platevault_model::{
-    camera_choice_state, CameraChoiceState, CaptureMetadata, EntryEvidence, ExpectedSession,
-    FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft, ImportDuplicate,
-    ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord, ImportRig,
-    ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
+    camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
+    ExpectedSession, FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
+    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord,
+    ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
     NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision,
     SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
 };
@@ -286,7 +286,7 @@ impl Catalog {
             if state != ImportState::Previewed {
                 return Err(LibraryError::InvalidInput("this import has already started".into()));
             }
-            require_chosen_cameras(conn, id).await?;
+            settle_cameras(conn, id).await?;
             let approved = sqlx::query(
                 "UPDATE import_items SET phase = 'pending' WHERE op_id = ?1 AND phase = 'ready'",
             )
@@ -603,7 +603,12 @@ async fn operation_head(conn: &mut SqliteConnection, id: Uuid) -> Result<(Import
 /// its model. The check is [`camera_choice_state`], the same one Recheck
 /// and the import view ask from, so nothing moves on an answer review would
 /// ask again. Answering or excluding the file clears the way.
-async fn require_chosen_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+///
+/// Otherwise record on each Ready file the camera that check settled on (its
+/// answer, or the one camera of its model), in the same transaction: Copy,
+/// Move, adoption and the camera deletion guard read that, never a question
+/// an earlier Recheck saved.
+async fn settle_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
     let cameras = crate::rigs::cameras::load_cameras(conn).await?;
     let record = load_import(conn, id).await?;
     let unanswered: Vec<String> = record
@@ -616,6 +621,17 @@ async fn require_chosen_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result
         .map(|record| record.item.relative_path.display())
         .collect();
     if unanswered.is_empty() {
+        for record in &record.items {
+            if record.item.phase != ImportItemPhase::Ready || record.item.excluded {
+                continue;
+            }
+            let camera = camera_question(record, &cameras, true);
+            if camera != record.item.camera {
+                let mut settled = record.clone();
+                settled.item.camera = camera;
+                update_item(conn, id, &settled).await?;
+            }
+        }
         return Ok(());
     }
     Err(LibraryError::InvalidField {

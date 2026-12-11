@@ -300,10 +300,12 @@ pub struct ImportCameraOption {
 /// it from [`camera_choice_state`], so they never disagree.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CameraChoiceState {
-    /// Not a dark or bias, no header model, or one camera (or none) of its
-    /// model and no answer given: it matches by model and never blocks. A
-    /// stale answer is ignored.
+    /// Not a dark or bias, or no header model: it matches by model and
+    /// never blocks. A stale answer is ignored.
     NotNeeded,
+    /// No answer and exactly one camera of its model: that camera, without
+    /// asking. Start records it and the session check uses it.
+    Resolved { camera_id: Uuid },
     /// The answer is one of the cameras its model names now.
     Valid { camera_id: Uuid, candidates: Vec<Uuid> },
     /// Several cameras of its model and no answer, or an answer that is no
@@ -340,9 +342,61 @@ pub fn camera_choice_state(record: &ImportItemRecord, cameras: &[Camera]) -> Cam
             CameraChoiceState::Valid { camera_id, candidates }
         }
         Some(_) => CameraChoiceState::NeedsAnswer { candidates },
-        None if candidates.len() > 1 => CameraChoiceState::NeedsAnswer { candidates },
-        None => CameraChoiceState::NotNeeded,
+        None => match candidates.as_slice() {
+            [] => CameraChoiceState::NotNeeded,
+            [camera_id] => CameraChoiceState::Resolved { camera_id: *camera_id },
+            _ => CameraChoiceState::NeedsAnswer { candidates },
+        },
     }
+}
+
+impl CameraChoiceState {
+    /// The camera this state settles on, if any: the valid answer, or the
+    /// one camera of the model.
+    #[must_use]
+    pub fn camera_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Valid { camera_id, .. } | Self::Resolved { camera_id } => Some(*camera_id),
+            Self::NotNeeded | Self::NeedsAnswer { .. } => None,
+        }
+    }
+}
+
+/// The "which camera?" question import review shows for `record`, from
+/// [`camera_choice_state`] against the current `cameras` (LIB-AC-28): the
+/// model's cameras, with the answer while it is still one of them. A frame
+/// that needs an answer is asked even with no matching camera left. With
+/// `settled`, a frame of one matching camera gets a one-choice question
+/// naming it as chosen: Start records that, so Copy and Move index on the
+/// camera Start checked, not on a later state.
+#[must_use]
+pub fn camera_question(
+    record: &ImportItemRecord,
+    cameras: &[Camera],
+    settled: bool,
+) -> Option<ImportCameraQuestion> {
+    let (candidates, chosen) = match camera_choice_state(record, cameras) {
+        CameraChoiceState::Resolved { camera_id } if settled => (vec![camera_id], Some(camera_id)),
+        CameraChoiceState::NotNeeded | CameraChoiceState::Resolved { .. } => return None,
+        CameraChoiceState::Valid { camera_id, candidates } => (candidates, Some(camera_id)),
+        CameraChoiceState::NeedsAnswer { candidates } => (candidates, None),
+    };
+    let model = record
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.camera.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())?
+        .to_owned();
+    let choices = candidates
+        .iter()
+        .filter_map(|id| cameras.iter().find(|camera| camera.id == *id))
+        .map(|camera| ImportCameraOption {
+            camera_id: camera.id,
+            name: camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
+        })
+        .collect();
+    Some(ImportCameraQuestion { model, choices, chosen })
 }
 
 /// The last settle check of a source file.
