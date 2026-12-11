@@ -53,18 +53,19 @@ use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
-    AssociationKind, AssociationState, Availability, CalibrationRules, CaptureMetadata,
-    CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
-    FramingMargins, ImageTypeEvidence, ImportBlock, ImportChoice, ImportDestination, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry,
-    ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRig, ImportSession,
-    ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice,
-    InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location,
-    LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata, NativePath,
-    ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource, SavedSourceView,
-    ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem, StorageItemDraft,
-    StorageOperation, StorageOperationKind, StorageOperationState, StorageRef, TargetCandidate,
-    TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    AssociationKind, AssociationState, Availability, CalibrationRules, Camera, CameraResolution,
+    CaptureMetadata, CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
+    FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock, ImportCameraOption,
+    ImportCameraQuestion, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
+    ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry, ImportListState, ImportMode,
+    ImportOperation, ImportRecord, ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec,
+    ImportState, ImportSummary, ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase,
+    ItemReason, KeptCopy, LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType,
+    NamingMetadata, NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters,
+    SavedSource, SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits,
+    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
+    StorageRef, TargetCandidate, TransferDestination, UnknownFilter, Writability,
+    FRAMING_LABEL_FIELD,
 };
 
 /// How far apart the two settle checks of a source file are, at least.
@@ -315,6 +316,48 @@ impl Library {
         };
         self.revise_preview(id, expected_revision, |record, margins| {
             review::choose_target(&mut record.items, seq, margins, choice)
+        })
+        .await
+    }
+
+    /// Choose which camera the darks or bias `seqs` were taken with, when
+    /// their header model names several cameras of the rigs (LIB-FR-26,
+    /// LIB-AC-28). Once indexed, the sessions they form are confirmed on that
+    /// camera, so they match by its alias rather than by model. Nothing is
+    /// written to any location.
+    ///
+    /// # Errors
+    /// `InvalidInput` when an item asks no camera question or `camera_id` is
+    /// not one of its choices; otherwise as [`Self::set_import_type`].
+    pub async fn choose_import_camera(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        seqs: &[u32],
+        camera_id: Uuid,
+    ) -> Result<ImportOperation, LibraryError> {
+        if seqs.is_empty() {
+            return Err(LibraryError::InvalidInput("choose the frames the camera took".into()));
+        }
+        self.revise_preview(id, expected_revision, |record, _| {
+            for seq in seqs {
+                let item = record
+                    .items
+                    .iter_mut()
+                    .map(|record| &mut record.item)
+                    .find(|item| item.seq == *seq)
+                    .ok_or_else(|| LibraryError::InvalidInput(format!("no item {seq}")))?;
+                let offered = item.camera.as_ref().is_some_and(|question| {
+                    question.choices.iter().any(|choice| choice.camera_id == camera_id)
+                });
+                if !offered {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "item {seq} offers no camera {camera_id} to choose"
+                    )));
+                }
+                item.camera_choice = Some(camera_id);
+            }
+            Ok(())
         })
         .await
     }
@@ -948,6 +991,7 @@ impl Library {
             first_copy: HashMap::new(),
             claimed: HashMap::new(),
             rigs: HashMap::new(),
+            cameras: self.catalog().cameras().await?,
         };
         let mut placing = Vec::new();
         for (index, record) in items.iter_mut().enumerate() {
@@ -1012,6 +1056,7 @@ impl Library {
             record.item.rig = rig;
             record.item.unknown_filter = unknown;
         }
+        record.item.camera = camera_question(&record.item, frame_type, metadata, &context.cameras);
         Ok(Some(frame_type))
     }
 
@@ -1376,6 +1421,7 @@ impl Library {
         self.record_decisions(&decisions, &margins).await?;
         let landed: BTreeSet<Uuid> = decisions.iter().map(|decision| decision.asset_id).collect();
         self.file_under_targets(&filed, &landed).await?;
+        self.confirm_cameras(&indexed, &decisions).await?;
         if !indexed.is_empty() {
             self.catalog().record_import_progress(id, &indexed).await?;
         }
@@ -1432,6 +1478,45 @@ impl Library {
                 self.catalog().record_seed_target(&target).await?;
             }
             self.catalog().associate_target(&sessions, target.id).await?;
+        }
+        Ok(())
+    }
+
+    /// Confirm the camera the user chose in review on each calibration
+    /// session its frames now form (LIB-FR-26). A session whose frames were
+    /// given different cameras is left as it is: no one answer is the user's.
+    /// `indexed` and `decisions` are the indexed frames and their assets, in
+    /// step.
+    async fn confirm_cameras(
+        &self,
+        indexed: &[ImportItemRecord],
+        decisions: &[ReviewDecision],
+    ) -> Result<(), LibraryError> {
+        let mut taken_with: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+        for (record, decision) in indexed.iter().zip(decisions) {
+            if let Some(camera_id) = record.item.camera.as_ref().and_then(|q| q.chosen) {
+                taken_with.entry(camera_id).or_default().insert(decision.asset_id);
+            }
+        }
+        let mut holding: BTreeMap<Uuid, (ExpectedSession, BTreeSet<Uuid>)> = BTreeMap::new();
+        for (camera_id, assets) in &taken_with {
+            for session in self.catalog().sessions_holding(assets).await? {
+                holding
+                    .entry(session.session_id)
+                    .or_insert_with(|| (session, BTreeSet::new()))
+                    .1
+                    .insert(*camera_id);
+            }
+        }
+        let mut by_camera: BTreeMap<Uuid, Vec<ExpectedSession>> = BTreeMap::new();
+        for (expected, cameras) in holding.into_values() {
+            let mut cameras = cameras.into_iter();
+            if let (Some(camera_id), None) = (cameras.next(), cameras.next()) {
+                by_camera.entry(camera_id).or_default().push(expected);
+            }
+        }
+        for (camera_id, sessions) in by_camera {
+            self.catalog().confirm_session_camera(&sessions, camera_id).await?;
         }
         Ok(())
     }
@@ -1716,6 +1801,38 @@ fn same_observation(left: &ObservationFingerprint, right: &ObservationFingerprin
         && left.modified_ns == right.modified_ns
 }
 
+/// The "which camera?" question of a dark or bias whose header model names
+/// several of the rigs' cameras (LIB-AC-28), keeping the user's answer while
+/// it is still one of them. Flats and lights match without it.
+fn camera_question(
+    item: &ImportItem,
+    frame_type: NamingFrameType,
+    metadata: &CaptureMetadata,
+    cameras: &[Camera],
+) -> Option<ImportCameraQuestion> {
+    let asked = matches!(
+        frame_type,
+        NamingFrameType::Dark
+            | NamingFrameType::Bias
+            | NamingFrameType::MasterDark
+            | NamingFrameType::MasterBias
+    );
+    let model = trimmed(metadata.camera.as_deref()).filter(|_| asked)?;
+    let CameraResolution::Choose { camera_ids } = Camera::resolve_model(cameras, &model) else {
+        return None;
+    };
+    let choices: Vec<ImportCameraOption> = camera_ids
+        .iter()
+        .filter_map(|id| cameras.iter().find(|camera| camera.id == *id))
+        .map(|camera| ImportCameraOption {
+            camera_id: camera.id,
+            name: camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
+        })
+        .collect();
+    let chosen = item.camera_choice.filter(|id| camera_ids.contains(id));
+    Some(ImportCameraQuestion { model, choices, chosen })
+}
+
 fn trimmed(value: Option<&str>) -> Option<String> {
     value.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned)
 }
@@ -1738,6 +1855,8 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             user_type: None,
             framing_label: None,
             target_choice: None,
+            camera_choice: None,
+            camera: None,
             target_id: None,
             excluded: false,
             role: None,
@@ -1827,6 +1946,7 @@ fn clear_route(item: &mut ImportItem) {
     item.omitted = Vec::new();
     item.rig = None;
     item.unknown_filter = None;
+    item.camera = None;
     item.duplicate = None;
     if !matches!(item.block, Some(ImportBlock::SourceMissing | ImportBlock::Unreadable { .. })) {
         item.block = None;
@@ -1865,6 +1985,8 @@ struct RouteContext<'a> {
     /// Destinations claimed by earlier items of this import.
     claimed: HashMap<PathBuf, u32>,
     rigs: HashMap<(String, Option<String>), Option<(ImportRig, RigFilters)>>,
+    /// The rigs' cameras, read once per routing.
+    cameras: Vec<Camera>,
 }
 
 const fn role_of(frame_type: NamingFrameType) -> LocationRole {
