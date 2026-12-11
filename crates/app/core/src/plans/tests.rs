@@ -280,7 +280,7 @@ async fn n829_approve_plan_snapshots_item_fs_metadata() {
 
 /// #829: an item whose source cannot be stat'd (destination-only, e.g.
 /// `mkdir`, or already-gone) must not fail approval — the snapshot stays
-/// `NULL` (permissive `check_cas` fallback), not an approval error.
+/// `NULL` (apply later refuses the item as stale), not an approval error.
 #[tokio::test]
 async fn n829_approve_plan_tolerates_unstattable_source() {
     let (db, bus) = setup().await;
@@ -294,6 +294,108 @@ async fn n829_approve_plan_tolerates_unstattable_source() {
     let items = repo::list_plan_items(db.pool(), "p-fs-snap-missing").await.unwrap();
     assert_eq!(items[0].approved_mtime, None);
     assert_eq!(items[0].approved_size_bytes, None);
+}
+
+/// astro_plan-h1bjk: a snapshot write failure fails the approval and commits
+/// nothing: the plan stays `ready_for_review`, with no token.
+#[tokio::test]
+async fn h1bjk_snapshot_write_failure_fails_approval_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("m52.fits");
+    std::fs::write(&file_path, b"fits-data").unwrap();
+
+    let (db, bus) = setup().await;
+    insert_draft(&db, "p-h1bjk").await;
+    repo::insert_plan_item(
+        db.pool(),
+        &repo::InsertPlanItem {
+            id: "p-h1bjk-item-0",
+            plan_id: "p-h1bjk",
+            item_index: 1,
+            name: "m52.fits",
+            action: "move",
+            from_root_id: None,
+            from_relative_path: file_path.to_str().unwrap(),
+            to_root_id: None,
+            to_relative_path: "archive/m52.fits",
+            reason: "test",
+            protection: "normal",
+            linked_entity: None,
+            provenance_json: None,
+            archive_path: None,
+            source_id: None,
+            category: None,
+        },
+    )
+    .await
+    .unwrap();
+    repo::update_plan_state(db.pool(), "p-h1bjk", "ready_for_review").await.unwrap();
+
+    // Force the snapshot write to fail.
+    sqlx::query(
+        "CREATE TRIGGER h1bjk_fail BEFORE UPDATE OF approved_mtime ON plan_items \
+         BEGIN SELECT RAISE(ABORT, 'forced snapshot failure'); END",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let err = approve_plan(db.pool(), &bus, "p-h1bjk", "tester").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InternalDatabase);
+
+    let row = repo::get_plan(db.pool(), "p-h1bjk", false).await.unwrap();
+    assert_eq!(row.state, "ready_for_review", "approval must not be committed");
+    assert!(row.approval_token.is_none());
+    assert!(row.approved_at.is_none());
+}
+
+/// astro_plan-h1bjk: re-approval after the source became unreadable clears
+/// the snapshot from the first approval; neither field may survive.
+#[tokio::test]
+async fn h1bjk_reapproval_clears_snapshot_of_unreadable_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("m31.fits");
+    std::fs::write(&file_path, b"fits-data").unwrap();
+
+    let (db, bus) = setup().await;
+    insert_draft(&db, "p-h1bjk-re").await;
+    repo::insert_plan_item(
+        db.pool(),
+        &repo::InsertPlanItem {
+            id: "p-h1bjk-re-item-0",
+            plan_id: "p-h1bjk-re",
+            item_index: 1,
+            name: "m31.fits",
+            action: "move",
+            from_root_id: None,
+            from_relative_path: file_path.to_str().unwrap(),
+            to_root_id: None,
+            to_relative_path: "archive/m31.fits",
+            reason: "test",
+            protection: "normal",
+            linked_entity: None,
+            provenance_json: None,
+            archive_path: None,
+            source_id: None,
+            category: None,
+        },
+    )
+    .await
+    .unwrap();
+    repo::update_plan_state(db.pool(), "p-h1bjk-re", "ready_for_review").await.unwrap();
+    approve_plan(db.pool(), &bus, "p-h1bjk-re", "tester").await.unwrap();
+    let item = &repo::list_plan_items(db.pool(), "p-h1bjk-re").await.unwrap()[0];
+    assert!(item.approved_mtime.is_some() && item.approved_size_bytes.is_some());
+
+    // Reopen, lose the source, approve again.
+    repo::set_reopened(db.pool(), "p-h1bjk-re").await.unwrap();
+    repo::update_plan_state(db.pool(), "p-h1bjk-re", "ready_for_review").await.unwrap();
+    std::fs::remove_file(&file_path).unwrap();
+    approve_plan(db.pool(), &bus, "p-h1bjk-re", "tester").await.unwrap();
+
+    let item = &repo::list_plan_items(db.pool(), "p-h1bjk-re").await.unwrap()[0];
+    assert_eq!(item.approved_mtime, None, "stale mtime survived re-approval");
+    assert_eq!(item.approved_size_bytes, None, "stale size survived re-approval");
 }
 
 // ── discard_plan ──────────────────────────────────────────────────────────

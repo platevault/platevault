@@ -16,7 +16,12 @@ CREATE TABLE IF NOT EXISTS observing_sites (
     time_zone TEXT NOT NULL CHECK (length(time_zone) > 0),
     revision INTEGER NOT NULL CHECK (revision > 0),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    -- The obstruction floor (contract plan-criteria-ipc.md v3): degrees above
+    -- the horizon a Target must clear to count as visible or rising. Last, so
+    -- a fresh catalog lays the table out as version 30's `ADD COLUMN` does.
+    obstruction_floor_deg REAL NOT NULL DEFAULT 0
+        CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)
 ) STRICT;
 
 -- The one stored planning setting; no row reads no default at revision 0.
@@ -27,15 +32,9 @@ CREATE TABLE IF NOT EXISTS planning_settings (
     updated_at TEXT NOT NULL
 ) STRICT;
 
--- Home's planning criteria (PLAN-FR-11/12) as the shared model's
--- `PlanCriteria` JSON, under their own revision; no row reads none at
--- revision 0, because no spec gives every criterion a default.
-CREATE TABLE IF NOT EXISTS home_criteria (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    criteria TEXT NOT NULL,
-    revision INTEGER NOT NULL CHECK (revision > 0),
-    updated_at TEXT NOT NULL
-) STRICT;
+-- Home's criteria live in `library_plan_criteria` (plan_criteria.sql) from
+-- version 30; an upgraded catalog keeps its old row as
+-- `home_criteria_retired`, read by nothing.
 
 -- The default reminder lead time (PLAN-FR-06) in minutes under its own
 -- revision, longer than 30 minutes and at most 7 days like every reminder's;
@@ -47,13 +46,24 @@ CREATE TABLE IF NOT EXISTS reminder_lead_time (
     updated_at TEXT NOT NULL
 ) STRICT;
 
--- The Planned mark, keyed by Target; never a column of `targets`.
-CREATE TABLE IF NOT EXISTS target_plans (
-    target_id TEXT PRIMARY KEY NOT NULL REFERENCES targets (id),
-    planned INTEGER NOT NULL CHECK (planned IN (0, 1)),
+-- Each night's plan (D-W151, PLAN-TGT-FR-18), keyed by its site-local
+-- evening date. The row keeps its revision after its last Target leaves, so
+-- no revision of a night's plan is reused.
+CREATE TABLE IF NOT EXISTS night_plans (
+    night TEXT PRIMARY KEY NOT NULL CHECK (night GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TEXT NOT NULL
 ) STRICT;
+
+-- The Targets in a night's plan, in schedule order; never a column of `targets`.
+CREATE TABLE IF NOT EXISTS night_plan_targets (
+    night TEXT NOT NULL REFERENCES night_plans (night),
+    target_id TEXT NOT NULL REFERENCES targets (id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    PRIMARY KEY (night, target_id),
+    UNIQUE (night, position)
+) STRICT;
+CREATE INDEX IF NOT EXISTS night_plan_targets_target ON night_plan_targets (target_id);
 
 -- Per-Target reminder subscriptions with the values confirmed at activation;
 -- `criteria` is the shared model's JSON of the explicit criteria.

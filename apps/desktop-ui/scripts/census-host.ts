@@ -121,8 +121,8 @@ const CALENDAR: PlanningCalendar_Serialize = {
   timeZone: "Europe/Amsterdam",
   criteria: CRITERIA,
   nights: [
-    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [] },
-    { night: "2026-10-30", moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [] },
+    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: "2026-10-30", moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
   ],
   method: "skymath",
   unavailableReason: null,

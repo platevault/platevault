@@ -54,14 +54,22 @@ export function isTyping(target: EventTarget | null): boolean {
 /** Widgets that own their letter keys (typeahead, item keys): a key inside one is theirs. */
 const KEY_OWNING_WIDGETS = "[role=menu], [role=menubar], [role=listbox], [role=dialog], [role=alertdialog]"
 
-/** Whether a modal surface (a dialog, the palette) holds the keyboard: the page's shortcuts then wait. */
+/** The command palette while its exit animation runs: Base UI marks it `data-closed` and keeps it, and the focus inside it, mounted until it unmounts. */
+const CLOSING_PALETTE = "[data-palette][data-closed]"
+
+/** Whether `el` is inside the closing palette, which no longer holds the keyboard. */
+function inClosingPalette(el: EventTarget | null): boolean {
+  return el instanceof Element && el.closest(CLOSING_PALETTE) !== null
+}
+
+/** Whether a modal surface (a dialog, the palette) holds the keyboard: the page's shortcuts then wait. A closing palette does not. */
 function modalOpen(): boolean {
-  return document.querySelector('[aria-modal="true"]') !== null
+  return [...document.querySelectorAll('[aria-modal="true"]')].some((el) => !inClosingPalette(el))
 }
 
 /** Whether an open menu or listbox (a menu, select or combobox popup) is on screen; it owns the keyboard while open. */
 function popupOpen(): boolean {
-  return [...document.querySelectorAll("[role=menu], [role=listbox]")].some((el) => el.checkVisibility?.() ?? true)
+  return [...document.querySelectorAll("[role=menu], [role=listbox]")].some((el) => !inClosingPalette(el) && (el.checkVisibility?.() ?? true))
 }
 
 /**
@@ -73,8 +81,13 @@ function popupOpen(): boolean {
  */
 function shellMayHandleSingleKey(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return false
-  if (!getPreferences().singleKeyShortcuts || isTyping(event.target)) return false
-  if (event.target instanceof Element && event.target.closest(KEY_OWNING_WIDGETS)) return false
+  // A key that is part of an IME composition is text being composed, never a shortcut.
+  if (event.isComposing || event.keyCode === 229) return false
+  if (!getPreferences().singleKeyShortcuts) return false
+  // Focus left in the closing palette is the page's again: a key pressed then is not text entry in the vanishing palette.
+  const closing = inClosingPalette(event.target)
+  if (!closing && isTyping(event.target)) return false
+  if (!closing && event.target instanceof Element && event.target.closest(KEY_OWNING_WIDGETS)) return false
   return !modalOpen() && !popupOpen()
 }
 

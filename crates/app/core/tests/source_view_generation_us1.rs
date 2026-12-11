@@ -124,7 +124,7 @@ async fn applied_generation_plan_creates_real_link_and_recorded_view() {
     assert!(!dest_path.exists(), "nothing written to disk before apply");
 
     // 2. Approve (fixed token, mirrors plan_apply_audit_integration.rs convention).
-    plans_repo::set_approved(db.pool(), &gen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-us1")
+    support::set_approved(db.pool(), &gen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-us1")
         .await
         .expect("set_approved");
 

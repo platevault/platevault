@@ -6,6 +6,7 @@
 //! activation with the scheduler lifecycle, and calendar export. No planning
 //! call reads or writes an image file or starts a scan.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -497,35 +498,59 @@ impl Library {
         })
     }
 
-    /// Review the Planned view's export (PLAN-FR-04): every window of every
-    /// Planned Target at the query's site and nights, as
-    /// [`Self::review_calendar_export`] reviews one Target's. A Planned
-    /// Target with no window in those nights has no snapshot. Writes nothing.
+    /// Review the Planned view's export (PLAN-FR-04): each night's plan at
+    /// the query's site and nights, as [`Self::review_calendar_export`]
+    /// reviews one Target's. A Target gets the windows of the nights whose
+    /// plan holds it, no others; one with no such window has no snapshot.
+    /// The digest covers each night's plan, so a plan changed after review
+    /// refuses the export. Writes nothing.
     ///
     /// # Errors
-    /// The errors of [`Self::compute_windows`] and
-    /// [`Self::review_calendar_export`] for each Planned Target.
+    /// `InvalidInput` for a night range outside the supported calendar; the
+    /// errors of [`Self::compute_windows`] and [`Self::review_calendar_export`]
+    /// for each planned Target.
     pub async fn review_plan_calendar_export(
         &self,
         query: &PlanCalendarQuery,
     ) -> Result<PlanCalendarReview, LibraryError> {
+        let last = query
+            .first_night
+            .checked_add(time::Duration::days(i64::from(query.nights.max(1)) - 1))
+            .ok_or_else(|| LibraryError::invalid_field("nights", "nights: past the calendar"))?;
+        let plans = self.catalog().planned_targets(query.first_night, last).await?;
+        // Each Target with the nights whose plan holds it, in id order.
+        let mut members: BTreeMap<Uuid, BTreeSet<Date>> = BTreeMap::new();
+        for (night, targets) in &plans {
+            for target in targets {
+                members.entry(*target).or_default().insert(*night);
+            }
+        }
         let mut snapshots: Vec<CalendarSnapshot> = Vec::new();
         let mut planned = Vec::new();
-        for target in self.catalog().planned_target_ids().await? {
-            let designation = self.catalog().target(target).await?.candidate.designation;
-            planned.push(PlannedTarget { target_id: target, designation });
-            let windows = query.for_target(target);
+        for (target, nights) in &members {
+            let designation = self.catalog().target(*target).await?.candidate.designation;
+            planned.push(PlannedTarget { target_id: *target, designation });
+            let windows = query.for_target(*target);
             // shortcut: computes each Target's windows twice (here and in the
             // review); share the computation if a long plan makes it slow.
-            let keys: Vec<_> =
-                self.compute_windows(&windows).await?.windows().map(|window| window.key).collect();
+            let keys: Vec<_> = self
+                .compute_windows(&windows)
+                .await?
+                .nights
+                .iter()
+                .filter(|night| nights.contains(&night.night))
+                .flat_map(|night| night.windows.iter().map(|window| window.key))
+                .collect();
             if keys.is_empty() {
                 continue;
             }
             let selection = ExportSelection { query: windows, window_keys: keys };
             snapshots.push(self.review_calendar_export(&selection).await?.snapshot);
         }
-        let snapshot_digest = hex::encode(Sha256::digest(serde_json::to_vec(&snapshots)?));
+        let snapshot_digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
+            plans.iter().collect::<Vec<_>>(),
+            &snapshots,
+        ))?));
         let site_record = self.catalog().site(query.site_id).await?;
         let mut moon_separations = Vec::new();
         for snapshot in &snapshots {
@@ -559,7 +584,6 @@ impl Library {
         })
         .await?;
         let site = site_record.name;
-        let last = query.first_night + time::Duration::days(i64::from(query.nights.max(1)) - 1);
         let suggested_file_name =
             format!("Plan-{}-{}-to-{}.ics", slug(&site), query.first_night, last);
         Ok(PlanCalendarReview {
@@ -584,19 +608,20 @@ impl Library {
         digest: &str,
     ) -> Result<PreparedCalendar, LibraryError> {
         let review = self.review_plan_calendar_export(query).await?;
+        // The digest first: a plan cleared after review is a stale review,
+        // so the dialog refreshes, not a refused export.
+        if review.snapshot_digest != digest {
+            let (id, current) = review
+                .snapshots
+                .first()
+                .map_or((Uuid::nil(), 0), |first| (first.target_id, first.target_revision));
+            return Err(LibraryError::Conflict { id, current, successors: Vec::new() });
+        }
         if review.snapshots.is_empty() {
             return Err(LibraryError::invalid_field(
                 "query",
                 "query: no Planned Target has a window in these nights",
             ));
-        }
-        if review.snapshot_digest != digest {
-            let first = &review.snapshots[0];
-            return Err(LibraryError::Conflict {
-                id: first.target_id,
-                current: first.target_revision,
-                successors: Vec::new(),
-            });
         }
         let stamp = self.now().await;
         let first = &review.snapshots[0];

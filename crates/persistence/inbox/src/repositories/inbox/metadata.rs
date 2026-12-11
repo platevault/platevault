@@ -114,10 +114,12 @@ pub struct UpsertFileMetadata<'a> {
 ///
 /// Returns `None` when no row has been persisted yet (file not yet classified).
 ///
+/// Runs on the caller's connection, so it can be part of a transaction.
+///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn get_file_metadata(
-    pool: &SqlitePool,
+pub async fn get_file_metadata_conn(
+    conn: &mut SqliteConnection,
     inbox_item_id: &str,
     relative_file_path: &str,
 ) -> DbResult<Option<InboxFileMetadataRow>> {
@@ -127,7 +129,7 @@ pub async fn get_file_metadata(
     )
     .bind(inbox_item_id)
     .bind(relative_file_path)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?)
 }
 
@@ -208,17 +210,19 @@ pub async fn upsert_breakdown_row_conn(
 
 /// Fetch breakdown rows for an item.
 ///
+/// Runs on the caller's connection, so it can be part of a transaction.
+///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn list_breakdown(
-    pool: &SqlitePool,
+pub async fn list_breakdown_conn(
+    conn: &mut SqliteConnection,
     inbox_item_id: &str,
 ) -> DbResult<Vec<InboxBreakdownRow>> {
     Ok(sqlx::query_as::<_, InboxBreakdownRow>(
         "SELECT * FROM inbox_classification_breakdown WHERE inbox_item_id = ? ORDER BY kind",
     )
     .bind(inbox_item_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?)
 }
 

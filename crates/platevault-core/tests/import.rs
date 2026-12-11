@@ -29,7 +29,8 @@ use uuid::Uuid;
 
 /// Settle checks a few tens of milliseconds apart keep the suite fast; the
 /// growing-file test writes faster than that.
-const CHECK: ImportCheck = ImportCheck { settle_interval: Duration::from_millis(40) };
+const CHECK: ImportCheck =
+    ImportCheck { settle_interval: Duration::from_millis(40), between_checks: None };
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
 
@@ -452,26 +453,24 @@ async fn unclassified_held_until_typed() {
     );
 }
 
+/// Appends one block to the growing frame; the import's between-checks seam.
+fn grow(root: &Path) {
+    let mut file = fs::OpenOptions::new().append(true).open(root.join("light_002.fits")).unwrap();
+    file.write_all(&[0; 2880]).unwrap();
+    file.sync_all().unwrap();
+}
+
 #[tokio::test]
 async fn growing_file_waits_to_settle() {
     let fixture = Fixture::new().await;
     let card = &fixture.card;
     light(&card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
     let growing = light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
-    let check = ImportCheck { settle_interval: Duration::from_millis(150) };
-
-    let writing = Arc::new(AtomicBool::new(true));
-    let writer = {
-        let (writing, growing) = (Arc::clone(&writing), growing.clone());
-        std::thread::spawn(move || {
-            let mut file = fs::OpenOptions::new().append(true).open(&growing).unwrap();
-            while writing.load(Ordering::Acquire) {
-                file.write_all(&[0; 2880]).unwrap();
-                file.sync_all().unwrap();
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        })
-    };
+    // The file grows at a fixed point between the two observations, from this
+    // thread, so no scheduler delay can make it look settled.
+    let growing_check =
+        ImportCheck { settle_interval: Duration::from_millis(20), between_checks: Some(grow) };
+    let check = growing_check;
 
     let preview = fixture
         .library
@@ -484,12 +483,12 @@ async fn growing_file_waits_to_settle() {
     assert_eq!(item(&preview, "light_001.fits").phase, ImportItemPhase::Ready);
     assert_eq!(preview.summary.settling, 1);
 
+    grow(card);
     let still = fixture.library.recheck_import(preview.id, preview.revision, check).await.unwrap();
     assert_eq!(item(&still, "light_002.fits").phase, ImportItemPhase::Settling);
 
-    writing.store(false, Ordering::Release);
-    writer.join().unwrap();
-    let settled = fixture.library.recheck_import(still.id, still.revision, check).await.unwrap();
+    let quiet = ImportCheck { between_checks: None, ..growing_check };
+    let settled = fixture.library.recheck_import(still.id, still.revision, quiet).await.unwrap();
     let offered = item(&settled, "light_002.fits");
     assert_eq!(offered.phase, ImportItemPhase::Ready, "offered once unchanged across checks");
     assert_eq!(offered.sha256.as_deref(), Some(digest(&growing).as_str()));

@@ -45,6 +45,11 @@ export function draftOf(criteria: PlanCriteria | null): CriteriaDraft {
   }
 }
 
+/** Home's draft: the library keeps no flat Moon limit for Home, so the Moon is always `none`. */
+export function homeDraftOf(criteria: PlanCriteria | null): CriteriaDraft {
+  return { ...draftOf(criteria), moon: "none", minSeparationDeg: null }
+}
+
 /** Each field's message while it fails the library's ranges; none once the draft is whole and valid. */
 export function criteriaErrors(m: Messages, draft: CriteriaDraft): FieldErrors<CriteriaField> {
   const altitude = draft.minAltitudeDeg

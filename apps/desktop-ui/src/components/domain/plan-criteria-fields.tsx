@@ -19,9 +19,15 @@ export interface PlanCriteriaFieldsProps {
   errorOf: (field: CriteriaField) => string | undefined
   /** Mark a failing field invalid with no error line (first-run setup). */
   quiet?: boolean
+  /**
+   * Show the Moon rule. Home's criteria carry no flat Moon limit (the library
+   * refuses one: per-band Moon curves hold it), so Home's own dialog and
+   * setup pass `false`; the filter bars keep it.
+   */
+  moon?: boolean
 }
 
-export function PlanCriteriaFields({ values, set, errorOf, quiet = false }: PlanCriteriaFieldsProps) {
+export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: showMoon = true }: PlanCriteriaFieldsProps) {
   const m = useMessages()
   const problem = (field: CriteriaField) => (quiet ? { invalid: errorOf(field) !== undefined } : { error: errorOf(field) })
   const darkness: Record<Darkness, string> = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }
@@ -37,6 +43,7 @@ export function PlanCriteriaFields({ values, set, errorOf, quiet = false }: Plan
         onChange={(next) => set({ darkness: next })}
         {...problem("darkness")}
       />
+      {showMoon ? (
       <SelectField
         label={m.criteria_moon()}
         value={values.moon}
@@ -44,7 +51,8 @@ export function PlanCriteriaFields({ values, set, errorOf, quiet = false }: Plan
         onChange={(next) => set({ moon: next })}
         {...problem("moon")}
       />
-      {values.moon === "min_separation" ? (
+      ) : null}
+      {showMoon && values.moon === "min_separation" ? (
         <NumberField label={m.criteria_min_separation()} unit={m.criteria_unit_degrees()} min={1} max={179} step={1} value={values.minSeparationDeg} onChange={(minSeparationDeg) => set({ minSeparationDeg })} {...problem("minSeparationDeg")} />
       ) : null}
       <NumberField label={m.criteria_min_duration()} unit={m.criteria_unit_minutes()} min={1} max={1440} step={5} value={values.minDurationMinutes} onChange={(minDurationMinutes) => set({ minDurationMinutes })} {...problem("minDurationMinutes")} />

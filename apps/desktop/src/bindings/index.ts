@@ -4224,6 +4224,16 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  *  (062 contracts/README.md `validation.payload_too_large`).
  */
 "validation.payload_too_large" | 
+/**
+ *  A request argument is missing, malformed or out of range
+ *  (062 contracts/README.md `validation.request_invalid`).
+ */
+"validation.request_invalid" | 
+/**
+ *  A protected resource is nonexistent or not authorized, with no detail
+ *  (062 contracts/README.md `resource.unavailable`).
+ */
+"resource.unavailable" | 
 /**  Used when a legacy `String` error is wrapped into `ContractError`. */
 "internal.error";
 

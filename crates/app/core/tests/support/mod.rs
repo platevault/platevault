@@ -208,3 +208,39 @@ pub async fn wait_plan_event(
         .await
         .unwrap_or_else(|_| panic!("{topic} was not published for plan {plan_id} within 10 s"));
 }
+
+/// `set_approved` plus the approval-time CAS snapshot `approve_plan` would take
+/// (astro_plan-h1bjk): the executor refuses items without one. An item whose
+/// source is not on disk gets no snapshot, as in production, so apply reports
+/// `ItemStale` for it. A test of a source lost after approval writes its own
+/// snapshot.
+pub async fn set_approved(
+    pool: &sqlx::SqlitePool,
+    plan_id: &str,
+    approved_at: &str,
+    token: &str,
+) -> persistence_core::DbResult<()> {
+    use persistence_plans::repositories::plans as repo;
+    repo::set_approved(pool, plan_id, approved_at, token).await?;
+    let snaps =
+        app_core::plans::compute_item_snapshots(pool, plan_id).await.expect("compute snapshots");
+    for item in repo::list_plan_items(pool, plan_id).await? {
+        let (mtime, size) = snaps
+            .iter()
+            .find(|s| s.item_id == item.id)
+            .map_or((None, None), |s| (s.approved_mtime.clone(), s.approved_size_bytes));
+        persistence_plans::test_support::update_item_fs_snapshot(
+            pool,
+            &item.id,
+            mtime.as_deref(),
+            size,
+        )
+        .await?;
+        // Snapshotting warmed the process-wide root cache; some tests break the
+        // root lookup afterwards and need a cold cache.
+        if let Some(rid) = item.from_root_id.as_deref() {
+            app_core::caches::invalidate_library_root(rid);
+        }
+    }
+    Ok(())
+}

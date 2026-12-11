@@ -99,8 +99,268 @@ pub struct ClassifyRequest {
 /// plus pre-collected file identity (stat done outside any DB transaction).
 struct FileWork {
     fc: FileClassification,
-    file_size_bytes: Option<i64>,
-    file_mtime: Option<String>,
+    /// Read in the same blocking batch as `fc`, so it describes this file.
+    identity: FileIdentity,
+}
+
+/// One file as the blocking scan read it: its content signature and the
+/// size/mtime identity used for override staleness (spec 041 R-4). Every
+/// field is `None` when the file could not be read or stat'd.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    pub signature: Option<[u8; 32]>,
+    pub size_bytes: Option<i64>,
+    pub mtime: Option<String>,
+}
+
+/// Size and RFC 3339 mtime of `path`; `(None, None)` when it cannot be stat'd.
+fn stat_identity(path: &Path) -> (Option<i64>, Option<String>) {
+    match std::fs::metadata(path) {
+        Ok(md) => {
+            let size = i64::try_from(md.len()).ok();
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
+            (size, mtime)
+        }
+        Err(_) => (None, None),
+    }
+}
+
+/// Read `path`'s signature and identity. Blocking: call it off the runtime
+/// thread and outside any DB transaction.
+pub(crate) fn read_file_identity(path: &Path) -> FileIdentity {
+    let (size_bytes, mtime) = stat_identity(path);
+    FileIdentity { signature: super::signature::file_signature(path), size_bytes, mtime }
+}
+
+/// The files a classify of this item reads: the master file itself, or the
+/// FITS/XISF files directly inside the folder. Master items are one file, not
+/// a directory (otherwise masters stay "Loading classification" forever).
+/// Blocking.
+fn enumerate_item_files(folder_abs: &Path, is_master_item: bool) -> Vec<PathBuf> {
+    if is_master_item {
+        if folder_abs.is_file() {
+            vec![folder_abs.to_path_buf()]
+        } else {
+            Vec::new()
+        }
+    } else {
+        enumerate_fits_files(folder_abs)
+    }
+}
+
+/// Phase 2 of a classify: repeat the scan's enumeration and compare it with
+/// what phase 1 read. True only when the same files are present, in the same
+/// order, each with the size and mtime phase 1 recorded; an added or removed
+/// file counts as a change. Blocking.
+fn folder_unchanged(
+    folder_abs: &Path,
+    is_master_item: bool,
+    files: &[(PathBuf, FileIdentity)],
+) -> bool {
+    let now = enumerate_item_files(folder_abs, is_master_item);
+    now.len() == files.len()
+        && now.iter().zip(files).all(|(path, (scanned, id))| {
+            let (size, mtime) = stat_identity(path);
+            path == scanned && size == id.size_bytes && mtime == id.mtime
+        })
+}
+
+/// A failed blocking worker: a panic or a cancelled task. Always an error,
+/// never a silent success.
+fn worker_failed(what: &str, e: &tokio::task::JoinError) -> ContractError {
+    ContractError::new(
+        ErrorCode::InternalError,
+        format!("{what} failed: {e}"),
+        ErrorSeverity::Blocking,
+        true,
+    )
+}
+
+/// Test seams between the phases of a classify, keyed by item or source-group
+/// id so parallel tests do not see each other's hooks.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Point {
+        /// After phase 1 (read), before phase 2 (recheck).
+        BeforeRecheck,
+        /// After phase 2 (recheck), before phase 3 (write).
+        AfterRecheck,
+        /// Inside a blocking read worker.
+        ReadWorker,
+        /// Inside the cache read transaction, after the classification row
+        /// and before the evidence and breakdown rows.
+        CacheRead,
+    }
+
+    type Hook = Box<dyn FnOnce() + Send>;
+    static HOOKS: Mutex<Option<HashMap<(Point, String), Hook>>> = Mutex::new(None);
+
+    pub fn set(point: Point, key: &str, hook: impl FnOnce() + Send + 'static) {
+        let mut guard = HOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get_or_insert_with(HashMap::new).insert((point, key.to_owned()), Box::new(hook));
+    }
+
+    pub fn fire(point: Point, key: &str) {
+        let hook = {
+            let mut guard = HOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.as_mut().and_then(|m| m.remove(&(point, key.to_owned())))
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+/// Result of the blocking filesystem phase of [`classify`].
+struct FolderScan {
+    file_paths: Vec<PathBuf>,
+    /// Every enumerated file with its identity, extracted masters included.
+    identities: Vec<(PathBuf, FileIdentity)>,
+    content_signature: String,
+    file_work: Vec<FileWork>,
+}
+
+/// Synchronous filesystem half of [`classify`]: enumerate the FITS/XISF files,
+/// compute the folder signature, then extract + stat each file. Run it inside
+/// `spawn_blocking`; it touches no database.
+///
+/// Master items are one file, not a directory, so they are enumerated as the
+/// file itself (otherwise masters stay "Loading classification" forever).
+fn scan_folder_blocking(
+    folder_abs: &Path,
+    root_absolute_path: &Path,
+    is_master_item: bool,
+    keep_masters: bool,
+) -> Result<FolderScan, ContractError> {
+    let file_paths = enumerate_item_files(folder_abs, is_master_item);
+    if file_paths.is_empty() {
+        return Err(ContractError::new(
+            ErrorCode::MetadataUnreadable,
+            format!("No FITS/XISF files found for item: {}", folder_abs.display()),
+            ErrorSeverity::Blocking,
+            false,
+        ));
+    }
+
+    // Read each file's signature and identity once; the folder signature, the
+    // child rows and the staleness checks all use these values.
+    let identities: Vec<(PathBuf, FileIdentity)> =
+        file_paths.iter().map(|p| (p.clone(), read_file_identity(p))).collect();
+    let content_signature = super::signature::folder_signature(
+        identities.iter().filter_map(|(_, id)| id.signature).collect(),
+    );
+
+    let norm_table = v1_normalization_table();
+    let mut file_work: Vec<FileWork> = Vec::with_capacity(file_paths.len());
+    for (abs_path, identity) in &identities {
+        let fc = classify_one_file(abs_path, root_absolute_path, &norm_table);
+        // #549/#1286: skip extracted masters when classifying the parent folder.
+        // The source-group command keeps them, as it always did.
+        if fc.is_master && !is_master_item && !keep_masters {
+            continue;
+        }
+        file_work.push(FileWork { fc, identity: identity.clone() });
+    }
+    Ok(FolderScan { file_paths, identities, content_signature, file_work })
+}
+
+/// Phases 1 and 2, shared by [`classify`] and [`classify_source_group`]:
+/// read the folder in one blocking batch, then repeat its enumeration and
+/// refuse with `ClassificationStale` when a file was added, removed or
+/// changed since the read. No database access.
+async fn read_and_recheck(
+    folder_abs: PathBuf,
+    root_absolute_path: PathBuf,
+    is_master_item: bool,
+    keep_masters: bool,
+    key: &str,
+) -> Result<FolderScan, ContractError> {
+    #[cfg(test)]
+    let hook_key = key.to_owned();
+    let scan_folder = folder_abs.clone();
+    let scan = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        test_hooks::fire(test_hooks::Point::ReadWorker, &hook_key);
+        scan_folder_blocking(&scan_folder, &root_absolute_path, is_master_item, keep_masters)
+    })
+    .await
+    .map_err(|e| worker_failed("classify scan task", &e))??;
+
+    #[cfg(test)]
+    test_hooks::fire(test_hooks::Point::BeforeRecheck, key);
+    let recheck = scan.identities.clone();
+    let unchanged = tokio::task::spawn_blocking(move || {
+        folder_unchanged(&folder_abs, is_master_item, &recheck)
+    })
+    .await
+    .map_err(|e| worker_failed("classify recheck task", &e))?;
+    if !unchanged {
+        return Err(stale_classification(key));
+    }
+    #[cfg(test)]
+    test_hooks::fire(test_hooks::Point::AfterRecheck, key);
+    Ok(scan)
+}
+
+/// What [`read_item_or_cache`] found.
+enum CacheLookup {
+    /// The cached classification still describes the item.
+    Hit(Box<ClassifyResponse>),
+    /// No usable cache: the item as read, for a fresh classify.
+    Miss(Box<persistence_inbox::repositories::inbox::InboxItemRow>),
+}
+
+/// Read the item and, unless `force_rescan`, its cached classification,
+/// evidence and breakdown in ONE read transaction, so a cache hit describes
+/// one committed scan. Every read error propagates.
+async fn read_item_or_cache(
+    pool: &SqlitePool,
+    req: &ClassifyRequest,
+) -> Result<CacheLookup, ContractError> {
+    let mut tx =
+        pool.begin().await.map_err(|e| db_internal_ctx(e, "classify: begin cache read"))?;
+    let conn: &mut SqliteConnection = &mut tx;
+    let item = repo::get_inbox_item_conn(conn, &req.inbox_item_id).await.map_err(|e| match e {
+        persistence_core::DbError::NotFound(_) => ContractError::new(
+            ErrorCode::InboxItemNotFound,
+            format!("InboxItem not found: {}", req.inbox_item_id),
+            ErrorSeverity::Blocking,
+            false,
+        ),
+        other => db_internal_ctx(other, "classify: read inbox item"),
+    })?;
+    if req.force_rescan {
+        return Ok(CacheLookup::Miss(Box::new(item)));
+    }
+    let Some(cached) = repo::get_classification_conn(conn, &item.id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read cached classification"))?
+    else {
+        return Ok(CacheLookup::Miss(Box::new(item)));
+    };
+    #[cfg(test)]
+    test_hooks::fire(test_hooks::Point::CacheRead, &item.id);
+    if item.content_signature.as_deref() != Some(&cached.content_signature) {
+        return Ok(CacheLookup::Miss(Box::new(item)));
+    }
+    let evidence = repo::list_evidence_conn(conn, &item.id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read cached evidence"))?;
+    // Reuse the cache only while its evidence still names this item's files.
+    if !evidence_names_item_files(&item, &evidence) {
+        return Ok(CacheLookup::Miss(Box::new(item)));
+    }
+    let breakdown = repo::list_breakdown_conn(conn, &item.id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read cached breakdown"))?;
+    Ok(CacheLookup::Hit(Box::new(build_response_from_cache(&item, &cached, &evidence, breakdown))))
 }
 
 /// Run or retrieve a classification for an inbox item.
@@ -116,280 +376,138 @@ pub async fn classify(
     pool: &SqlitePool,
     req: ClassifyRequest,
 ) -> Result<ClassifyResponse, ContractError> {
-    // 1. Fetch the inbox item
-    let item = repo::get_inbox_item(pool, &req.inbox_item_id).await.map_err(|_| {
-        ContractError::new(
-            ErrorCode::InboxItemNotFound,
-            format!("InboxItem not found: {}", req.inbox_item_id),
-            ErrorSeverity::Blocking,
-            false,
-        )
-    })?;
-
-    // 2. Check cache unless force_rescan
-    if !req.force_rescan {
-        if let Some(cached) =
-            repo::get_classification(pool, &req.inbox_item_id).await.ok().flatten()
-        {
-            // If sig matches and the evidence still names this item's files,
-            // return from cache.
-            if item.content_signature.as_deref() == Some(&cached.content_signature) {
-                let evidence = repo::list_evidence(pool, &item.id).await.unwrap_or_default();
-                if evidence_names_item_files(&item, &evidence) {
-                    return build_response_from_cache(pool, &item, &cached, &evidence).await;
-                }
-            }
-        }
-    }
+    // 1-2. The item, and its cache unless force_rescan, in one read.
+    let item = match read_item_or_cache(pool, &req).await? {
+        CacheLookup::Hit(resp) => return Ok(*resp),
+        CacheLookup::Miss(item) => *item,
+    };
 
     // 3. Build absolute path for this item.  Sub-frame groups are folders; a
     //    detected calibration master (spec 040) is a single file.
     let folder_abs = req.root_absolute_path.join(&item.relative_path);
 
-    // 4. Enumerate the FITS/XISF files to classify.  Master items are one file,
-    //    not a directory, so reading them as a folder finds nothing — enumerate
-    //    the file itself instead (this is why masters were stuck "Loading
-    //    classification" forever).
-    let file_paths = if item.is_master_item != 0 {
-        if folder_abs.is_file() {
-            vec![folder_abs.clone()]
-        } else {
-            Vec::new()
-        }
-    } else {
-        enumerate_fits_files(&folder_abs)
+    // Settings the destination previews resolve against; no override data.
+    let preview_ctx = load_preview_context(pool).await;
+
+    // ── PHASES 1 + 2: read, then recheck ─────────────────────────────────────
+    //
+    // All synchronous filesystem work for the folder (enumerate, content
+    // signature, per-file extract + stat) runs as ONE blocking batch off the
+    // runtime thread, before any DB write (constitution §II). The same
+    // enumeration then runs again; a folder that changed since the read makes
+    // the run stale. Every later step works from this data.
+    let is_master_item = item.is_master_item != 0;
+    // The group's revision before the scan: a group written meanwhile makes
+    // this classify stale in its write transaction.
+    let revision_before = match item.source_group_id.as_deref() {
+        Some(sg_id) => Some(group_revision(pool, sg_id).await?),
+        None => None,
     };
-    if file_paths.is_empty() {
-        return Err(ContractError::new(
-            ErrorCode::MetadataUnreadable,
-            format!("No FITS/XISF files found for item: {}", folder_abs.display()),
-            ErrorSeverity::Blocking,
-            false,
-        ));
-    }
-
-    // 5. Compute folder content signature
-    let sig_refs: Vec<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
-    let content_signature = super::signature::compute_content_signature(&sig_refs);
-
-    // 6. Run metadata extraction + classification
-    let norm_table = v1_normalization_table();
-
-    // spec 041 R-4 / T025: before wiping evidence, snapshot per-path override
-    // values and detect which files have changed identity (size/mtime). After
-    // the fresh evidence re-insert both are re-applied: overrides are
-    // re-written for all paths still present in the scan, and the subset whose
-    // identity changed is additionally marked override_stale = 1.
+    let scan = read_and_recheck(
+        folder_abs,
+        req.root_absolute_path.clone(),
+        is_master_item,
+        false,
+        &req.inbox_item_id,
+    )
+    .await?;
+    let FolderScan { file_paths, identities, content_signature, file_work } = scan;
+    let identity_by_path: HashMap<&Path, &FileIdentity> =
+        identities.iter().map(|(p, id)| (p.as_path(), id)).collect();
     let current = current_files(&file_paths, &req.root_absolute_path);
-    let override_snapshot = snapshot_overrides(pool, &req.inbox_item_id, &current).await;
 
-    // ── Collect all file-level data before opening any transaction ──────────
-    //
-    // Stat calls (inside `classify_one_file` via `cached_extract`, and the
-    // explicit `fs::metadata` for file identity below) run here, outside the
-    // write transaction, so the transaction never blocks on slow filesystem I/O
-    // (constitution §II: "transaction must not span fs I/O unnecessarily long").
-
-    let mut file_work: Vec<FileWork> = Vec::with_capacity(file_paths.len());
-    for abs_path in &file_paths {
-        let fc = classify_one_file(abs_path, &req.root_absolute_path, &norm_table);
-        // #549/#1286: skip extracted masters when classifying the parent folder.
-        if fc.is_master && item.is_master_item == 0 {
-            continue;
-        }
-        // Collect file identity for metadata staleness (spec 041 R-4).
-        let (file_size_bytes, file_mtime) = match std::fs::metadata(abs_path) {
-            Ok(md) => {
-                let size = i64::try_from(md.len()).ok();
-                let mtime = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-                (size, mtime)
-            }
-            Err(_) => (None, None),
-        };
-        file_work.push(FileWork { fc, file_size_bytes, file_mtime });
-    }
-
-    // ── Build batch payloads (owned strings) ─────────────────────────────────
-    //
-    // Binding lifetimes require owned storage for anything derived from `fc`;
-    // IDs must outlive the batch slice passed to insert_evidence_batch.
+    // Owned storage for the batch payloads built in phase 3.
     let ev_ids: Vec<String> = file_work.iter().map(|_| Uuid::new_v4().to_string()).collect();
-    let ev_batch: Vec<InsertEvidence<'_>> = file_work
-        .iter()
-        .zip(ev_ids.iter())
-        .map(|(w, id)| InsertEvidence {
-            id: id.as_str(),
-            inbox_item_id: &req.inbox_item_id,
-            relative_file_path: &w.fc.relative_path,
-            frame_type: w.fc.frame_type.map(FrameType::as_str),
-            evidence_source: w.fc.evidence_source.as_str(),
-            raw_value: w.fc.raw_value.as_deref(),
-            unclassified: w.fc.is_unclassified,
-            manual_override: None,
-            is_master: w.fc.is_master,
-            master_detector: w.fc.master_detector,
-        })
-        .collect();
 
-    let meta_batch: Vec<UpsertFileMetadata<'_>> = file_work
-        .iter()
-        .map(|w| {
-            build_file_metadata_upsert(
-                &req.inbox_item_id,
-                w.fc.raw_meta.as_deref(),
-                &w.fc.relative_path,
-                w.file_size_bytes,
-                w.file_mtime.as_deref(),
-            )
-        })
-        .collect();
-
-    // ── T066: per-file records for sub-item grouping ──────────────────────────
-    let mut file_records: Vec<(
-        String,
-        Option<FrameType>,
-        Option<std::sync::Arc<metadata_core::RawFileMetadata>>,
-    )> = file_work
-        .iter()
-        .map(|w| (w.fc.relative_path.clone(), w.fc.frame_type, w.fc.raw_meta.clone()))
-        .collect();
-
-    // ── Open a single write transaction for all load-bearing inserts ──────────
+    // ── PHASE 3: write ───────────────────────────────────────────────────────
+    //
+    // ONE transaction reads the user's overrides as they are NOW, plans from
+    // them, and applies the whole replacement, so a failure anywhere leaves
+    // the previous evidence, overrides, children, breakdown and signature as
+    // they were, and an override saved during the scan is the one kept. No
+    // file is read and nothing is hashed here.
     let mut tx =
         pool.begin().await.map_err(|e| db_internal_ctx(e, "classify: begin transaction"))?;
     let conn: &mut SqliteConnection = &mut tx;
 
-    // Delete stale evidence, breakdown, and per-file metadata.
-    repo::delete_evidence_for_item_conn(conn, &req.inbox_item_id)
+    // The item must still be the row this classify read: another classify or
+    // a plan may have changed it meanwhile.
+    let now_item = repo::get_inbox_item_conn(conn, &req.inbox_item_id)
         .await
-        .map_err(|e| db_internal_ctx(e, "classify: delete stale evidence"))?;
-    repo::delete_breakdown_for_item_conn(conn, &req.inbox_item_id)
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: delete stale breakdown"))?;
-    // spec 041 US2/T016: clear stale per-file metadata so removed files do not
-    // leave orphaned rows behind after a re-scan.
-    repo::delete_file_metadata_for_item_conn(conn, &req.inbox_item_id)
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: delete stale file metadata"))?;
-
-    // Batch-insert all evidence rows in one (or a few chunked) statements.
-    repo::insert_evidence_batch(conn, &ev_batch)
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: insert classification evidence"))?;
-
-    // Batch-upsert all per-file metadata rows.
-    repo::upsert_inbox_file_metadata_batch(conn, &meta_batch)
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: persist per-file metadata"))?;
-
-    // bd astro-plan-3pvvc: overrides a classify before the fix stored under a
-    // file's old backslash text move to the file's own text, in the
-    // transaction that writes its evidence under that text.
-    if let Some(sg_id) = item.source_group_id.as_deref() {
-        rekey_old_text_file_overrides(conn, sg_id, &current).await.map_err(|e| {
-            db_internal_ctx(e, "classify: move file overrides stored under old text")
-        })?;
+        .map_err(|e| db_internal_ctx(e, "classify: re-read inbox item"))?;
+    if now_item.content_signature != item.content_signature
+        || now_item.state != item.state
+        || now_item.last_scanned_at != item.last_scanned_at
+        || now_item.source_group_id != item.source_group_id
+    {
+        return Err(stale_classification(&req.inbox_item_id));
+    }
+    // The group's children as the fence read them; no write comes before
+    // their reuse below.
+    let mut children = None;
+    if let (Some(sg_id), Some(before)) = (item.source_group_id.as_deref(), &revision_before) {
+        // A group with a plan-linked child is never rescanned, from any entry.
+        children = Some(fence_group(conn, sg_id, before, &req.inbox_item_id).await?);
+        if !item.group_key.is_empty() && !is_master_item && item.state == "plan_open" {
+            return Err(has_open_plan(&item.id));
+        }
     }
 
-    // Commit the first transaction (wipe + batch inserts). Subsequent
-    // best-effort override re-application reads the committed evidence rows via
-    // the pool, so they must be visible before those queries run. The
-    // classification writes + sub-item materialization follow in a second
-    // transaction below.
-    tx.commit()
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: commit batch insert transaction"))?;
+    // A materialized child is not an aggregate: it gets the folder pipeline's
+    // own result for its group, never folder totals (see
+    // `classify_child_conn`). A legacy row (no source group or an open plan),
+    // a master and the folder placeholder (group key `''`) keep their own row.
+    let sg_id_for_split = item.source_group_id.as_deref().filter(|_| item.state != "plan_open");
+    if let Some(sg_id) = sg_id_for_split.filter(|_| !item.group_key.is_empty() && !is_master_item) {
+        let group = GroupTarget {
+            source_group_id: sg_id,
+            root_id: &item.root_id,
+            relative_path: &item.relative_path,
+            lane: &item.lane,
+        };
+        let resp = classify_child_conn(
+            conn,
+            &group,
+            children.as_deref().unwrap_or_default(),
+            &item,
+            &file_work,
+            &current,
+            &identity_by_path,
+            &preview_ctx,
+        )
+        .await?;
+        tx.commit().await.map_err(|e| db_internal_ctx(e, "classify: commit transaction"))?;
+        return resp;
+    }
 
-    // spec 041 R-4 / T025: re-apply snapshotted overrides to freshly-inserted
-    // evidence rows, then mark stale the subset whose file identity changed.
-    restore_overrides_after_wipe(pool, &req.inbox_item_id, &override_snapshot).await;
+    // spec 041 R-4 / T025: the current per-path evidence overrides, with which
+    // files changed identity (size/mtime). They are re-applied to the fresh
+    // evidence below; a read error aborts the classify.
+    let override_snapshot =
+        read_evidence_overrides_conn(conn, &req.inbox_item_id, &current, &identity_by_path)
+            .await
+            .map_err(|e| db_internal_ctx(e, "classify: read evidence overrides"))?;
 
-    // Layer the user's overrides onto the extraction-only records BEFORE the
-    // folder tallies and the T066 split consume them (#854 CI race + the
-    // rescan-reverts-overrides bug): without this, every classify run silently
-    // reverted a reclassified file to its raw-header state — a file whose
-    // frameType/exposureS only exist as overrides bounced back to the
-    // needs-review sentinel on the very next classify. Priority per field
-    // mirrors `reclassify_v2`'s own re-split layering:
-    //   frame type — evidence `manual_override` (snapshot) → durable
-    //                group-keyed 'frameType' override → extracted header;
-    //   values     — group-keyed override → extracted header.
+    // The group's overrides as they are now, read in this transaction.
     let group_overrides = match item.source_group_id.as_deref() {
-        Some(sg_id) => repo::list_file_overrides_for_group(pool, sg_id).await.unwrap_or_default(),
-        None => Vec::new(),
+        Some(sg_id) => Some(
+            read_group_overrides_conn(
+                conn,
+                sg_id,
+                &current,
+                children.as_deref().filter(|_| sg_id_for_split.is_some()),
+            )
+            .await
+            .map_err(|e| db_internal_ctx(e, "classify: read file overrides"))?,
+        ),
+        None => None,
     };
-    let overrides_index: HashMap<(&str, &str), &str> = group_overrides
-        .iter()
-        .map(|o| ((o.relative_file_path.as_str(), o.property_key.as_str()), o.value.as_str()))
-        .collect();
-    let manual_by_path: HashMap<&str, &str> = override_snapshot
-        .iter()
-        .filter_map(|e| e.manual_override.as_deref().map(|m| (e.relative_file_path.as_str(), m)))
-        .collect();
+    let file_records = effective_records(&file_work, group_overrides.as_ref(), &override_snapshot);
 
-    for (rel, ft_opt, raw_opt) in &mut file_records {
-        let fp = rel.clone();
-        let fp = fp.as_str();
-
-        let eff_ft_str = manual_by_path
-            .get(fp)
-            .copied()
-            .or_else(|| overrides_index.get(&(fp, "frameType")).copied());
-        if let Some(ft) = eff_ft_str.and_then(FrameType::from_str_ci) {
-            *ft_opt = Some(ft);
-        }
-
-        // Value overrides feed the T070 mandatory gate and the grouping dims.
-        if overrides_index.contains_key(&(fp, "exposureS"))
-            || overrides_index.contains_key(&(fp, "filter"))
-            || overrides_index.contains_key(&(fp, "gain"))
-            || overrides_index.contains_key(&(fp, "target"))
-            || overrides_index.contains_key(&(fp, "binning"))
-            || overrides_index.contains_key(&(fp, "temperatureC"))
-            || overrides_index.contains_key(&(fp, "offset"))
-        {
-            // Arc::make_mut clones only when the refcount > 1 (cache still holds
-            // a handle); otherwise it is a no-op pointer cast.
-            let raw = std::sync::Arc::make_mut(raw_opt.get_or_insert_with(|| {
-                std::sync::Arc::new(metadata_core::RawFileMetadata::default())
-            }));
-            if let Some(v) = overrides_index.get(&(fp, "exposureS")) {
-                raw.exposure = Some((*v).to_owned());
-            }
-            if let Some(v) = overrides_index.get(&(fp, "filter")) {
-                raw.filter = Some((*v).to_owned());
-            }
-            if let Some(v) = overrides_index.get(&(fp, "gain")) {
-                raw.gain = Some((*v).to_owned());
-            }
-            if let Some(v) = overrides_index.get(&(fp, "target")) {
-                raw.object = Some((*v).to_owned());
-            }
-            if let Some(v) = overrides_index.get(&(fp, "binning")) {
-                if let Some((bx, by)) = v.split_once('x') {
-                    raw.x_binning = Some(bx.trim().to_owned());
-                    raw.y_binning = Some(by.trim().to_owned());
-                }
-            }
-            if let Some(v) = overrides_index.get(&(fp, "temperatureC")) {
-                raw.set_temp_c = v.trim().parse::<f64>().ok().or(raw.set_temp_c);
-            }
-            if let Some(v) = overrides_index.get(&(fp, "offset")) {
-                raw.offset = v.trim().parse::<i64>().ok().or(raw.offset);
-            }
-        }
-    }
-
-    // spec 041 FR-046 / R-4: detect `inbox_file_overrides` staleness — the
-    // generic-property counterpart to the `mark_override_stale` snapshot pass
-    // above (which only covers the fixed evidence columns).
-    if let Some(sg_id) = item.source_group_id.as_deref() {
-        check_generic_override_staleness(pool, sg_id, &group_overrides, &req.root_absolute_path)
-            .await;
-    }
+    // Identity per record, positionally aligned with `file_records` (both come
+    // from `file_work`, so a skipped master never shifts a child's identity).
+    let record_identities: Vec<FileIdentity> =
+        file_work.iter().map(|w| w.identity.clone()).collect();
 
     // Folder tallies keyed by FrameType (Copy enum) to avoid one String alloc
     // per file.
@@ -461,29 +579,83 @@ pub async fn classify(
     // resolves or is discarded (`plan_listener::transition_via_plan_id`).
     // Re-derivation into proper single-type sub-items happens naturally the
     // next time classify runs on the item once it is no longer `plan_open`.
-    // ── Second transaction: classification writes + sub-item materialization ──
-    //
-    // All load-bearing writes after the override re-application run in one
-    // transaction so a partial write (e.g. a failed `update_inbox_item_state`)
-    // cannot leave the DB in a partially-updated state.
-    let mut tx2 = pool
-        .begin()
-        .await
-        .map_err(|e| db_internal_ctx(e, "classify: begin classification transaction"))?;
-    let conn2: &mut SqliteConnection = &mut tx2;
+    // spec 041 T077/FR-054: a legacy item with an open plan is not re-split
+    // (see the T066 notes above `materialize_sub_items_tx`). Child signatures
+    // and groups are computed here, before any write.
+    let sub_plan = sg_id_for_split
+        .map(|_| plan_sub_items(&record_identities, &file_records).with_previews(&preview_ctx));
 
-    let sg_id_for_split = item.source_group_id.as_deref().filter(|_| item.state != "plan_open");
-    if let Some(sg_id) = sg_id_for_split {
-        materialize_sub_items_tx(
-            conn2,
-            sg_id,
-            &item.root_id,
-            &item.relative_path,
-            &item.lane,
-            &file_paths,
-            &file_records,
-        )
-        .await;
+    // spec 041 US3/T018: destination previews from the headers phase 1 read.
+    let raw_by_rel: HashMap<&str, Option<&metadata_core::RawFileMetadata>> =
+        file_work.iter().map(|w| (w.fc.relative_path.as_str(), w.fc.raw_meta.as_deref())).collect();
+    let breakdown = plan_breakdown(&preview_ctx, &frame_type_files, &raw_by_rel);
+
+    let ev_batch: Vec<InsertEvidence<'_>> = file_work
+        .iter()
+        .zip(ev_ids.iter())
+        .map(|(w, id)| InsertEvidence {
+            id: id.as_str(),
+            inbox_item_id: &req.inbox_item_id,
+            relative_file_path: &w.fc.relative_path,
+            frame_type: w.fc.frame_type.map(FrameType::as_str),
+            evidence_source: w.fc.evidence_source.as_str(),
+            raw_value: w.fc.raw_value.as_deref(),
+            unclassified: w.fc.is_unclassified,
+            manual_override: None,
+            is_master: w.fc.is_master,
+            master_detector: w.fc.master_detector,
+        })
+        .collect();
+    let meta_batch: Vec<UpsertFileMetadata<'_>> = file_work
+        .iter()
+        .map(|w| {
+            build_file_metadata_upsert(
+                &req.inbox_item_id,
+                w.fc.raw_meta.as_deref(),
+                &w.fc.relative_path,
+                w.identity.size_bytes,
+                w.identity.mtime.as_deref(),
+            )
+        })
+        .collect();
+
+    // Delete stale evidence, breakdown, and per-file metadata.
+    repo::delete_evidence_for_item_conn(conn, &req.inbox_item_id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: delete stale evidence"))?;
+    repo::delete_breakdown_for_item_conn(conn, &req.inbox_item_id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: delete stale breakdown"))?;
+    // spec 041 US2/T016: clear stale per-file metadata so removed files do not
+    // leave orphaned rows behind after a re-scan.
+    repo::delete_file_metadata_for_item_conn(conn, &req.inbox_item_id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: delete stale file metadata"))?;
+    repo::insert_evidence_batch(conn, &ev_batch)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: insert classification evidence"))?;
+    repo::upsert_inbox_file_metadata_batch(conn, &meta_batch)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: persist per-file metadata"))?;
+
+    // spec 041 R-4 / T025: re-apply the current evidence overrides to the
+    // fresh evidence rows, then mark stale the subset whose identity changed.
+    // The durable `inbox_file_overrides` rows are never rewritten here.
+    restore_overrides_conn(conn, &req.inbox_item_id, &override_snapshot)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: restore overrides"))?;
+
+    // The group's own writes: old-text overrides moved, stale ones marked and,
+    // unless a plan is open, the children replaced from `sub_plan`.
+    if let (Some(sg_id), Some(overrides)) = (item.source_group_id.as_deref(), &group_overrides) {
+        let group = GroupTarget {
+            source_group_id: sg_id,
+            root_id: &item.root_id,
+            relative_path: &item.relative_path,
+            lane: &item.lane,
+        };
+        write_group_conn(conn, &group, overrides, &current, &identity_by_path, sub_plan.as_ref())
+            .await?;
     }
 
     // 8. Persist classification (use db_result which satisfies migration 0049 CHECK).
@@ -494,7 +666,7 @@ pub async fn classify(
         content_signature: &content_signature,
         unclassified_file_count: unclassified_count,
     };
-    repo::upsert_classification_conn(conn2, &classification)
+    repo::upsert_classification_conn(conn, &classification)
         .await
         .map_err(|e| db_internal_ctx(e, "classify: upsert classification"))?;
 
@@ -504,7 +676,7 @@ pub async fn classify(
     // un-extracted remainder the placeholder is meant to represent, matching
     // the count `persist_folder_placeholder` (inbox.rs) writes at scan time.
     repo::update_inbox_item_scan_conn(
-        conn2,
+        conn,
         &req.inbox_item_id,
         &content_signature,
         i64::try_from(file_records.len()).unwrap_or(i64::MAX),
@@ -515,30 +687,36 @@ pub async fn classify(
     // spec 058 FR-007/SC-003: only a row that carries its own frame type may
     // report `classified`. A folder aggregate never gets one, so flipping it
     // unconditionally was the #711 "Classified badge on a row that knows no
-    // frame type" defect. Kept across main's error-handling refactor, which
-    // rewrote this call to propagate context but restored the unconditional
-    // "classified" this feature exists to remove.
+    // frame type" defect.
     //
     // Keyed on `item.frame_type` — the row's OWN type — deliberately, not on
-    // the freshly computed `single_frame_type`. A uniform folder resolves to
-    // one type, but `classify` writes that type onto the materialized
-    // sub-items, never onto this row; keying on the computed value marks a
-    // row `classified` whose own frame_type column is still NULL, which is
-    // precisely the #711 badge defect (caught by
+    // the freshly computed `single_frame_type`: `classify` writes that type
+    // onto the materialized sub-items, never onto this row (caught by
     // `no_item_reports_classified_without_a_frame_type_sc003`).
     let next_state =
         if item.frame_type.is_some() { "classified" } else { "pending_classification" };
-    repo::update_inbox_item_state_conn(conn2, &req.inbox_item_id, next_state)
+    repo::update_inbox_item_state_conn(conn, &req.inbox_item_id, next_state)
         .await
         .map_err(|e| db_internal_ctx(e, "classify: mark item classified"))?;
 
-    tx2.commit()
+    // 10. Breakdown rows with the destination previews planned above.
+    for entry in &breakdown {
+        let sample_json =
+            serde_json::to_string(&entry.sample_files).unwrap_or_else(|_| "[]".to_owned());
+        repo::upsert_breakdown_row_conn(
+            conn,
+            &Uuid::new_v4().to_string(),
+            &req.inbox_item_id,
+            &entry.kind,
+            i64::try_from(entry.count).unwrap_or(i64::MAX),
+            entry.destination_preview.as_deref(),
+            &sample_json,
+        )
         .await
-        .map_err(|e| db_internal_ctx(e, "classify: commit classification transaction"))?;
+        .map_err(|e| db_internal_ctx(e, "classify: persist breakdown"))?;
+    }
 
-    // 10. Build + persist breakdown with destination previews
-    let breakdown =
-        build_breakdown(pool, &req.inbox_item_id, &frame_type_files, &req.root_absolute_path).await;
+    tx.commit().await.map_err(|e| db_internal_ctx(e, "classify: commit transaction"))?;
 
     // 11. Sample files for top-level response
     let all_classified: Vec<String> =
@@ -559,6 +737,102 @@ pub async fn classify(
         sample_files: all_classified,
         computed_at,
     })
+}
+
+/// The revision of a source group's children: one text that changes with
+/// every child write (id, key, signature, count, state and scan time).
+async fn group_revision_conn(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+) -> persistence_core::DbResult<String> {
+    let rows = repo::list_inbox_sub_items_conn(conn, source_group_id).await?;
+    Ok(revision_of(rows.iter()))
+}
+
+/// The revision text of `children`: one text that changes with every child
+/// write (id, key, signature, count, state and scan time), in id order.
+fn revision_of<'a>(
+    children: impl Iterator<Item = &'a persistence_inbox::repositories::inbox::InboxItemRow>,
+) -> String {
+    let mut rows: Vec<_> = children.collect();
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    rows.iter()
+        .map(|r| {
+            format!(
+                "{}|{}|{}|{}|{}|{}",
+                r.id,
+                r.group_key,
+                r.content_signature.as_deref().unwrap_or(""),
+                r.file_count,
+                r.state,
+                r.last_scanned_at
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// [`group_revision_conn`] on a connection of its own, read before a scan.
+pub(crate) async fn group_revision(
+    pool: &SqlitePool,
+    source_group_id: &str,
+) -> Result<String, ContractError> {
+    let mut conn =
+        pool.acquire().await.map_err(|e| db_internal_ctx(e, "classify: acquire connection"))?;
+    group_revision_conn(&mut conn, source_group_id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read group revision"))
+}
+
+/// The write transaction's fence for a rescan of `source_group_id`, from
+/// one read of the group's items and their plan links. Refuse with
+/// `ClassificationStale` when the children changed since `before` was read
+/// (another classify wrote the group during this scan), then with
+/// `InboxHasOpenPlan` when a plan links any item of the group: a rescan could
+/// regroup a file into or out of that item, so the whole group waits until
+/// the plan is done. Call it in the write transaction, before any write.
+///
+/// Returns the children (group key not `''`) as read, ordered by group key,
+/// so the caller does not read them again before its first write.
+pub(crate) async fn fence_group(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+    before: &str,
+    key: &str,
+) -> Result<Vec<persistence_inbox::repositories::inbox::InboxItemRow>, ContractError> {
+    let items = repo::list_group_items_with_plan_links_conn(conn, source_group_id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: re-read group revision"))?;
+    let linked = items.iter().filter(|(_, l)| *l).map(|(r, _)| r.id.clone()).min();
+    let children: Vec<_> =
+        items.into_iter().map(|(r, _)| r).filter(|r| !r.group_key.is_empty()).collect();
+    if revision_of(children.iter()) != before {
+        return Err(stale_classification(key));
+    }
+    match linked {
+        Some(id) => Err(has_open_plan(&id)),
+        None => Ok(children),
+    }
+}
+
+/// The refusal for a rescan that would change a child an open plan uses.
+fn has_open_plan(id: &str) -> ContractError {
+    ContractError::new(
+        ErrorCode::InboxHasOpenPlan,
+        format!("Inbox item {id} has an open plan; its source group cannot be rescanned"),
+        ErrorSeverity::Blocking,
+        false,
+    )
+}
+
+/// The refusal for a classify whose folder or item changed while it ran.
+fn stale_classification(id: &str) -> ContractError {
+    ContractError::new(
+        ErrorCode::ClassificationStale,
+        format!("Files changed while classifying {id}; classify it again"),
+        ErrorSeverity::Blocking,
+        true,
+    )
 }
 
 // ── classify_source_group ────────────────────────────────────────────────────
@@ -592,7 +866,7 @@ pub struct ClassifySourceGroupResponse {
 ///
 /// # Errors
 /// Returns `ContractError` when the source group row is missing or the
-/// folder has no FITS/XISF files.
+/// folder has no FITS/XISF files, and when a read worker or a write fails.
 pub async fn classify_source_group(
     pool: &SqlitePool,
     source_group_id: &str,
@@ -610,19 +884,21 @@ pub async fn classify_source_group(
             )
         })?;
 
-    let folder_abs = root_absolute_path.join(&sg.relative_path);
-    let file_paths = enumerate_fits_files(&folder_abs);
-    if file_paths.is_empty() {
-        return Err(ContractError::new(
-            ErrorCode::MetadataUnreadable,
-            format!("No FITS/XISF files found for source group: {}", folder_abs.display()),
-            ErrorSeverity::Blocking,
-            false,
-        ));
-    }
+    // The group's revision before the scan, checked again in the write
+    // transaction: a group another classify wrote meanwhile is stale.
+    let revision_before = group_revision(pool, &sg.id).await?;
+    let preview_ctx = load_preview_context(pool).await;
 
-    let file_records = build_file_records(&file_paths, root_absolute_path);
-
+    // The same read and recheck as `classify`: one blocking batch, then the
+    // enumeration again; a changed listing is `ClassificationStale`.
+    let scan = read_and_recheck(
+        root_absolute_path.join(&sg.relative_path),
+        root_absolute_path.to_path_buf(),
+        false,
+        true,
+        &sg.id,
+    )
+    .await?;
     // `inbox_source_groups.lane` is the move-vs-catalogue lane, NOT the
     // fits/video lane `inbox_items` requires (CHECK(lane IN ('fits',
     // 'video'))) — see `reclassify_v2`'s identical derivation and its #854
@@ -635,19 +911,34 @@ pub async fn classify_source_group(
         _ => "fits",
     };
 
-    materialize_sub_items(
-        pool,
-        &sg.id,
-        &sg.root_id,
-        &sg.relative_path,
+    // The same folder pipeline as `classify` on a child: the overrides are
+    // read in the write transaction and decide the groups before the plan.
+    let identity_by_path: HashMap<&Path, &FileIdentity> =
+        scan.identities.iter().map(|(p, id)| (p.as_path(), id)).collect();
+    let current = current_files(&scan.file_paths, root_absolute_path);
+    let group = GroupTarget {
+        source_group_id: &sg.id,
+        root_id: &sg.root_id,
+        relative_path: &sg.relative_path,
         lane,
-        &file_paths,
-        &file_records,
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify source group: begin transaction"))?;
+    let before = fence_group(&mut tx, &sg.id, &revision_before, &sg.id).await?;
+    let children = classify_group_conn(
+        &mut tx,
+        &group,
+        &before,
+        &scan.file_work,
+        &current,
+        &identity_by_path,
+        &preview_ctx,
     )
-    .await;
-
-    let materialized_sub_item_count =
-        repo::list_inbox_sub_items(pool, &sg.id).await.map_or(0, |rows| rows.len());
+    .await?;
+    tx.commit().await.map_err(|e| db_internal_ctx(e, "classify source group: commit"))?;
+    let materialized_sub_item_count = children.len();
 
     Ok(ClassifySourceGroupResponse { source_group_id: sg.id, materialized_sub_item_count })
 }
@@ -670,100 +961,348 @@ fn parse_i32(s: Option<&String>) -> Option<i32> {
     })
 }
 
-/// Re-apply snapshotted overrides to freshly-inserted evidence rows, then mark
-/// stale the subset whose file identity changed (spec 041 R-4 / T025).
+/// A file as the grouping reads it: wire text, frame type and header.
+type FileRecord =
+    (String, Option<FrameType>, Option<std::sync::Arc<metadata_core::RawFileMetadata>>);
+
+/// The source group a classify writes: its children and its overrides.
+struct GroupTarget<'a> {
+    source_group_id: &'a str,
+    root_id: &'a str,
+    relative_path: &'a str,
+    /// The `inbox_items` lane the children carry (`fits` / `video`).
+    lane: &'a str,
+}
+
+/// The overrides of one source group, read in a classify's write transaction.
+struct GroupOverrides {
+    rows: Vec<persistence_inbox::repositories::inbox::FileOverrideRow>,
+    /// `rows[i]`'s current file text, or its stored text when it names no
+    /// file the scan read.
+    paths: Vec<String>,
+    /// The children's manual frame types, keyed by current file text. Read
+    /// only when the classify replaces the children.
+    child_manual: HashMap<String, repo::ManualOverrideRow>,
+}
+
+/// Read the group's durable overrides and, when given its `children` (as
+/// [`fence_group`] read them), their manual frame types, keyed by the files
+/// the scan read ([`file_for_stored_text`]).
 ///
-/// Called after the first write transaction (evidence wipe + re-insert) commits,
-/// because `set_overrides` and `mark_override_stale` read the committed rows via
-/// the pool.  Failures are best-effort: logged but not propagated.
-async fn restore_overrides_after_wipe(
-    pool: &SqlitePool,
+/// # Errors
+/// Any read error: the caller aborts rather than plan without an override.
+async fn read_group_overrides_conn(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+    current: &[(String, &Path)],
+    children: Option<&[persistence_inbox::repositories::inbox::InboxItemRow]>,
+) -> persistence_core::DbResult<GroupOverrides> {
+    let rows = repo::list_file_overrides_for_group_conn(conn, source_group_id).await?;
+    let paths = rows
+        .iter()
+        .map(|o| {
+            file_for_stored_text(&o.relative_file_path, current)
+                .map_or_else(|| o.relative_file_path.clone(), |(text, _)| text.clone())
+        })
+        .collect();
+    let child_manual = match children {
+        Some(children) => {
+            let files: Vec<&str> = current.iter().map(|(text, _)| text.as_str()).collect();
+            read_child_manual_overrides_conn(conn, children, &files).await?
+        }
+        None => HashMap::new(),
+    };
+    Ok(GroupOverrides { rows, paths, child_manual })
+}
+
+/// The `inbox_file_overrides` keys that change a file's grouping values.
+const VALUE_KEYS: [&str; 7] =
+    ["exposureS", "filter", "gain", "target", "binning", "temperatureC", "offset"];
+
+/// The grouping records of `file_work` with the user's overrides layered on,
+/// BEFORE any tally or split reads them (#854 CI race + the
+/// rescan-reverts-overrides bug): without this, every classify reverted a
+/// reclassified file to its raw-header state.
+///
+/// Frame type: a child's manual type, then the item's own evidence override
+/// (`item_manual`), then the durable group-keyed `frameType`, then the
+/// header. Values: the group-keyed override, then the header. No I/O.
+fn effective_records(
+    file_work: &[FileWork],
+    group: Option<&GroupOverrides>,
+    item_manual: &[OverrideSnapshot],
+) -> Vec<FileRecord> {
+    let overrides_index: HashMap<(&str, &str), &str> = group
+        .map(|g| {
+            g.rows
+                .iter()
+                .zip(&g.paths)
+                .map(|(o, path)| ((path.as_str(), o.property_key.as_str()), o.value.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let item_manual: HashMap<&str, &str> = item_manual
+        .iter()
+        .filter_map(|e| e.manual_override.as_deref().map(|m| (e.relative_file_path.as_str(), m)))
+        .collect();
+
+    let mut records: Vec<FileRecord> = file_work
+        .iter()
+        .map(|w| (w.fc.relative_path.clone(), w.fc.frame_type, w.fc.raw_meta.clone()))
+        .collect();
+    for (rel, ft_opt, raw_opt) in &mut records {
+        let fp = rel.as_str();
+        let eff_ft_str = group
+            .and_then(|g| g.child_manual.get(fp))
+            .and_then(|row| row.manual_override.as_deref())
+            .or_else(|| item_manual.get(fp).copied())
+            .or_else(|| overrides_index.get(&(fp, "frameType")).copied());
+        if let Some(ft) = eff_ft_str.and_then(FrameType::from_str_ci) {
+            *ft_opt = Some(ft);
+        }
+
+        // Value overrides feed the T070 mandatory gate and the grouping dims.
+        if !VALUE_KEYS.iter().any(|k| overrides_index.contains_key(&(fp, *k))) {
+            continue;
+        }
+        // Arc::make_mut clones only when the refcount > 1 (the extract cache
+        // still holds a handle).
+        let raw =
+            std::sync::Arc::make_mut(raw_opt.get_or_insert_with(|| {
+                std::sync::Arc::new(metadata_core::RawFileMetadata::default())
+            }));
+        if let Some(v) = overrides_index.get(&(fp, "exposureS")) {
+            raw.exposure = Some((*v).to_owned());
+        }
+        if let Some(v) = overrides_index.get(&(fp, "filter")) {
+            raw.filter = Some((*v).to_owned());
+        }
+        if let Some(v) = overrides_index.get(&(fp, "gain")) {
+            raw.gain = Some((*v).to_owned());
+        }
+        if let Some(v) = overrides_index.get(&(fp, "target")) {
+            raw.object = Some((*v).to_owned());
+        }
+        if let Some(v) = overrides_index.get(&(fp, "binning")) {
+            if let Some((bx, by)) = v.split_once('x') {
+                raw.x_binning = Some(bx.trim().to_owned());
+                raw.y_binning = Some(by.trim().to_owned());
+            }
+        }
+        if let Some(v) = overrides_index.get(&(fp, "temperatureC")) {
+            raw.set_temp_c = v.trim().parse::<f64>().ok().or(raw.set_temp_c);
+        }
+        if let Some(v) = overrides_index.get(&(fp, "offset")) {
+            raw.offset = v.trim().parse::<i64>().ok().or(raw.offset);
+        }
+    }
+    records
+}
+
+/// The source group's writes of a classify, in its transaction: move the
+/// overrides stored under a file's old backslash text to the file's own text
+/// (bd astro-plan-3pvvc), mark stale the durable overrides whose file changed
+/// (spec 041 FR-046 / R-4), and replace the children from `plan` when given.
+/// Returns the children as written when `plan` is given.
+///
+/// # Errors
+/// Any write error: the caller rolls the classify back.
+async fn write_group_conn(
+    conn: &mut SqliteConnection,
+    group: &GroupTarget<'_>,
+    overrides: &GroupOverrides,
+    current: &[(String, &Path)],
+    identity_by_path: &HashMap<&Path, &FileIdentity>,
+    plan: Option<&SubItemPlan>,
+) -> Result<Option<Vec<persistence_inbox::repositories::inbox::InboxItemRow>>, ContractError> {
+    let sg_id = group.source_group_id;
+    rekey_old_text_file_overrides(conn, sg_id, &overrides.rows, current)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: move file overrides stored under old text"))?;
+    let stale =
+        stale_generic_override_paths(&overrides.rows, &overrides.paths, current, identity_by_path);
+    for path in &stale {
+        repo::mark_file_override_stale_conn(conn, sg_id, path)
+            .await
+            .map_err(|e| db_internal_ctx(e, "classify: mark file override stale"))?;
+    }
+    let Some(plan) = plan else { return Ok(None) };
+    materialize_sub_items_tx(
+        conn,
+        sg_id,
+        group.root_id,
+        group.relative_path,
+        group.lane,
+        plan,
+        &overrides.child_manual,
+    )
+    .await
+    .map(Some)
+    .map_err(|e| db_internal_ctx(e, "classify: materialize sub-items"))
+}
+
+/// The folder pipeline for a source group, in the caller's write
+/// transaction: read the overrides as they are now, layer them on the
+/// scanned files, plan the children from that and write them. Returns the
+/// children's rows as written.
+///
+/// # Errors
+/// Any read or write error: the caller rolls back.
+async fn classify_group_conn(
+    conn: &mut SqliteConnection,
+    group: &GroupTarget<'_>,
+    children: &[persistence_inbox::repositories::inbox::InboxItemRow],
+    file_work: &[FileWork],
+    current: &[(String, &Path)],
+    identity_by_path: &HashMap<&Path, &FileIdentity>,
+    preview_ctx: &PreviewContext,
+) -> Result<Vec<persistence_inbox::repositories::inbox::InboxItemRow>, ContractError> {
+    let overrides = read_group_overrides_conn(conn, group.source_group_id, current, Some(children))
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read file overrides"))?;
+    let records = effective_records(file_work, Some(&overrides), &[]);
+    let identities: Vec<FileIdentity> = file_work.iter().map(|w| w.identity.clone()).collect();
+    let plan = plan_sub_items(&identities, &records).with_previews(preview_ctx);
+    Ok(write_group_conn(conn, group, &overrides, current, identity_by_path, Some(&plan))
+        .await?
+        .unwrap_or_default())
+}
+
+/// Classify a materialized child: run the folder pipeline for its group
+/// ([`classify_group_conn`]), then answer with the child that holds the
+/// child's group key, read back from what was just written. A surviving
+/// child keeps its id and its own counts.
+///
+/// When the rescan moved every file out of the child's group (a manual type
+/// or a header now groups them elsewhere), its row is retired with the old
+/// key and the files live in other children; the rescan is kept and the
+/// caller learns the item is gone.
+///
+/// # Errors
+/// `InboxItemNotFound` when no child holds the key after the rescan; a read
+/// or write error otherwise.
+async fn classify_child_conn(
+    conn: &mut SqliteConnection,
+    group: &GroupTarget<'_>,
+    children: &[persistence_inbox::repositories::inbox::InboxItemRow],
+    item: &persistence_inbox::repositories::inbox::InboxItemRow,
+    file_work: &[FileWork],
+    current: &[(String, &Path)],
+    identity_by_path: &HashMap<&Path, &FileIdentity>,
+    preview_ctx: &PreviewContext,
+) -> Result<Result<ClassifyResponse, ContractError>, ContractError> {
+    let children = classify_group_conn(
+        conn,
+        group,
+        children,
+        file_work,
+        current,
+        identity_by_path,
+        preview_ctx,
+    )
+    .await?;
+    let Some(child) = children.into_iter().find(|c| c.group_key == item.group_key) else {
+        return Ok(Err(ContractError::new(
+            ErrorCode::InboxItemNotFound,
+            format!(
+                "Inbox item {} was regrouped by this rescan; its files are now in other items",
+                item.id
+            ),
+            ErrorSeverity::Blocking,
+            false,
+        )));
+    };
+    let cached = repo::get_classification_conn(conn, &child.id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read child classification"))?
+        .ok_or_else(|| {
+            ContractError::internal(format!("classify: child {} has no classification", child.id))
+        })?;
+    let evidence = repo::list_evidence_conn(conn, &child.id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read child evidence"))?;
+    let breakdown = repo::list_breakdown_conn(conn, &child.id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read child breakdown"))?;
+    Ok(Ok(build_response_from_cache(&child, &cached, &evidence, breakdown)))
+}
+
+/// Re-apply the evidence overrides read in this transaction to the
+/// freshly-inserted evidence rows, then mark stale the subset whose file
+/// identity changed (spec 041 R-4 / T025).
+///
+/// Only the evidence row is written: the manual frame type, its source and
+/// the stale flag. The filter, exposure and binning values live in
+/// `inbox_file_overrides`, which a classify never rewrites, so a value the
+/// user saved meanwhile is never put back to an older one.
+///
+/// Runs inside classify's write transaction, after the evidence re-insert, so
+/// a failure rolls the whole replacement back instead of dropping the user's
+/// decision.
+async fn restore_overrides_conn(
+    conn: &mut SqliteConnection,
     inbox_item_id: &str,
     override_snapshot: &[OverrideSnapshot],
-) {
+) -> persistence_core::DbResult<()> {
     for entry in override_snapshot {
-        if let Err(e) = repo::set_overrides(
-            pool,
+        repo::set_overrides_conn(
+            conn,
             inbox_item_id,
             &entry.relative_file_path,
             entry.manual_override.as_deref(),
-            entry.override_filter.as_deref(),
-            entry.override_exposure_s,
-            entry.override_binning.as_deref(),
+            None,
+            None,
+            None,
         )
-        .await
-        {
-            tracing::warn!(
-                item = %inbox_item_id,
-                file = %entry.relative_file_path,
-                "classify: restoring overrides failed, file reverts to its raw header state: {e}"
-            );
-        }
+        .await?;
         if entry.stale {
-            repo::mark_override_stale(pool, inbox_item_id, &entry.relative_file_path)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(
-                        item = %inbox_item_id,
-                        file = %entry.relative_file_path,
-                        "classify: marking override stale failed, file shows as fresh: {e}"
-                    );
-                });
+            repo::mark_override_stale_conn(conn, inbox_item_id, &entry.relative_file_path).await?;
         }
     }
+    Ok(())
 }
 
-/// Check `inbox_file_overrides` staleness for a source group (spec 041 FR-046
-/// / R-4) — the generic-property counterpart to the `mark_override_stale`
-/// snapshot pass.
+/// The `inbox_file_overrides` paths whose recorded file identity differs from
+/// what this classify's scan read (spec 041 FR-046 / R-4) — the
+/// generic-property counterpart to the snapshot's `stale` flag.
 ///
-/// Each override row carries the file identity recorded when it was set.
-/// Compares it against the current on-disk stat; if they differ, marks the
-/// override stale.  Deduplicates by path (property rows share identity).
-/// Failures are best-effort.
-async fn check_generic_override_staleness(
-    pool: &SqlitePool,
-    source_group_id: &str,
+/// `override_paths[i]` is the current wire text of `group_overrides[i]`'s
+/// file. A file outside the scan, or one the scan could not stat, is left as
+/// it is. Property rows share one identity, so each path appears once. No I/O.
+fn stale_generic_override_paths(
     group_overrides: &[persistence_inbox::repositories::inbox::FileOverrideRow],
-    root_absolute_path: &std::path::Path,
-) {
-    let mut checked_paths: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for ov in group_overrides {
+    override_paths: &[String],
+    current: &[(String, &Path)],
+    identity_by_path: &HashMap<&Path, &FileIdentity>,
+) -> Vec<String> {
+    let mut checked: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut stale = Vec::new();
+    for (ov, path) in group_overrides.iter().zip(override_paths) {
         let (Some(stored_size), Some(stored_mtime)) =
             (ov.file_size_bytes, ov.file_mtime.as_deref())
         else {
             continue; // no recorded identity yet — nothing to compare against
         };
-        if !checked_paths.insert(ov.relative_file_path.as_str()) {
+        if !checked.insert(path.as_str()) {
             continue;
         }
-        let abs = root_absolute_path.join(&ov.relative_file_path);
-        if let Ok(md) = std::fs::metadata(&abs) {
-            let cur_size = i64::try_from(md.len()).ok();
-            let cur_mtime = md
-                .modified()
-                .ok()
-                .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-            if cur_size != Some(stored_size) || cur_mtime.as_deref() != Some(stored_mtime) {
-                repo::mark_file_override_stale(pool, source_group_id, &ov.relative_file_path)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::warn!(
-                            source_group = %source_group_id,
-                            file = %ov.relative_file_path,
-                            "classify: marking file override stale failed, changed file shows as fresh: {e}"
-                        );
-                    });
-            }
+        let Some((_, abs)) = current.iter().find(|(text, _)| text == path) else { continue };
+        let Some(cur) = identity_by_path.get(abs) else { continue };
+        if cur.size_bytes.is_none() && cur.mtime.is_none() {
+            continue;
+        }
+        if cur.size_bytes != Some(stored_size) || cur.mtime.as_deref() != Some(stored_mtime) {
+            stale.push(path.clone());
         }
     }
+    stale
 }
 
 /// Per-file classification outcome, shared by `classify()`'s item-keyed
-/// evidence-persist loop and `build_file_records` (spec 058 T012's
-/// `classify_source_group`, which has no `inbox_item_id` to persist evidence
-/// against). Carries every field `classify()` needs for `InsertEvidence`;
-/// `build_file_records` keeps only `relative_path`/`frame_type`/`raw_meta`.
+/// evidence-persist loop and `classify_source_group` (spec 058 T012), which
+/// has no `inbox_item_id` to persist evidence against and keeps only
+/// `relative_path`/`frame_type`/`raw_meta`. Carries every field `classify()`
+/// needs for `InsertEvidence`.
 pub(crate) struct FileClassification {
     pub relative_path: String,
     pub frame_type: Option<FrameType>,
@@ -852,25 +1391,6 @@ pub(crate) fn classify_one_file(
         is_master,
         master_detector,
     }
-}
-
-/// Build `(relative_path, frame_type, raw_meta)` records for a set of files
-/// with no item-keyed persistence (spec 058 T012). Used by
-/// `classify_source_group`, which has no `inbox_item_id` to persist evidence
-/// against; `classify()` calls `classify_one_file` directly instead, since it
-/// also needs the fields this drops in order to write `InsertEvidence` rows.
-pub(crate) fn build_file_records(
-    file_paths: &[PathBuf],
-    root_absolute_path: &Path,
-) -> Vec<(String, Option<FrameType>, Option<std::sync::Arc<metadata_core::RawFileMetadata>>)> {
-    let norm_table = v1_normalization_table();
-    file_paths
-        .iter()
-        .map(|abs_path| {
-            let fc = classify_one_file(abs_path, root_absolute_path, &norm_table);
-            (fc.relative_path, fc.frame_type, fc.raw_meta)
-        })
-        .collect()
 }
 
 /// Map extracted `RawFileMetadata` → an `inbox_file_metadata` upsert and write
@@ -967,86 +1487,77 @@ fn build_file_metadata_upsert<'a>(
 struct OverrideSnapshot {
     relative_file_path: String,
     manual_override: Option<String>,
-    override_filter: Option<String>,
-    override_exposure_s: Option<f64>,
-    override_binning: Option<String>,
     /// True when the file's current on-disk identity (size/mtime) differs from
     /// the stored `inbox_file_metadata` row, meaning the file changed since the
     /// override was recorded.
     stale: bool,
 }
 
-/// Before the evidence/metadata wipe on a rescan, snapshot all evidence rows
-/// that carry any override, paired with a staleness flag (spec 041 R-4 / T025).
+/// Inside classify's write transaction, before the evidence/metadata wipe,
+/// read every evidence row of the item that carries an override, paired with
+/// a staleness flag (spec 041 R-4 / T025).
 ///
 /// For each such row that names a file in `current` (see
 /// [`file_for_stored_text`]):
-/// - key the snapshot by that file's current wire text, so an override stored
-///   under the old backslash text follows the file it was set on;
+/// - key it by that file's current wire text, so an override stored under
+///   the old backslash text follows the file it was set on;
 /// - compare stored file identity (size/mtime in `inbox_file_metadata`, under
-///   the row's stored text) against that file's current on-disk stat; set
+///   the row's stored text) against the identity the scan read; set
 ///   `stale = true` when they differ.
 ///
-/// Called BEFORE `delete_evidence_for_item` / `delete_file_metadata_for_item`.
-/// After the fresh evidence re-insert the caller must:
-///   1. call `set_overrides` for every entry (preserves the user's decision), and
-///   2. call `mark_override_stale` for entries where `stale == true`.
-///
-/// Failures are silently ignored — the classify result is unaffected.
-async fn snapshot_overrides(
-    pool: &SqlitePool,
+/// # Errors
+/// Any read error: the caller aborts rather than drop an override it could
+/// not read.
+async fn read_evidence_overrides_conn(
+    conn: &mut SqliteConnection,
     inbox_item_id: &str,
     current: &[(String, &Path)],
-) -> Vec<OverrideSnapshot> {
+    identity_by_path: &HashMap<&Path, &FileIdentity>,
+) -> persistence_core::DbResult<Vec<OverrideSnapshot>> {
     let mut snapshots = Vec::new();
-
-    let evidence = repo::list_evidence(pool, inbox_item_id).await.unwrap_or_default();
-
-    for ev in evidence {
+    for ev in repo::list_evidence_conn(conn, inbox_item_id).await? {
         let has_override = ev.manual_override.is_some()
             || ev.override_filter.is_some()
             || ev.override_exposure_s.is_some()
             || ev.override_binning.is_some();
-
         if !has_override {
             continue;
         }
-
         // Only re-apply for files that appear in the current scan.
         let Some((current_path, abs)) = file_for_stored_text(&ev.relative_file_path, current)
         else {
             continue;
         };
-
-        // Compare stored identity against current on-disk stat.
-        let stale = 'stale: {
-            let prior = repo::get_file_metadata(pool, inbox_item_id, &ev.relative_file_path)
-                .await
-                .ok()
-                .flatten();
-            let Some(prior) = prior else { break 'stale false };
-
-            let Ok(md) = std::fs::metadata(abs) else { break 'stale false };
-            let new_size = i64::try_from(md.len()).ok();
-            let new_mtime = md
-                .modified()
-                .ok()
-                .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-
-            prior.file_size_bytes != new_size || prior.file_mtime.as_deref() != new_mtime.as_deref()
-        };
-
+        let prior =
+            repo::get_file_metadata_conn(conn, inbox_item_id, &ev.relative_file_path).await?;
+        // A stale warning stays until the user saves or confirms the file: a
+        // rescan can raise it, never clear it.
+        let stale = ev.override_stale != 0
+            || prior.is_some_and(|prior| {
+                identity_by_path.get(abs).is_some_and(|cur| {
+                    identity_changed(prior.file_size_bytes, prior.file_mtime.as_deref(), cur)
+                })
+            });
         snapshots.push(OverrideSnapshot {
             relative_file_path: current_path.clone(),
             manual_override: ev.manual_override,
-            override_filter: ev.override_filter,
-            override_exposure_s: ev.override_exposure_s,
-            override_binning: ev.override_binning,
             stale,
         });
     }
+    Ok(snapshots)
+}
 
-    snapshots
+/// Whether the identity a scan read differs from a stored one. A scan that
+/// could not stat the file is "not changed".
+fn identity_changed(
+    stored_size: Option<i64>,
+    stored_mtime: Option<&str>,
+    cur: &FileIdentity,
+) -> bool {
+    if cur.size_bytes.is_none() && cur.mtime.is_none() {
+        return false;
+    }
+    stored_size != cur.size_bytes || stored_mtime != cur.mtime.as_deref()
 }
 
 /// The wire text and absolute path of each of `file_paths`, the files this
@@ -1081,13 +1592,34 @@ fn file_for_stored_text<'a>(
     stored: &str,
     current: &'a [(String, &'a Path)],
 ) -> Option<&'a (String, &'a Path)> {
-    if let Some(file) = current.iter().find(|(text, _)| text == stored) {
-        return Some(file);
+    match_stored_key(stored, current, |(text, _)| text.as_str())
+}
+
+/// The key every comparison of a stored evidence or override path with a
+/// scanned one goes through: the text the old `wire_path` produced, `\`
+/// written as `/` (bd astro-plan-3pvvc). The current scanner writes a macOS
+/// or Linux name such as `a\b.fits` as itself, and the old one wrote it as
+/// `a/b.fits`; both give the key `a/b.fits`. On Windows wire text holds no
+/// `\`, so the key is the text itself.
+fn stored_key(text: &str) -> std::borrow::Cow<'_, str> {
+    crate::legacy_rows::old_text(text).map_or(std::borrow::Cow::Borrowed(text), Into::into)
+}
+
+/// The one of `items` whose text (`text_of`) a row stored under `stored`
+/// names: the item with exactly that text, else the only item whose
+/// [`stored_key`] equals the [`stored_key`] of `stored`. When several share
+/// the key, the row could belong to any of them, so none is chosen.
+fn match_stored_key<'a, T>(
+    stored: &str,
+    items: &'a [T],
+    text_of: impl Fn(&T) -> &str,
+) -> Option<&'a T> {
+    if let Some(item) = items.iter().find(|i| text_of(i) == stored) {
+        return Some(item);
     }
-    let mut mapped = current
-        .iter()
-        .filter(|(text, _)| crate::legacy_rows::old_text(text).as_deref() == Some(stored));
-    let file = mapped.next()?;
+    let key = stored_key(stored);
+    let mut mapped = items.iter().filter(|i| stored_key(text_of(i)) == key);
+    let item = mapped.next()?;
     if mapped.next().is_some() {
         tracing::warn!(
             stored,
@@ -1096,7 +1628,7 @@ fn file_for_stored_text<'a>(
         );
         return None;
     }
-    Some(file)
+    Some(item)
 }
 
 /// Move the overrides in `source_group_id` that a classify before bd
@@ -1106,15 +1638,21 @@ fn file_for_stored_text<'a>(
 /// key. A path moves only when [`file_for_stored_text`] names a file for it;
 /// otherwise its rows stay where they are and apply to no file, as for a
 /// file that left the scan.
+///
+/// `rows` are the group's overrides as read in this transaction, in path
+/// order ([`read_group_overrides_conn`]); nothing has written them since.
 async fn rekey_old_text_file_overrides(
     conn: &mut SqliteConnection,
     source_group_id: &str,
+    rows: &[persistence_inbox::repositories::inbox::FileOverrideRow],
     current: &[(String, &Path)],
 ) -> persistence_core::DbResult<()> {
-    for stored in repo::list_file_override_paths_conn(conn, source_group_id).await? {
-        if let Some((text, _)) = file_for_stored_text(&stored, current) {
-            if *text != stored {
-                repo::rekey_file_overrides_conn(conn, source_group_id, &stored, text).await?;
+    let mut stored_paths: Vec<&str> = rows.iter().map(|o| o.relative_file_path.as_str()).collect();
+    stored_paths.dedup();
+    for stored in stored_paths {
+        if let Some((text, _)) = file_for_stored_text(stored, current) {
+            if text.as_str() != stored {
+                repo::rekey_file_overrides_conn(conn, source_group_id, stored, text).await?;
             }
         }
     }
@@ -1326,11 +1864,20 @@ pub(crate) fn build_frame_metadata(
 ///    group_key)` — stable across rescans of unchanged content (FR-042).
 /// 5. Update the source group's `child_count`.
 ///
-/// Failures are silently ignored — classify's primary evidence/classification
-/// result is unaffected.
+/// `revision_before` is the group's [`group_revision`], read before the
+/// caller read the records: the write transaction checks it, so a group
+/// another classify wrote meanwhile is `ClassificationStale`. A group with a
+/// plan-linked child is `InboxHasOpenPlan`. Both refuse before any write.
+/// `staged` are the caller's override edits: they are written in the same
+/// transaction, after both checks and before the children, so a refusal
+/// leaves them unsaved.
+///
+/// Every write error propagates: the caller's transaction then rolls back,
+/// keeping the previous children.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn materialize_sub_items(
     pool: &sqlx::SqlitePool,
+    revision_before: &str,
     source_group_id: &str,
     root_id: &str,
     relative_path: &str,
@@ -1341,72 +1888,175 @@ pub(crate) async fn materialize_sub_items(
         Option<FrameType>,
         Option<std::sync::Arc<metadata_core::RawFileMetadata>>,
     )],
-) {
-    let Ok(mut conn) = pool.acquire().await else { return };
-    materialize_sub_items_tx(
-        &mut conn,
+    staged: &[crate::reclassify::StagedOverride],
+) -> Result<(), ContractError> {
+    // Read every file before touching the database, off the runtime thread.
+    let paths = file_paths.to_vec();
+    #[cfg(test)]
+    let hook_key = source_group_id.to_owned();
+    let identities = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        test_hooks::fire(test_hooks::Point::ReadWorker, &hook_key);
+        paths.iter().map(|p| read_file_identity(p)).collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| worker_failed("classify: read file identities", &e))?;
+    let preview_ctx = load_preview_context(pool).await;
+    let plan = plan_sub_items(&identities, file_records).with_previews(&preview_ctx);
+    write_sub_items(
+        pool,
+        revision_before,
         source_group_id,
         root_id,
         relative_path,
         lane,
-        file_paths,
-        file_records,
+        &plan,
+        staged,
     )
-    .await;
+    .await
 }
 
-/// Per-group seed context built during sub-item materialization.
-struct SubItemSeed {
-    persisted_id: String,
-    is_needs_review: bool,
-    frame_type_str: Option<String>,
-    sub_sig: String,
-    /// Index range into the flat `all_files` Vec: `[start, end)`.
-    files_idx: (usize, usize),
-}
-
-/// Connection-level variant of [`materialize_sub_items`]: routes all writes
-/// through `conn` (part of the caller's transaction) while reads use `pool`.
-///
-/// Used by `classify()` so the sub-item seed writes are included in the same
-/// transaction as the classification and item-state writes.
-/// `materialize_sub_items` (pool-only) is kept for `reclassify.rs`.
-// CCN justified: 6 sequential pipeline stages (partition → upsert → delete-stale →
-// evidence → metadata → breakdown+classification) each contribute ~2-3 branches.
-// No branching alternatives exist — each stage is mandatory and order-dependent.
-// Splitting across functions would require threading conn + source_group_id + seeds
-// through every call, replacing structural clarity with parameter noise.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "per-file sub-item materialization loop inside one transaction"
-)]
-pub(crate) async fn materialize_sub_items_tx(
-    conn: &mut SqliteConnection,
+/// Apply `staged`, then `plan`, in one transaction of its own.
+#[allow(clippy::too_many_arguments)]
+async fn write_sub_items(
+    pool: &sqlx::SqlitePool,
+    revision_before: &str,
     source_group_id: &str,
     root_id: &str,
     relative_path: &str,
     lane: &str,
-    file_paths: &[PathBuf],
+    plan: &SubItemPlan,
+    staged: &[crate::reclassify::StagedOverride],
+) -> Result<(), ContractError> {
+    let mut tx =
+        pool.begin().await.map_err(|e| db_internal_ctx(e, "classify: begin sub-item write"))?;
+    let children = fence_group(&mut tx, source_group_id, revision_before, source_group_id).await?;
+    // The staged writes touch overrides and evidence, never `inbox_items`, so
+    // `children` is still the group's children.
+    crate::reclassify::write_staged_overrides(&mut tx, source_group_id, staged).await?;
+    let files: Vec<&str> = plan.file_texts().collect();
+    let manual_by_path = read_child_manual_overrides_conn(&mut tx, &children, &files)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read child manual overrides"))?;
+    materialize_sub_items_tx(
+        &mut tx,
+        source_group_id,
+        root_id,
+        relative_path,
+        lane,
+        plan,
+        &manual_by_path,
+    )
+    .await
+    .map_err(|e| db_internal_ctx(e, "classify: materialize sub-items"))?;
+    tx.commit().await.map_err(|e| db_internal_ctx(e, "classify: commit sub-item write"))
+}
+
+/// The manual frame types on the current children of `source_group_id`,
+/// read through the caller's transaction and keyed by the one of `files`
+/// each names ([`match_stored_key`]), so an override stored under a file's
+/// old text follows the file. A row that names none of `files` is left out.
+/// The first row read for a file wins.
+///
+/// # Errors
+/// Any read error: the caller aborts rather than drop a manual type.
+async fn read_child_manual_overrides_conn(
+    conn: &mut SqliteConnection,
+    children: &[persistence_inbox::repositories::inbox::InboxItemRow],
+    files: &[&str],
+) -> persistence_core::DbResult<HashMap<String, repo::ManualOverrideRow>> {
+    let ids: Vec<&str> = children.iter().map(|r| r.id.as_str()).collect();
+    let mut by_file: HashMap<String, repo::ManualOverrideRow> = HashMap::new();
+    for row in repo::list_manual_overrides_for_items_conn(conn, &ids).await? {
+        if let Some(file) = match_stored_key(&row.relative_file_path, files, |f| f) {
+            // A row with a manual type beats a stale-only row for the file.
+            match by_file.entry((*file).to_owned()) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(row);
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    if o.get().manual_override.is_none() && row.manual_override.is_some() {
+                        o.insert(row);
+                    }
+                }
+            }
+        }
+    }
+    Ok(by_file)
+}
+
+/// One planned sub-item: its group, review flag, frame type, signature and
+/// files, all computed before any write.
+#[allow(clippy::type_complexity)]
+struct PlannedGroup {
+    group_key: String,
+    group_label: String,
+    is_needs_review: bool,
+    frame_type_str: Option<String>,
+    sub_sig: String,
+    files: Vec<(String, FileIdentity, Option<std::sync::Arc<metadata_core::RawFileMetadata>>)>,
+    /// Where the active pattern puts the group's first file; `None` until
+    /// [`SubItemPlan::with_previews`] resolves it.
+    destination_preview: Option<String>,
+}
+
+/// The sub-items a source group splits into, in group-key order.
+pub(crate) struct SubItemPlan {
+    groups: Vec<PlannedGroup>,
+}
+
+impl SubItemPlan {
+    /// The wire text of every planned file.
+    fn file_texts(&self) -> impl Iterator<Item = &str> {
+        self.groups.iter().flat_map(|g| g.files.iter().map(|(rel, _, _)| rel.as_str()))
+    }
+
+    /// Resolve each classified child's destination preview from its first
+    /// file's scanned header and the active pattern (spec 041 FR-024), the
+    /// way [`plan_breakdown`] does for a folder. No I/O.
+    fn with_previews(mut self, ctx: &PreviewContext) -> Self {
+        for g in &mut self.groups {
+            if g.is_needs_review {
+                continue;
+            }
+            let Some(kind) = g.frame_type_str.as_deref() else { continue };
+            let raw = g.files.first().and_then(|(_, _, raw)| raw.as_deref());
+            g.destination_preview = ctx.pattern.as_ref().and_then(|pattern| {
+                let bundle =
+                    super::confirm::build_metadata_bundle_from_meta(raw, kind, &ctx.cameras);
+                patterns::resolve_v1(pattern, &bundle).ok().map(|r| r.relative_path)
+            });
+        }
+        self
+    }
+}
+
+/// Partition files into sub-item groups and compute each group's signature
+/// (steps 1-4 above). Pure: no I/O, no DB.
+///
+/// `file_identities[i]` is what the caller read for `file_records[i]`. A
+/// missing entry is a file with no signature and no size/mtime.
+pub(crate) fn plan_sub_items(
+    file_identities: &[FileIdentity],
     file_records: &[(
         String,
         Option<FrameType>,
         Option<std::sync::Arc<metadata_core::RawFileMetadata>>,
     )],
-) {
+) -> SubItemPlan {
     // Step 1 + 2 + T070 gate: partition files by group_key.
     #[allow(clippy::type_complexity)]
-    let mut groups: std::collections::HashMap<
+    let mut groups: std::collections::BTreeMap<
         String,
         (
             String,
             bool,
-            Vec<(String, Option<PathBuf>, Option<std::sync::Arc<metadata_core::RawFileMetadata>>)>,
+            Vec<(String, FileIdentity, Option<std::sync::Arc<metadata_core::RawFileMetadata>>)>,
         ),
-    > = std::collections::HashMap::new();
+    > = std::collections::BTreeMap::new();
 
     for (i, (rel, frame_type_opt, raw_meta_opt)) in file_records.iter().enumerate() {
-        let abs_path = file_paths.get(i).cloned();
+        let identity = file_identities.get(i).cloned().unwrap_or_default();
         let missing = missing_mandatory_for_file(*frame_type_opt, raw_meta_opt.as_deref());
         let needs_review = !missing.is_empty();
         let (group_key, group_label) = if let Some(ft) = *frame_type_opt {
@@ -1423,269 +2073,254 @@ pub(crate) async fn materialize_sub_items_tx(
         let entry =
             groups.entry(group_key).or_insert_with(|| (group_label, needs_review, Vec::new()));
         entry.1 |= needs_review;
-        entry.2.push((rel.clone(), abs_path, raw_meta_opt.clone()));
+        entry.2.push((rel.clone(), identity, raw_meta_opt.clone()));
     }
 
-    let child_count = i64::try_from(groups.len()).unwrap_or(i64::MAX);
+    // Step 4 signatures, in deterministic key order.
+    let groups = groups
+        .into_iter()
+        .map(|(group_key, (group_label, is_needs_review, files))| {
+            let file_sigs: Vec<[u8; 32]> =
+                files.iter().filter_map(|(_, id, _)| id.signature).collect();
+            let sub_sig = folder_signature(file_sigs);
+            let frame_type_str: Option<String> = if is_needs_review {
+                None
+            } else {
+                group_key
+                    .strip_prefix("type=")
+                    .and_then(|rest| rest.split('·').next())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            PlannedGroup {
+                group_key,
+                group_label,
+                is_needs_review,
+                frame_type_str,
+                sub_sig,
+                files,
+                destination_preview: None,
+            }
+        })
+        .collect();
+    SubItemPlan { groups }
+}
+
+/// Per-group seed context built during sub-item materialization.
+struct SubItemSeed<'p> {
+    persisted_id: String,
+    group: &'p PlannedGroup,
+}
+
+/// Write `plan` through `conn`, part of the caller's transaction: upsert the
+/// sub-items, replace their evidence, metadata, classification and breakdown,
+/// put back `manual_by_path` (the children's manual frame types read in this
+/// transaction before planning, keyed by planned file), delete orphaned
+/// groups and update the source group's `child_count` (step 5 above).
+///
+/// Each child is upserted by its group key, so a surviving child keeps its id
+/// and gets only its own files and counts; a child whose key changed is a new
+/// row, and the old one is deleted when no plan links it.
+///
+/// No filesystem I/O and no hashing: [`plan_sub_items`] did both. Every write
+/// error propagates, so the caller's rollback keeps the previous children.
+// CCN justified: 6 sequential pipeline stages (upsert → delete-stale →
+// evidence → metadata → breakdown+classification → orphans), each mandatory
+// and order-dependent.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) async fn materialize_sub_items_tx(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+    root_id: &str,
+    relative_path: &str,
+    lane: &str,
+    plan: &SubItemPlan,
+    manual_by_path: &HashMap<String, repo::ManualOverrideRow>,
+) -> persistence_core::DbResult<Vec<persistence_inbox::repositories::inbox::InboxItemRow>> {
+    let child_count = i64::try_from(plan.groups.len()).unwrap_or(i64::MAX);
 
     // ── Step 1: upsert sub-items; collect persisted ids ───────────────────────
     //
     // Each upsert returns the id that ACTUALLY persisted (ON CONFLICT keeps the
     // pre-existing row's id). All subsequent batch writes key on persisted_id,
     // not on the freshly-generated candidate id (issue #854).
-    // Collect all files into a flat Vec so we can build batch payloads with
-    // contiguous index ranges.
-    #[allow(clippy::type_complexity)]
-    let mut all_files: Vec<(
-        String,
-        Option<PathBuf>,
-        Option<std::sync::Arc<metadata_core::RawFileMetadata>>,
-    )> = Vec::new();
-    // Produce the sub-item seeds in deterministic key order.
-    let mut sorted_groups: Vec<(&String, &(String, bool, Vec<_>))> = groups.iter().collect();
-    sorted_groups.sort_by_key(|(k, _)| k.as_str());
-
-    let mut seeds: Vec<SubItemSeed> = Vec::with_capacity(sorted_groups.len());
-
-    for (group_key, (group_label, is_needs_review, files)) in &sorted_groups {
-        let is_needs_review = *is_needs_review;
-        let file_sigs: Vec<[u8; 32]> = files
-            .iter()
-            .filter_map(|(_, abs, _)| abs.as_deref())
-            .filter_map(super::signature::file_signature)
-            .collect();
-        let sub_sig = folder_signature(file_sigs);
-        let frame_type_str: Option<String> = if is_needs_review {
-            None
-        } else {
-            group_key
-                .strip_prefix("type=")
-                .and_then(|rest| rest.split('·').next())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-
-        let file_count = i64::try_from(files.len()).unwrap_or(i64::MAX);
+    // Callers refuse a group with a plan-linked child before this runs
+    // (`fence_group`).
+    let mut seeds: Vec<SubItemSeed<'_>> = Vec::with_capacity(plan.groups.len());
+    for group in &plan.groups {
+        let file_count = i64::try_from(group.files.len()).unwrap_or(i64::MAX);
         let sub_id = Uuid::new_v4().to_string();
         let sub_item = UpsertInboxSubItem {
             id: &sub_id,
             root_id,
             relative_path,
             source_group_id,
-            group_key,
-            group_label,
-            frame_type: frame_type_str.as_deref(),
-            content_signature: &sub_sig,
+            group_key: &group.group_key,
+            group_label: &group.group_label,
+            frame_type: group.frame_type_str.as_deref(),
+            content_signature: &group.sub_sig,
             file_count,
             lane,
-            needs_review: is_needs_review,
+            needs_review: group.is_needs_review,
         };
-        let Ok(persisted_id) = repo::upsert_inbox_sub_item_conn(conn, &sub_item).await else {
-            continue;
-        };
-
-        let start = all_files.len();
-        all_files.extend(files.iter().cloned());
-        let end = all_files.len();
-
-        seeds.push(SubItemSeed {
-            persisted_id,
-            is_needs_review,
-            frame_type_str,
-            sub_sig,
-            files_idx: (start, end),
-        });
+        let persisted_id = repo::upsert_inbox_sub_item_conn(conn, &sub_item).await?;
+        seeds.push(SubItemSeed { persisted_id, group });
     }
 
-    if seeds.is_empty() {
-        // No groups succeeded — update child_count and return.
-        repo::update_source_group_child_count_conn(conn, source_group_id, child_count)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(
-                    source_group = %source_group_id,
-                    child_count,
-                    "classify: updating source-group child count failed, badge count is stale: {e}"
-                );
-            });
-        return;
+    if !seeds.is_empty() {
+        write_child_rows(conn, &seeds, manual_by_path).await?;
     }
 
+    // ── Step 6: orphan cleanup, also when no group is left ────────────────────
+    let current_keys: std::collections::HashSet<&str> =
+        plan.groups.iter().map(|g| g.group_key.as_str()).collect();
+    // The children left after the cleanup are returned as written: nothing
+    // below writes `inbox_items`.
+    let mut children = repo::list_inbox_sub_items_conn(conn, source_group_id).await?;
+    let mut deleted = std::collections::HashSet::new();
+    for row in &children {
+        if !current_keys.contains(row.group_key.as_str())
+            && repo::delete_sub_item_if_unlinked_conn(conn, &row.id).await?
+        {
+            deleted.insert(row.id.clone());
+        }
+    }
+    children.retain(|r| !deleted.contains(&r.id));
+
+    repo::update_source_group_child_count_conn(conn, source_group_id, child_count).await?;
+    Ok(children)
+}
+
+/// Steps 2-5 of [`materialize_sub_items_tx`]: replace the evidence, metadata,
+/// classification and breakdown of every seeded child, then put back the
+/// manual overrides read before the replacement (`manual_by_path`) on the
+/// files that still carry them.
+async fn write_child_rows(
+    conn: &mut SqliteConnection,
+    seeds: &[SubItemSeed<'_>],
+    manual_by_path: &HashMap<String, repo::ManualOverrideRow>,
+) -> persistence_core::DbResult<()> {
     // ── Step 2: batch-delete stale cache rows for all persisted ids ───────────
-    //
-    // Best-effort: a failure leaves stale rows, not corrupt ones.
     let id_refs: Vec<&str> = seeds.iter().map(|s| s.persisted_id.as_str()).collect();
-    repo::delete_evidence_for_items(conn, &id_refs).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            source_group = %source_group_id,
-            "classify: batch delete evidence failed, cache may be stale: {e}"
-        );
-    });
-    repo::delete_breakdown_for_items(conn, &id_refs).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            source_group = %source_group_id,
-            "classify: batch delete breakdown failed, cache may be stale: {e}"
-        );
-    });
-    repo::delete_file_metadata_for_items(conn, &id_refs).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            source_group = %source_group_id,
-            "classify: batch delete metadata failed, cache may be stale: {e}"
-        );
-    });
+    repo::delete_evidence_for_items(conn, &id_refs).await?;
+    repo::delete_breakdown_for_items(conn, &id_refs).await?;
+    repo::delete_file_metadata_for_items(conn, &id_refs).await?;
 
     // ── Step 3: batch-insert evidence across all groups ───────────────────────
-    let ev_ids: Vec<String> = all_files.iter().map(|_| Uuid::new_v4().to_string()).collect();
+    let ev_ids: Vec<Vec<String>> = seeds
+        .iter()
+        .map(|s| s.group.files.iter().map(|_| Uuid::new_v4().to_string()).collect())
+        .collect();
     let ev_batch: Vec<repo::InsertEvidence<'_>> = seeds
         .iter()
-        .flat_map(|s| {
-            let slice = &all_files[s.files_idx.0..s.files_idx.1];
-            let id_slice = &ev_ids[s.files_idx.0..s.files_idx.1];
-            slice.iter().zip(id_slice.iter()).map(|((rel, _, _), id)| repo::InsertEvidence {
+        .zip(&ev_ids)
+        .flat_map(|(s, ids)| {
+            let g = s.group;
+            g.files.iter().zip(ids).map(move |((rel, _, _), id)| repo::InsertEvidence {
                 id: id.as_str(),
                 inbox_item_id: s.persisted_id.as_str(),
                 relative_file_path: rel.as_str(),
-                frame_type: if s.is_needs_review { None } else { s.frame_type_str.as_deref() },
+                frame_type: if g.is_needs_review { None } else { g.frame_type_str.as_deref() },
                 evidence_source: EvidenceSource::ImagetypHeader.as_str(),
                 raw_value: None,
-                unclassified: s.is_needs_review,
+                unclassified: g.is_needs_review,
                 manual_override: None,
                 is_master: false,
                 master_detector: None,
             })
         })
         .collect();
-
-    repo::insert_evidence_batch(conn, &ev_batch).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            source_group = %source_group_id,
-            "classify: batch insert evidence failed, cache may be stale: {e}"
-        );
-    });
+    repo::insert_evidence_batch(conn, &ev_batch).await?;
 
     // ── Step 4: batch-insert metadata across all groups ───────────────────────
-    //
-    // Stat calls happen here, outside any lock contention bottleneck.
-    let meta_storage: Vec<(Option<i64>, Option<String>)> = all_files
-        .iter()
-        .map(|(_, abs_opt, _)| {
-            let abs_for_stat = abs_opt.as_deref().unwrap_or_else(|| Path::new(""));
-            match std::fs::metadata(abs_for_stat) {
-                Ok(md) => {
-                    let size = i64::try_from(md.len()).ok();
-                    let mtime = md
-                        .modified()
-                        .ok()
-                        .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-                    (size, mtime)
-                }
-                Err(_) => (None, None),
-            }
-        })
-        .collect();
-
     let meta_batch: Vec<repo::UpsertFileMetadata<'_>> = seeds
         .iter()
         .flat_map(|s| {
-            let slice = &all_files[s.files_idx.0..s.files_idx.1];
-            let stat_slice = &meta_storage[s.files_idx.0..s.files_idx.1];
-            slice.iter().zip(stat_slice.iter()).map(|((rel, _, raw_meta_opt), (sz, mt))| {
+            s.group.files.iter().map(move |(rel, id, raw_meta_opt)| {
                 build_file_metadata_upsert(
                     s.persisted_id.as_str(),
                     raw_meta_opt.as_deref(),
                     rel.as_str(),
-                    *sz,
-                    mt.as_deref(),
+                    id.size_bytes,
+                    id.mtime.as_deref(),
                 )
             })
         })
         .collect();
-
-    repo::upsert_inbox_file_metadata_batch(conn, &meta_batch).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            source_group = %source_group_id,
-            "classify: batch insert metadata failed, cache may be stale: {e}"
-        );
-    });
+    repo::upsert_inbox_file_metadata_batch(conn, &meta_batch).await?;
 
     // ── Step 5: batch-upsert breakdown and classification for all groups ──────
-    let bd_ids: Vec<String> = seeds.iter().map(|_| Uuid::new_v4().to_string()).collect();
     let classification_batch: Vec<repo::UpsertClassificationRow<'_>> = seeds
         .iter()
         .map(|s| {
-            let (db_result, unclassified_count) = if s.is_needs_review {
-                ("unclassified", i64::try_from(s.files_idx.1 - s.files_idx.0).unwrap_or(i64::MAX))
+            let g = s.group;
+            let (db_result, unclassified_count) = if g.is_needs_review {
+                ("unclassified", i64::try_from(g.files.len()).unwrap_or(i64::MAX))
             } else {
                 ("classified", 0)
             };
             repo::UpsertClassificationRow {
                 inbox_item_id: s.persisted_id.as_str(),
                 result: db_result,
-                frame_type: if s.is_needs_review { None } else { s.frame_type_str.as_deref() },
-                content_signature: s.sub_sig.as_str(),
+                frame_type: if g.is_needs_review { None } else { g.frame_type_str.as_deref() },
+                content_signature: g.sub_sig.as_str(),
                 unclassified_file_count: unclassified_count,
             }
         })
         .collect();
-
-    repo::upsert_classification_batch(conn, &classification_batch).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            source_group = %source_group_id,
-            "classify: batch upsert classification failed, cache may be stale: {e}"
-        );
-    });
+    repo::upsert_classification_batch(conn, &classification_batch).await?;
 
     // Breakdown rows (one per group, only for classified groups).
-    for (seed, bd_id) in seeds.iter().zip(bd_ids.iter()) {
-        if seed.is_needs_review {
+    for seed in seeds {
+        let g = seed.group;
+        if g.is_needs_review {
             continue;
         }
-        let files_slice = &all_files[seed.files_idx.0..seed.files_idx.1];
-        let samples: Vec<&str> = files_slice.iter().take(10).map(|(r, _, _)| r.as_str()).collect();
+        let samples: Vec<&str> = g.files.iter().take(10).map(|(r, _, _)| r.as_str()).collect();
         let sample_json = serde_json::to_string(&samples).unwrap_or_else(|_| "[]".to_owned());
         repo::upsert_breakdown_row_conn(
             conn,
-            bd_id,
+            &Uuid::new_v4().to_string(),
             &seed.persisted_id,
-            seed.frame_type_str.as_deref().unwrap_or("unknown"),
-            i64::try_from(files_slice.len()).unwrap_or(i64::MAX),
-            None,
+            g.frame_type_str.as_deref().unwrap_or("unknown"),
+            i64::try_from(g.files.len()).unwrap_or(i64::MAX),
+            g.destination_preview.as_deref(),
             &sample_json,
         )
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(
-                source_group = %source_group_id,
-                sub_item = %seed.persisted_id,
-                "classify: upsert breakdown failed, cache may be stale: {e}"
-            );
-        });
+        .await?;
     }
 
-    // ── Step 6: orphan cleanup ────────────────────────────────────────────────
-    let current_keys: std::collections::HashSet<&str> = groups.keys().map(String::as_str).collect();
-    let existing = repo::list_inbox_sub_items_conn(conn, source_group_id).await.unwrap_or_default();
-    for row in existing {
-        if !current_keys.contains(row.group_key.as_str()) {
-            repo::delete_sub_item_if_unlinked_conn(conn, &row.id).await.unwrap_or_else(|e| {
-                tracing::warn!(
-                    source_group = %source_group_id,
-                    sub_item = %row.id,
-                    "classify: deleting orphaned sub-item failed, stale group remains: {e}"
-                );
-            });
+    restore_child_manual_overrides(conn, seeds, manual_by_path).await
+}
+
+/// Rebuilt evidence never drops a manual override: put each one in
+/// `manual_by_path` back on the file's new child row, stale when it already
+/// was or the file changed since it was set.
+async fn restore_child_manual_overrides(
+    conn: &mut SqliteConnection,
+    seeds: &[SubItemSeed<'_>],
+    manual_by_path: &HashMap<String, repo::ManualOverrideRow>,
+) -> persistence_core::DbResult<()> {
+    for seed in seeds {
+        for (rel, identity, _) in &seed.group.files {
+            let Some(ov) = manual_by_path.get(rel) else { continue };
+            // A stale-only row (say a filter override) has no type to put back.
+            let Some(manual) = ov.manual_override.as_deref() else {
+                if ov.override_stale != 0 {
+                    repo::mark_override_stale_conn(conn, &seed.persisted_id, rel).await?;
+                }
+                continue;
+            };
+            repo::set_overrides_conn(conn, &seed.persisted_id, rel, Some(manual), None, None, None)
+                .await?;
+            let changed = (ov.file_size_bytes.is_some() || ov.file_mtime.is_some())
+                && identity_changed(ov.file_size_bytes, ov.file_mtime.as_deref(), identity);
+            if ov.override_stale != 0 || changed {
+                repo::mark_override_stale_conn(conn, &seed.persisted_id, rel).await?;
+            }
         }
     }
-
-    repo::update_source_group_child_count_conn(conn, source_group_id, child_count)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(
-                source_group = %source_group_id,
-                child_count,
-                "classify: updating source-group child count failed, badge count is stale: {e}"
-            );
-        });
+    Ok(())
 }
 
 /// Enumerate FITS/XISF files directly inside a folder (non-recursive).
@@ -1717,75 +2352,60 @@ fn enumerate_fits_files(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Build breakdown entries and persist them.
+/// The settings destination previews resolve against: the active Naming &
+/// Structure pattern and the camera registry.
+struct PreviewContext {
+    pattern: Option<Vec<patterns::PatternPart>>,
+    cameras: Vec<contracts_core::equipment::Camera>,
+}
+
+/// Load the [`PreviewContext`]. An unset or invalid pattern makes every
+/// preview `None` (the surface shows a dash).
+async fn load_preview_context(pool: &SqlitePool) -> PreviewContext {
+    PreviewContext {
+        pattern: super::confirm::load_active_pattern(pool).await.ok(),
+        // The same registry confirm resolves against, so a preview shows the
+        // directory a confirm would actually produce.
+        cameras: app_core_calibration::equipment::list_cameras(pool).await.unwrap_or_default(),
+    }
+}
+
+/// Build the breakdown entries, with no read, no write and no file I/O.
 ///
 /// spec 041 US3/T018: each frame-type group gets a `destination_preview` —
 /// the directory the active Naming & Structure pattern resolves to for that
-/// group's first file. This reuses the SAME resolve path `confirm.rs` uses
-/// (`load_active_pattern` + `build_metadata_bundle` + `resolve_v1`) so the
-/// inbox surface previews exactly where a confirm would move the files. When
-/// the pattern is unset/invalid or resolution fails, the preview is left
-/// `None` (the surface shows a dash).
-async fn build_breakdown(
-    pool: &SqlitePool,
-    inbox_item_id: &str,
+/// group's first file. It reuses confirm's resolve path: `load_active_pattern`,
+/// the metadata bundle and `resolve_v1`, so the inbox previews where a confirm
+/// would move the files, but builds the bundle from `raw_by_rel`, the headers
+/// classify's scan already read: a file changed since then cannot supply the
+/// preview. When the pattern is unset/invalid or resolution fails, the
+/// preview is `None` (the surface shows a dash).
+fn plan_breakdown(
+    ctx: &PreviewContext,
     frame_type_files: &HashMap<FrameType, Vec<String>>,
-    root_absolute_path: &Path,
+    raw_by_rel: &HashMap<&str, Option<&metadata_core::RawFileMetadata>>,
 ) -> Vec<BreakdownEntry> {
-    // Load the active pattern once; if it is unset/invalid every preview is None.
-    let active_pattern = super::confirm::load_active_pattern(pool).await.ok();
-    let norm_table = v1_normalization_table();
-    // The same registry confirm resolves against, so a preview shows the
-    // directory a confirm would actually produce.
-    let cameras = app_core_calibration::equipment::list_cameras(pool).await.unwrap_or_default();
+    let active_pattern = ctx.pattern.as_ref();
+    let cameras = &ctx.cameras;
 
-    let mut entries = Vec::new();
-
-    for (ft, files) in frame_type_files {
-        let kind = ft.as_str();
-        let count = files.len();
-        let sample: Vec<String> = files.iter().take(10).cloned().collect();
-        let sample_json = serde_json::to_string(&sample).unwrap_or_else(|_| "[]".to_owned());
-
-        // Resolve a destination-directory preview from the group's first file.
-        let destination_preview = active_pattern.as_ref().and_then(|pattern| {
-            let first_rel = files.first()?;
-            let abs_path = root_absolute_path.join(first_rel);
-            let bundle =
-                super::confirm::build_metadata_bundle(&abs_path, kind, &norm_table, &cameras);
-            patterns::resolve_v1(pattern, &bundle).ok().map(|r| r.relative_path)
-        });
-
-        let bd_id = Uuid::new_v4().to_string();
-        let count_i64 = i64::try_from(count).unwrap_or(i64::MAX);
-        repo::upsert_breakdown_row(
-            pool,
-            &bd_id,
-            inbox_item_id,
-            kind,
-            count_i64,
-            destination_preview.as_deref(),
-            &sample_json,
-        )
-        .await
-        .unwrap_or_else(|e| {
-            // The returned `entries` are built in memory regardless, so the
-            // response stays correct; only the persisted cache row is lost.
-            tracing::warn!(
-                item = %inbox_item_id,
-                kind,
-                "classify: persisting breakdown row failed, cached breakdown is partial: {e}"
-            );
-        });
-
-        entries.push(BreakdownEntry {
-            kind: kind.to_owned(),
-            count,
-            destination_preview,
-            sample_files: sample,
-        });
-    }
-
+    let mut entries: Vec<BreakdownEntry> = frame_type_files
+        .iter()
+        .map(|(ft, files)| {
+            let kind = ft.as_str();
+            let destination_preview = active_pattern.and_then(|pattern| {
+                let first_rel = files.first()?;
+                let raw = raw_by_rel.get(first_rel.as_str()).copied().flatten();
+                let bundle = super::confirm::build_metadata_bundle_from_meta(raw, kind, cameras);
+                patterns::resolve_v1(pattern, &bundle).ok().map(|r| r.relative_path)
+            });
+            BreakdownEntry {
+                kind: kind.to_owned(),
+                count: files.len(),
+                destination_preview,
+                sample_files: files.iter().take(10).cloned().collect(),
+            }
+        })
+        .collect();
     entries.sort_by(|a, b| a.kind.cmp(&b.kind));
     entries
 }
@@ -1825,14 +2445,12 @@ fn evidence_names_item_files(
 }
 
 /// Build a ClassifyResponse from cached DB rows.
-async fn build_response_from_cache(
-    pool: &SqlitePool,
+fn build_response_from_cache(
     item: &persistence_inbox::repositories::inbox::InboxItemRow,
     cached: &persistence_inbox::repositories::inbox::InboxClassificationRow,
     evidence_rows: &[persistence_inbox::repositories::inbox::InboxEvidenceRow],
-) -> Result<ClassifyResponse, ContractError> {
-    let breakdown_rows = repo::list_breakdown(pool, &item.id).await.unwrap_or_default();
-
+    breakdown_rows: Vec<persistence_inbox::repositories::inbox::InboxBreakdownRow>,
+) -> ClassifyResponse {
     let breakdown: Vec<BreakdownEntry> = breakdown_rows
         .into_iter()
         .map(|row| {
@@ -1885,7 +2503,7 @@ async fn build_response_from_cache(
         other => other.to_owned(),
     };
 
-    Ok(ClassifyResponse {
+    ClassifyResponse {
         inbox_item_id: item.id.clone(),
         classification_type,
         frame_type: cached.frame_type.clone(),
@@ -1894,7 +2512,7 @@ async fn build_response_from_cache(
         unclassified_files,
         sample_files,
         computed_at,
-    })
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1924,6 +2542,50 @@ mod tests {
         data[80..83].copy_from_slice(b"END");
         let mut f = std::fs::File::create(path).unwrap();
         f.write_all(&data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn classify_missing_item_is_not_found() {
+        let db = test_db().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let req = ClassifyRequest {
+            inbox_item_id: "no-such-item".to_owned(),
+            root_absolute_path: tmp.path().to_owned(),
+            force_rescan: false,
+        };
+        let err = classify(db.pool(), req).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InboxItemNotFound);
+    }
+
+    #[tokio::test]
+    async fn classify_db_read_failure_is_not_reported_as_not_found() {
+        let db = test_db().await;
+        let tmp = tempfile::tempdir().unwrap();
+        db.pool().close().await;
+        let req = ClassifyRequest {
+            inbox_item_id: "item-x".to_owned(),
+            root_absolute_path: tmp.path().to_owned(),
+            force_rescan: false,
+        };
+        let err = classify(db.pool(), req).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InternalDatabase);
+    }
+
+    #[test]
+    fn scan_folder_blocking_multi_file_and_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_with_imagetyp(tmp.path(), "a.fits", "Light Frame");
+        write_fits_with_imagetyp(tmp.path(), "b.fits", "Light Frame");
+        std::fs::write(tmp.path().join("note.txt"), b"x").unwrap();
+        let scan = scan_folder_blocking(tmp.path(), tmp.path(), false, false).unwrap();
+        assert_eq!(scan.file_paths.len(), 2);
+        assert_eq!(scan.file_work.len(), 2);
+        assert!(scan.file_work.iter().all(|w| w.identity.size_bytes == Some(2880)));
+        assert_ne!(scan.content_signature, "");
+
+        let empty = tempfile::tempdir().unwrap();
+        let err = scan_folder_blocking(empty.path(), empty.path(), false, false).err().unwrap();
+        assert_eq!(err.code, ErrorCode::MetadataUnreadable);
     }
 
     #[tokio::test]
@@ -3633,6 +4295,135 @@ mod tests {
         );
     }
 
+    /// astro_plan-2xe8i review: an extracted master that sorts BEFORE a child
+    /// file is skipped, and the child must keep its OWN signature and size.
+    /// Before the fix `materialize_sub_items_tx` indexed the unfiltered path
+    /// list by record position, so the flat got the master's identity.
+    #[tokio::test]
+    async fn skipped_master_does_not_shift_child_signature_or_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_with_imagetyp(tmp.path(), "a_master_dark.fits", "Master Dark");
+        write_fits_with_filter(tmp.path(), "b_flat.fits", "Flat Frame", "Ha");
+        // Give the two files different sizes.
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(tmp.path().join("b_flat.fits"))
+                .unwrap();
+            f.write_all(&vec![b' '; 2880]).unwrap();
+        }
+        let flat_abs = tmp.path().join("b_flat.fits");
+        let master_abs = tmp.path().join("a_master_dark.fits");
+        let flat_size = i64::try_from(std::fs::metadata(&flat_abs).unwrap().len()).unwrap();
+        let master_size = i64::try_from(std::fs::metadata(&master_abs).unwrap().len()).unwrap();
+        assert_ne!(flat_size, master_size);
+
+        let db = test_db().await;
+        insert_source_group_with_item(&db, "sg-skip-master", "item-skip-master", "root-sm", "")
+            .await;
+        classify(
+            db.pool(),
+            ClassifyRequest {
+                inbox_item_id: "item-skip-master".to_owned(),
+                root_absolute_path: tmp.path().to_owned(),
+                force_rescan: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let sub_items =
+            inbox_repo::list_inbox_sub_items(db.pool(), "sg-skip-master").await.unwrap();
+        assert_eq!(sub_items.len(), 1, "only the flat becomes a child");
+        let child = &sub_items[0];
+
+        let flat_sig = crate::signature::file_signature(&flat_abs).unwrap();
+        assert_eq!(
+            child.content_signature.as_deref(),
+            Some(crate::signature::folder_signature(vec![flat_sig]).as_str()),
+            "the child signature must be the flat's, not the master's"
+        );
+        let meta = inbox_repo::get_file_metadata_conn(
+            db.pool().acquire().await.unwrap().as_mut(),
+            &child.id,
+            "b_flat.fits",
+        )
+        .await
+        .unwrap()
+        .expect("child metadata row for b_flat.fits");
+        assert_eq!(meta.file_size_bytes, Some(flat_size), "the child size must be the flat's");
+    }
+
+    /// astro_plan-2xe8i review: the child-row writer does no filesystem I/O.
+    /// It stores the identity the caller read before the transaction, even
+    /// when the file is gone by the time the rows are written.
+    #[tokio::test]
+    async fn materialize_sub_items_tx_uses_caller_identity_not_disk() {
+        let db = test_db().await;
+        insert_source_group_with_item(&db, "sg-no-io", "item-no-io", "root-no-io", "").await;
+        let sig = [7u8; 32];
+        let identity = FileIdentity {
+            signature: Some(sig),
+            size_bytes: Some(12_345),
+            mtime: Some("2026-01-01T00:00:00Z".to_owned()),
+        };
+        let records = vec![("gone.fits".to_owned(), Some(FrameType::Dark), None)];
+
+        let mut tx = db.pool().begin().await.unwrap();
+        let plan = plan_sub_items(std::slice::from_ref(&identity), &records);
+        materialize_sub_items_tx(
+            &mut tx,
+            "sg-no-io",
+            "root-no-io",
+            "",
+            "fits",
+            &plan,
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let sub_items = inbox_repo::list_inbox_sub_items(db.pool(), "sg-no-io").await.unwrap();
+        assert_eq!(sub_items.len(), 1);
+        assert_eq!(
+            sub_items[0].content_signature.as_deref(),
+            Some(crate::signature::folder_signature(vec![sig]).as_str())
+        );
+        let meta = inbox_repo::get_file_metadata_conn(
+            db.pool().acquire().await.unwrap().as_mut(),
+            &sub_items[0].id,
+            "gone.fits",
+        )
+        .await
+        .unwrap()
+        .expect("child metadata row");
+        assert_eq!(meta.file_size_bytes, Some(12_345));
+        assert_eq!(meta.file_mtime.as_deref(), Some("2026-01-01T00:00:00Z"));
+    }
+
+    /// The phase 2 recheck refuses a scan the folder no longer matches: a
+    /// changed size, an added file and a removed file.
+    #[test]
+    fn folder_unchanged_detects_changed_added_and_removed_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_with_imagetyp(tmp.path(), "a.fits", "Light Frame");
+        let path = tmp.path().join("a.fits");
+        let files = vec![(path.clone(), read_file_identity(&path))];
+        assert!(folder_unchanged(tmp.path(), false, &files));
+
+        write_fits_with_imagetyp(tmp.path(), "b.fits", "Light Frame");
+        assert!(!folder_unchanged(tmp.path(), false, &files), "an added file must be detected");
+        std::fs::remove_file(tmp.path().join("b.fits")).unwrap();
+        assert!(folder_unchanged(tmp.path(), false, &files));
+
+        std::fs::write(&path, b"shorter").unwrap();
+        assert!(!folder_unchanged(tmp.path(), false, &files), "a size change must be detected");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!folder_unchanged(tmp.path(), false, &files), "a removed file must be detected");
+    }
+
     /// T067-3 — Rescan determinism (the key FR-042 property).
     ///
     /// Classifying identical content twice must yield:
@@ -4596,5 +5387,1220 @@ mod tests {
         // must refuse; enumerating it as a directory would be a regression.
         let found = enumerate_fits_files(&folder);
         assert!(found.is_empty(), "nothing behind a junction may be enumerated: {found:?}");
+    }
+
+    // ── astro_plan-2xe8i round 3: the three-phase scan ─────────────────────────
+
+    /// Every row a classify of `item_id` in `sg_id` reads or replaces, as text,
+    /// so a test can compare the whole state before and after a run.
+    async fn classify_state(db: &Database, sg_id: &str) -> Vec<String> {
+        let pool = db.pool();
+        let mut out = Vec::new();
+        let items: Vec<(String, String, Option<String>, String, i64)> = sqlx::query_as(
+            "SELECT id, group_key, content_signature, state, file_count FROM inbox_items \
+             WHERE source_group_id = ? ORDER BY id",
+        )
+        .bind(sg_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        out.extend(items.iter().map(|r| format!("item {r:?}")));
+        let evidence: Vec<(String, String, Option<String>, Option<String>, i64)> = sqlx::query_as(
+            "SELECT e.inbox_item_id, e.relative_file_path, e.frame_type, e.manual_override, \
+                        e.override_stale \
+                 FROM inbox_classification_evidence e JOIN inbox_items i ON i.id = e.inbox_item_id \
+                 WHERE i.source_group_id = ? ORDER BY 1, 2",
+        )
+        .bind(sg_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        out.extend(evidence.iter().map(|r| format!("evidence {r:?}")));
+        let meta: Vec<(String, String, Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT m.inbox_item_id, m.relative_file_path, m.object, m.file_size_bytes \
+             FROM inbox_file_metadata m JOIN inbox_items i ON i.id = m.inbox_item_id \
+             WHERE i.source_group_id = ? ORDER BY 1, 2",
+        )
+        .bind(sg_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        out.extend(meta.iter().map(|r| format!("metadata {r:?}")));
+        let classifications: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT c.inbox_item_id, c.result, c.content_signature \
+             FROM inbox_classifications c JOIN inbox_items i ON i.id = c.inbox_item_id \
+             WHERE i.source_group_id = ? ORDER BY 1",
+        )
+        .bind(sg_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        out.extend(classifications.iter().map(|r| format!("classification {r:?}")));
+        let breakdown: Vec<(String, String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT b.inbox_item_id, b.kind, b.count, b.destination_preview \
+             FROM inbox_classification_breakdown b JOIN inbox_items i ON i.id = b.inbox_item_id \
+             WHERE i.source_group_id = ? ORDER BY 1, 2",
+        )
+        .bind(sg_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        out.extend(breakdown.iter().map(|r| format!("breakdown {r:?}")));
+        let overrides: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT relative_file_path, property_key, value, override_stale \
+             FROM inbox_file_overrides WHERE source_group_id = ? ORDER BY 1, 2",
+        )
+        .bind(sg_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        out.extend(overrides.iter().map(|r| format!("override {r:?}")));
+        let child_count: i64 =
+            sqlx::query_scalar("SELECT child_count FROM inbox_source_groups WHERE id = ?")
+                .bind(sg_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        out.push(format!("child_count {child_count}"));
+        out
+    }
+
+    /// A classified folder of two M42 lights with a filter override on one of
+    /// them, ready for a rescan.
+    async fn classified_folder_with_override(
+        db: &Database,
+        sg_id: &str,
+        item_id: &str,
+    ) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["light_a.fits", "light_b.fits"] {
+            write_fits_full(
+                tmp.path(),
+                name,
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+        }
+        insert_source_group_with_item(db, sg_id, item_id, &format!("root-{sg_id}"), "").await;
+        classify(db.pool(), rescan_request(item_id, tmp.path())).await.unwrap();
+        repo::set_overrides(db.pool(), item_id, "light_a.fits", None, Some("OIII"), None, None)
+            .await
+            .unwrap();
+        tmp
+    }
+
+    fn rescan_request(item_id: &str, root: &Path) -> ClassifyRequest {
+        ClassifyRequest {
+            inbox_item_id: item_id.to_owned(),
+            root_absolute_path: root.to_owned(),
+            force_rescan: true,
+        }
+    }
+
+    /// Blocker 1: a failure on the LAST write of a rescan leaves every row the
+    /// previous classify wrote — evidence, overrides, children, breakdown and
+    /// signature — as it was.
+    #[tokio::test]
+    async fn rescan_failing_on_its_last_write_keeps_the_previous_state() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-late-fail", "item-late-fail");
+        let tmp = classified_folder_with_override(&db, sg, item).await;
+        // The rescan would change the result: a new dark frame joins the folder.
+        write_fits_full(tmp.path(), "dark_c.fits", "Dark Frame", None, None, Some(300.0), None);
+        let before = classify_state(&db, sg).await;
+        assert!(
+            before.iter().any(|r| r.starts_with("breakdown") && r.contains(item)),
+            "the first classify must have written the item's breakdown: {before:#?}"
+        );
+
+        // The item's own breakdown rows are the last write of phase 3.
+        sqlx::query(
+            "CREATE TRIGGER fail_last_write BEFORE INSERT ON inbox_classification_breakdown \
+             WHEN NEW.inbox_item_id = 'item-late-fail' \
+             BEGIN SELECT RAISE(ABORT, 'injected: late write failed'); END",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let err = classify(db.pool(), rescan_request(item, tmp.path()))
+            .await
+            .expect_err("a failed write must fail the classify");
+        assert_eq!(err.code, ErrorCode::InternalDatabase);
+        assert_eq!(classify_state(&db, sg).await, before, "no part of the rescan may persist");
+    }
+
+    /// Blocker 2: a file added after phase 1 read the folder makes the run
+    /// stale, and nothing is written.
+    #[tokio::test]
+    async fn file_added_during_classify_is_stale_and_writes_nothing() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-added", "item-added");
+        let tmp = classified_folder_with_override(&db, sg, item).await;
+        let before = classify_state(&db, sg).await;
+
+        let folder = tmp.path().to_owned();
+        test_hooks::set(test_hooks::Point::BeforeRecheck, item, move || {
+            write_fits_full(
+                &folder,
+                "light_new.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+        });
+        let err = classify(db.pool(), rescan_request(item, tmp.path()))
+            .await
+            .expect_err("an added file must make the classify stale");
+        assert_eq!(err.code, ErrorCode::ClassificationStale);
+        assert_eq!(classify_state(&db, sg).await, before, "a stale classify writes nothing");
+    }
+
+    /// Blocker 3: the stored destination preview comes from the headers
+    /// phase 1 read. A header that changes after the recheck never reaches it.
+    #[tokio::test]
+    async fn header_change_after_the_scan_never_reaches_the_preview() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-preview", "item-preview");
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_full(
+            tmp.path(),
+            "light_a.fits",
+            "Light Frame",
+            Some("M42"),
+            Some("Ha"),
+            Some(300.0),
+            None,
+        );
+        insert_source_group_with_item(&db, sg, item, "root-preview", "").await;
+
+        // Same size, other target: written once phase 2 has passed.
+        let folder = tmp.path().to_owned();
+        // The mtime moves a minute on, so a later header read cannot be
+        // served the scanned header from the second-resolution extract cache.
+        test_hooks::set(test_hooks::Point::AfterRecheck, item, move || {
+            let path = folder.join("light_a.fits");
+            write_fits_full(
+                &folder,
+                "light_a.fits",
+                "Light Frame",
+                Some("M31"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        });
+        let resp = classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
+
+        let stored: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT destination_preview FROM inbox_classification_breakdown WHERE inbox_item_id = ?",
+        )
+        .bind(item)
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(stored.len(), 1, "one light breakdown row");
+        let preview = stored[0].as_deref().expect("the default pattern resolves a preview");
+        assert!(preview.contains("M42"), "the preview must describe the scanned file: {preview}");
+        assert!(!preview.contains("M31"), "a later header must not reach the preview: {preview}");
+        assert_eq!(resp.breakdown[0].destination_preview.as_deref(), Some(preview));
+    }
+
+    /// Blocker 4: a panicking read worker is an error, never success with an
+    /// old count — in `classify_source_group` and in the pool wrapper that
+    /// `reclassify` calls.
+    #[tokio::test]
+    async fn panicking_read_worker_is_an_error() {
+        let db = test_db().await;
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_full(
+            tmp.path(),
+            "light_a.fits",
+            "Light Frame",
+            Some("M42"),
+            Some("Ha"),
+            Some(300.0),
+            None,
+        );
+        insert_source_group_with_item(&db, "sg-panic", "item-panic", "root-panic", "").await;
+
+        test_hooks::set(test_hooks::Point::ReadWorker, "sg-panic", || {
+            panic!("injected worker panic")
+        });
+        let err = classify_source_group(db.pool(), "sg-panic", tmp.path())
+            .await
+            .expect_err("a panicked worker must fail classify_source_group");
+        assert_eq!(err.code, ErrorCode::InternalError);
+
+        let fc = classify_one_file(
+            &tmp.path().join("light_a.fits"),
+            tmp.path(),
+            &v1_normalization_table(),
+        );
+        let records = vec![(fc.relative_path, fc.frame_type, fc.raw_meta)];
+        test_hooks::set(test_hooks::Point::ReadWorker, "sg-panic", || {
+            panic!("injected worker panic")
+        });
+        let revision = group_revision(db.pool(), "sg-panic").await.unwrap();
+        let err = materialize_sub_items(
+            db.pool(),
+            &revision,
+            "sg-panic",
+            "root-panic",
+            "",
+            "fits",
+            &[tmp.path().join("light_a.fits")],
+            &records,
+            &[],
+        )
+        .await
+        .expect_err("a panicked worker must fail materialize_sub_items");
+        assert_eq!(err.code, ErrorCode::InternalError);
+        let children = inbox_repo::list_inbox_sub_items(db.pool(), "sg-panic").await.unwrap();
+        assert!(children.is_empty(), "no child may be written after a failed read: {children:?}");
+    }
+
+    /// Run a database future from a synchronous test hook. Needs the
+    /// multi-threaded runtime.
+    fn block_on_db<F: std::future::Future>(f: F) -> F::Output {
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
+    }
+
+    async fn stored_filter(db: &Database, sg_id: &str, path: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT value FROM inbox_file_overrides \
+             WHERE source_group_id = ? AND relative_file_path = ? AND property_key = 'filter'",
+        )
+        .bind(sg_id)
+        .bind(path)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap()
+    }
+
+    /// Review 3, blocker 1 (rule W1): a filter the user saves while a rescan
+    /// runs is the one stored afterwards. The rescan reads overrides inside
+    /// its write transaction and never writes them back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn filter_saved_during_a_rescan_survives() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-save-during", "item-save-during");
+        let tmp = classified_folder_with_override(&db, sg, item).await;
+        repo::set_overrides(db.pool(), item, "light_a.fits", None, Some("Ha"), None, None)
+            .await
+            .unwrap();
+
+        let pool = db.pool().clone();
+        test_hooks::set(test_hooks::Point::AfterRecheck, item, move || {
+            block_on_db(repo::set_overrides(
+                &pool,
+                "item-save-during",
+                "light_a.fits",
+                None,
+                Some("OIII"),
+                None,
+                None,
+            ))
+            .unwrap();
+        });
+        classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
+        assert_eq!(stored_filter(&db, sg, "light_a.fits").await.as_deref(), Some("OIII"));
+    }
+
+    /// Review 3, blocker 2 (rule W1): an override read that fails aborts the
+    /// rescan; it is never read as "no overrides", so the manual type stays.
+    #[tokio::test]
+    async fn failed_override_read_aborts_and_keeps_the_manual_type() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-read-fail", "item-read-fail");
+        let tmp = classified_folder_with_override(&db, sg, item).await;
+        repo::set_overrides(db.pool(), item, "light_a.fits", Some("dark"), None, None, None)
+            .await
+            .unwrap();
+        // A value the evidence row type cannot decode: the override read fails.
+        sqlx::query(
+            "UPDATE inbox_classification_evidence SET raw_value = X'00FF' \
+             WHERE inbox_item_id = ? AND relative_file_path = 'light_b.fits'",
+        )
+        .bind(item)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let before = classify_state(&db, sg).await;
+        assert!(
+            before.iter().any(|r| r.contains("light_a.fits") && r.contains("Some(\"dark\")")),
+            "the manual type is set: {before:#?}"
+        );
+
+        let err = classify(db.pool(), rescan_request(item, tmp.path()))
+            .await
+            .expect_err("a failed override read must fail the classify");
+        assert_eq!(err.code, ErrorCode::InternalDatabase);
+        assert_eq!(classify_state(&db, sg).await, before, "nothing may change");
+    }
+
+    /// A folder of two M42 lights classified through its folder item, with
+    /// the child it produced.
+    async fn folder_with_one_child(db: &Database, sg: &str, item: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["light_a.fits", "light_b.fits"] {
+            write_fits_full(
+                tmp.path(),
+                name,
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+        }
+        insert_source_group_with_item(db, sg, item, &format!("root-{sg}"), "").await;
+        classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
+        tmp
+    }
+
+    /// Review 3, blocker 3 (rule W1): a forced rescan of a real child keeps
+    /// the manual type on its evidence; the child writer does not drop it.
+    #[tokio::test]
+    async fn child_rescan_keeps_an_evidence_only_manual_type() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-child-rescan", "item-child-rescan");
+        let tmp = folder_with_one_child(&db, sg, item).await;
+        let children = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+        assert_eq!(children.len(), 1, "one light child");
+        let child = children[0].id.clone();
+        repo::set_overrides(db.pool(), &child, "light_a.fits", Some("light"), None, None, None)
+            .await
+            .unwrap();
+
+        classify(db.pool(), rescan_request(&child, tmp.path())).await.unwrap();
+
+        let children = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+        assert_eq!(children.len(), 1, "still one light child");
+        assert_eq!(children[0].id, child, "the same child row");
+        let evidence = inbox_repo::list_evidence(db.pool(), &child).await.unwrap();
+        let a = evidence.iter().find(|e| e.relative_file_path == "light_a.fits").unwrap();
+        assert_eq!(a.manual_override.as_deref(), Some("light"), "{evidence:#?}");
+    }
+
+    /// Review 3, blocker 4 (rule W2): a folder that loses its last non-master
+    /// file loses its children too, and its child count is 0.
+    #[tokio::test]
+    async fn empty_child_plan_removes_the_old_children() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-empty-plan", "item-empty-plan");
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_with_imagetyp(tmp.path(), "a_master_dark.fits", "Master Dark");
+        write_fits_with_filter(tmp.path(), "b_flat.fits", "Flat Frame", "Ha");
+        insert_source_group_with_item(&db, sg, item, "root-empty-plan", "").await;
+        classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
+        assert_eq!(inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap().len(), 1);
+
+        std::fs::remove_file(tmp.path().join("b_flat.fits")).unwrap();
+        classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
+
+        let children = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+        assert!(children.is_empty(), "the flat child must go: {children:?}");
+        assert!(classify_state(&db, sg).await.contains(&"child_count 0".to_owned()));
+    }
+
+    /// Review 3, blocker 5 (rule W3): the source-group command rechecks the
+    /// listing like classify does; a file added after the read is stale.
+    #[tokio::test]
+    async fn source_group_command_refuses_a_changed_listing() {
+        let db = test_db().await;
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_full(
+            tmp.path(),
+            "light_a.fits",
+            "Light Frame",
+            Some("M42"),
+            Some("Ha"),
+            Some(300.0),
+            None,
+        );
+        insert_source_group_with_item(&db, "sg-sg-stale", "item-sg-stale", "root-sg-stale", "")
+            .await;
+        let folder = tmp.path().to_owned();
+        test_hooks::set(test_hooks::Point::BeforeRecheck, "sg-sg-stale", move || {
+            write_fits_full(
+                &folder,
+                "light_new.fits",
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+        });
+        let err = classify_source_group(db.pool(), "sg-sg-stale", tmp.path())
+            .await
+            .expect_err("an added file must make the command stale");
+        assert_eq!(err.code, ErrorCode::ClassificationStale);
+        let children = inbox_repo::list_inbox_sub_items(db.pool(), "sg-sg-stale").await.unwrap();
+        assert!(children.is_empty(), "a stale command writes no child: {children:?}");
+    }
+
+    /// Review 3, blocker 6 (rule W4): a cache hit reads classification,
+    /// evidence and breakdown in one read transaction. A scan committed
+    /// between those reads does not reach the response.
+    ///
+    /// A file-backed database: the shared-cache in-memory one locks tables
+    /// instead of giving the reader a snapshot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cache_hit_describes_one_committed_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("cache.db").display());
+        let db = Database::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let item = "item-cache-snap";
+        let tmp = single_light_fixture(&db, item).await;
+        let request = |force_rescan| ClassifyRequest {
+            inbox_item_id: item.to_owned(),
+            root_absolute_path: tmp.path().to_owned(),
+            force_rescan,
+        };
+        let first = classify(db.pool(), request(true)).await.unwrap();
+        assert_eq!(first.breakdown.len(), 1);
+
+        let pool = db.pool().clone();
+        test_hooks::set(test_hooks::Point::CacheRead, item, move || {
+            block_on_db(
+                sqlx::query(
+                    "UPDATE inbox_classification_breakdown SET count = 99 \
+                     WHERE inbox_item_id = 'item-cache-snap'",
+                )
+                .execute(&pool),
+            )
+            .unwrap();
+        });
+        let cached = classify(db.pool(), request(false)).await.unwrap();
+        assert_eq!(cached.breakdown[0].count, first.breakdown[0].count, "one scan only");
+        let now: i64 = sqlx::query_scalar(
+            "SELECT count FROM inbox_classification_breakdown WHERE inbox_item_id = ?",
+        )
+        .bind(item)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(now, 99, "the concurrent commit did land");
+    }
+
+    // ── astro_plan-2xe8i review 4: one folder pipeline for every caller ───────
+
+    /// `names` as M42 Ha lights, the source group `sg` with its folder item,
+    /// and the children the source-group command writes for them.
+    async fn grouped_lights(db: &Database, sg: &str, names: &[&str]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in names {
+            write_fits_full(
+                tmp.path(),
+                name,
+                "Light Frame",
+                Some("M42"),
+                Some("Ha"),
+                Some(300.0),
+                None,
+            );
+        }
+        insert_source_group_with_item(db, sg, &format!("item-{sg}"), &format!("root-{sg}"), "")
+            .await;
+        classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+        tmp
+    }
+
+    async fn only_child(
+        db: &Database,
+        sg: &str,
+    ) -> persistence_inbox::repositories::inbox::InboxItemRow {
+        let mut children = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+        assert_eq!(children.len(), 1, "one child: {children:?}");
+        children.remove(0)
+    }
+
+    /// C2 (review 4, blocker 1): an evidence key is matched through the one
+    /// shared key. A child's manual type stored under the old text of the
+    /// Unix name `a\b.fits` (`a/b.fits`) is kept by the source-group command.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn source_group_command_keeps_a_manual_type_under_old_text() {
+        let db = test_db().await;
+        let sg = "sg-old-key";
+        let tmp = grouped_lights(&db, sg, &["a\\b.fits"]).await;
+        let child = only_child(&db, sg).await;
+        // The row a scan before bd astro-plan-3pvvc left: old text, dark.
+        for table in ["inbox_classification_evidence", "inbox_file_metadata"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET relative_file_path = 'a/b.fits' WHERE inbox_item_id = ?"
+            )))
+            .bind(&child.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "UPDATE inbox_classification_evidence SET manual_override = 'dark' \
+             WHERE inbox_item_id = ?",
+        )
+        .bind(&child.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+        let child = only_child(&db, sg).await;
+        assert!(child.group_key.starts_with("type=dark"), "{child:?}");
+        let evidence = inbox_repo::list_evidence(db.pool(), &child.id).await.unwrap();
+        assert_eq!(evidence.len(), 1, "{evidence:#?}");
+        assert_eq!(evidence[0].relative_file_path, "a\\b.fits");
+        assert_eq!(evidence[0].manual_override.as_deref(), Some("dark"));
+    }
+
+    /// C1 (review 4, blocker 2): the source-group command reads the manual
+    /// type before it plans, so a light header the user marked dark makes a
+    /// dark child whose key, classification and evidence agree.
+    #[tokio::test]
+    async fn source_group_command_groups_by_the_manual_type() {
+        let db = test_db().await;
+        let sg = "sg-manual-first";
+        let tmp = grouped_lights(&db, sg, &["light_a.fits"]).await;
+        let light = only_child(&db, sg).await;
+        repo::set_overrides(db.pool(), &light.id, "light_a.fits", Some("dark"), None, None, None)
+            .await
+            .unwrap();
+
+        classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+        let child = only_child(&db, sg).await;
+        assert!(child.group_key.starts_with("type=dark"), "{child:?}");
+        let evidence = inbox_repo::list_evidence(db.pool(), &child.id).await.unwrap();
+        assert_eq!(evidence.len(), 1, "{evidence:#?}");
+        assert_eq!(evidence[0].manual_override.as_deref(), Some("dark"));
+        let breakdown =
+            inbox_repo::list_breakdown_conn(&mut db.pool().acquire().await.unwrap(), &child.id)
+                .await
+                .unwrap();
+        assert!(breakdown.iter().all(|b| b.kind != "light"), "no light entry: {breakdown:#?}");
+    }
+
+    /// C1 (review 4, blocker 3): a forced rescan of a child whose files the
+    /// manual type moves to another group writes the new child, retires the
+    /// old one and says so; it never writes against the retired id.
+    #[tokio::test]
+    async fn child_rescan_that_regroups_the_child_keeps_the_new_child() {
+        let db = test_db().await;
+        let sg = "sg-regroup";
+        let tmp = grouped_lights(&db, sg, &["light_a.fits"]).await;
+        let light = only_child(&db, sg).await;
+        repo::set_overrides(db.pool(), &light.id, "light_a.fits", Some("dark"), None, None, None)
+            .await
+            .unwrap();
+
+        let err = classify(db.pool(), rescan_request(&light.id, tmp.path()))
+            .await
+            .expect_err("the light child no longer exists");
+        assert_eq!(err.code, ErrorCode::InboxItemNotFound, "{err:?}");
+
+        let child = only_child(&db, sg).await;
+        assert_ne!(child.id, light.id, "a changed key is a new row");
+        assert!(child.group_key.starts_with("type=dark"), "{child:?}");
+        let evidence = inbox_repo::list_evidence(db.pool(), &child.id).await.unwrap();
+        assert_eq!(evidence[0].manual_override.as_deref(), Some("dark"), "{evidence:#?}");
+    }
+
+    /// C1 (review 4, blocker 4): a forced rescan of one of two children
+    /// answers with that child's own counts and writes no folder totals into
+    /// it; the cached answer is the same.
+    #[tokio::test]
+    async fn child_rescan_keeps_the_childs_own_counts() {
+        let db = test_db().await;
+        let sg = "sg-own-counts";
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_full(
+            tmp.path(),
+            "light_a.fits",
+            "Light Frame",
+            Some("M42"),
+            Some("Ha"),
+            Some(300.0),
+            None,
+        );
+        write_fits_full(tmp.path(), "dark_b.fits", "Dark Frame", None, None, Some(300.0), None);
+        insert_source_group_with_item(&db, sg, "item-own-counts", "root-own-counts", "").await;
+        classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+        let children = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap();
+        assert_eq!(children.len(), 2, "{children:?}");
+        let light =
+            children.iter().find(|c| c.group_key.starts_with("type=light")).unwrap().clone();
+
+        let fresh = classify(db.pool(), rescan_request(&light.id, tmp.path())).await.unwrap();
+        let cached = classify(
+            db.pool(),
+            ClassifyRequest { force_rescan: false, ..rescan_request(&light.id, tmp.path()) },
+        )
+        .await
+        .unwrap();
+
+        for resp in [&fresh, &cached] {
+            assert_eq!(resp.inbox_item_id, light.id);
+            let kinds: Vec<(&str, usize)> =
+                resp.breakdown.iter().map(|b| (b.kind.as_str(), b.count)).collect();
+            assert_eq!(kinds, vec![("light", 1)], "{resp:#?}");
+            assert_eq!(resp.sample_files, vec!["light_a.fits".to_owned()]);
+        }
+        let row = inbox_repo::get_inbox_item(db.pool(), &light.id).await.unwrap();
+        assert_eq!(row.file_count, 1, "{row:?}");
+        let evidence = inbox_repo::list_evidence(db.pool(), &light.id).await.unwrap();
+        assert_eq!(evidence.len(), 1, "{evidence:#?}");
+    }
+
+    async fn evidence_stale(db: &Database, item: &str, path: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT override_stale FROM inbox_classification_evidence \
+             WHERE inbox_item_id = ? AND relative_file_path = ?",
+        )
+        .bind(item)
+        .bind(path)
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+    }
+
+    /// C3 (review 4, blocker 5): a rescan carries a stale warning forward;
+    /// only the user's save clears it.
+    #[tokio::test]
+    async fn second_rescan_keeps_the_stale_warning() {
+        let db = test_db().await;
+        let (sg, item) = ("sg-stale-twice", "item-stale-twice");
+        let tmp = classified_folder_with_override(&db, sg, item).await;
+        repo::set_overrides(db.pool(), item, "light_a.fits", Some("dark"), None, None, None)
+            .await
+            .unwrap();
+        // The file changes size after the override was set.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(tmp.path().join("light_a.fits"))
+            .unwrap()
+            .write_all(&[b' '; 2880])
+            .unwrap();
+
+        classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
+        assert_eq!(evidence_stale(&db, item, "light_a.fits").await, 1, "the first rescan warns");
+        classify(db.pool(), rescan_request(item, tmp.path())).await.unwrap();
+        assert_eq!(evidence_stale(&db, item, "light_a.fits").await, 1, "a rescan never clears it");
+
+        repo::set_overrides(db.pool(), item, "light_a.fits", Some("dark"), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(evidence_stale(&db, item, "light_a.fits").await, 0, "the user's save clears it");
+    }
+
+    // ── astro_plan-2xe8i review 5: group fence, plan links, stale, preview ────
+
+    mod review5 {
+        use super::*;
+
+        fn force(item: &str, root: &Path) -> ClassifyRequest {
+            ClassifyRequest {
+                inbox_item_id: item.to_owned(),
+                root_absolute_path: root.to_owned(),
+                force_rescan: true,
+            }
+        }
+
+        /// A complete light: type, target, filter, exposure and date.
+        fn write_complete_light(dir: &Path, name: &str) {
+            write_complete_frame(dir, name, "Light Frame");
+        }
+
+        /// A light's header cards with `imagetyp` as its frame type.
+        fn write_complete_frame(dir: &Path, name: &str, imagetyp: &str) {
+            let mut block = vec![b' '; 2880];
+            let typ = format!("IMAGETYP= '{imagetyp}'");
+            let cards = [
+                typ.as_str(),
+                "OBJECT  = 'M42'",
+                "FILTER  = 'Ha'",
+                "EXPTIME = 300.0",
+                "DATE-OBS= '2025-10-10T22:00:00'",
+            ];
+            for (i, card) in cards.iter().enumerate() {
+                let line = format!("{card:<80}");
+                block[i * 80..i * 80 + 80].copy_from_slice(line.as_bytes());
+            }
+            block[cards.len() * 80..cards.len() * 80 + 3].copy_from_slice(b"END");
+            std::fs::write(dir.join(name), &block).unwrap();
+        }
+
+        async fn children(
+            db: &Database,
+            sg: &str,
+        ) -> Vec<persistence_inbox::repositories::inbox::InboxItemRow> {
+            inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap()
+        }
+
+        fn child_of<'a>(
+            rows: &'a [persistence_inbox::repositories::inbox::InboxItemRow],
+            prefix: &str,
+        ) -> &'a persistence_inbox::repositories::inbox::InboxItemRow {
+            rows.iter().find(|c| c.group_key.starts_with(prefix)).unwrap()
+        }
+
+        /// Finding 1: a group scan that read the folder before another scan
+        /// committed is stale; it never deletes the newer child or its edit.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn older_group_scan_keeps_the_newer_child_and_its_edit() {
+            let db = test_db().await;
+            let sg = "sg-r5-fence";
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            insert_source_group_with_item(&db, sg, "item-r5-fence", "root-r5-fence", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+            let (pool, folder) = (db.pool().clone(), tmp.path().to_owned());
+            test_hooks::set(test_hooks::Point::AfterRecheck, sg, move || {
+                write_fits_full(
+                    &folder,
+                    "dark_b.fits",
+                    "Dark Frame",
+                    None,
+                    None,
+                    Some(300.0),
+                    None,
+                );
+                block_on_db(classify_source_group(&pool, "sg-r5-fence", &folder)).unwrap();
+                let rows =
+                    block_on_db(inbox_repo::list_inbox_sub_items(&pool, "sg-r5-fence")).unwrap();
+                let dark = child_of(&rows, "type=dark").id.clone();
+                block_on_db(repo::set_overrides(
+                    &pool,
+                    &dark,
+                    "dark_b.fits",
+                    Some("dark"),
+                    None,
+                    None,
+                    None,
+                ))
+                .unwrap();
+            });
+            let err = classify_source_group(db.pool(), sg, tmp.path())
+                .await
+                .expect_err("the older scan must be stale");
+            assert_eq!(err.code, ErrorCode::ClassificationStale, "{err:?}");
+
+            let rows = children(&db, sg).await;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            let dark = child_of(&rows, "type=dark");
+            let evidence = inbox_repo::list_evidence(db.pool(), &dark.id).await.unwrap();
+            assert_eq!(evidence.len(), 1, "{evidence:#?}");
+            assert_eq!(evidence[0].manual_override.as_deref(), Some("dark"));
+        }
+
+        /// A light and a dark child, with a plan linking the light; then a
+        /// second light joins the folder, so any rescan of the light would
+        /// change its count.
+        async fn linked_light(db: &Database, sg: &str) -> (tempfile::TempDir, String) {
+            use persistence_plans::repositories::plans;
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            write_fits_full(tmp.path(), "dark_b.fits", "Dark Frame", None, None, Some(300.0), None);
+            insert_source_group_with_item(db, sg, &format!("item-{sg}"), &format!("root-{sg}"), "")
+                .await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let light = child_of(&children(db, sg).await, "type=light").id.clone();
+            let plan_id = format!("plan-{sg}");
+            plans::insert_plan(
+                db.pool(),
+                &plans::InsertPlan {
+                    id: &plan_id,
+                    title: "Test plan",
+                    origin: "inbox",
+                    origin_path: None,
+                    plan_type: "split",
+                    destructive_destination: "archive",
+                    parent_plan_id: None,
+                    total_bytes_required: 0,
+                },
+            )
+            .await
+            .unwrap();
+            inbox_repo::insert_plan_link_conn(
+                db.pool().acquire().await.unwrap().as_mut(),
+                &light,
+                &plan_id,
+            )
+            .await
+            .unwrap();
+            inbox_repo::update_inbox_item_state(db.pool(), &light, "plan_open").await.unwrap();
+            write_complete_light(tmp.path(), "light_c.fits");
+            (tmp, light)
+        }
+
+        async fn linked_snapshot(db: &Database, id: &str) -> String {
+            let row = inbox_repo::get_inbox_item(db.pool(), id).await.unwrap();
+            let evidence = inbox_repo::list_evidence(db.pool(), id).await.unwrap();
+            let files: Vec<&str> = evidence.iter().map(|e| e.relative_file_path.as_str()).collect();
+            format!(
+                "{} {} {} {:?} {:?}",
+                row.state, row.file_count, row.group_key, row.content_signature, files
+            )
+        }
+
+        /// Finding 2: a direct rescan of a plan-linked child is refused and
+        /// changes nothing.
+        #[tokio::test]
+        async fn direct_rescan_of_a_linked_child_is_refused() {
+            let db = test_db().await;
+            let sg = "sg-r5-link-direct";
+            let (tmp, light) = linked_light(&db, sg).await;
+            let before = linked_snapshot(&db, &light).await;
+            let err = classify(db.pool(), force(&light, tmp.path()))
+                .await
+                .expect_err("a linked child must not be rescanned");
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "{err:?}");
+            assert_eq!(linked_snapshot(&db, &light).await, before);
+            assert!(before.starts_with("plan_open 1 "), "{before}");
+        }
+
+        /// Every child of the group, with its files and manual types.
+        async fn group_snapshot(db: &Database, sg: &str) -> String {
+            let mut out = Vec::new();
+            for row in children(db, sg).await {
+                out.push(linked_snapshot(db, &row.id).await);
+                let evidence = inbox_repo::list_evidence(db.pool(), &row.id).await.unwrap();
+                let manual: Vec<_> = evidence
+                    .iter()
+                    .map(|e| (e.relative_file_path.clone(), e.manual_override.clone()))
+                    .collect();
+                out.push(format!("{} {manual:?}", row.id));
+            }
+            out.sort();
+            out.join("\n")
+        }
+
+        /// Finding 2 (review 5) and the review-6 ruling: rescanning the
+        /// linked child's sibling is refused and changes no row.
+        #[tokio::test]
+        async fn sibling_rescan_of_a_linked_group_is_refused() {
+            let db = test_db().await;
+            let sg = "sg-r5-link-sibling";
+            let (tmp, light) = linked_light(&db, sg).await;
+            let before = group_snapshot(&db, sg).await;
+            let dark = child_of(&children(&db, sg).await, "type=dark").id.clone();
+            let err = classify(db.pool(), force(&dark, tmp.path()))
+                .await
+                .expect_err("a group with a linked child must not be rescanned");
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "{err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+            assert!(linked_snapshot(&db, &light).await.starts_with("plan_open 1 "));
+        }
+
+        /// Finding 2 (review 5) and the review-6 ruling: the source-group
+        /// command is refused and changes no row.
+        #[tokio::test]
+        async fn group_rescan_of_a_linked_group_is_refused() {
+            let db = test_db().await;
+            let sg = "sg-r5-link-group";
+            let (tmp, _light) = linked_light(&db, sg).await;
+            let before = group_snapshot(&db, sg).await;
+            let err = classify_source_group(db.pool(), sg, tmp.path())
+                .await
+                .expect_err("a group with a linked child must not be rescanned");
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "{err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+        }
+
+        /// Review 6 blocker 1: the dark sibling's file is saved as `light`
+        /// with light grouping metadata, so a rescan would move it into the
+        /// linked light child and delete the sibling. Every entry refuses
+        /// before any write; both children and the saved type survive.
+        #[tokio::test]
+        async fn regroup_into_a_linked_child_is_refused() {
+            let db = test_db().await;
+            let sg = "sg-r6-into-linked";
+            let (tmp, _light) = linked_light(&db, sg).await;
+            std::fs::remove_file(tmp.path().join("light_c.fits")).unwrap();
+            write_complete_frame(tmp.path(), "dark_b.fits", "Dark Frame");
+            let dark = child_of(&children(&db, sg).await, "type=dark").id.clone();
+            repo::set_overrides(db.pool(), &dark, "dark_b.fits", Some("light"), None, None, None)
+                .await
+                .unwrap();
+            let before = group_snapshot(&db, sg).await;
+            assert!(before.contains("Some(\"light\")"), "{before}");
+
+            let err = classify_source_group(db.pool(), sg, tmp.path()).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "group: {err:?}");
+            let err = classify(db.pool(), force(&dark, tmp.path())).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "sibling: {err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+            assert_eq!(children(&db, sg).await.len(), 2);
+        }
+
+        /// Review 6 blocker 2: the linked light's own file now reads as a
+        /// dark of another size, so a rescan would list it in a second
+        /// child. The rescan refuses; the path keeps exactly one owner.
+        #[tokio::test]
+        async fn regroup_out_of_a_linked_child_is_refused() {
+            let db = test_db().await;
+            let sg = "sg-r6-out-of-linked";
+            let (tmp, light) = linked_light(&db, sg).await;
+            std::fs::remove_file(tmp.path().join("light_c.fits")).unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Dark Frame",
+                None,
+                None,
+                Some(300.0),
+                None,
+            );
+            let before = group_snapshot(&db, sg).await;
+
+            let err = classify_source_group(db.pool(), sg, tmp.path()).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "group: {err:?}");
+            let err = classify(db.pool(), force(&light, tmp.path())).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "child: {err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+            let mut owners = 0;
+            for row in children(&db, sg).await {
+                let evidence = inbox_repo::list_evidence(db.pool(), &row.id).await.unwrap();
+                owners +=
+                    evidence.iter().filter(|e| e.relative_file_path == "light_a.fits").count();
+            }
+            assert_eq!(owners, 1, "light_a.fits must have one owner");
+        }
+
+        /// Review 6 blocker 3: a `reclassify_v2` that collected its records
+        /// before a group scan committed a new child is stale; it never
+        /// deletes the newer child or its saved type.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn older_reclassify_keeps_the_newer_child_and_its_edit() {
+            use contracts_core::inbox::InboxReclassifyV2Request;
+            let db = test_db().await;
+            let sg = "sg-r6-reclassify";
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            insert_source_group_with_item(&db, sg, "item-r6-recl", "root-r6-recl", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+            let (pool, folder) = (db.pool().clone(), tmp.path().to_owned());
+            test_hooks::set(test_hooks::Point::ReadWorker, sg, move || {
+                write_fits_full(
+                    &folder,
+                    "dark_b.fits",
+                    "Dark Frame",
+                    None,
+                    None,
+                    Some(300.0),
+                    None,
+                );
+                block_on_db(classify_source_group(&pool, "sg-r6-reclassify", &folder)).unwrap();
+                let rows = block_on_db(inbox_repo::list_inbox_sub_items(&pool, "sg-r6-reclassify"))
+                    .unwrap();
+                let dark = child_of(&rows, "type=dark").id.clone();
+                block_on_db(repo::set_overrides(
+                    &pool,
+                    &dark,
+                    "dark_b.fits",
+                    Some("dark"),
+                    None,
+                    None,
+                    None,
+                ))
+                .unwrap();
+            });
+            let err = crate::reclassify::reclassify_v2(
+                db.pool(),
+                InboxReclassifyV2Request {
+                    root_absolute_path: tmp.path().to_string_lossy().into_owned(),
+                    source_group_id: Some(sg.to_owned()),
+                    inbox_item_id: None,
+                    overrides: vec![],
+                    bulk: vec![],
+                },
+            )
+            .await
+            .expect_err("the older reclassify must be stale");
+            assert_eq!(err.code, ErrorCode::ClassificationStale, "{err:?}");
+
+            let rows = children(&db, sg).await;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            let dark = child_of(&rows, "type=dark");
+            let evidence = inbox_repo::list_evidence(db.pool(), &dark.id).await.unwrap();
+            assert_eq!(evidence.len(), 1, "{evidence:#?}");
+            assert_eq!(evidence[0].manual_override.as_deref(), Some("dark"));
+        }
+
+        /// Review 7 blocker: a plan opens on another connection after
+        /// `reclassify_v2` passed its first plan check but before its edit
+        /// is written. The call is refused and the saved frame type, on the
+        /// evidence row and in the durable override table, stays `dark`.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn refused_reclassify_keeps_the_saved_frame_type() {
+            use contracts_core::inbox::{InboxReclassifyFileOverride, InboxReclassifyV2Request};
+            use persistence_plans::repositories::plans;
+            let sg = "sg-r7-staged";
+            let db_dir = tempfile::tempdir().unwrap();
+            let url = format!("sqlite://{}?mode=rwc", db_dir.path().join("r7.db").display());
+            let db = Database::connect(&url).await.unwrap();
+            db.migrate().await.unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            write_fits_full(tmp.path(), "dark_b.fits", "Dark Frame", None, None, Some(300.0), None);
+            insert_source_group_with_item(&db, sg, "item-r7", "root-r7", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+
+            let request = |frame_type: &str| {
+                let mut props = std::collections::HashMap::new();
+                props.insert("frameType".to_owned(), serde_json::json!(frame_type).into());
+                InboxReclassifyV2Request {
+                    root_absolute_path: tmp.path().to_string_lossy().into_owned(),
+                    source_group_id: Some(sg.to_owned()),
+                    inbox_item_id: None,
+                    overrides: vec![InboxReclassifyFileOverride {
+                        file_path: "dark_b.fits".to_owned(),
+                        properties: props,
+                    }],
+                    bulk: vec![],
+                }
+            };
+            crate::reclassify::reclassify_v2(db.pool(), request("dark")).await.unwrap();
+
+            let pool = db.pool().clone();
+            test_hooks::set(test_hooks::Point::ReadWorker, sg, move || {
+                let rows =
+                    block_on_db(inbox_repo::list_inbox_sub_items(&pool, "sg-r7-staged")).unwrap();
+                let light = child_of(&rows, "type=light").id.clone();
+                block_on_db(plans::insert_plan(
+                    &pool,
+                    &plans::InsertPlan {
+                        id: "plan-r7",
+                        title: "Test plan",
+                        origin: "inbox",
+                        origin_path: None,
+                        plan_type: "split",
+                        destructive_destination: "archive",
+                        parent_plan_id: None,
+                        total_bytes_required: 0,
+                    },
+                ))
+                .unwrap();
+                let mut conn = block_on_db(pool.acquire()).unwrap();
+                block_on_db(inbox_repo::insert_plan_link_conn(conn.as_mut(), &light, "plan-r7"))
+                    .unwrap();
+                drop(conn);
+                block_on_db(inbox_repo::update_inbox_item_state(&pool, &light, "plan_open"))
+                    .unwrap();
+            });
+            let err = crate::reclassify::reclassify_v2(db.pool(), request("light"))
+                .await
+                .expect_err("a plan opened meanwhile must refuse the edit");
+            assert!(
+                matches!(err.code, ErrorCode::InboxHasOpenPlan | ErrorCode::ClassificationStale),
+                "{err:?}"
+            );
+
+            let rows = children(&db, sg).await;
+            let dark = child_of(&rows, "type=dark");
+            let evidence = inbox_repo::list_evidence(db.pool(), &dark.id).await.unwrap();
+            let saved = evidence.iter().find(|e| e.relative_file_path == "dark_b.fits").unwrap();
+            assert_eq!(saved.manual_override.as_deref(), Some("dark"), "{evidence:#?}");
+            let durable: Option<String> = sqlx::query_scalar(
+                "SELECT value FROM inbox_file_overrides \
+                 WHERE source_group_id = ? AND relative_file_path = 'dark_b.fits' \
+                 AND property_key = 'frameType'",
+            )
+            .bind(sg)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+            assert_eq!(durable.as_deref(), Some("dark"));
+        }
+
+        /// Finding 4: a filter-only override keeps its stale warning across
+        /// child and group rescans; only a save clears it.
+        #[tokio::test]
+        async fn rescan_keeps_a_filter_only_stale_warning() {
+            let db = test_db().await;
+            let sg = "sg-r5-filter-stale";
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            insert_source_group_with_item(&db, sg, "item-r5-fs", "root-r5-fs", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let light = children(&db, sg).await.remove(0);
+            repo::set_overrides(db.pool(), &light.id, "light_a.fits", None, Some("Ha"), None, None)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE inbox_classification_evidence SET override_stale = 1 \
+                 WHERE inbox_item_id = ?",
+            )
+            .bind(&light.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+            let stale = |id: String| {
+                let pool = db.pool().clone();
+                async move {
+                    let v: i64 = sqlx::query_scalar(
+                        "SELECT override_stale FROM inbox_classification_evidence \
+                         WHERE inbox_item_id = ? AND relative_file_path = 'light_a.fits'",
+                    )
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    v
+                }
+            };
+
+            classify(db.pool(), force(&light.id, tmp.path())).await.unwrap();
+            assert_eq!(stale(light.id.clone()).await, 1, "a child rescan keeps the warning");
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            assert_eq!(stale(light.id.clone()).await, 1, "a group rescan keeps the warning");
+            repo::set_overrides(db.pool(), &light.id, "light_a.fits", None, Some("Ha"), None, None)
+                .await
+                .unwrap();
+            assert_eq!(stale(light.id.clone()).await, 0, "a save clears it");
+        }
+
+        /// Finding 7: a forced child classify returns the destination
+        /// preview, and the cached answer returns the same path.
+        #[tokio::test]
+        async fn child_classify_returns_the_destination_preview() {
+            let db = test_db().await;
+            let sg = "sg-r5-preview";
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            insert_source_group_with_item(&db, sg, "item-r5-pv", "root-r5-pv", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let light = children(&db, sg).await.remove(0);
+
+            let fresh = classify(db.pool(), force(&light.id, tmp.path())).await.unwrap();
+            let cached = classify(
+                db.pool(),
+                ClassifyRequest { force_rescan: false, ..force(&light.id, tmp.path()) },
+            )
+            .await
+            .unwrap();
+            for resp in [&fresh, &cached] {
+                assert_eq!(resp.breakdown.len(), 1, "{resp:#?}");
+                // The light's own header: OBJECT, FILTER, DATE-OBS, type.
+                let preview = resp.breakdown[0].destination_preview.as_deref();
+                assert_eq!(preview, Some("M42/Ha/2025-10-10/light/"), "{resp:#?}");
+            }
+            assert_eq!(
+                fresh.breakdown[0].destination_preview,
+                cached.breakdown[0].destination_preview
+            );
+        }
     }
 }

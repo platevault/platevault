@@ -27,12 +27,13 @@ use time::macros::{date, datetime};
 use uuid::Uuid;
 
 /// Planning tables, children first.
-const PLANNING_TABLES: [&str; 7] = [
+const PLANNING_TABLES: [&str; 8] = [
     "reminder_deliveries",
     "reminder_subscriptions",
-    "target_plans",
+    "night_plan_targets",
+    "night_plans",
     "reminder_lead_time",
-    "home_criteria",
+    "library_plan_criteria",
     "planning_settings",
     "observing_sites",
 ];
@@ -44,6 +45,7 @@ fn backyard_input() -> SiteInput {
         longitude_deg: 5.12,
         elevation_m: Some(5.0),
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
     }
 }
 
@@ -54,6 +56,7 @@ fn athens_input() -> SiteInput {
         longitude_deg: 23.73,
         elevation_m: Some(100.0),
         time_zone: "Europe/Athens".into(),
+        obstruction_floor_deg: None,
     }
 }
 
@@ -265,21 +268,51 @@ async fn editing_a_subscribed_site_moves_its_subscriptions_to_reconfirmation() {
 }
 
 #[tokio::test]
-async fn the_planned_mark_commits_its_own_revision_and_leaves_the_target_unchanged() {
-    let Planning { fx, catalog, ngc, .. } = planning().await;
+async fn each_night_has_its_own_plan_under_its_own_revision_and_leaves_targets_unchanged() {
+    let Planning { fx, catalog, ngc, ic, .. } = planning().await;
+    let (tonight, tomorrow) = (date!(2026 - 10 - 24), date!(2026 - 10 - 25));
     let before = catalog.target(ngc.candidate.id).await.unwrap();
-    let unmarked = catalog.target_plan(ngc.candidate.id).await.unwrap();
-    assert_eq!((unmarked.planned, unmarked.revision, unmarked.updated_at), (false, 0, None));
-    let planned = catalog.set_target_planned(ngc.candidate.id, true, 0).await.unwrap();
-    assert_eq!((planned.planned, planned.revision), (true, 1));
-    let stale = catalog.set_target_planned(ngc.candidate.id, false, 0).await.unwrap_err();
-    conflict_at(&stale, ngc.candidate.id, 1);
-    let unknown = catalog.set_target_planned(Uuid::new_v4(), true, 0).await.unwrap_err();
+    let empty = catalog.night_plan(tonight).await.unwrap();
+    assert_eq!((empty.night, empty.targets.len(), empty.revision), (tonight, 0, 0));
+    assert_eq!(empty.updated_at, None);
+
+    let added = catalog.set_night_planned(ngc.candidate.id, tonight, true, 0).await.unwrap();
+    assert_eq!((added.targets.clone(), added.revision), (vec![ngc.candidate.id], 1));
+    let second = catalog.set_night_planned(ic.candidate.id, tonight, true, 1).await.unwrap();
+    assert_eq!(
+        (second.targets.clone(), second.revision),
+        (vec![ngc.candidate.id, ic.candidate.id], 2)
+    );
+    // Another night's plan is its own record, at its own revision.
+    let other = catalog.set_night_planned(ic.candidate.id, tomorrow, true, 0).await.unwrap();
+    assert_eq!((other.targets.clone(), other.revision), (vec![ic.candidate.id], 1));
+
+    let stale = catalog.set_night_planned(ngc.candidate.id, tonight, false, 1).await.unwrap_err();
+    conflict_at(&stale, persistence_library::night_plan_id(tonight), 2);
+    let unknown = catalog.set_night_planned(Uuid::new_v4(), tonight, true, 2).await.unwrap_err();
     assert_eq!(kind(&unknown), "not_found");
-    assert_eq!(kind(&catalog.target_plan(Uuid::new_v4()).await.unwrap_err()), "not_found");
+    assert_eq!(catalog.night_plan(tonight).await.unwrap(), second);
+
+    let removed = catalog.set_night_planned(ngc.candidate.id, tonight, false, 2).await.unwrap();
+    assert_eq!((removed.targets.clone(), removed.revision), (vec![ic.candidate.id], 3));
+    let planned = catalog.planned_targets(tonight, tomorrow).await.unwrap();
+    assert_eq!(
+        planned,
+        BTreeMap::from([(tonight, vec![ic.candidate.id]), (tomorrow, vec![ic.candidate.id])])
+    );
+
+    let stale = catalog.delete_night_plan(tonight, 2).await.unwrap_err();
+    conflict_at(&stale, persistence_library::night_plan_id(tonight), 3);
+    let deleted = catalog.delete_night_plan(tonight, 3).await.unwrap();
+    // The plan keeps its revision after its last Target leaves: none is reused.
+    assert_eq!((deleted.targets.len(), deleted.revision), (0, 4));
+    assert_eq!(catalog.night_plan(tonight).await.unwrap(), deleted);
+    assert_eq!(
+        catalog.planned_targets(tonight, tomorrow).await.unwrap(),
+        BTreeMap::from([(tomorrow, vec![ic.candidate.id])])
+    );
     let after = catalog.target(ngc.candidate.id).await.unwrap();
     assert_eq!(after, before);
-    assert_eq!(after.decision_revision, ngc.decision_revision);
     assert!(catalog.reminder_subscription(ngc.candidate.id).await.unwrap().is_none());
     drop(fx);
 }
@@ -540,14 +573,14 @@ async fn a_delivery_identity_is_claimed_once_and_a_sending_row_reopens_uncertain
 async fn reopen_restores_every_planning_record_unchanged() {
     let Planning { fx, catalog, ngc, backyard, .. } = planning().await;
     catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
-    catalog.set_target_planned(ngc.candidate.id, true, 0).await.unwrap();
+    catalog.set_night_planned(ngc.candidate.id, date!(2026 - 10 - 24), true, 0).await.unwrap();
     catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
     let start = datetime!(2026-10-24 22:01 UTC);
     let delivery = claim(&ngc, &backyard, start);
     catalog.claim_reminder_delivery(&delivery).await.unwrap();
     catalog.finish_reminder_delivery(&delivery.key, &DeliveryOutcome::Submitted).await.unwrap();
     let sites = catalog.list_sites().await.unwrap();
-    let plan = catalog.target_plan(ngc.candidate.id).await.unwrap();
+    let plan = catalog.night_plan(date!(2026 - 10 - 24)).await.unwrap();
     let subscriptions = catalog.reminder_subscriptions(None).await.unwrap();
     let deliveries = catalog.reminder_deliveries(0, 10).await.unwrap();
     let rows = dump(&fx.db, &PLANNING_TABLES).await;
@@ -555,23 +588,92 @@ async fn reopen_restores_every_planning_record_unchanged() {
 
     let reopened = Catalog::open(&fx.db).await.unwrap();
     assert_eq!(reopened.list_sites().await.unwrap(), sites);
-    assert_eq!(reopened.target_plan(ngc.candidate.id).await.unwrap(), plan);
+    assert_eq!(reopened.night_plan(date!(2026 - 10 - 24)).await.unwrap(), plan);
     assert_eq!(reopened.reminder_subscriptions(None).await.unwrap(), subscriptions);
     assert_eq!(reopened.reminder_deliveries(0, 10).await.unwrap(), deliveries);
     reopened.close().await.unwrap();
     assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, rows);
 }
 
+/// A version 31 catalog, created from that version's own DDL with a saved
+/// Target and its per-Target Planned mark, opens at the current version: the
+/// mark's table is gone and no night's plan holds the Target, the Target is
+/// kept, and Add to plan then writes a night's plan from revision 0.
+#[tokio::test]
+async fn a_version_31_catalog_upgrades_and_carries_no_planned_mark_into_a_night() {
+    let fx = Fixture::new();
+    let target_id = Uuid::from_u128(0x31);
+    let options =
+        SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true).foreign_keys(false);
+    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v31.sql")).execute(&mut conn).await.unwrap();
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 31, "the fixture records its own version");
+    sqlx::query(
+        "INSERT INTO target_plans (target_id, planned, revision, updated_at) \
+         VALUES (?1, 1, 1, '2026-10-20T20:00:00Z')",
+    )
+    .bind(target_id.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let tonight = date!(2026 - 10 - 21);
+    assert_eq!(catalog.night_plan(tonight).await.unwrap().revision, 0);
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let plan = catalog.set_night_planned(ngc.candidate.id, tonight, true, 0).await.unwrap();
+    assert_eq!((plan.targets, plan.revision), (vec![ngc.candidate.id], 1));
+    catalog.close().await.unwrap();
+
+    let mut conn = raw(&fx.db).await;
+    let version: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    let marks: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'target_plans'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    let planned: Vec<String> =
+        sqlx::query_scalar("SELECT target_id FROM night_plan_targets ORDER BY target_id")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(version, persistence_library::SCHEMA_VERSION);
+    assert_eq!(version, 32);
+    assert!(marks.is_empty(), "the per-Target mark's table is dropped");
+    assert_eq!(planned, [ngc.candidate.id.to_string()], "the old mark names no night");
+}
+
 #[tokio::test]
 async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl() {
     let fx = Fixture::new();
-    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    // The previous version's shape: every library and Project table and no planning table.
-    let older = persistence_library::SCHEMA_VERSION - 1;
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    catalog.close().await.unwrap();
+    // An older version's shape, before the oldest version a catalog is
+    // upgraded from: every library and Project table, no planning table, and
+    // the per-Target Planned mark (`target_plans`), which names no night.
+    let older = persistence_library::UPGRADE_FROM - 1;
+    let mark = ngc.candidate.id.to_string();
     let mut conn = raw(&fx.db).await;
     let drops = PLANNING_TABLES.map(|table| format!("DROP TABLE {table};")).join(" ");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "{drops} UPDATE catalog_meta SET value = {older} WHERE key = 'schema_version';"
+        "{drops} CREATE TABLE target_plans (target_id TEXT PRIMARY KEY NOT NULL REFERENCES \
+         targets (id), planned INTEGER NOT NULL CHECK (planned IN (0, 1)), revision INTEGER \
+         NOT NULL CHECK (revision > 0), updated_at TEXT NOT NULL) STRICT; \
+         INSERT INTO target_plans VALUES ('{mark}', 1, 1, '2026-10-20T20:00:00Z'); \
+         UPDATE catalog_meta SET value = {older} WHERE key = 'schema_version';"
     )))
     .execute(&mut conn)
     .await
@@ -586,33 +688,40 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     let mut conn = raw(&fx.db).await;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN \
-         ('observing_sites', 'planning_settings', 'home_criteria', 'reminder_lead_time', \
-          'target_plans', 'reminder_subscriptions', 'reminder_deliveries')",
+         ('observing_sites', 'planning_settings', 'library_plan_criteria', 'reminder_lead_time', \
+          'night_plans', 'night_plan_targets', 'reminder_subscriptions', 'reminder_deliveries')",
     )
     .fetch_all(&mut conn)
     .await
     .unwrap();
+    // The mark stays as it was in the old catalog: nothing copies it into a
+    // night's plan or assigns it a night.
+    let marks: Vec<(String, i64, i64)> =
+        sqlx::query_as("SELECT target_id, planned, revision FROM target_plans")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
     conn.close().await.unwrap();
     assert!(tables.is_empty(), "no DDL of this version ran: {tables:?}");
+    assert_eq!(marks, [(mark, 1, 1)]);
 }
 
-/// Home's recorded criteria that are not valid criteria, or not criteria at
-/// all, fail the read as a `PersistenceFailure` naming them; a save over
-/// them still checks its revision.
+/// Recorded library criteria Home reads that are not valid criteria fail the
+/// read as a `PersistenceFailure`; a save over them still checks its
+/// revision.
 #[tokio::test]
 async fn corrupt_home_criteria_fail_the_read() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    catalog.save_home_criteria(0, &criteria()).await.unwrap();
-    let stale = catalog.save_home_criteria(0, &criteria()).await.unwrap_err();
-    conflict_at(&stale, HOME_CRITERIA_ID, 1);
+    // Home stores no flat Moon rule.
+    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria() };
+    catalog.save_home_criteria(1, &home).await.unwrap();
+    let stale = catalog.save_home_criteria(1, &home).await.unwrap_err();
+    conflict_at(&stale, HOME_CRITERIA_ID, 2);
     catalog.close().await.unwrap();
-    for stored in [
-        r#"{"minAltitudeDeg":30.0,"darkness":"astronomical","moon":{"kind":"none"},"minDurationMinutes":0}"#,
-        "not json",
-    ] {
+    for stored in [r#""not a curve set""#, "[]"] {
         let mut conn = raw(&fx.db).await;
-        sqlx::query("UPDATE home_criteria SET criteria = ?1 WHERE id = 1")
+        sqlx::query("UPDATE library_plan_criteria SET moon = ?1 WHERE id = 1")
             .bind(stored)
             .execute(&mut conn)
             .await
@@ -622,7 +731,7 @@ async fn corrupt_home_criteria_fail_the_read() {
         let error = catalog.home_criteria().await.unwrap_err();
         assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{stored}: {error:?}");
         let repair = catalog.editable_home_criteria().await.unwrap();
-        assert_eq!(repair, HomeCriteria { criteria: None, revision: 1 }, "{stored}");
+        assert_eq!(repair, HomeCriteria { criteria: None, revision: 2 }, "{stored}");
         catalog.close().await.unwrap();
     }
 }
