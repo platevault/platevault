@@ -4345,6 +4345,14 @@ export type CorrectionPreview_Serialize = {
 	createdAt: string,
 };
 
+/**
+ *  How corrected header values reach an application (PREP-FR-03). Apply
+ *  plans isolated patched copies for every profile: a Configuration proof
+ *  only says the application can load the View, not that it takes corrected
+ *  values from its settings.
+ */
+export type CorrectionRoute = "patched_copies";
+
 /**  Coverage is split by session, location and availability, not just session. */
 export type CoverageContribution = {
 	sessionId: string,
@@ -8071,6 +8079,11 @@ export type Profile = {
 	kind: ProfileKind,
 	executable: NativePathWire | null,
 	args: string[],
+	/**
+	 *  How Apply delivers this profile's corrected values. Read by the
+	 *  Applications page; Apply matches on the same enum.
+	 */
+	correctionRoute: CorrectionRoute,
 	capabilityEvidence: CapabilityEvidence,
 	revision: number,
 	createdAt: string,
