@@ -30,7 +30,7 @@ export default defineConfig({
     starlight({
       title: "PlateVault",
       description:
-        "PlateVault is a desktop app that catalogues astrophotography sessions, groups them into projects and prepares them for PixInsight or Siril.",
+        "PlateVault is a desktop app that catalogues astrophotography frames as sessions, collects them in projects and prepares them for PixInsight WBPP or Siril.",
       // en-GB only for now. Add locales here when translations exist.
       locales: { root: { label: "English", lang: "en-GB" } },
       // The build fails on a broken internal link or anchor.

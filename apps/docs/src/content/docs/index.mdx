@@ -1,9 +1,9 @@
 ---
-title: Sort your astrophotography frames into sessions and projects
-description: "PlateVault is a desktop app that catalogues astrophotography sessions, groups them into projects and prepares them for PixInsight or Siril."
+title: Organise your astrophotography frames into sessions and projects
+description: "PlateVault is a desktop app that catalogues astrophotography frames as sessions, collects them in projects and prepares them for PixInsight WBPP or Siril."
 template: splash
 hero:
-  tagline: PlateVault imports your frames, groups them into sessions and builds a project folder for PixInsight WBPP or Siril.
+  tagline: PlateVault indexes your frames as sessions, tracks projects against your goals and builds the folder that PixInsight WBPP or Siril processes.
   image:
     html: |
       <svg class="pv-hero-plate" viewBox="0 0 640 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Decorative observatory plate: a plate-solve reticle over a faint starfield with corner registration ticks.">
@@ -74,12 +74,24 @@ import DownloadDetect from '../../components/DownloadDetect.astro';
 
 <section class="pv-chapter">
 	<div class="pv-chapter-copy">
+		## Start from the folders you have
+
+		PlateVault keeps its library on your computer. In first-run setup, add
+		your existing capture and calibration folders. The setup scan indexes
+		the frames already there and leaves the files where they are. If a
+		drive's path changes, choose the folder again in Settings.
+	</div>
+</section>
+
+<section class="pv-chapter">
+	<div class="pv-chapter-copy">
 		## Import from a card, drive or folder
 
-		Pick the source in the Import sheet and check the preview. Choose Copy
-		to keep the source files. Choose Move to send them to the system Trash.
-		Lights go to your Captures folder. Calibration frames go to your
-		Calibration folder.
+		Pick the source in the Import sheet and check the preview. Lights go to
+		a Captures folder. Calibration frames go to a Calibration folder. Copy
+		keeps the source files. With Move, PlateVault checks each copy and then
+		sends the source file to the system Trash. If the Trash refuses a file,
+		Move keeps it.
 	</div>
 </section>
 
@@ -87,33 +99,38 @@ import DownloadDetect from '../../components/DownloadDetect.astro';
 	<div class="pv-chapter-copy">
 		## Review each session
 
-		PlateVault groups imported frames into sessions. For each new session,
-		confirm the target and the rig. Then mark each frame as picked or
-		rejected, or select frames by a measurement such as FWHM.
+		PlateVault groups imported frames into sessions. If PlateVault asks
+		about a new session, confirm its target and rig. Then mark each frame
+		Usable or Unusable. To mark many frames at once, select them by a
+		measurement such as FWHM.
 	</div>
 </section>
 
 <section class="pv-chapter">
 	<div class="pv-chapter-copy">
-		## Work through a project in steps
+		## Prepare a project for processing
 
-		A project collects sessions for its subjects and tracks them against
-		your goals. Its steps are:
+		A project collects the sessions you choose for its subjects, and
+		PlateVault suggests sessions that fit. A project has these tabs:
 
 		1. Sessions: choose the sessions.
-		2. Calibrate: check the flats, darks and bias.
-		3. View: build the folder that PixInsight WBPP or Siril opens.
-		4. Output: keep your results.
-		5. Wrap up: clean up, archive and close the project.
+		2. Calibrate: see which calibration frames each session uses or skips.
+		3. View: open Apply…, review the changes, then select Apply to build the View folder. Add that folder in PixInsight WBPP or Siril.
+		4. Output: see the files in the project's output folder.
+
+		PlateVault does not calibrate or stack images. Your processing tool
+		does. When you finish, Wrap up lets you choose what to clean up. Then
+		close the project, with or without an archive copy.
 	</div>
 </section>
 
 <section class="pv-chapter pv-chapter--closing">
 	<div class="pv-chapter-copy">
-		## Plan the next night
+		## Check targets for a night
 
-		Home and Targets show tonight's conditions at your observing site,
-		including the Moon. On the Targets page, plan a target for a night.
+		Targets shows each target's maximum altitude, imaging time and Moon
+		separation for the site and night you choose. Home shows tonight's
+		darkness and Moon at your default site.
 	</div>
 </section>
 

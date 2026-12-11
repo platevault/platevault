@@ -16,7 +16,8 @@ The site has two parts:
 - Takes each page's title from its first `#` heading.
 - Sets each page's sidebar position from its `NN-` file prefix.
 - Makes `README.md` the manual's index page.
-- Rewrites page links to site URLs.
+- Rewrites relative Markdown links between manual pages to site URLs, and links that leave the
+  manual to the file on GitHub.
 - Copies `docs/manual/images/`.
 
 ## Run
@@ -39,9 +40,10 @@ pnpm --filter @platevault/docs preview
 ```
 
 The build fails on a broken internal link or heading anchor
-(`starlight-links-validator`). The build also fails when
-`src/content/docs/manual/` does not match `docs/manual`: a page missing, extra
-or stale. Output goes to `dist/`.
+(`starlight-links-validator`). The package build copies the manual first. A
+bare `astro build` fails when `src/content/docs/manual/` does not match the
+manual source: a page missing, extra or stale. Then run `pnpm --filter @platevault/docs sync`. Output
+goes to `dist/`.
 
 To build from another copy of the manual, set `MANUAL_DIR` to its folder.
 
@@ -65,6 +67,7 @@ these paths:
 - `pnpm-lock.yaml`
 - the workflow file
 
-On pushes to `main` and on manual runs, it also pushes the built site to the `gh-pages` branch of
+It also publishes on pushes to `main` that touch those paths, and on manual
+runs from `main`. It pushes the built site to the `gh-pages` branch of
 `platevault/platevault.github.io` with the `DOCS_DEPLOY_KEY` secret. GitHub
 Pages serves that branch.
