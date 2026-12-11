@@ -19,6 +19,7 @@ pub mod inbox;
 pub mod ingestion;
 pub mod inventory;
 pub mod inventory_frame;
+pub mod ipc_request;
 pub mod library_requests;
 pub mod lifecycle;
 pub mod log;
@@ -298,6 +299,31 @@ impl ContractError {
     #[must_use]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(error_code::ErrorCode::InternalError, message, ErrorSeverity::Blocking, false)
+    }
+
+    /// `validation.request_invalid` with one entry per offending field.
+    #[must_use]
+    pub fn request_invalid(field_errors: Vec<FieldError>) -> Self {
+        let mut error = Self::new(
+            error_code::ErrorCode::ValidationRequestInvalid,
+            "Request is invalid.",
+            ErrorSeverity::Blocking,
+            false,
+        );
+        error.field_errors = field_errors;
+        error
+    }
+
+    /// `resource.unavailable`: detail-free, so a missing and an unauthorized
+    /// resource look the same to the caller.
+    #[must_use]
+    pub fn resource_unavailable() -> Self {
+        Self::new(
+            error_code::ErrorCode::ResourceUnavailable,
+            "Resource unavailable.",
+            ErrorSeverity::Blocking,
+            false,
+        )
     }
 
     #[must_use]
