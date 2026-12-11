@@ -32,6 +32,7 @@ import { DataTable } from "@/components/app/data-table"
 import { Notice } from "@/components/app/feedback"
 import { SegmentedField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
+import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { fileName, formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -214,6 +215,7 @@ function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined
 
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
   const m = useMessages()
+  const [done, setDone] = useState<{ seq: number; name: string; excluded: boolean; failed?: string } | null>(null)
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
@@ -231,14 +233,34 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
   const rowActions = (item: ImportItem): MenuItem[] => {
     if (!editable) return []
     const typeItems: MenuItem[] = TYPES.filter((t) => t !== itemType(item)).map((t) => ({ id: `type-${t}`, label: frameTypeText(m, t), run: () => write(() => library.importSetType(op.id, op.revision, item.seq, t)) }))
+    // Leave out and Take back in act at once and offer Undo in this dialog, where a toast would sit behind it (063 FR-029).
+    const setExcluded = async (excluded: boolean) => {
+      const result = await write(() => library.importSetExcluded(op.id, op.revision, item.seq, excluded))
+      if (result.ok) setDone({ seq: item.seq, name: fileName(item.relativePath.display), excluded })
+      return result
+    }
     return [
       { submenu: m.import_type_as(), items: typeItems },
-      item.excluded
-        ? { id: "include", label: m.import_take_back(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, false)) }
-        : { id: "exclude", label: m.import_leave_out(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, true)) },
+      item.excluded ? { id: "include", label: m.import_take_back(), run: () => setExcluded(false) } : { id: "exclude", label: m.import_leave_out(), run: () => setExcluded(true) },
     ]
   }
+  const undo = () => {
+    if (!done) return
+    // The write names the revision the dialog holds now, which the write above refreshed.
+    void write(() => library.importSetExcluded(op.id, op.revision, done.seq, !done.excluded)).then((result) => setDone(result.ok ? null : { ...done, failed: failureMessage(m, result.failure) }))
+  }
   return (
-<DataTable label={m.import_column_files()} rows={op.items} columns={columns} getRowId={(i) => String(i.seq)} rowLabel={(i) => fileName(i.relativePath.display)} rowActions={rowActions} scroll="frame" empty={m.import_nothing_to_import()} />
+    <>
+      {done ? (
+        <Notice
+          tone="info"
+          title={done.excluded ? m.import_left_out_notice({ name: done.name }) : m.import_taken_back_notice({ name: done.name })}
+          actions={<ActionBar actions={[{ id: "undo", label: m.wrapup_undo(), run: undo }]} />}
+        >
+          {done.failed}
+        </Notice>
+      ) : null}
+      <DataTable label={m.import_column_files()} rows={op.items} columns={columns} getRowId={(i) => String(i.seq)} rowLabel={(i) => fileName(i.relativePath.display)} rowActions={rowActions} scroll="frame" empty={m.import_nothing_to_import()} />
+    </>
   )
 }

@@ -7905,6 +7905,8 @@
   "import_no_lights": "Nenhum frame de luz",
   "import_take_back": "Incluir de novo",
   "import_leave_out": "Deixar de fora",
+  "import_left_out_notice": "{name} deixado de fora da importação.",
+  "import_taken_back_notice": "{name} incluído de novo na importação.",
   "import_interrupted": "Importação interrompida",
   "import_failed_verification": "Falha na verificação",
   "import_sources_trashed": "Origens na Lixeira",

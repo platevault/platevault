@@ -619,6 +619,23 @@ describe("Review refusals and sources", () => {
     await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(reads))
   })
 
+  it("keeps restoring the other frames when one frame's Undo is refused as stale", async () => {
+    await renderReview()
+    press("a", { mod: true })
+    press("x")
+    const dialog = await screen.findByRole("alertdialog", { name: m.review_bulk_mark_title({ count: 6, n: 6, quality: m.status_unusable() }) })
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: m.store_label_mark_frames({ count: 6, n: 6, quality: m.status_unusable() }) }))
+    await waitFor(() => expect(marksSent()).toHaveLength(6))
+    await waitFor(() => expect(undoNotice()).toBeDefined())
+    // Another window changed frame 1; the host is ahead of this window's cache.
+    host.frames[0] = { ...host.frames[0]!, asset: { ...host.frames[0]!.asset, decisionRevision: host.frames[0]!.asset.decisionRevision + 5 } }
+    act(() => undoNotice()!.action!.run())
+    await waitFor(() => expect(toasts).toHaveBeenCalledWith({ message: m.action_failure_conflict() }))
+    // Frame 1 keeps the other window's change; the other five go back.
+    expect(host.frames[0]!.quality).toBe("unusable")
+    expect(host.frames.slice(1).every((f) => f.quality === "unreviewed")).toBe(true)
+  })
+
   it("names an offline frame's reason on the stage and on its thumbnail", async () => {
     host = installReviewHost()
     const offline = host.frames[0]!
