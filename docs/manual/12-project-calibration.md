@@ -7,7 +7,7 @@ The **Calibrate** step of a project shows the flats, darks and bias each of its 
 1. Select **Projects** in the source list.
 2. Select the project.
 3. Select **Calibrate**.
-4. Look for **Sessions to fix before Apply**. If it is not there, no session has an unsettled, changed or missing pin. Other blockers, such as an offline master, show on the Apply sheet.
+4. Look for **Sessions to fix before Apply**. If it is not there, no unsettled, changed or missing pins are listed here. Other blockers, such as an offline master, show on the Apply sheet.
 5. If it is there, read each row. **Status** names the problem and **Session** names the session.
 
 A row reads one of these:
