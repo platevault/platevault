@@ -31,7 +31,7 @@ use crate::goal_grades::{
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
-use crate::targets_list::strip_curves_in;
+use crate::targets_list::library_band_curves;
 use crate::{
     Band, DarknessWindow, GoalProgress, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
     MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria, Project, ProjectBadge,
@@ -162,8 +162,10 @@ async fn tonight_inputs(snapshot: &mut ReadSnapshot) -> Result<TonightInputs, Li
     let projects: Vec<(&Project, &[GoalProgress])> =
         projects.iter().map(|(project, goals)| (project, goals.as_slice())).collect();
     let goals = unfinished_goals(snapshot, &projects).await?;
-    let avoidance = snapshot.workflow_settings().await?.0.moon_avoidance;
-    let curves = strip_curves_in(snapshot, RigSelection::None).await?;
+    // The saved library Moon curves, not the workflow settings' copy: a save
+    // of the library criteria writes only the library row.
+    let avoidance = snapshot.library_plan_criteria().await?.criteria.moon;
+    let curves = library_band_curves(&avoidance);
     Ok(TonightInputs::Ready(Box::new(ReadyInputs {
         site,
         criteria,
@@ -298,7 +300,7 @@ async fn window_target_inputs(
     for id in targets {
         records.push(snapshot.target(*id).await?);
     }
-    let curves = strip_curves_in(snapshot, RigSelection::None).await?;
+    let curves = library_band_curves(&snapshot.library_plan_criteria().await?.criteria.moon);
     Ok(Some((site, criteria, records, curves)))
 }
 

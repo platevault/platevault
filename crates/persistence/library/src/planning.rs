@@ -30,7 +30,7 @@ use super::{
     conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, plan_criteria,
     revision, to_json, Catalog, Result, MAX_PAGE,
 };
-use crate::workflow_settings::read_workflow_settings;
+use crate::plan_criteria::read_library;
 
 /// The identity a Conflict on the planning settings names.
 pub const PLANNING_SETTINGS_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0001);
@@ -1001,7 +1001,8 @@ where
     };
     let criteria = load_home_criteria(conn).await?;
     let planning = if site.is_some() && criteria.criteria.is_some() {
-        let moon_avoidance = read_workflow_settings(conn).await?.0.moon_avoidance;
+        // The saved library Moon curves, not the workflow settings' copy.
+        let moon_avoidance = read_library(conn).await?.criteria.moon;
         let planned = load_planned_targets(conn, first, last).await?;
         Some(CalendarPlanning { moon_avoidance, planned })
     } else {
@@ -1471,10 +1472,11 @@ mod tests {
         catalog.close().await.unwrap();
     }
 
-    /// Without a default site the calendar reads neither the workflow
-    /// settings nor the plans: an unreadable settings row cannot hide that
-    /// the site is missing. The library criteria are seeded at creation, so
-    /// a default site is all the plan reads wait for.
+    /// Without a default site the calendar reads no plans. With one, its Moon
+    /// curves are the saved library row's (D-W175, astro_plan-9vpwc): an
+    /// unreadable workflow settings row is never read. The library criteria
+    /// are seeded at creation, so a default site is all the plan reads wait
+    /// for.
     #[tokio::test]
     async fn the_calendar_skips_the_plan_reads_without_a_site() {
         let dir = tempfile::tempdir().unwrap();
@@ -1496,8 +1498,9 @@ mod tests {
         assert!(read.site.is_none() && read.planning.is_none());
         let site = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
         catalog.set_default_site(Some(site.id), 0).await.unwrap();
-        let error = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap_err();
-        assert_eq!(error.code().as_str(), "persistence_failure", "{error}");
+        let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
+        let library = crate::plan_criteria::read_library(&mut conn).await.unwrap();
+        assert_eq!(read.planning.unwrap().moon_avoidance, library.criteria.moon);
         drop(conn);
         catalog.close().await.unwrap();
     }

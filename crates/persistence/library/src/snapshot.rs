@@ -8,14 +8,15 @@
 //! commit's rows with another's.
 
 use platevault_model::{
-    Equipment, HomeCriteria, MeasurementMethod, MyTargetMarks, ObservingSite, Project,
-    ProjectDesired, ProjectQuery, ProjectSummary, Revision, RigFilters, TargetRecord,
+    Equipment, HomeCriteria, LibraryPlanCriteria, MeasurementMethod, MyTargetMarks, ObservingSite,
+    Project, ProjectDesired, ProjectQuery, ProjectSummary, Revision, RigFilters, TargetRecord,
     WorkflowSettings,
 };
 use sqlx::{Sqlite, Transaction};
 use time::Date;
 use uuid::Uuid;
 
+use crate::plan_criteria::read_library;
 use crate::planning::{
     calendar_inputs_in, load_default_site, load_home_criteria, load_site, CalendarInputs,
 };
@@ -185,5 +186,13 @@ impl ReadSnapshot {
     /// As [`Catalog::workflow_settings`].
     pub async fn workflow_settings(&mut self) -> Result<(WorkflowSettings, Revision)> {
         read_workflow_settings(&mut self.tx).await
+    }
+
+    /// As [`Catalog::library_plan_criteria`].
+    ///
+    /// # Errors
+    /// As [`Catalog::library_plan_criteria`].
+    pub async fn library_plan_criteria(&mut self) -> Result<LibraryPlanCriteria> {
+        read_library(&mut self.tx).await
     }
 }

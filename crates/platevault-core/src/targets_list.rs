@@ -27,11 +27,11 @@ use crate::rig::rig_in;
 use crate::targets::TargetQuery;
 use crate::{
     AngularSize, Band, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue, DarknessWindow,
-    FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError, MoonAvoidanceCurve,
-    MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria,
-    PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision, RigFit,
-    RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord, TargetRow,
-    TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
+    FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError, MoonAvoidance,
+    MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow,
+    PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision,
+    RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord,
+    TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
     TargetsSearchAction, TargetsSearchResult, TargetsSearchResults, TargetsSearchSource,
     TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
@@ -1021,6 +1021,12 @@ fn digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
         run.push(digit);
     }
     run
+}
+
+/// The library's Moon curves for all seven bands, the strip with no rig:
+/// what Tonight's windows are computed under.
+pub(crate) fn library_band_curves(avoidance: &MoonAvoidance) -> Vec<(Band, MoonAvoidanceCurve)> {
+    BANDS.iter().map(|band| (*band, avoidance.curve(*band))).collect()
 }
 
 /// [`Library::strip_curves`] read in `snapshot`.
