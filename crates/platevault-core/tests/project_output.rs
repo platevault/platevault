@@ -1690,3 +1690,40 @@ async fn an_offer_review_refuses_stale_bytes_and_an_occupied_destination() {
         .unwrap_err();
     refused(&error, "no longer holds the offered master's bytes");
 }
+
+/// Two confirmations of one offer, reviewed for different destinations, overlap:
+/// exactly one master registers; the other registers nothing.
+#[tokio::test]
+async fn two_overlapping_confirmations_of_one_offer_register_one_master() {
+    let world = World::new().await;
+    let (calibration, _root) = calibration_location(&world).await;
+    let (offer, _dark) = offered_dark(&world).await;
+    let review_to = |name: &str| {
+        let destination = AdoptionDestination {
+            location_id: calibration.id,
+            relative_path: native(&format!("masters/{name}.fit")),
+        };
+        let source = offer_source(&offer);
+        let library = &world.library;
+        async move { library.calibration_review_adoption(&source, &destination).await.unwrap() }
+    };
+    let first = review_to("first").await;
+    let second = review_to("second").await;
+
+    let (a, b) = tokio::join!(
+        world.library.calibration_adopt(first.id, first.revision),
+        world.library.calibration_adopt(second.id, second.revision),
+    );
+
+    let completed = [&a, &b]
+        .iter()
+        .filter(|outcome| matches!(outcome, Ok(op) if op.state == AdoptionState::Completed))
+        .count();
+    assert_eq!(completed, 1, "exactly one confirmation registers: {a:#?} {b:#?}");
+    let registered = world
+        .library
+        .calibration_list_adoptions(Some(AdoptionState::Completed), 0, 50)
+        .await
+        .unwrap();
+    assert_eq!(registered.len(), 1, "{registered:#?}");
+}

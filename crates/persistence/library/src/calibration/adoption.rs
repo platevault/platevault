@@ -971,6 +971,11 @@ async fn register(
     master: &AdoptedMaster,
 ) -> Result<AdoptionOperation> {
     require_open(&load_review(conn, review.id).await?, expected)?;
+    // Another review of the same offer may have registered since this one was
+    // confirmed: the offer is rechecked inside the writer, before the insert.
+    if let Some(offered) = &review.source.offer {
+        require_offer_open(conn, offered.offer_id, &review.source.sha256).await?;
+    }
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
          content_sha256, classification, observed, review_id, source_asset_id, provenance, \
