@@ -373,10 +373,7 @@ impl<'a> Facts<'a> {
                 candidate: TrashCandidate {
                     id: Some(frame.key),
                     files: items.iter().map(|item| item.draft.source.path.clone()).collect(),
-                    size_bytes: items
-                        .iter()
-                        .map(|item| item.draft.source.fingerprint.size_bytes)
-                        .sum(),
+                    size_bytes: reclaim(items.iter().map(|item| &item.draft.source)),
                     kept: None,
                 },
                 items,
@@ -415,7 +412,7 @@ impl<'a> Facts<'a> {
                             candidate: TrashCandidate {
                                 id: Some(extra.id),
                                 files: vec![evidence.path.clone()],
-                                size_bytes: evidence.fingerprint.size_bytes,
+                                size_bytes: reclaim([&evidence]),
                                 kept: Some(kept.path.clone()),
                             },
                             items: vec![TrashItemDraft {
@@ -506,7 +503,7 @@ fn offers(
                                 candidate: TrashCandidate {
                                     id: None,
                                     files: vec![evidence.path.clone()],
-                                    size_bytes: evidence.fingerprint.size_bytes,
+                                    size_bytes: reclaim([&evidence]),
                                     kept: kept.as_ref().map(|kept| kept.path.clone()),
                                 },
                                 items: vec![TrashItemDraft {
@@ -551,15 +548,14 @@ fn offers(
     let groups: Vec<TrashGroupOffer> = TrashGroup::ORDER
         .into_iter()
         .map(|group| {
-            let items: Vec<TrashCandidate> = planned
-                .get(&group)
-                .into_iter()
-                .flatten()
-                .map(|planned| planned.candidate.clone())
-                .collect();
+            let rows = planned.get(&group).into_iter().flatten();
+            let items: Vec<TrashCandidate> =
+                rows.clone().map(|planned| planned.candidate.clone()).collect();
             TrashGroupOffer {
                 group,
-                size_bytes: items.iter().map(|item| item.size_bytes).sum(),
+                size_bytes: reclaim(
+                    rows.flat_map(|planned| planned.items.iter().map(|item| &item.draft.source)),
+                ),
                 items,
                 refused: refused.remove(&group).unwrap_or_default(),
                 preselected: false,
@@ -567,7 +563,14 @@ fn offers(
         })
         .collect();
     let digest = {
-        let encoded = serde_json::to_vec(&(&groups, &protected_masters))
+        // The bytes each move relies on: a `Processing/` file rewritten
+        // after the review, whatever its size, stales the consent.
+        let sources: Vec<_> = planned
+            .values()
+            .flatten()
+            .flat_map(|row| row.items.iter().map(|item| &item.draft.source))
+            .collect();
+        let encoded = serde_json::to_vec(&(consented(&groups), &protected_masters, sources))
             .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
         hex::encode(Sha256::digest(encoded))
     };
@@ -646,6 +649,91 @@ fn library_copy(
         fingerprint: ObservationFingerprint { content_sha256: None, ..copy.fingerprint.clone() },
         sha256: Some(sha256),
     })
+}
+
+/// What the user's consent covers: every row with its files, kept copies
+/// and refusals, but not the reclaim estimates. Those are read live from
+/// the disk; a change to an estimate alone never stales the request, and a
+/// catalogued copy gone since the review is the move's own check to refuse
+/// by name.
+pub(super) fn consented(groups: &[TrashGroupOffer]) -> Vec<TrashGroupOffer> {
+    groups
+        .iter()
+        .cloned()
+        .map(|mut group| {
+            group.size_bytes = 0;
+            for item in &mut group.items {
+                item.size_bytes = 0;
+            }
+            group
+        })
+        .collect()
+}
+
+/// What moving `files` to the OS Trash frees (STO-FR-14): a file's bytes
+/// count once, however many of its names move, and only when every name it
+/// has moves with it; a hard link left outside keeps them on disk. A path
+/// listed twice is one name. A file whose names can't be counted frees
+/// nothing that can be promised, so it counts 0.
+pub(super) fn reclaim<'e>(files: impl IntoIterator<Item = &'e EntryEvidence>) -> u64 {
+    let mut seen = BTreeSet::new();
+    let mut linked: BTreeMap<FileNode, (BTreeSet<PathBuf>, u64)> = BTreeMap::new();
+    let mut total = 0;
+    for file in files {
+        let Ok(path) = file.path.to_path_buf() else { continue };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        match file_node(&path) {
+            Some((_, 1)) => total += file.fingerprint.size_bytes,
+            Some((node, _)) => {
+                let entry = linked.entry(node).or_insert((BTreeSet::new(), 0));
+                entry.0.insert(path);
+                entry.1 = file.fingerprint.size_bytes;
+            }
+            None => {}
+        }
+    }
+    total
+        + linked
+            .iter()
+            .filter(|(node, (moving, _))| moving.len() as u64 >= node.links)
+            .map(|(_, (_, size))| size)
+            .sum::<u64>()
+}
+
+/// One file on disk, whatever its names: its device, its file number on it
+/// and how many names it has.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct FileNode {
+    device: u64,
+    file: u64,
+    links: u64,
+}
+
+/// The file `path` names and its link count, read from one stat of the
+/// entry itself; `None` when either can't be read.
+#[cfg(unix)]
+fn file_node(path: &Path) -> Option<(FileNode, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = fs::symlink_metadata(path).ok()?;
+    let node = FileNode { device: meta.dev(), file: meta.ino(), links: meta.nlink() };
+    Some((node, node.links))
+}
+
+/// The file `path` names and its link count, read from one handle on the
+/// entry itself; `None` when either can't be read.
+#[cfg(windows)]
+fn file_node(path: &Path) -> Option<(FileNode, u64)> {
+    let (device, file, links) = crate::inventory::file_node(path).ok()?;
+    let node = FileNode { device, file, links };
+    Some((node, node.links))
+}
+
+/// No platform probe: the names can't be counted.
+#[cfg(not(any(unix, windows)))]
+fn file_node(_path: &Path) -> Option<(FileNode, u64)> {
+    None
 }
 
 /// A `Processing/` file's snapshot, hashed now so execution re-verifies it;
