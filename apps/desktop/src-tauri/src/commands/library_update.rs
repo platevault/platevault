@@ -9,8 +9,9 @@
 
 use contracts_core::updates::{UpdateOffer, UpdateStatus};
 use contracts_core::ContractError;
+use desktop_services::update::UpdatePort;
 use platevault_core::{ErrorResponse, LibraryError};
-use tauri::AppHandle;
+use tauri::{AppHandle, Runtime};
 
 use super::library::fail;
 use super::update;
@@ -29,7 +30,16 @@ fn unavailable(error: &ContractError) -> ErrorResponse {
 #[specta::specta]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects the app handle by value
 pub fn library_update_status(app: AppHandle) -> Result<UpdateStatus, ErrorResponse> {
-    update::update_status(app).map_err(|e| unavailable(&e))
+    status(&app)
+}
+
+/// What [`library_update_status`] answers, on any runtime.
+///
+/// # Errors
+///
+/// `provider_unavailable` when the build has no usable updater configuration.
+pub fn status<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateStatus, ErrorResponse> {
+    Ok(update::updater(app).map_err(|e| unavailable(&e))?.current_status())
 }
 
 /// `library_update_offer` — where the offer for the release the last check found was
@@ -74,7 +84,21 @@ pub async fn library_update_check(
     app: AppHandle,
     include_candidates: bool,
 ) -> Result<(), ErrorResponse> {
-    update::update_check(app, include_candidates).await.map_err(|e| unavailable(&e))
+    check(&app, include_candidates).await
+}
+
+/// What [`library_update_check`] runs, on any runtime.
+///
+/// # Errors
+///
+/// `provider_unavailable` when the build has no usable updater configuration.
+pub async fn check<R: Runtime>(
+    app: &AppHandle<R>,
+    include_candidates: bool,
+) -> Result<(), ErrorResponse> {
+    let updater = update::updater(app).map_err(|e| unavailable(&e))?;
+    UpdatePort::check(&updater, include_candidates).await;
+    Ok(())
 }
 
 /// `library_update_install_now` — download, verify, install, relaunch.

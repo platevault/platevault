@@ -2671,6 +2671,16 @@ export type AppearancePreferences = {
 	 *  Shortcuts with a modifier, such as ⌘K, stay on.
 	 */
 	singleKeyShortcuts: boolean,
+	/**
+	 *  Check for an update at each start (spec 051 J17); a manual check
+	 *  works either way.
+	 */
+	automaticUpdateChecks: boolean,
+	/**
+	 *  Offer release candidates as well as stable releases
+	 *  (docs/release/release-candidates.md).
+	 */
+	releaseCandidates: boolean,
 };
 
 export type ApplicableQuality = "unreviewed" | "usable" | "unusable" | ({ changed_content: {
@@ -7966,7 +7976,7 @@ export type PreambleEntry = {
 };
 
 /**  One preference the user changed; the others keep their values. */
-export type PreferenceChange = { field: "theme"; choice: ThemeChoice } | { field: "systemThemes"; themes: SystemThemes } | { field: "language"; language: Language } | { field: "singleKeyShortcuts"; enabled: boolean };
+export type PreferenceChange = { field: "theme"; choice: ThemeChoice } | { field: "systemThemes"; themes: SystemThemes } | { field: "language"; language: Language } | { field: "singleKeyShortcuts"; enabled: boolean } | { field: "automaticUpdateChecks"; enabled: boolean } | { field: "releaseCandidates"; enabled: boolean };
 
 /**  A stored value the store read as its default, and why. */
 export type PreferenceFallback = {
@@ -7978,7 +7988,7 @@ export type PreferenceFallback = {
 };
 
 /**  A preference of [`AppearancePreferences`], as the store's file names it. */
-export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts";
+export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts" | "automaticUpdateChecks" | "releaseCandidates";
 
 /**
  *  The preferences in effect, with what the store read as a default when

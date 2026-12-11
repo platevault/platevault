@@ -67,6 +67,10 @@ use std::sync::Arc;
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
 use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use desktop_services::locale::ActiveLocale;
+use desktop_services::notifications::Notifier;
+use desktop_services::update::LaunchedApp;
+use desktop_services::AppIdentity;
 use platevault_core::catalog_owner::CatalogOwner;
 use platevault_core::import::devices::DeviceWatch;
 use platevault_core::library::Library;
@@ -74,6 +78,7 @@ use platevault_core::new_captures::CaptureWatch;
 use platevault_core::preferences::{PreferenceStore, PREFERENCES_FILE};
 use platevault_core::project_output::OutputWatch;
 use platevault_core::targets::SimbadConfig;
+use platevault_core::Language;
 use tauri::{Manager, RunEvent};
 
 use crate::commands::library as ipc;
@@ -457,7 +462,7 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 /// (including a foreign or legacy database), reminder subscriptions that
 /// cannot be read when the notifier attaches, or the Tauri runtime itself.
 /// A removal notice window that Windows refuses is logged, not returned.
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     let provider = provider_config()?;
     #[cfg_attr(not(feature = "e2e"), allow(unused_mut))]
     let mut context = context();
@@ -493,7 +498,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Appearance (D-W166): PlateVault's per-user settings store, outside every
     // library. It is managed before any window opens, and each window's first
     // frame paints with it (`FirstFrame`).
-    app.manage(Arc::new(PreferenceStore::open(preferences_path(&app)?)));
+    let preferences = PreferenceStore::open(preferences_path(&app)?);
+    start_updates(app.handle(), preferences.view().preferences.language, launched);
+    app.manage(Arc::new(preferences));
     app.manage(managed_data_directory(&data_dir));
     // Managed state holds the lock until the app exits.
     app.manage(owner);
@@ -574,6 +581,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     #[cfg(windows)]
     let mut eject = crate::eject::EjectNotices::start(app.handle());
     app.run(move |handle, event| {
+        // A staged Install on quit holds the quit while it installs.
+        crate::updater::on_run_event(handle, &event);
         // As Tauri opens a configured window once the loop runs, with the
         // webview's data beside the run's catalog.
         #[cfg(feature = "e2e")]
@@ -595,6 +604,21 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     });
     Ok(())
+}
+
+/// Start the signed updater and its offer as the legacy shell does
+/// (`plugins.updater` in this shell's config); without a usable feed the
+/// update commands answer `provider_unavailable`. Its text follows the
+/// `language` stored at start.
+// shortcut: a language change takes effect for update text at the next start;
+// pass the active locale here once the library host keeps one.
+fn start_updates(app: &tauri::AppHandle, language: Language, launched: LaunchedApp) {
+    let locale = ActiveLocale::new();
+    locale.set_locale(language.as_str());
+    let identity =
+        AppIdentity { identifier: app.config().identifier.clone(), development: tauri::is_dev() };
+    let notifier = Notifier::new(&identity, locale.clone());
+    crate::updater::register(app, notifier, locale, &identity, launched);
 }
 
 /// Forward scan and measurement progress from `library` to the webview as

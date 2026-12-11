@@ -1,0 +1,121 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The library host's updater (astro-plan-ut6sr, spec 051 FR-029, J17 S1):
+//! started as `library_shell::run` starts it, a manual check through the
+//! library update commands reads a feed this test serves on the loopback
+//! address and shows the release it announces, and nothing is downloaded.
+//! Without an updater the commands answer `provider_unavailable`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+use contracts_core::updates::UpdatePhase;
+use desktop_services::locale::ActiveLocale;
+use desktop_services::update::{LaunchedApp, Platform, UpdateHost, Updater, UpdaterConfig};
+use desktop_services::AppIdentity;
+use desktop_shell::commands::library_update;
+use semver::Version;
+use serde_json::json;
+use tauri::test::{mock_builder, mock_context, noop_assets};
+
+struct NoHost;
+
+impl UpdateHost for NoHost {
+    fn relaunch(&self) {}
+    fn exit(&self) {}
+    fn notify(&self, _title: &str, _body: &str) {}
+}
+
+/// Serve `manifest` at `/latest.json` and 404 elsewhere; returns the feed URL
+/// and every path requested.
+fn serve(manifest: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/latest.json", listener.local_addr().expect("address"));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).expect("request line");
+            let mut header = String::new();
+            while reader.read_line(&mut header).unwrap_or(0) > 2 {
+                header.clear();
+            }
+            let path = request_line.split_whitespace().nth(1).unwrap_or_default().to_owned();
+            let (status, body) = if path == "/latest.json" {
+                ("200 OK", manifest.clone())
+            } else {
+                ("404 Not Found", Vec::new())
+            };
+            seen.lock().expect("requests").push(path);
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+        }
+    });
+    (url, requests)
+}
+
+/// A `latest.json` announcing 9.9.9 for every desktop platform's bare key.
+fn manifest() -> Vec<u8> {
+    let entry = json!({ "url": "https://example.invalid/never-downloaded", "signature": "unused" });
+    let platforms: serde_json::Map<_, _> =
+        ["linux-x86_64", "linux-aarch64", "darwin-x86_64", "darwin-aarch64", "windows-x86_64"]
+            .into_iter()
+            .map(|key| (key.to_owned(), entry.clone()))
+            .collect();
+    serde_json::to_vec(&json!({ "version": "9.9.9", "notes": "Notes.", "platforms": platforms }))
+        .expect("manifest")
+}
+
+/// The signed feed's public key, as the shell configs carry it.
+fn public_key() -> String {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../library/tauri.conf.json")).expect("library config");
+    config["plugins"]["updater"]["pubkey"].as_str().expect("pubkey").to_owned()
+}
+
+#[test]
+fn a_manual_check_reaches_the_feed_and_shows_the_release_without_downloading() {
+    let (endpoint, requests) = serve(manifest());
+    let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
+    let config = UpdaterConfig {
+        current_version: Version::new(0, 1, 0),
+        endpoints: vec![endpoint],
+        public_key: public_key(),
+        platform: Platform::current(None),
+        launched: LaunchedApp::record(),
+    };
+    let updater = Updater::for_local_feed(config, NoHost, ActiveLocale::new()).expect("updater");
+    let identity = AppIdentity { identifier: "dev.astro-plan.test".to_owned(), development: true };
+    desktop_shell::updater::start(app.handle(), updater, &identity);
+    let handle = app.handle();
+    assert_eq!(library_update::status(handle).expect("status").phase, UpdatePhase::Idle);
+
+    tauri::async_runtime::block_on(library_update::check(handle, false)).expect("check");
+
+    let status = library_update::status(handle).expect("status");
+    assert_eq!(status.phase, UpdatePhase::Available, "{status:?}");
+    assert_eq!(status.version.as_deref(), Some("9.9.9"));
+    assert_eq!(
+        *requests.lock().expect("requests"),
+        ["/latest.json"],
+        "one manifest read and no download"
+    );
+}
+
+#[test]
+fn without_an_updater_the_commands_answer_provider_unavailable() {
+    let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
+    let error = library_update::status(app.handle()).expect_err("no updater");
+    assert_eq!(serde_json::to_value(&error).expect("wire")["code"], "provider_unavailable");
+    let error = tauri::async_runtime::block_on(library_update::check(app.handle(), false))
+        .expect_err("no updater");
+    assert_eq!(serde_json::to_value(&error).expect("wire")["code"], "provider_unavailable");
+}

@@ -71,6 +71,13 @@ impl Http {
         Self::build(user_agent, true, Limits::APP)
     }
 
+    /// A client that also reads plain HTTP, for a test feed on the loopback
+    /// address (`Updater::for_local_feed`).
+    #[cfg(feature = "local-feed")]
+    pub fn local(user_agent: &str) -> Result<Self, UpdateError> {
+        Self::build(user_agent, false, Limits::APP)
+    }
+
     /// `https_only` refuses a plain-HTTP URL, including one a redirect leads
     /// to; only tests against a local plain-HTTP server turn it off.
     fn build(user_agent: &str, https_only: bool, limits: Limits) -> Result<Self, UpdateError> {
