@@ -218,6 +218,9 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
       {editing ? (
         <KindChannelDialog
           file={editing.file}
+          // The row as listed now: a Kind or Channel the user did not change in the dialog is saved from it, not from the row the dialog opened on.
+          current={output.data?.find((f) => pathKey(f.path) === pathKey(editing.file.path)) ?? editing.file}
+          busy={saving.has(pathKey(editing.file.path))}
           start={editing.start}
           onClose={() => setEditing(null)}
           // projectWrite refetches the list, which holds the saved row; a reply patched over it could undo a later rescan.
@@ -229,13 +232,14 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
 }
 
 /** Kind and channel of one Result: both dropdowns, each with a name for Other (RES-FR-01, J26 S5). */
-function KindChannelDialog({ file, start, onClose, run }: { file: OutputObservation_Serialize; start: "kind" | "channel" | null; onClose: () => void; run: (kind: OutputKind | null, channel: string | null) => ReturnType<Action["run"]> }) {
+function KindChannelDialog({ file, current, busy, start, onClose, run }: { file: OutputObservation_Serialize; current: OutputObservation_Serialize; busy: boolean; start: "kind" | "channel" | null; onClose: () => void; run: (kind: OutputKind | null, channel: string | null) => ReturnType<Action["run"]> }) {
   const m = useMessages()
   const name = pathText(file.path)
   const [choice, setChoice] = useState<KindChoice>(start === "kind" ? "other" : (file.kind?.kind ?? "none"))
   const [label, setLabel] = useState(file.kind?.kind === "other" ? file.kind.label : "")
   const [channelChoice, setChannelChoice] = useState<ChannelChoice>(start === "channel" ? "other" : file.channel === null ? "none" : `channel:${file.channel}`)
   const [channelName, setChannelName] = useState("")
+  const [touched, setTouched] = useState({ kind: start === "kind", channel: start === "channel" })
   const options: { value: KindChoice; label: string }[] = [
     { value: "none", label: m.status_not_set() },
     { value: "final_image", label: m.domain_result_final_image() },
@@ -253,21 +257,23 @@ function KindChannelDialog({ file, start, onClose, run }: { file: OutputObservat
     { value: "other", label: m.domain_result_other() },
   ]
   const channel = channelChoice === "none" ? null : channelChoice === "other" ? channelName.trim() : channelChoice.slice("channel:".length)
+  const kindToSave = touched.kind ? kindOf(choice, label, current.kind) : current.kind
+  const channelToSave = touched.channel ? channel : current.channel
   const save = m.settings_save()
   const blocked =
-    choice === "other" && label.trim() === "" ? m.output_refused_kind_name() : channel === "" ? m.output_refused_channel_name() : null
+    busy ? m.status_saving() : touched.kind && choice === "other" && label.trim() === "" ? m.output_refused_kind_name() : touched.channel && channel === "" ? m.output_refused_channel_name() : null
   const confirm: Action = {
     id: "kind-channel-save",
     label: save,
     kind: "primary",
     unavailable: blocked ? { action: m.actions_blocked({ action: save }), reason: blocked, blockers: [] } : undefined,
-    run: () => run(kindOf(choice, label, file.kind), channel),
+    run: () => run(kindToSave, channelToSave),
   }
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.output_kind_channel_title({ name })} size="md" confirm={confirm}>
-      <SelectField label={m.output_label_kind({ name })} value={choice} options={options} onChange={setChoice} />
+      <SelectField label={m.output_label_kind({ name })} value={choice} options={options} onChange={(next) => { setTouched((t) => ({ ...t, kind: true })); setChoice(next) }} />
       {choice === "other" ? <TextField label={m.output_kind_name()} value={label} onChange={setLabel} autoFocus /> : null}
-      <SelectField label={m.output_label_channel({ name })} value={channelChoice} options={channelOptions} onChange={setChannelChoice} />
+      <SelectField label={m.output_label_channel({ name })} value={channelChoice} options={channelOptions} onChange={(next) => { setTouched((t) => ({ ...t, channel: true })); setChannelChoice(next) }} />
       {channelChoice === "other" ? <TextField label={m.output_channel_name()} value={channelName} onChange={setChannelName} autoFocus /> : null}
     </FormDialog>
   )

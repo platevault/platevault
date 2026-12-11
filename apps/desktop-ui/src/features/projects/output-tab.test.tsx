@@ -322,6 +322,33 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "G" })
   })
 
+  it("a dialog opened during a row save submits the row's current Kind, and waits for the save", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let first = true
+    const { sent } = host({
+      project_output_set_details: async (args) => {
+        if (first) { first = false; await held }
+        return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null })
+      },
+    })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    await user.click(within(r).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "b.fit" }) })
+    await pick(user, dialog, m.output_label_channel({ name: "b.fit" }), "Ha")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(sent("project_output_set_details")).toHaveLength(1)
+    release()
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
+    expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "Ha" })
+  })
+
   it("starts Copy to Output in the Project's Processing folder", async () => {
     const user = userEvent.setup()
     const { sent } = host({ library_pick_file_in: () => null })
