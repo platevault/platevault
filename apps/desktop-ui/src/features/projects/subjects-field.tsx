@@ -73,6 +73,8 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
         onQueryChange={setQuery}
         groups={groups}
         onPick={(option) => void pick(option.id)}
+        searchFailed={search.isError}
+        onRetry={() => void search.refetch()}
         error={pickError ?? undefined}
       />
       {subjects.length > 0 ? (

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { useEffect, useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { m } from "@/lib/i18n"
-import { NightPicker, type SiteLocation, SiteLocationField, SitePicker } from "./pickers"
+import { NightPicker, type SiteLocation, SiteLocationField, SitePicker, TargetPicker } from "./pickers"
 
 // Tiles that fail to load (an outage, a blocked provider) are hard to produce in jsdom, and Leaflet needs a
 // layout engine: the map stands in as one that reports itself unavailable as soon as it mounts.
@@ -189,5 +189,25 @@ describe("NightPicker", () => {
     render(<Night onChange={vi.fn()} />)
     expect(screen.getByRole("button", { name: m.targets_night_next() })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: m.picker_week_next() })).not.toBeInTheDocument()
+  })
+})
+
+describe("TargetPicker search failure", () => {
+  it("shows the failure with Retry in place of the no-match line", async () => {
+    const onRetry = vi.fn()
+    render(<TargetPicker label={m.project_subjects()} query="M31" onQueryChange={vi.fn()} groups={[]} onPick={vi.fn()} searchFailed onRetry={onRetry} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("combobox"))
+    expect(await screen.findByText(m.picker_search_failed())).toBeInTheDocument()
+    expect(screen.queryByText(m.fields_no_match())).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /retry/i }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+
+  it("keeps the no-match line when the search ran and found nothing", async () => {
+    render(<TargetPicker label={m.project_subjects()} query="M31" onQueryChange={vi.fn()} groups={[]} onPick={vi.fn()} />)
+    await userEvent.setup().click(screen.getByRole("combobox"))
+    expect(await screen.findByText(m.fields_no_match())).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
   })
 })

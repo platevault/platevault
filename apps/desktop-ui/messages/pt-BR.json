@@ -5421,6 +5421,7 @@
   "picker_place_searching": "Buscando",
   "picker_place_none": "Nenhum lugar encontrado",
   "picker_place_submit": "Buscar",
+  "picker_search_failed": "Falha na busca",
   "picker_locate": "Usar minha localização",
   "picker_locate_denied": "Acesso à localização negado",
   "picker_locate_unavailable": "Localização indisponível",
