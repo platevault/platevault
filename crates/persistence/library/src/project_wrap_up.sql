@@ -118,6 +118,18 @@ WHEN OLD.outcome IS NOT NULL
     OR (OLD.repointed_at IS NOT NULL AND NEW.repointed_at IS NOT OLD.repointed_at)
 BEGIN SELECT RAISE(ABORT, 'an archive move settles once and keeps its identity'); END;
 
+-- What a settled archive move was refused at (`ArchiveRefused`): the file,
+-- a kept-View link or the archive folder, so Activity names the real
+-- subject of its reason. Written with the move's outcome; a move settled
+-- before this table existed has none.
+CREATE TABLE IF NOT EXISTS archive_move_refusals (
+    storage_operation_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    refused TEXT NOT NULL CHECK (refused IN ('file', 'view_link', 'archive_folder')),
+    PRIMARY KEY (storage_operation_id, seq),
+    FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
+) STRICT;
+
 -- A kept-View link an archive repointed (D-W111, STO-FR-06): recorded beside
 -- the frozen manifest, so a Closed Project's sessions, goals, snapshot and
 -- Wrap up record stay unchanged. The entry's latest repoint names the target

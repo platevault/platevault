@@ -23,12 +23,13 @@ use std::path::Path;
 
 use platevault_model::{
     counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
-    ArchiveOriginals, ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference,
-    ClosePolicy, ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome,
-    ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod,
-    NativePath, ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
-    WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
+    ArchiveOriginals, ArchiveProgress, ArchiveRefused, Asset, AssociationState, Availability,
+    CleanUpReference, ClosePolicy, ClosedSnapshot, EvidenceItem, FileIdentity, InputRef,
+    ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location,
+    ManifestEntry, MeasurementMethod, NativePath, ObservationFingerprint, PinState, PinTarget,
+    ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision, StorageItemDraft,
+    StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus,
+    WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -1934,7 +1935,7 @@ impl Catalog {
         Ok(())
     }
 
-    /// Settle archive move `seq` with its outcome.
+    /// Settle archive move `seq` with its outcome, and what it was refused at.
     ///
     /// # Errors
     /// `PersistenceFailure` for a move already settled.
@@ -1944,6 +1945,7 @@ impl Catalog {
         seq: u32,
         outcome: ArchiveMoveOutcome,
         reason: Option<&ItemReason>,
+        refused: Option<ArchiveRefused>,
     ) -> Result<()> {
         write_txn!(self, |conn| {
             sqlx::query(
@@ -1956,6 +1958,17 @@ impl Catalog {
             .bind(reason.map(to_json).transpose()?)
             .execute(&mut *conn)
             .await?;
+            if let Some(refused) = refused {
+                sqlx::query(
+                    "INSERT INTO archive_move_refusals (storage_operation_id, seq, refused) \
+                     VALUES (?1, ?2, ?3)",
+                )
+                .bind(storage_operation_id.to_string())
+                .bind(i64::from(seq))
+                .bind(to_text(&refused)?)
+                .execute(&mut *conn)
+                .await?;
+            }
         });
         Ok(())
     }

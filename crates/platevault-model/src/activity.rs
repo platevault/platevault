@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState, ReasonCode,
-    RunState, ScanOperation, ScanProgress, ScanState,
+    ArchiveRefused, NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState,
+    ReasonCode, RunState, ScanOperation, ScanProgress, ScanState,
 };
 
 /// What one recorded scan issue is. The catalog stores it beside the issue
@@ -174,6 +174,18 @@ pub struct LandCounts {
     /// An archive that keeps originals whose record moved to the copy but a
     /// kept-View link could not be repaired to read it.
     pub links_unrepaired: u64,
+    /// An archive that keeps originals whose record moved to the copy but
+    /// which then stopped at the copy or the archive folder, not a link.
+    pub archive_unfinished: u64,
+}
+
+/// Why an archive stopped short of a file: its reason code and what it
+/// refused the file at. `refused` is `None` for a move recorded before the
+/// subject was.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArchiveStop {
+    pub code: ReasonCode,
+    pub refused: Option<ArchiveRefused>,
 }
 
 /// The identity a refusal or failed save affected.
@@ -297,14 +309,14 @@ impl ActivityOperation {
     /// [`LandCounts`]). Only a settled operation is
     /// judged by its items; the counts leave out items that never reached a
     /// transfer. `archive_reasons` are why an archive stopped short of a
-    /// file (`archive_blocked`, `links_unrepaired`), each named once.
+    /// file, whatever its copy reached, each named once.
     #[must_use]
     pub fn from_counted(
         id: Uuid,
         kind: ActivityKind,
         state: CountedState,
         counts: LandCounts,
-        archive_reasons: &[ReasonCode],
+        archive_reasons: &[ArchiveStop],
         started_at: String,
         finished_at: Option<String>,
     ) -> Self {
@@ -316,8 +328,9 @@ impl ActivityOperation {
             source_uncertain,
             archive_blocked,
             links_unrepaired,
+            archive_unfinished,
         } = counts;
-        let source_step = source_failed + source_uncertain + links_unrepaired;
+        let source_step = source_failed + source_uncertain + links_unrepaired + archive_unfinished;
         let failed = not_landed + archive_blocked;
         let status = match state {
             CountedState::Running => OperationStatus::Running,
@@ -363,8 +376,14 @@ impl ActivityOperation {
                      link to them could not be repaired"
                 ));
             }
-            if archive_blocked + links_unrepaired > 0 {
-                reasons.extend(archive_reasons.iter().map(|code| archive_reason(*code)));
+            if archive_unfinished > 0 {
+                reasons.push(format!(
+                    "{archive_unfinished} of {total} items were moved to the archive copy, but \
+                     the archive stopped before it finished with them"
+                ));
+            }
+            if status != OperationStatus::Succeeded {
+                reasons.extend(archive_reasons.iter().map(|stop| archive_reason(*stop)));
             }
         }
         Self::settled_row(id, kind, status, started_at, finished_at, reasons)
@@ -455,23 +474,42 @@ impl ActivityOperation {
     }
 }
 
-// Why an archive stopped short of a file, worded once per reason code.
-fn archive_reason(code: ReasonCode) -> String {
-    let why = match code {
-        ReasonCode::DestinationChanged => "the archive folder changed or is not connected",
-        ReasonCode::DestinationMismatch | ReasonCode::KeptCopyUnproven => {
+// Why an archive stopped short of a file, worded once per reason code and
+// what it refused the file at, so a changed View link never reads as a
+// changed archive folder.
+fn archive_reason(stop: ArchiveStop) -> String {
+    use ArchiveRefused::{ArchiveFolder, File, ViewLink};
+    let ArchiveStop { code, refused } = stop;
+    let why = match (code, refused) {
+        (ReasonCode::DestinationChanged, Some(ArchiveFolder)) => "it changed or is not connected",
+        (ReasonCode::DestinationChanged, Some(File)) => {
+            "its archive copy changed after it was verified"
+        }
+        (ReasonCode::DestinationChanged, Some(ViewLink)) => "it changed outside PlateVault",
+        (ReasonCode::DestinationChanged, None) => {
+            "the archive folder, an archive copy or a kept View link changed"
+        }
+        (ReasonCode::DestinationMismatch | ReasonCode::KeptCopyUnproven, _) => {
             "the archive copy no longer matches the original"
         }
-        ReasonCode::DestinationOccupied => "another entry already holds the archive name",
-        ReasonCode::WriteFailed => "a write to the archive or a link failed",
-        ReasonCode::SourceDrift => "the original changed since its review",
-        ReasonCode::SourceUnavailable => "the original could not be read",
-        ReasonCode::Interrupted => "an interruption left the step unproven",
-        ReasonCode::TrashUnsupported | ReasonCode::TrashFailed | ReasonCode::Protected => {
+        (ReasonCode::DestinationOccupied, _) => "another entry already holds the archive name",
+        (ReasonCode::WriteFailed, Some(ViewLink)) => "a write to the link failed",
+        (ReasonCode::WriteFailed, Some(File | ArchiveFolder)) => "a write to the archive failed",
+        (ReasonCode::WriteFailed, None) => "a write to the archive or a link failed",
+        (ReasonCode::SourceUnavailable, Some(ViewLink)) => "its folder or target is not on record",
+        (ReasonCode::SourceDrift, _) => "the original changed since its review",
+        (ReasonCode::SourceUnavailable, _) => "the original could not be read",
+        (ReasonCode::Interrupted, _) => "an interruption left the step unproven",
+        (ReasonCode::TrashUnsupported | ReasonCode::TrashFailed | ReasonCode::Protected, _) => {
             "the file could not be moved"
         }
     };
-    format!("The archive stopped because {why}")
+    match refused {
+        Some(File) => format!("The archive stopped at a file: {why}"),
+        Some(ViewLink) => format!("The archive stopped at a kept View link: {why}"),
+        Some(ArchiveFolder) => format!("The archive stopped at the archive folder: {why}"),
+        None => format!("The archive stopped because {why}"),
+    }
 }
 
 #[cfg(test)]
@@ -808,7 +846,7 @@ mod tests {
                 ActivityKind::Transfer,
                 CountedState::Settled,
                 counts,
-                &[ReasonCode::WriteFailed],
+                &[ArchiveStop { code: ReasonCode::WriteFailed, refused: None }],
                 "t0".into(),
                 Some("t1".into()),
             )

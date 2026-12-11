@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 
 use platevault_model::{
     ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
-    ActivitySubject, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
+    ActivitySubject, ArchiveStop, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -308,36 +308,51 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
 // whether its copy verified is unknown.
 //
 // An archive that keeps originals journals a Copy whose items settle Copied
-// before the archive moves each record and link (D-W174), so its files are
-// read from `archive_moves` too: a file still moving counts in no class and
-// keeps the transfer Running; one the archive refused after its copy
-// verified, or whose link it could not repair, counts as such with the
-// move's reason. A transfer whose journal settled stays Running until every
-// archive move settled. A plain Copy and a Move keep their journal reading.
+// before the archive moves each record and link (D-W174), so its Activity is
+// read in this one statement from the journal, `archive_moves` and the
+// Project operation the moves name. It stays Running until every move and
+// that operation settled, and ends when that operation settled, which Wrap
+// up does after the journal (Sessions > Archive has none: the journal's). A file still moving counts in no class; one the archive
+// refused after its copy verified counts `archive_blocked`; one whose record
+// moved counts `links_unrepaired` when a kept-View link refused it (or the
+// move predates `archive_move_refusals`), else `archive_unfinished`. Every
+// refused move gives its reason and what it was refused at, whatever its
+// copy reached; a file whose copy never verified still counts once, as not
+// landed. A plain Copy, and a Move, which an archive that trashes originals
+// journals, keep their journal reading.
 async fn transfer_rows(
     conn: &mut SqliteConnection,
     ids: &[Uuid],
 ) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(concat!(
-        "SELECT o.id, CASE WHEN o.state = 'settled' AND EXISTS (SELECT 1 FROM archive_moves m \
-          WHERE m.storage_operation_id = o.id AND m.outcome IS NULL) THEN 'running' \
-          ELSE o.state END AS state, o.created_at, o.updated_at AS ended_at, ",
+        "SELECT o.id, CASE WHEN o.state = 'settled' AND o.kind = 'copy' AND EXISTS \
+          (SELECT 1 FROM archive_moves m LEFT JOIN project_operations p \
+           ON p.id = m.project_operation_id WHERE m.storage_operation_id = o.id \
+           AND (m.outcome IS NULL OR p.state = 'active')) THEN 'running' \
+          ELSE o.state END AS state, o.created_at, CASE WHEN o.kind = 'copy' THEN \
+          COALESCE((SELECT MAX(p.settled_at) FROM archive_moves m \
+           JOIN project_operations p ON p.id = m.project_operation_id \
+           WHERE m.storage_operation_id = o.id), o.updated_at) \
+          ELSE o.updated_at END AS ended_at, ",
         class_counts!(),
         ", COUNT(CASE k.class WHEN 'archive_blocked' THEN 1 END) AS archive_blocked, \
          COUNT(CASE k.class WHEN 'links_unrepaired' THEN 1 END) AS links_unrepaired, \
-         (SELECT json_group_array(code) FROM (SELECT DISTINCT \
-           json_extract(CASE WHEN json_valid(m.reason) THEN m.reason END, '$.code') AS code \
-           FROM archive_moves m \
-           JOIN storage_items s ON s.op_id = m.storage_operation_id AND s.seq = m.seq \
-           WHERE m.storage_operation_id = o.id AND s.outcome = 'copied' \
+         COUNT(CASE k.class WHEN 'archive_unfinished' THEN 1 END) AS archive_unfinished, \
+         (SELECT json_group_array(json_array(code, refused)) FROM (SELECT DISTINCT \
+           json_extract(CASE WHEN json_valid(m.reason) THEN m.reason END, '$.code') AS code, \
+           r.refused FROM archive_moves m LEFT JOIN archive_move_refusals r \
+           ON r.storage_operation_id = m.storage_operation_id AND r.seq = m.seq \
+           WHERE m.storage_operation_id = o.id AND o.kind = 'copy' \
            AND m.outcome IN ('blocked', 'uncertain', 'source_retained') \
            AND json_extract(CASE WHEN json_valid(m.reason) THEN m.reason END, '$.code') \
-           IS NOT NULL ORDER BY code)) AS archive_codes",
+           IS NOT NULL ORDER BY code, refused)) AS archive_codes",
         " FROM storage_operations o LEFT JOIN (SELECT i.op_id, CASE \
           WHEN i.outcome = 'copied' AND i.archive_outcome IN ('blocked', 'uncertain') \
            THEN 'archive_blocked' \
           WHEN i.outcome = 'copied' AND i.archive_outcome = 'source_retained' \
-           THEN 'links_unrepaired' \
+           AND (i.refused IS NULL OR i.refused = 'view_link') THEN 'links_unrepaired' \
+          WHEN i.outcome = 'copied' AND i.archive_outcome = 'source_retained' \
+           THEN 'archive_unfinished' \
           WHEN i.outcome = 'copied' AND i.archived AND i.archive_outcome IS NULL THEN NULL \
           WHEN i.outcome IN ('copied', 'moved') THEN 'landed' \
           WHEN i.outcome = 'source_kept' AND i.code IN (SELECT value FROM json_each(?2)) \
@@ -355,9 +370,11 @@ async fn transfer_rows(
            WHERE v.op_id = s.op_id AND v.seq = s.seq) AS verified, \
           EXISTS (SELECT 1 FROM storage_undecided_copies u \
            WHERE u.op_id = s.op_id AND u.seq = s.seq) AS undecided, \
-          m.storage_operation_id IS NOT NULL AS archived, m.outcome AS archive_outcome \
-          FROM storage_items s LEFT JOIN archive_moves m \
-           ON m.storage_operation_id = s.op_id AND m.seq = s.seq) i) k ON k.op_id = o.id \
+          m.storage_operation_id IS NOT NULL AS archived, m.outcome AS archive_outcome, \
+          r.refused FROM storage_items s LEFT JOIN archive_moves m \
+           ON m.storage_operation_id = s.op_id AND m.seq = s.seq \
+          LEFT JOIN archive_move_refusals r \
+           ON r.storage_operation_id = s.op_id AND r.seq = s.seq) i) k ON k.op_id = o.id \
          WHERE o.id IN (SELECT value FROM json_each(?1)) GROUP BY o.id"
     ))
     .bind(id_list(ids)?)
@@ -369,15 +386,26 @@ async fn transfer_rows(
             let counts = LandCounts {
                 archive_blocked: count(row, "archive_blocked")?,
                 links_unrepaired: count(row, "links_unrepaired")?,
+                archive_unfinished: count(row, "archive_unfinished")?,
                 ..land_counts(row)?
             };
-            // A code this build does not know is left out, not guessed.
-            let codes: Vec<serde_json::Value> =
+            // A code or subject this build does not know is left out, not guessed.
+            let stops: Vec<(serde_json::Value, serde_json::Value)> =
                 serde_json::from_str(&row.try_get::<String, _>("archive_codes")?)
                     .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
-            let codes: Vec<ReasonCode> =
-                codes.into_iter().filter_map(|code| serde_json::from_value(code).ok()).collect();
-            counted(row, ActivityKind::Transfer, counts, &codes)
+            let stops: Vec<ArchiveStop> = stops
+                .into_iter()
+                .filter_map(|(code, refused)| {
+                    Some(ArchiveStop {
+                        code: serde_json::from_value(code).ok()?,
+                        refused: match refused {
+                            serde_json::Value::Null => None,
+                            refused => Some(serde_json::from_value(refused).ok()?),
+                        },
+                    })
+                })
+                .collect();
+            counted(row, ActivityKind::Transfer, counts, &stops)
         })
         .collect()
 }
@@ -397,7 +425,7 @@ fn counted(
     row: &SqliteRow,
     kind: ActivityKind,
     counts: LandCounts,
-    archive_reasons: &[ReasonCode],
+    archive_reasons: &[ArchiveStop],
 ) -> Result<ActivityOperation> {
     let state = match row.try_get::<String, _>("state")?.as_str() {
         "settled" => CountedState::Settled,

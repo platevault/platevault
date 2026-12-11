@@ -46,13 +46,14 @@ use crate::import::{classify, naming_metadata, writability};
 use crate::inventory::RootRefusal;
 use crate::layout::VIEW_FOLDER;
 use crate::library::{blocking, Library};
+use crate::ArchiveRefused::{ArchiveFolder as Folder, File, ViewLink};
 use crate::{
     inventory, ArchiveDestinationCheck, ArchiveFile, ArchiveMoveOutcome, ArchiveOriginals,
-    ArchiveProgress, ArchiveReview, ArchiveSelection, ArchiveSessionOffer, Availability,
-    CloseReport, CloseRequest, EntryEvidence, EntryKind, FileIdentity, ItemChange, ItemOutcome,
-    ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, MeasurementMethod, NamingFallback,
-    NativePath, ObservationFingerprint, ReasonCode, Revision, StorageItem, StorageItemDraft,
-    StorageOperationState, TransferDestination, Writability,
+    ArchiveProgress, ArchiveRefused, ArchiveReview, ArchiveSelection, ArchiveSessionOffer,
+    Availability, CloseReport, CloseRequest, EntryEvidence, EntryKind, FileIdentity, ItemChange,
+    ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, MeasurementMethod,
+    NamingFallback, NativePath, ObservationFingerprint, ReasonCode, Revision, StorageItem,
+    StorageItemDraft, StorageOperationState, TransferDestination, Writability,
 };
 
 /// What an archive asks while it runs.
@@ -541,7 +542,9 @@ impl Library {
             }
             // Each journal step writes below the destination root.
             if let Err(reason) = destination_root(destination).await? {
-                return self.keep_source(storage, &item, ArchiveMoveOutcome::Blocked, reason).await;
+                return self
+                    .keep_source(storage, &item, ArchiveMoveOutcome::Blocked, (reason, Folder))
+                    .await;
             }
             self.step_storage_operation(storage, Arc::clone(trash)).await?;
         };
@@ -566,7 +569,12 @@ impl Library {
             if item.phase == ItemPhase::DestinationVerified {
                 if let Err(reason) = destination_root(destination).await? {
                     return self
-                        .keep_source(storage, &item, ArchiveMoveOutcome::SourceRetained, reason)
+                        .keep_source(
+                            storage,
+                            &item,
+                            ArchiveMoveOutcome::SourceRetained,
+                            (reason, Folder),
+                        )
                         .await;
                 }
             }
@@ -599,22 +607,26 @@ impl Library {
             .ok_or_else(|| missing("destination"))?;
         let from = absolute(locations, step.from_location_id, &step.from_path)
             .ok_or_else(|| missing("source"))?;
-        let settled = |outcome, reason| async move {
-            self.keep_source(storage, item, outcome, reason).await.map(|()| ControlFlow::Break(()))
+        let settled = |outcome, reason: ItemReason, refused| async move {
+            self.keep_source(storage, item, outcome, (reason, refused))
+                .await
+                .map(|()| ControlFlow::Break(()))
         };
         // The record and every link move only to the registered root's copy
         // whose bytes were just read again. Refused before the record moved,
         // the source stays catalogued.
         let checked = match destination_root(destination).await? {
-            Ok(()) => verified_copy(item, &to).await?,
-            Err(reason) => Err(reason),
+            Ok(()) => verified_copy(item, &to).await?.map_err(|reason| (reason, File)),
+            Err(reason) => Err((reason, Folder)),
         };
         let fingerprint = match checked {
             Ok(fingerprint) => fingerprint,
-            Err(reason) if step.repointed => {
-                return settled(ArchiveMoveOutcome::SourceRetained, reason).await;
+            Err((reason, refused)) if step.repointed => {
+                return settled(ArchiveMoveOutcome::SourceRetained, reason, refused).await;
             }
-            Err(reason) => return settled(ArchiveMoveOutcome::Blocked, reason).await,
+            Err((reason, refused)) => {
+                return settled(ArchiveMoveOutcome::Blocked, reason, refused).await;
+            }
         };
         if !step.repointed {
             match catalog.record_archive_repoint(storage, step.seq, &fingerprint).await {
@@ -630,7 +642,7 @@ impl Library {
                             to.display()
                         ),
                     );
-                    return settled(ArchiveMoveOutcome::Blocked, reason).await;
+                    return settled(ArchiveMoveOutcome::Blocked, reason, File).await;
                 }
                 Err(error) => return Err(error),
             }
@@ -647,12 +659,17 @@ impl Library {
             // an Open never checks a link that is half repointed.
             let _open = crate::handoff::view_swap_guard(record.link.project_id).await;
             let repointed = match destination_root(destination).await? {
-                Ok(()) => self.repoint(storage, record, locations, &from, &to).await?,
-                Err(reason) => Err(reason),
+                Ok(()) => self
+                    .repoint(storage, record, locations, &from, &to)
+                    .await?
+                    .map_err(|reason| (reason, ViewLink)),
+                Err(reason) => Err((reason, Folder)),
             };
             let identity = match repointed {
                 Ok(identity) => identity,
-                Err(reason) => return settled(ArchiveMoveOutcome::SourceRetained, reason).await,
+                Err((reason, refused)) => {
+                    return settled(ArchiveMoveOutcome::SourceRetained, reason, refused).await;
+                }
             };
             let link = absolute_link(record).map_or_else(
                 || record.link.clone(),
@@ -700,25 +717,26 @@ impl Library {
                 )
             })
         });
-        self.catalog().settle_archive_move(storage, seq, outcome, reason.as_ref()).await
+        let refused = (outcome != ArchiveMoveOutcome::Archived).then_some(File);
+        self.catalog().settle_archive_move(storage, seq, outcome, reason.as_ref(), refused).await
     }
 
     /// Settle a file without retiring its original: a verified copy stays
     /// beside the source it kept, an unverified one is blocked where the
     /// journal left it. A journal not yet started starts so its first file
-    /// can settle.
+    /// can settle. `refused` names what the reason is about.
     async fn keep_source(
         &self,
         storage: Uuid,
         item: &StorageItem,
         outcome: ArchiveMoveOutcome,
-        reason: ItemReason,
+        (reason, refused): (ItemReason, ArchiveRefused),
     ) -> Result<(), LibraryError> {
         // A kept original's item already settled Copied; only the move settles.
         if item.phase == ItemPhase::Settled {
             return self
                 .catalog()
-                .settle_archive_move(storage, item.seq, outcome, Some(&reason))
+                .settle_archive_move(storage, item.seq, outcome, Some(&reason), Some(refused))
                 .await;
         }
         let kept = if item.phase == ItemPhase::DestinationVerified {
@@ -736,7 +754,9 @@ impl Library {
             written: item.written.clone(),
         };
         self.catalog().advance_storage_item(storage, item.seq, item.revision, &change).await?;
-        self.catalog().settle_archive_move(storage, item.seq, outcome, Some(&reason)).await
+        self.catalog()
+            .settle_archive_move(storage, item.seq, outcome, Some(&reason), Some(refused))
+            .await
     }
 
     /// Rebuild one kept-View link to read the archive copy.

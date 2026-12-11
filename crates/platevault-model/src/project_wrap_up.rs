@@ -407,6 +407,19 @@ pub struct CloseRequest {
     pub archive: Option<ArchiveSelection>,
 }
 
+/// What an archive refused a file at, so its reason names its real subject.
+/// Recorded beside the move, not on the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveRefused {
+    /// The file: its copy, its original or its journal step.
+    File,
+    /// One of its kept-View links.
+    ViewLink,
+    /// The archive folder's registered root.
+    ArchiveFolder,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
