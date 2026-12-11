@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use persistence_library::{
     Catalog, LocationReferences, LocationRegistration, SessionQuery, SourceProbe,
-    SuggestedAssociation, SCHEMA_VERSION,
+    SuggestedAssociation, SCHEMA_VERSION, UPGRADE_FROM,
 };
 use platevault_model::{
     ActivityOperation, ApplicableQuality, Asset, AssetReference, Association, AssociationKind,
@@ -3069,8 +3069,8 @@ async fn schema_objects(conn: &mut SqliteConnection) -> Vec<(String, String, Str
         .unwrap()
 }
 
-/// One `SCHEMA_VERSION` covers every schema module. A catalog recording any
-/// other version, older or newer, is refused with the documented error before
+/// One `SCHEMA_VERSION` covers every schema module. A catalog recording a
+/// version before `UPGRADE_FROM` or after `SCHEMA_VERSION` is refused with the documented error before
 /// any module's DDL touches it, and the file is left as it was. Recorded back at
 /// `SCHEMA_VERSION`, the same file opens and the schema is applied again.
 #[tokio::test]
@@ -3081,7 +3081,7 @@ async fn schema_version_mismatch_is_refused() {
     assert_eq!(recorded_version(&mut conn).await, SCHEMA_VERSION, "a new catalog records it");
     // Without this index, any re-applied schema DDL would show.
     sqlx::query("DROP INDEX assets_pending").execute(&mut conn).await.unwrap();
-    for version in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+    for version in [UPGRADE_FROM - 1, SCHEMA_VERSION + 1] {
         sqlx::query("UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'")
             .bind(version)
             .execute(&mut conn)

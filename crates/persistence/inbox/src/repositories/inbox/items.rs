@@ -84,9 +84,18 @@ pub async fn insert_inbox_item(pool: &SqlitePool, item: &InsertInboxItem<'_>) ->
 /// # Errors
 /// Returns [`DbError::NotFound`] or `persistence_core::DbError::Database`.
 pub async fn get_inbox_item(pool: &SqlitePool, id: &str) -> DbResult<InboxItemRow> {
+    get_inbox_item_conn(pool.acquire().await?.as_mut(), id).await
+}
+
+/// Connection-level variant of [`get_inbox_item`], for a read inside the
+/// caller's transaction.
+///
+/// # Errors
+/// Returns [`DbError::NotFound`] or `persistence_core::DbError::Database`.
+pub async fn get_inbox_item_conn(conn: &mut SqliteConnection, id: &str) -> DbResult<InboxItemRow> {
     sqlx::query_as::<_, InboxItemRow>("SELECT * FROM inbox_items WHERE id = ?")
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| DbError::NotFound(format!("InboxItem not found: {id}")))
 }
@@ -255,15 +264,44 @@ pub async fn upsert_inbox_sub_item_conn(
     Ok(persisted_id)
 }
 
-/// Connection-level variant of `delete_sub_item_if_unlinked`.
+/// Every item of `source_group_id` (the children and any `''`-key row), each
+/// with whether a plan links it, read through the caller's transaction in
+/// one statement. Ordered by group key, then id. A rescan's fence reads the
+/// children's revision and the plan links from this one read.
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on connection failure.
+pub async fn list_group_items_with_plan_links_conn(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+) -> DbResult<Vec<(InboxItemRow, bool)>> {
+    use sqlx::{FromRow, Row};
+    let rows = sqlx::query(
+        "SELECT i.*,
+                EXISTS (SELECT 1 FROM inbox_plan_links l WHERE l.inbox_item_id = i.id)
+                    AS plan_linked
+         FROM inbox_items i
+         WHERE i.source_group_id = ?
+         ORDER BY i.group_key, i.id",
+    )
+    .bind(source_group_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|r| Ok((InboxItemRow::from_row(r)?, r.try_get::<bool, _>("plan_linked")?)))
+        .collect()
+}
+
+/// Connection-level variant of `delete_sub_item_if_unlinked`. Returns
+/// whether the row was deleted: a plan-linked row is kept.
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
 pub async fn delete_sub_item_if_unlinked_conn(
     conn: &mut SqliteConnection,
     id: &str,
-) -> DbResult<()> {
-    sqlx::query(
+) -> DbResult<bool> {
+    let done = sqlx::query(
         "DELETE FROM inbox_items
          WHERE id = ?
            AND id NOT IN (SELECT inbox_item_id FROM inbox_plan_links)",
@@ -271,7 +309,7 @@ pub async fn delete_sub_item_if_unlinked_conn(
     .bind(id)
     .execute(&mut *conn)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() > 0)
 }
 
 /// Delete the master item stored for the file `relative_path` under

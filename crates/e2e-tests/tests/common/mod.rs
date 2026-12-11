@@ -65,14 +65,18 @@
 mod app;
 mod boot;
 mod fixtures;
+mod guard;
 mod helpers;
 
-pub use app::E2eApp;
+pub use app::{E2eApp, ResetScope};
 pub use boot::{
-    app_url, DEFAULT_FIND_TIMEOUT, DRAIN_BACKED_TIMEOUT, LAUNCH_TIMEOUT, SCRIPT_TIMEOUT,
-    SCRIPT_TIMEOUT_PAGE_LOAD,
+    app_url, BridgeRun, Profiles, DEFAULT_FIND_TIMEOUT, DRAIN_BACKED_TIMEOUT, LAUNCH_TIMEOUT,
+    SCRIPT_TIMEOUT, SCRIPT_TIMEOUT_PAGE_LOAD,
 };
 pub use fixtures::{
     scan_and_classify_one_item, settle_first_run_redirect, write_minimal_fits,
     write_minimal_fits_with_exposure,
+};
+pub use helpers::{
+    has_display, standin_path, wrapper_path, AppExited, AppSpawnFailed, CLEANUP_LIMIT,
 };

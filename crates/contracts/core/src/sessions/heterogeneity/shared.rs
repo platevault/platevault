@@ -145,7 +145,7 @@ where
         D: Deserializer<'de>,
     {
         let items = Vec::<T>::deserialize(deserializer)?;
-        Self::try_new(items).map_err(D::Error::custom)
+        Self::try_new(items).map_err(crate::ipc_request::validation_failed)
     }
 }
 
@@ -191,7 +191,7 @@ macro_rules! validated_string {
                 D: Deserializer<'de>,
             {
                 let value = String::deserialize(deserializer)?;
-                Self::try_new(value).map_err(D::Error::custom)
+                Self::try_new(value).map_err($crate::ipc_request::validation_failed)
             }
         }
     };
@@ -477,7 +477,8 @@ impl<'de> Deserialize<'de> for FiniteDecimal {
     where
         D: Deserializer<'de>,
     {
-        Self::try_new(f64::deserialize(deserializer)?).map_err(D::Error::custom)
+        Self::try_new(f64::deserialize(deserializer)?)
+            .map_err(crate::ipc_request::validation_failed)
     }
 }
 
@@ -567,7 +568,7 @@ impl<'de> Deserialize<'de> for PageRequest {
         }
 
         let wire = Wire::deserialize(deserializer)?;
-        Self::try_new(wire.cursor, wire.limit).map_err(D::Error::custom)
+        Self::try_new(wire.cursor, wire.limit).map_err(crate::ipc_request::validation_failed)
     }
 }
 
@@ -614,7 +615,7 @@ where
             watermark: wire.watermark,
             next_cursor: wire.next_cursor,
         };
-        page.validate().map_err(D::Error::custom)?;
+        page.validate().map_err(crate::ipc_request::validation_failed)?;
         Ok(page)
     }
 }

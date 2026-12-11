@@ -81,11 +81,15 @@ const HASH_BUFFER: usize = 1 << 20;
 pub struct ImportCheck {
     /// Minimum time between the consecutive checks a file must pass unchanged.
     pub settle_interval: Duration,
+    /// Test seam: called with the source folder after the first observation
+    /// of a file and before the settle wait, so a test can change the source
+    /// at a fixed point instead of racing a writer thread against the wait.
+    pub between_checks: Option<fn(&Path)>,
 }
 
 impl Default for ImportCheck {
     fn default() -> Self {
-        Self { settle_interval: DEFAULT_SETTLE_INTERVAL }
+        Self { settle_interval: DEFAULT_SETTLE_INTERVAL, between_checks: None }
     }
 }
 
@@ -792,6 +796,9 @@ impl Library {
             }
         }
         if !second.is_empty() {
+            if let Some(hook) = check.between_checks {
+                hook(root);
+            }
             tokio::time::sleep(check.settle_interval.saturating_sub(started.elapsed())).await;
         }
         for index in second {
@@ -2152,7 +2159,7 @@ fn extractor_for(path: &Path) -> Option<&'static dyn MetadataExtractor> {
     }
 }
 
-fn read_header(path: &Path) -> Result<CaptureMetadata, String> {
+pub(crate) fn read_header(path: &Path) -> Result<CaptureMetadata, String> {
     let extractor = extractor_for(path).ok_or_else(|| "not a FITS or XISF frame".to_owned())?;
     match extractor.extract(path) {
         Ok(Some(raw)) => Ok(CaptureMetadata::from(&raw)),
@@ -2179,7 +2186,7 @@ fn occupant(path: &Path, size_bytes: u64, sha256: &str) -> Occupant {
     }
 }
 
-fn sha256_of(path: &Path) -> Option<String> {
+pub(crate) fn sha256_of(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; HASH_BUFFER];

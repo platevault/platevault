@@ -77,6 +77,7 @@ const SCHEMA: &str = schema_modules![
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
+    "plan_criteria.sql",
     "lookup_provider.sql",
     "setup.sql",
     "project_inputs.sql",
@@ -123,10 +124,19 @@ const SCHEMA: &str = schema_modules![
 /// reducer by id (`OpticsSignature` JSON, D-W155) where version 29 stored the
 /// reducer as text. A version 29 catalog is refused, with no migration
 /// (D-W115).
+/// Version 31 adds the library and Project override planning criteria
+/// (`library_plan_criteria`, `project_plan_criteria_override`, D-W175) and
+/// `observing_sites.obstruction_floor_deg`, and retires `home_criteria`; the
+/// library row is seeded on creation. A version 30 catalog is upgraded to it
+/// (`plan_criteria::upgrade_from_30`), the one exception to D-W115, by the
+/// owner's ruling of 2026-12-10 (contract `plan-criteria-ipc.md` v3,
+/// Migration); a version 29 catalog is refused, as version 30 rules. Every schema change takes the next version, and an older
+/// catalog is upgraded one version at a time ([`upgrade_step`]); a version
+/// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -238,7 +248,7 @@ use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, ProjectDarkBasis,
+    InputQuery, ProjectDarkBasis, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
@@ -302,6 +312,8 @@ pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
+mod plan_criteria;
+pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;
 pub use workflow_settings::WORKFLOW_SETTINGS_ID;
 // First-run setup: not started, finished or deferred (setup.sql).
@@ -2775,7 +2787,8 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
     // An older catalog is refused before any DDL of this version touches it,
     // and so is a nonempty one with no recorded version: it is damaged, and
     // this version's DDL would stamp it current without its columns.
-    if !tables.is_empty() {
+    let fresh = tables.is_empty();
+    if !fresh {
         let recorded: Option<i64> =
             sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
                 .fetch_optional(&mut *txn)
@@ -2783,6 +2796,13 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         match recorded {
             None => {
                 return Err(LibraryError::InvalidInput("catalog has no schema version".into()));
+            }
+            Some(version) if (UPGRADE_FROM..SCHEMA_VERSION).contains(&version) => {
+                // One version at a time, before this version's DDL: each step
+                // brings its own DDL and records the version it reached.
+                for from in version..SCHEMA_VERSION {
+                    upgrade_step(&mut txn, from).await?;
+                }
             }
             Some(version) if version != SCHEMA_VERSION => {
                 return Err(LibraryError::InvalidInput(format!(
@@ -2793,6 +2813,9 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
+    if fresh {
+        plan_criteria::seed_library(&mut txn, None).await?;
+    }
     let version: i64 =
         sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
             .fetch_one(&mut *txn)
@@ -2803,6 +2826,25 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         )));
     }
     txn.commit().await?;
+    Ok(())
+}
+
+/// Upgrade a catalog at schema version `from` to `from + 1`, in the schema
+/// transaction, and record the new version. Each version has exactly one
+/// step; a version with none is refused, never skipped.
+async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
+    match from {
+        30 => plan_criteria::upgrade_from_30(conn).await?,
+        _ => {
+            return Err(LibraryError::InvalidInput(format!(
+                "unsupported catalog schema version {from}"
+            )));
+        }
+    }
+    sqlx::query("UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'")
+        .bind(from + 1)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
