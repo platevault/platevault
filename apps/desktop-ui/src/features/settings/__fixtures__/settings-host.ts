@@ -463,6 +463,8 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.templates
       case "prepare_profiles":
         return state.profiles
+      case "prepare_profile_detect":
+        return []
       case "pix_list_measurement_runs":
       case "calibration_list_adoptions":
         return []

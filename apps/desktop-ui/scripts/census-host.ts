@@ -186,6 +186,7 @@ const ANSWERS: LibraryAnswers = {
   project_previous_items: () => [],
   archive_destinations: () => [],
   prepare_profiles: () => [PROFILE],
+  prepare_profile_detect: () => [{ name: "Siril", kind: "siril", executable: path("/Applications/Siril.app") }],
   planning_target_rows: () => targetsPage([row(M31)]),
   planning_project_windows: () => ({
     projectId: PROJECT_ID,

@@ -2,8 +2,10 @@
  * Settings › Matching (F4 workflow settings; CAL-FR-15, CAL-FR-19..23,
  * PRJ-FR-31, PLAN-FR-02): the framing margins intake splits sessions by,
  * the flat and dark/bias matching windows, what happens to raw calibration
- * frames and when a master reads Old, the View mode a new Project starts
- * with, and the Moon-avoidance curve per band. The library holds them as one
+ * frames and when a master reads Old, and the Moon-avoidance curve per band.
+ * The thresholds read as one table of Setting, Value and Unit, grouped
+ * Framing, Flats, Darks and Bias (CAL-FR-24). The View mode a new Project
+ * starts with is on Settings › Applications (PREP-FR-04). The library holds them as one
  * document under one revision (`workflow_settings_get`).
  *
  * Edit… and Moon limits… each save the whole document at the revision read
@@ -14,11 +16,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { MoonStar, Pencil } from "lucide-react"
 import { useState } from "react"
-import { library, type ViewMode, type WorkflowSettings_Serialize, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { library, type WorkflowSettings_Serialize, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
+import type { Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { NumberField, SegmentedField, SwitchField } from "@/components/app/fields"
+import { DataTable } from "@/components/app/data-table"
+import { NumberField, SwitchField } from "@/components/app/fields"
 import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { curveText, MOON_BANDS, MoonLimitsDialog } from "@/components/domain/moon-limits"
@@ -29,56 +33,70 @@ import { Read } from "./parts"
 import { settingsWrite, workflowQuery } from "./queries"
 
 /** The document without the keywords (Naming edits those) and the curves (Moon limits…). */
-type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias" | "calibration" | "viewMode">
+type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias" | "calibration">
 
-/** A setting's value in its unit's message, or "–" while it is not set. */
-function amount(value: number | null, word: (value: number) => string): string {
-  return value === null ? "–" : word(value)
+/** One threshold row: its group, its setting, its value ("–" while it is not set) and its unit. */
+interface Threshold {
+  id: string
+  group: "framing" | "flats" | "darkBias"
+  setting: string
+  value: string
+  unit: string
 }
 
-function modeText(m: Messages, mode: ViewMode): string {
-  return mode === "symlinks" ? m.domain_mode_symlink() : m.domain_mode_copy()
+const GROUPS: readonly Threshold["group"][] = ["framing", "flats", "darkBias"]
+
+const valueText = (value: number | null) => (value === null ? "–" : numberText(value))
+
+export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
+  const { framing, flats, darkBias } = settings
+  const deg = m.criteria_unit_degrees()
+  const pct = m.settings_unit_percent()
+  const row = (group: Threshold["group"], id: string, setting: string, value: number | null, unit: string): Threshold => ({ id, group, setting, value: valueText(value), unit })
+  return [
+    row("framing", "centre", m.equipment_matching_centre(), framing.maxCentreOffsetArcmin, m.settings_unit_arcmin()),
+    row("framing", "rotation", m.equipment_matching_rotation(), framing.maxRotationDeg, deg),
+    row("framing", "overlap", m.equipment_matching_overlap(), framing.minOverlapPercent, pct),
+    row("framing", "panel-min", m.equipment_matching_panel_min(), framing.panelOverlapPercent[0], pct),
+    row("framing", "panel-max", m.equipment_matching_panel_max(), framing.panelOverlapPercent[1], pct),
+    row("flats", "flat-fine", m.equipment_matching_flat_fine(), flats.fineWithinDeg, deg),
+    row("flats", "flat-warn", m.equipment_matching_flat_warn(), flats.offeredWithinDeg, deg),
+    row("flats", "window-nights", m.equipment_matching_window_nights(), flats.windowNights, m.equipment_unit_nights()),
+    row("darkBias", "window-days", m.equipment_matching_window_days(), darkBias.windowDays, m.calibration_unit_days()),
+  ]
+}
+
+function groupTitle(m: Messages, group: Threshold["group"]): string {
+  if (group === "framing") return m.equipment_matching_framing()
+  if (group === "flats") return m.calibration_heading_flats()
+  return m.settings_joined({ first: m.calibration_heading_darks(), second: m.calibration_heading_bias() })
 }
 
 function MatchingValues({ record }: { record: WorkflowSettingsRecord_Serialize }) {
   const m = useMessages()
-  const { framing, flats, darkBias, calibration, viewMode, moonAvoidance } = record.settings
-  const deg = (value: number) => m.site_degrees_value({ degrees: numberText(value) })
-  const arcmin = (value: number) => m.settings_value_arcmin({ value: numberText(value) })
-  const percent = (value: number) => m.settings_value_percent({ value: numberText(value) })
+  const { calibration, moonAvoidance } = record.settings
   const days = (value: number) => m.settings_value_days({ count: value, n: numberText(value) })
-  const nights = (value: number) => m.settings_value_nights({ count: value, n: numberText(value) })
+  const columns: Column<Threshold>[] = [
+    { id: "setting", header: m.settings_matching_col_setting(), rowHeader: true, static: true, cell: (r) => r.setting },
+    { id: "value", header: m.settings_matching_col_value(), static: true, cell: (r) => r.value },
+    { id: "unit", header: m.settings_matching_col_unit(), static: true, cell: (r) => r.unit },
+  ]
   return (
     <>
-      <Section title={m.equipment_matching_framing()} level={3}>
-        <KeyValueList
-          items={[
-            { label: m.equipment_matching_centre(), value: amount(framing.maxCentreOffsetArcmin, arcmin) },
-            { label: m.equipment_matching_rotation(), value: amount(framing.maxRotationDeg, deg) },
-            { label: m.equipment_matching_overlap(), value: amount(framing.minOverlapPercent, percent) },
-            { label: m.equipment_matching_panel_min(), value: amount(framing.panelOverlapPercent[0], percent) },
-            { label: m.equipment_matching_panel_max(), value: amount(framing.panelOverlapPercent[1], percent) },
-          ]}
-        />
-      </Section>
-      <Section title={m.calibration_heading_flats()} level={3}>
-        <KeyValueList
-          items={[
-            { label: m.equipment_matching_flat_fine(), value: amount(flats.fineWithinDeg, deg) },
-            { label: m.equipment_matching_flat_warn(), value: amount(flats.offeredWithinDeg, deg) },
-            { label: m.equipment_matching_window_nights(), value: amount(flats.windowNights, nights) },
-          ]}
-        />
-      </Section>
-      <Section title={m.settings_joined({ first: m.calibration_heading_darks(), second: m.calibration_heading_bias() })} level={3}>
-        <KeyValueList items={[{ label: m.equipment_matching_window_days(), value: amount(darkBias.windowDays, days) }]} />
-      </Section>
+      <DataTable
+        label={m.settings_label_matching()}
+        rows={thresholdRows(m, record.settings)}
+        columns={columns}
+        getRowId={(r) => r.id}
+        rowLabel={(r) => r.setting}
+        scroll="none"
+        groups={{ key: (r) => r.group, label: (key) => groupTitle(m, key as Threshold["group"]), compare: (a, b) => GROUPS.indexOf(a as Threshold["group"]) - GROUPS.indexOf(b as Threshold["group"]) }}
+      />
       <Section title={m.settings_raw_frames()} level={3}>
         <KeyValueList
           items={[
             { label: m.settings_keep_raws(), value: calibration.keepRawFrames ? m.equipment_rotator_yes() : m.equipment_rotator_no() },
-            { label: m.settings_old_master_after(), value: amount(calibration.oldMasterAfterDays, days) },
-            { label: m.settings_default_input_mode(), value: modeText(m, viewMode) },
+            { label: m.settings_old_master_after(), value: days(calibration.oldMasterAfterDays) },
           ]}
         />
       </Section>
@@ -158,8 +176,8 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<Matching, Field>(open, () => {
-    const { framing, flats, darkBias, calibration, viewMode } = record.settings
-    return { framing, flats, darkBias, calibration, viewMode }
+    const { framing, flats, darkBias, calibration } = record.settings
+    return { framing, flats, darkBias, calibration }
   })
   const errors = matchingErrors(m, values)
   const label = m.settings_save()
@@ -219,15 +237,6 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         value={values.calibration.oldMasterAfterDays}
         onChange={(oldMasterAfterDays) => set({ calibration: { ...values.calibration, oldMasterAfterDays: oldMasterAfterDays ?? Number.NaN } }, ["oldAfter"])}
         error={shown(errors, "oldAfter")}
-      />
-      <SegmentedField<ViewMode>
-        label={m.settings_default_input_mode()}
-        value={values.viewMode}
-        options={[
-          { value: "symlinks", label: m.domain_mode_symlink() },
-          { value: "copies", label: m.domain_mode_copy() },
-        ]}
-        onChange={(viewMode) => set({ viewMode })}
       />
     </FormDialog>
   )
