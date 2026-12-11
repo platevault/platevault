@@ -24,4 +24,13 @@ describe("rig ownership", () => {
     expect(afterRead<R, (typeof FIELDS)[number]>(owned, FIELDS, { name: "A", focal: 250 })).toEqual({ owned: {}, yielded: [] })
     expect(afterWrite<R, (typeof FIELDS)[number]>(owned, FIELDS, { name: "A", focal: 500 }, { name: "A", focal: 250 }).owned).toEqual({})
   })
+
+  it("keeps a saved empty value as the one to restore", () => {
+    type C = { camera: string | null }
+    const first = afterWrite<C, "camera">({}, ["camera"], { camera: null }, { camera: "A" })
+    const second = afterWrite<C, "camera">(first.owned, ["camera"], { camera: "A" }, { camera: "B" })
+    expect(second.owned).toEqual({ camera: { committed: "B", replaced: null } })
+    const read = afterRead<C, "camera">(second.owned, ["camera"], { camera: "B" })
+    expect(undoOf<C>(read.owned, ["camera"], { camera: "B" })).toEqual({ camera: null })
+  })
 })

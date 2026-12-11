@@ -32,7 +32,8 @@ export function afterWrite<R, F extends keyof R>(owned: Owned<R>, fields: readon
   const next = read.owned
   for (const field of fields) {
     if (from[field] === to[field]) continue
-    const replaced = next[field]?.replaced ?? from[field]
+    const held = next[field]
+    const replaced = held ? held.replaced : from[field]
     if (replaced === to[field]) delete next[field]
     else next[field] = { committed: to[field], replaced }
   }
