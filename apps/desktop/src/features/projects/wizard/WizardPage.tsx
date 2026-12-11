@@ -32,6 +32,9 @@ import { readLocalStorage, writeLocalStorage } from '@/lib/local-storage';
 
 const STORAGE_KEY = 'alm-project-wizard-draft';
 
+/** Counts wizard mounts; see the manifest probe key in WizardPage. */
+let wizardMounts = 0;
+
 /**
  * #719 SC-004: the wizard collected per-filter flat mappings and shared
  * dark/bias/dark-flat picks in step 3, then discarded them at create time
@@ -261,6 +264,9 @@ export function WizardPage() {
   // Create also waits while the probe runs, and after it fails until a retry
   // succeeds, so an unchecked folder never counts as an empty one.
   const reviewPath = deriveProjectPath(wizardData.name.name.trim());
+  // Unique per mount and per Review visit: a reopened wizard shares the
+  // query client, so its first visit must not reuse an older pending probe.
+  const [mountId] = useState(() => ++wizardMounts);
   const [reviewVisit, setReviewVisit] = useState(0);
   const [visitStep, setVisitStep] = useState(currentStep);
   if (visitStep !== currentStep) {
@@ -272,7 +278,7 @@ export function WizardPage() {
   const manifestProbe = useQuery({
     // Keyed per Review visit, so a request still pending from an earlier
     // visit is never taken as this visit's answer.
-    queryKey: ['manifests', 'detectExisting', reviewPath, reviewVisit],
+    queryKey: ['manifests', 'detectExisting', reviewPath, mountId, reviewVisit],
     queryFn: async () =>
       unwrap(await commands.manifestDetectExisting({ path: reviewPath })),
     enabled: currentStep === 5,

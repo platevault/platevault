@@ -304,6 +304,37 @@ describe('FR-006: existing manifests in the project folder', () => {
     expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
   });
 
+  it('a reopened wizard does not take an older pending check as the answer', async () => {
+    let finishFirst: (v: unknown) => void = () => {};
+    mockDetect.mockReturnValueOnce(
+      new Promise((r) => {
+        finishFirst = r;
+      }),
+    );
+    mockDetect.mockReturnValue(new Promise(() => {}));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const ui = (
+      <QueryClientProvider client={queryClient}>
+        <WizardPage />
+      </QueryClientProvider>
+    );
+    const first = render(ui);
+    await advanceToReview();
+    await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    render(ui);
+    await advanceToReview();
+    await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      finishFirst({ status: 'ok', data: [] });
+    });
+
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
+  });
+
   it('holds Create while the folder check is still running', async () => {
     mockDetect.mockReturnValue(new Promise(() => {}));
     renderWizard();

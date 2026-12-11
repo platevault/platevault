@@ -292,9 +292,8 @@ pub const TOPIC_MANIFEST_EXPORT_COPY: &str = "manifest.export.copy";
 /// The copy keeps the manifest's file name and never overwrites a file that
 /// already exists at the destination (Constitution II); it goes through the
 /// shared no-replace export writer. When the audit entry cannot be written,
-/// the call fails and empties its own copy through a handle to that file; it
-/// never removes or touches whatever entry holds the name by then, and the
-/// error names the path that is left.
+/// the call fails and its error names the copy that remains; the file itself
+/// is never touched again by name.
 ///
 /// Returns the absolute path of the copy.
 ///
@@ -312,12 +311,6 @@ pub async fn export_copy(
 ) -> Result<String, ManifestOpError> {
     let mut project_id = None;
     let result = export_copy_inner(pool, manifest_id, dest_dir, &mut project_id).await;
-    // A handle to the copy, opened before the audit write, so a rollback acts
-    // on this call's own file even if another entry takes the name meanwhile.
-    let own_file = result
-        .as_ref()
-        .ok()
-        .and_then(|dest| std::fs::OpenOptions::new().write(true).open(dest).ok());
 
     let (outcome, payload) = match &result {
         Ok(dest) => (
@@ -356,41 +349,16 @@ pub async fn export_copy(
     }
     if let Err(e) = bus.write_audit(entry, TOPIC_MANIFEST_EXPORT_COPY, Source::User, payload).await
     {
+        // The copy is left untouched: removing or truncating it by name
+        // could act on an entry another process put there since. The error
+        // names it so the user can delete it.
         let left = match &result {
-            Ok(dest) => format!("; an empty file may remain at {dest}"),
+            Ok(dest) => format!("; the unaudited copy remains at {dest}"),
             Err(_) => String::new(),
         };
-        if let (Ok(dest), Some(own)) = (&result, &own_file) {
-            empty_own_copy(Path::new(dest), own);
-        }
-        return Err(manifest_op_error(
-            "internal",
-            &format!("manifest export not done: audit entry not recorded: {e}{left}"),
-        ));
+        return Err(manifest_op_error("internal", &format!("audit entry not recorded: {e}{left}")));
     }
     result
-}
-
-/// Truncate the export's own file through `own`, but only while the name still
-/// holds that file. Never removes anything by name (see
-/// `fs_pathsafe::export_dest` for why).
-fn empty_own_copy(dest: &Path, own: &std::fs::File) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let same = match (own.metadata(), std::fs::symlink_metadata(dest)) {
-            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-            _ => false,
-        };
-        if same {
-            let _ = own.set_len(0).and_then(|()| own.sync_all());
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = own.set_len(0).and_then(|()| own.sync_all());
-        let _ = dest;
-    }
 }
 
 /// The project's own id when it is a UUID, else a stable UUIDv5 of it.
@@ -1445,7 +1413,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn export_copy_empties_its_copy_when_the_audit_entry_fails() {
+    async fn export_copy_names_the_unaudited_copy_when_the_audit_entry_fails() {
         let pool = setup().await;
         let bus = make_bus(&pool);
         let root = tempfile::tempdir().unwrap();
@@ -1466,7 +1434,7 @@ mod tests {
             std::fs::read_dir(dest.path()).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!(left.len(), 1);
         assert!(err.message.contains(&*left[0].file_name().unwrap().to_string_lossy()));
-        assert_eq!(std::fs::read(&left[0]).unwrap(), Vec::<u8>::new());
+        assert!(err.message.contains("unaudited copy remains"));
     }
 
     // ── FR-006: onboarding detects existing manifests ─────────────────────────
