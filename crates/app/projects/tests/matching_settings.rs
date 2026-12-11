@@ -21,6 +21,10 @@ fn uid7() -> String {
     uuid::Uuid::from_bytes(b).hyphenated().to_string()
 }
 
+fn actor() -> CanonicalId {
+    CanonicalId::try_new(app_core_projects::matching_settings::LOCAL_ACTOR_ID).unwrap()
+}
+
 fn dec(v: f64) -> FiniteDecimal {
     FiniteDecimal::try_new(v).unwrap()
 }
@@ -73,11 +77,15 @@ async fn get_before_any_update_returns_the_defaults_as_revision_zero() {
 #[tokio::test]
 async fn update_writes_a_revision_and_get_reads_it_back() {
     let db = support::setup_db().await;
-    let res = matching_settings_update(db.pool(), &update(0, coverage(96.5), &[])).await.unwrap();
+    let res = matching_settings_update(db.pool(), &actor(), &update(0, coverage(96.5), &[]))
+        .await
+        .unwrap();
     assert_eq!(res.settings.revision, 1);
     assert!((res.settings.same_session.coverage_min_percent.get() - 96.5).abs() < 1e-9);
     assert!(res.warnings.is_empty());
-    let res2 = matching_settings_update(db.pool(), &update(1, coverage(97.0), &[])).await.unwrap();
+    let res2 = matching_settings_update(db.pool(), &actor(), &update(1, coverage(97.0), &[]))
+        .await
+        .unwrap();
     assert_eq!(res2.settings.revision, 2);
     let old = matching_settings_get(db.pool(), &MatchingSettingsGetRequest { revision: Some(1) })
         .await
@@ -97,17 +105,19 @@ async fn update_writes_a_revision_and_get_reads_it_back() {
 #[tokio::test]
 async fn a_stale_expected_revision_is_refused() {
     let db = support::setup_db().await;
-    matching_settings_update(db.pool(), &update(0, coverage(96.0), &[])).await.unwrap();
-    let err =
-        matching_settings_update(db.pool(), &update(0, coverage(97.0), &[])).await.unwrap_err();
+    matching_settings_update(db.pool(), &actor(), &update(0, coverage(96.0), &[])).await.unwrap();
+    let err = matching_settings_update(db.pool(), &actor(), &update(0, coverage(97.0), &[]))
+        .await
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::ConcurrencyStaleRevision);
 }
 
 #[tokio::test]
 async fn red_issues_and_unacknowledged_warnings_are_refused() {
     let db = support::setup_db().await;
-    let err =
-        matching_settings_update(db.pool(), &update(0, coverage(80.0), &[])).await.unwrap_err();
+    let err = matching_settings_update(db.pool(), &actor(), &update(0, coverage(80.0), &[]))
+        .await
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::MatchingSettingsOutOfBounds);
     // Sibling coverage above same-session coverage breaks a cross-field rule.
     let cross = MatchingSettingsPatch {
@@ -121,14 +131,17 @@ async fn red_issues_and_unacknowledged_warnings_are_refused() {
         }),
         ..MatchingSettingsPatch::default()
     };
-    let err = matching_settings_update(db.pool(), &update(0, cross, &[])).await.unwrap_err();
+    let err =
+        matching_settings_update(db.pool(), &actor(), &update(0, cross, &[])).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::MatchingSettingsCrossConstraint);
     // 92 is in bounds but below the yellow boundary of 93.
-    let err =
-        matching_settings_update(db.pool(), &update(0, coverage(92.0), &[])).await.unwrap_err();
+    let err = matching_settings_update(db.pool(), &actor(), &update(0, coverage(92.0), &[]))
+        .await
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::MatchingSettingsWarningUnacknowledged);
     let ok = matching_settings_update(
         db.pool(),
+        &actor(),
         &update(0, coverage(92.0), &["settings.warning.risky_value"]),
     )
     .await
@@ -140,8 +153,8 @@ async fn red_issues_and_unacknowledged_warnings_are_refused() {
 async fn a_retried_command_returns_the_first_response() {
     let db = support::setup_db().await;
     let req = update(0, coverage(96.0), &[]);
-    let first = matching_settings_update(db.pool(), &req).await.unwrap();
-    let again = matching_settings_update(db.pool(), &req).await.unwrap();
+    let first = matching_settings_update(db.pool(), &actor(), &req).await.unwrap();
+    let again = matching_settings_update(db.pool(), &actor(), &req).await.unwrap();
     assert_eq!(first, again);
     let head = matching_settings_get(db.pool(), &MatchingSettingsGetRequest { revision: None })
         .await
@@ -181,7 +194,7 @@ async fn camera_overrides_are_stored_with_the_revision() {
         ),
         ..MatchingSettingsPatch::default()
     };
-    let res = matching_settings_update(db.pool(), &update(0, patch, &[])).await.unwrap();
+    let res = matching_settings_update(db.pool(), &actor(), &update(0, patch, &[])).await.unwrap();
     let policy = &res.settings.calibration_age.as_slice()[0];
     assert_eq!(policy.camera_id.as_str(), camera);
     assert_eq!((policy.fresh_through_days, policy.red_after_days), (200, 400));
@@ -206,4 +219,286 @@ async fn validate_applies_the_patch_to_the_base_revision() {
     .await
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::MatchingSettingsRevisionNotFound);
+}
+
+// ---- Round-2 review blockers (PR #2203) ----
+
+async fn insert_camera(pool: &sqlx::SqlitePool) -> String {
+    let seq: i64 = sqlx::query_scalar(
+        "INSERT INTO repository_change (command_row_id, created_at)
+         VALUES (NULL, '2026-07-21T00:00:00Z') RETURNING sequence",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let camera = uid7();
+    sqlx::query(
+        "INSERT INTO camera (public_id, display_name, head_generation, created_sequence, created_at)
+         VALUES (?, 'cam', 0, ?, '2026-07-21T00:00:00Z')",
+    )
+    .bind(&camera)
+    .bind(seq)
+    .execute(pool)
+    .await
+    .unwrap();
+    camera
+}
+
+fn policy(camera: &str, kind: CalibrationAgeKind, fresh: u32, red: u32) -> CalibrationAgePolicy {
+    CalibrationAgePolicy {
+        camera_id: CanonicalId::try_new(camera).unwrap(),
+        kind,
+        fresh_through_days: fresh,
+        red_after_days: red,
+    }
+}
+
+fn ages(policies: Vec<CalibrationAgePolicy>) -> MatchingSettingsPatch {
+    MatchingSettingsPatch {
+        calibration_age: Some(BoundedList::try_new(policies).unwrap()),
+        ..MatchingSettingsPatch::default()
+    }
+}
+
+fn codes(v: &contracts_core::sessions::heterogeneity::settings::SettingsValidation) -> Vec<String> {
+    v.issues.iter().map(|i| i.code.as_str().to_owned()).collect()
+}
+
+async fn head_revision(pool: &sqlx::SqlitePool) -> u64 {
+    matching_settings_get(pool, &MatchingSettingsGetRequest { revision: None })
+        .await
+        .unwrap()
+        .revision
+}
+
+/// Blocker 2: the maximum list of failing overrides returns issues, never panics.
+#[tokio::test]
+async fn validate_with_500_failing_overrides_returns_bounded_issues() {
+    let db = support::setup_db().await;
+    let policies: Vec<_> =
+        (0..500).map(|_| policy(&uid7(), CalibrationAgeKind::Dark, 1_800, 1_826)).collect();
+    let v = matching_settings_validate(
+        db.pool(),
+        &MatchingSettingsValidateRequest { base_revision: 0, patch: ages(policies) },
+    )
+    .await
+    .unwrap();
+    assert!(!v.valid);
+    assert!(!v.issues.is_empty() && v.issues.len() <= 500);
+    assert!(codes(&v).contains(&"settings.out_of_bounds".to_owned()));
+}
+
+/// Blocker 3: validate enforces the stored limits, keys and rounding.
+#[tokio::test]
+async fn validate_enforces_the_stored_limits_keys_and_rounding() {
+    let db = support::setup_db().await;
+    let cam = uid7();
+    for (fresh, red) in [(0, 30), (0, 400), (1, 30)] {
+        let v = matching_settings_validate(
+            db.pool(),
+            &MatchingSettingsValidateRequest {
+                base_revision: 0,
+                patch: ages(vec![policy(&cam, CalibrationAgeKind::Dark, fresh, red)]),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!v.valid, "fresh {fresh} red {red} must be refused");
+    }
+    let dup = ages(vec![
+        policy(&cam, CalibrationAgeKind::Bias, 10, 100),
+        policy(&cam, CalibrationAgeKind::Bias, 20, 200),
+    ]);
+    let v = matching_settings_validate(
+        db.pool(),
+        &MatchingSettingsValidateRequest { base_revision: 0, patch: dup },
+    )
+    .await
+    .unwrap();
+    assert!(!v.valid);
+    assert!(codes(&v).contains(&"settings.calibration_age_duplicate".to_owned()));
+    let flat: MatchingSettingsPatch = serde_json::from_value(serde_json::json!({
+        "flatOrientation": { "normalThroughDeg": 1.0, "redAboveDeg": 1.000_000_1 }
+    }))
+    .unwrap();
+    let v = matching_settings_validate(
+        db.pool(),
+        &MatchingSettingsValidateRequest { base_revision: 0, patch: flat.clone() },
+    )
+    .await
+    .unwrap();
+    assert!(!v.valid);
+    assert!(codes(&v).contains(&"settings.flat_orientation_order".to_owned()));
+}
+
+/// Blocker 3: input outcomes are refusals, never internal database faults.
+#[tokio::test]
+async fn update_refuses_duplicates_and_rounding_collisions_as_input_errors() {
+    let db = support::setup_db().await;
+    let cam = insert_camera(db.pool()).await;
+    let dup = ages(vec![
+        policy(&cam, CalibrationAgeKind::Dark, 10, 100),
+        policy(&cam, CalibrationAgeKind::Dark, 20, 200),
+    ]);
+    let err =
+        matching_settings_update(db.pool(), &actor(), &update(0, dup, &[])).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::MatchingSettingsCrossConstraint);
+    let flat: MatchingSettingsPatch = serde_json::from_value(serde_json::json!({
+        "flatOrientation": { "normalThroughDeg": 1.0, "redAboveDeg": 1.000_000_1 }
+    }))
+    .unwrap();
+    let err =
+        matching_settings_update(db.pool(), &actor(), &update(0, flat, &[])).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::MatchingSettingsCrossConstraint);
+    let err = matching_settings_update(
+        db.pool(),
+        &actor(),
+        &update(0, ages(vec![policy(&cam, CalibrationAgeKind::Dark, 0, 30)]), &[]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::MatchingSettingsOutOfBounds);
+}
+
+/// Blocker 4: a refused update is audited with its issue codes; the head stays.
+#[tokio::test]
+async fn a_refused_update_is_audited_and_leaves_the_head() {
+    let db = support::setup_db().await;
+    matching_settings_update(db.pool(), &actor(), &update(0, coverage(96.0), &[])).await.unwrap();
+    let stale = update(0, coverage(97.0), &[]);
+    matching_settings_update(db.pool(), &actor(), &stale).await.unwrap_err();
+    let red = update(1, coverage(80.0), &[]);
+    matching_settings_update(db.pool(), &actor(), &red).await.unwrap_err();
+    assert_eq!(head_revision(db.pool()).await, 1);
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_id, reason_code, payload FROM audit_log_entry
+         WHERE entity_type = 'matching_settings' AND outcome = 'refused' ORDER BY at, audit_id",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    let find = |id: &str| rows.iter().find(|r| r.0 == id).cloned().expect("refusal audited");
+    let s = find(stale.mutation_context.command_id.as_str());
+    assert_eq!(s.1, "concurrency.stale_revision");
+    let r = find(red.mutation_context.command_id.as_str());
+    assert_eq!(r.1, "matching_settings.out_of_bounds");
+    assert!(r.2.unwrap().contains("settings.out_of_bounds"));
+}
+
+/// Blocker 5: shared contract codes and details.
+#[tokio::test]
+async fn refusals_carry_the_shared_contract_details() {
+    let db = support::setup_db().await;
+    let req = update(0, coverage(96.0), &[]);
+    matching_settings_update(db.pool(), &actor(), &req).await.unwrap();
+    let mut changed = req.clone();
+    changed.patch = coverage(97.0);
+    let err = matching_settings_update(db.pool(), &actor(), &changed).await.unwrap_err();
+    let wire = serde_json::to_value(&err).unwrap();
+    assert_eq!(wire["code"], "idempotency.payload_mismatch");
+    assert_eq!(wire["details"]["kind"], "idempotency");
+    assert_eq!(wire["details"]["commandId"], req.mutation_context.command_id.as_str());
+
+    let err = matching_settings_update(db.pool(), &actor(), &update(0, coverage(97.0), &[]))
+        .await
+        .unwrap_err();
+    let wire = serde_json::to_value(&err).unwrap();
+    assert_eq!(wire["code"], "concurrency.stale_revision");
+    assert_eq!(wire["details"]["kind"], "stale_entity");
+    assert_eq!(wire["details"]["expectedRevision"], 0);
+    assert_eq!(wire["details"]["actualRevision"], 1);
+
+    let err = matching_settings_update(
+        db.pool(),
+        &actor(),
+        &update(1, ages(vec![policy(&uid7(), CalibrationAgeKind::Dark, 10, 100)]), &[]),
+    )
+    .await
+    .unwrap_err();
+    let wire = serde_json::to_value(&err).unwrap();
+    assert_eq!(wire["code"], "validation.request_invalid");
+    assert_eq!(wire["details"]["kind"], "field_errors");
+    assert_eq!(wire["details"]["fields"][0]["field"], "patch.calibrationAge[0].cameraId");
+}
+
+/// Blocker 6: one `matching_settings.updated` event per committed revision.
+#[tokio::test]
+async fn an_update_records_one_event_and_replay_adds_none() {
+    let db = support::setup_db().await;
+    let flat: MatchingSettingsPatch = serde_json::from_value(serde_json::json!({
+        "flatOrientation": { "normalThroughDeg": 2.5, "redAboveDeg": 5.0 }
+    }))
+    .unwrap();
+    let req = update(0, flat, &[]);
+    matching_settings_update(db.pool(), &actor(), &req).await.unwrap();
+    matching_settings_update(db.pool(), &actor(), &req).await.unwrap();
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT payload FROM events WHERE topic = 'matching_settings.updated'")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 1);
+    let payload: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
+    assert_eq!(payload["revision"], 1);
+    assert_eq!(payload["previousRevision"], 0);
+    assert_eq!(
+        payload["changedFieldPaths"],
+        serde_json::json!(["flatOrientation.normalThroughDeg"])
+    );
+}
+
+/// Blocker 7: omitted request fields decode as absent.
+#[tokio::test]
+async fn sparse_requests_decode_and_keep_omitted_fields() {
+    let db = support::setup_db().await;
+    let get: MatchingSettingsGetRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(get.revision, None);
+    let patch: MatchingSettingsPatch =
+        serde_json::from_value(serde_json::json!({ "mosaic": { "overlapMinPercent": 6.0 } }))
+            .unwrap();
+    let v = matching_settings_validate(
+        db.pool(),
+        &MatchingSettingsValidateRequest { base_revision: 0, patch },
+    )
+    .await
+    .unwrap();
+    assert!((v.effective.mosaic.overlap_min_percent.get() - 6.0).abs() < 1e-9);
+    assert!((v.effective.mosaic.overlap_max_percent.get() - 40.0).abs() < 1e-9);
+}
+
+/// Blockers 8 and 9: stored digest and real `UUIDv7` timestamps.
+#[tokio::test]
+async fn revisions_store_a_71_byte_digest_and_uuid_v7_ids() {
+    let db = support::setup_db().await;
+    let before =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let res = matching_settings_update(db.pool(), &actor(), &update(0, coverage(96.0), &[]))
+        .await
+        .unwrap();
+    let (digest, public_id): (String, String) = sqlx::query_as(
+        "SELECT canonical_digest, public_id FROM matching_settings_revision WHERE revision_number = 1",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(digest.len(), 71);
+    assert!(digest.starts_with("sha256:"));
+    for id in [public_id, res.audit_id.as_str().to_owned()] {
+        let u = uuid::Uuid::parse_str(&id).unwrap();
+        let b = u.as_bytes();
+        let ms = b[..6].iter().fold(0u128, |acc, x| (acc << 8) | u128::from(*x));
+        assert!(ms >= before && ms <= before + 60_000, "{id} has timestamp {ms}");
+    }
+}
+
+/// Blocker 8: the trusted actor is stored and bound to replay.
+#[tokio::test]
+async fn the_trusted_actor_is_stored_and_bound_to_the_command() {
+    let db = support::setup_db().await;
+    let other = CanonicalId::try_new(uid7()).unwrap();
+    let req = update(0, coverage(96.0), &[]);
+    let res = matching_settings_update(db.pool(), &other, &req).await.unwrap();
+    assert_eq!(res.settings.updated_by, other);
+    let err = matching_settings_update(db.pool(), &actor(), &req).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::IdempotencyPayloadMismatch);
 }

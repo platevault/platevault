@@ -548,6 +548,10 @@ pub enum ErrorCode {
     /// (062 contracts/README.md `concurrency.stale_revision`).
     #[serde(rename = "concurrency.stale_revision")]
     ConcurrencyStaleRevision,
+    /// A command ID was used with a different canonical payload
+    /// (062 contracts/README.md `idempotency.payload_mismatch`).
+    #[serde(rename = "idempotency.payload_mismatch")]
+    IdempotencyPayloadMismatch,
     /// A cursor does not match the query or cannot be decoded
     /// (062 contracts/README.md `pagination.cursor_invalid`).
     #[serde(rename = "pagination.cursor_invalid")]
@@ -609,6 +613,10 @@ mod tests {
             r#""matching_settings.warning_unacknowledged""#
         );
         assert_eq!(wire(ErrorCode::ConcurrencyStaleRevision), r#""concurrency.stale_revision""#);
+        assert_eq!(
+            wire(ErrorCode::IdempotencyPayloadMismatch),
+            r#""idempotency.payload_mismatch""#
+        );
     }
 
     #[test]

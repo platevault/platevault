@@ -413,6 +413,7 @@
   "err_matching_settings_cross_constraint": "Some matching settings conflict with each other.",
   "err_matching_settings_warning_unacknowledged": "Confirm the warnings before you save these matching settings.",
   "err_concurrency_stale_revision": "Someone else changed this first. Reload and try again.",
+  "err_idempotency_payload_mismatch": "That request ID was already used for a different change. Reload and try again.",
   "err_pagination_cursor_invalid": "The list changed while you were browsing it. Reload it to continue.",
   "err_pagination_snapshot_unavailable": "This list changed too much to continue. Reload it to start again.",
   "err_validation_payload_too_large": "One entry in this list is too large to show.",

@@ -180,30 +180,62 @@ pub struct SettingsValidation {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GeometryThresholdPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage_min_percent: Option<FiniteDecimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center_separation_max_percent: Option<FiniteDecimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_max_deg: Option<FiniteDecimal>,
+}
+
+/// A sparse mosaic patch: omitted fields keep the base value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicThresholdPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_min_percent: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_max_percent: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual_sky_rotation_cap_deg: Option<FiniteDecimal>,
+}
+
+/// A sparse dark-thermal patch: omitted fields keep the base value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DarkThermalPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moderate_deg: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severe_deg: Option<FiniteDecimal>,
+}
+
+/// A sparse flat-orientation patch: omitted fields keep the base value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlatOrientationPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_through_deg: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_above_deg: Option<FiniteDecimal>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchingSettingsPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_session: Option<GeometryThresholdPatch>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sibling: Option<GeometryThresholdPatch>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mosaic: Option<MosaicThresholds>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dark_thermal: Option<DarkThermalThresholds>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mosaic: Option<MosaicThresholdPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_thermal: Option<DarkThermalPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration_age: Option<BoundedList<CalibrationAgePolicy, 500>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub flat_orientation: Option<FlatOrientationThresholds>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flat_orientation: Option<FlatOrientationPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_age: Option<FlatAgeThresholds>,
 }
 
@@ -218,16 +250,21 @@ impl MatchingSettings {
             apply_geometry_patch(&mut effective.sibling, value);
         }
         if let Some(value) = &patch.mosaic {
-            effective.mosaic = value.clone();
+            let target = &mut effective.mosaic;
+            set(&mut target.overlap_min_percent, value.overlap_min_percent);
+            set(&mut target.overlap_max_percent, value.overlap_max_percent);
+            set(&mut target.residual_sky_rotation_cap_deg, value.residual_sky_rotation_cap_deg);
         }
         if let Some(value) = &patch.dark_thermal {
-            effective.dark_thermal = value.clone();
+            set(&mut effective.dark_thermal.moderate_deg, value.moderate_deg);
+            set(&mut effective.dark_thermal.severe_deg, value.severe_deg);
         }
         if let Some(value) = &patch.calibration_age {
             effective.calibration_age = value.clone();
         }
         if let Some(value) = &patch.flat_orientation {
-            effective.flat_orientation = value.clone();
+            set(&mut effective.flat_orientation.normal_through_deg, value.normal_through_deg);
+            set(&mut effective.flat_orientation.red_above_deg, value.red_above_deg);
         }
         if let Some(value) = &patch.flat_age {
             effective.flat_age = value.clone();
@@ -235,10 +272,10 @@ impl MatchingSettings {
         effective
     }
 
+    /// Every red and yellow issue. Identical issues are reported once, so
+    /// the list stays far below its bound even for 500 overrides; if it
+    /// ever overflowed, the list is cut and `valid` still reports the reds.
     #[must_use]
-    /// # Panics
-    ///
-    /// Panics only if the fixed set of validation rules produces more than 500 issues.
     pub fn validate(&self) -> SettingsValidation {
         /// (`field_path`, value index, min, max, optional warning boundary + direction)
         const RANGE_CHECKS: &[(&str, usize, f64, f64, Option<(f64, bool)>)] = &[
@@ -295,8 +332,18 @@ impl MatchingSettings {
                 "flatAge.redAfterNights",
             ));
         }
-        for policy in &self.calibration_age {
-            if policy.fresh_through_days > 1_795 || !(30..=1_825).contains(&policy.red_after_days) {
+        // The stored limits: fresh 1..=1795 and red 31..=1825 days.
+        for (index, policy) in self.calibration_age.as_slice().iter().enumerate() {
+            if is_duplicate(self.calibration_age.as_slice(), index) {
+                issues.push(issue(
+                    "settings.calibration_age_duplicate",
+                    SettingsSeverity::Red,
+                    "calibrationAge",
+                ));
+            }
+            if !(1..=1_795).contains(&policy.fresh_through_days)
+                || !(31..=1_825).contains(&policy.red_after_days)
+            {
                 issues.push(issue(
                     "settings.out_of_bounds",
                     SettingsSeverity::Red,
@@ -322,11 +369,32 @@ impl MatchingSettings {
         }
         cross_constraints(self, &mut issues);
         let valid = !issues.iter().any(|item| item.severity == SettingsSeverity::Red);
-        SettingsValidation {
-            valid,
-            issues: BoundedList::try_new(issues).expect("settings checks are bounded"),
-            effective: self.clone(),
+        SettingsValidation { valid, issues: bounded(issues), effective: self.clone() }
+    }
+}
+
+/// Identical issues once each, cut to the list bound.
+fn bounded(issues: Vec<SettingsIssue>) -> BoundedList<SettingsIssue, 500> {
+    let mut unique: Vec<SettingsIssue> = Vec::new();
+    for item in issues {
+        if !unique.contains(&item) {
+            unique.push(item);
         }
+    }
+    unique.truncate(500);
+    BoundedList::try_new(unique).unwrap_or_default()
+}
+
+/// Whether an earlier override has the same camera and kind (the stored key).
+fn is_duplicate(policies: &[CalibrationAgePolicy], index: usize) -> bool {
+    policies[..index]
+        .iter()
+        .any(|p| p.camera_id == policies[index].camera_id && p.kind == policies[index].kind)
+}
+
+fn set(target: &mut FiniteDecimal, value: Option<FiniteDecimal>) {
+    if let Some(value) = value {
+        *target = value;
     }
 }
 
@@ -432,7 +500,7 @@ fn cross_constraints(settings: &MatchingSettings, issues: &mut Vec<SettingsIssue
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchingSettingsGetRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
 }
 
@@ -478,6 +546,7 @@ pub enum MatchingSettingsEvent {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(tag = "operation")]
+#[allow(clippy::large_enum_variant)] // a wire enum: boxing would change no shape but adds noise
 pub enum MatchingSettingsQuery {
     #[serde(rename = "matching_settings.get")]
     Get(MatchingSettingsGetRequest),

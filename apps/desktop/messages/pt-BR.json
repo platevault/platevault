@@ -2982,6 +2982,7 @@
   "err_matching_settings_cross_constraint": "Algumas configurações de correspondência entram em conflito entre si.",
   "err_matching_settings_warning_unacknowledged": "Confirme os avisos antes de salvar essas configurações de correspondência.",
   "err_concurrency_stale_revision": "Outra pessoa alterou isto antes. Recarregue e tente de novo.",
+  "err_idempotency_payload_mismatch": "Este ID de pedido já foi usado para outra alteração. Recarregue e tente de novo.",
   "err_pagination_cursor_invalid": "A lista mudou enquanto você navegava. Recarregue-a para continuar.",
   "err_pagination_snapshot_unavailable": "Esta lista mudou demais para continuar. Recarregue-a para recomeçar.",
   "err_validation_payload_too_large": "Um item desta lista é grande demais para ser exibido.",

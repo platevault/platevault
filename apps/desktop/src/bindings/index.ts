@@ -3800,6 +3800,21 @@ export type CreateTelescope = {
 
 export type Cursor = string;
 
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch = DarkThermalPatch_Serialize | DarkThermalPatch_Deserialize;
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Deserialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Serialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
 export type DarkThermalThresholds = {
 	moderateDeg: FiniteDecimal,
 	severeDeg: FiniteDecimal,
@@ -4277,6 +4292,11 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  */
 "concurrency.stale_revision" | 
 /**
+ *  A command ID was used with a different canonical payload
+ *  (062 contracts/README.md `idempotency.payload_mismatch`).
+ */
+"idempotency.payload_mismatch" | 
+/**
  *  A cursor does not match the query or cannot be decoded
  *  (062 contracts/README.md `pagination.cursor_invalid`).
  */
@@ -4439,6 +4459,21 @@ export type FixedMatchingRules = {
 
 export type FlatAgeThresholds = {
 	redAfterNights: number,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch = FlatOrientationPatch_Serialize | FlatOrientationPatch_Deserialize;
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Deserialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Serialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
 };
 
 export type FlatOrientationThresholds = {
@@ -4805,9 +4840,9 @@ export type GenerationWarningCode =
 export type GeometryThresholdPatch = GeometryThresholdPatch_Serialize | GeometryThresholdPatch_Deserialize;
 
 export type GeometryThresholdPatch_Deserialize = {
-	coverageMinPercent: FiniteDecimal | null,
-	centerSeparationMaxPercent: FiniteDecimal | null,
-	rotationMaxDeg: FiniteDecimal | null,
+	coverageMinPercent?: FiniteDecimal | null,
+	centerSeparationMaxPercent?: FiniteDecimal | null,
+	rotationMaxDeg?: FiniteDecimal | null,
 };
 
 export type GeometryThresholdPatch_Serialize = {
@@ -7255,7 +7290,7 @@ export type MatchingSettings = {
 export type MatchingSettingsGetRequest = MatchingSettingsGetRequest_Serialize | MatchingSettingsGetRequest_Deserialize;
 
 export type MatchingSettingsGetRequest_Deserialize = {
-	revision: number | null,
+	revision?: number | null,
 };
 
 export type MatchingSettingsGetRequest_Serialize = {
@@ -7265,22 +7300,22 @@ export type MatchingSettingsGetRequest_Serialize = {
 export type MatchingSettingsPatch = MatchingSettingsPatch_Serialize | MatchingSettingsPatch_Deserialize;
 
 export type MatchingSettingsPatch_Deserialize = {
-	sameSession: GeometryThresholdPatch_Deserialize | null,
-	sibling: GeometryThresholdPatch_Deserialize | null,
-	mosaic: MosaicThresholds | null,
-	darkThermal: DarkThermalThresholds | null,
-	calibrationAge: BoundedList<CalibrationAgePolicy> | null,
-	flatOrientation: FlatOrientationThresholds | null,
-	flatAge: FlatAgeThresholds | null,
+	sameSession?: GeometryThresholdPatch_Deserialize | null,
+	sibling?: GeometryThresholdPatch_Deserialize | null,
+	mosaic?: MosaicThresholdPatch_Deserialize | null,
+	darkThermal?: DarkThermalPatch_Deserialize | null,
+	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
+	flatOrientation?: FlatOrientationPatch_Deserialize | null,
+	flatAge?: FlatAgeThresholds | null,
 };
 
 export type MatchingSettingsPatch_Serialize = {
 	sameSession?: GeometryThresholdPatch_Serialize | null,
 	sibling?: GeometryThresholdPatch_Serialize | null,
-	mosaic?: MosaicThresholds | null,
-	darkThermal?: DarkThermalThresholds | null,
+	mosaic?: MosaicThresholdPatch_Serialize | null,
+	darkThermal?: DarkThermalPatch_Serialize | null,
 	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
-	flatOrientation?: FlatOrientationThresholds | null,
+	flatOrientation?: FlatOrientationPatch_Serialize | null,
 	flatAge?: FlatAgeThresholds | null,
 };
 
@@ -7644,6 +7679,23 @@ export type MosaicRevision_Serialize = {
 	decisionReason?: SafeText | null,
 	predecessorMosaicCount: number,
 	successorMosaicCount: number,
+};
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch = MosaicThresholdPatch_Serialize | MosaicThresholdPatch_Deserialize;
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Deserialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Serialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
 };
 
 export type MosaicThresholds = {

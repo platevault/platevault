@@ -204,6 +204,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, () => string> = {
   'matching_settings.cross_constraint': m.err_matching_settings_cross_constraint,
   'matching_settings.warning_unacknowledged': m.err_matching_settings_warning_unacknowledged,
   'concurrency.stale_revision': m.err_concurrency_stale_revision,
+  'idempotency.payload_mismatch': m.err_idempotency_payload_mismatch,
   'pagination.cursor_invalid': m.err_pagination_cursor_invalid,
   'pagination.snapshot_unavailable': m.err_pagination_snapshot_unavailable,
   'validation.payload_too_large': m.err_validation_payload_too_large,

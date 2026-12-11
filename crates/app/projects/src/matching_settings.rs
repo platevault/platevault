@@ -6,15 +6,20 @@
 //!
 //! Settings revisions are append-only. An update writes one revision and its
 //! camera overrides, then moves the singleton head by compare-and-set on
-//! `head_generation`, all in one `BEGIN IMMEDIATE` transaction with its
-//! command row and audit entry.
+//! `head_generation`, all in one tracked `BEGIN IMMEDIATE` transaction with
+//! its command row, audit entry and `matching_settings.updated` event. The
+//! transaction rolls back when it is dropped uncommitted. A refused update
+//! writes only its audit entry, in a transaction of its own.
+//!
+//! Validation and update share [`check`]: it applies the patch, rounds every
+//! value to the stored unit and validates what would be stored.
 //!
 //! Before the first update no revision exists. `get` then returns the shipped
 //! defaults as revision 0, and an update with `expectedRevision = 0` writes
 //! revision 1.
 //!
-//! shortcut: the desktop core has no principal yet, so every update is made by
-//! [`LOCAL_ACTOR_ID`]; take the actor from the adapter when it passes one.
+//! The adapter passes the trusted actor; the desktop has one local principal,
+//! [`LOCAL_ACTOR_ID`].
 //! shortcut: `audit_event` has no settings subject, so the update audit goes to
 //! `audit_log_entry` (entity `matching_settings`).
 
@@ -22,27 +27,32 @@ use contracts_core::error_code::ErrorCode;
 use contracts_core::sessions::heterogeneity::settings::{
     CalibrationAgeKind, CalibrationAgePolicy, DarkThermalThresholds, FixedMatchingRules,
     FlatAgeThresholds, FlatOrientationThresholds, GeometryThresholds, MatchingSettings,
-    MatchingSettingsGetRequest, MatchingSettingsUpdateRequest, MatchingSettingsUpdateResponse,
-    MatchingSettingsValidateRequest, MosaicThresholds, SettingsIssue, SettingsSeverity,
-    SettingsValidation,
+    MatchingSettingsGetRequest, MatchingSettingsPatch, MatchingSettingsUpdateRequest,
+    MatchingSettingsUpdateResponse, MatchingSettingsValidateRequest, MosaicThresholds,
+    SettingsIssue, SettingsSeverity, SettingsValidation,
 };
+use contracts_core::sessions::heterogeneity::shared::{FieldError, SafeErrorDetails};
 use contracts_core::sessions::heterogeneity::{
-    BoundedList, CanonicalId, FiniteDecimal, Rfc3339Timestamp,
+    BoundedList, CanonicalId, FiniteDecimal, Rfc3339Timestamp, SafeText,
 };
 use contracts_core::{ContractError, ErrorSeverity};
 use persistence_core::DbError;
+use persistence_lifecycle::repositories::events::insert_event_conn;
 use persistence_sessions::repositories::actors::ensure_spec062_actor;
 use persistence_sessions::repositories::change_sequence::insert_repository_change;
-use persistence_sessions::repositories::tx;
+use persistence_sessions::repositories::matching_settings_writes as repo;
 use persistence_topology::repositories::matching_settings::{
     fetch_settings_revision, SettingsRevisionView,
 };
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{Connection as _, SqliteConnection, SqlitePool};
 
-/// The single local actor every desktop update is attributed to.
+/// The desktop's single local principal; the adapter passes it as the actor.
 pub const LOCAL_ACTOR_ID: &str = "00000000-0000-7000-8000-000000000001";
+
+/// The entity ID of the settings singleton in refusal details and audits.
+pub const SETTINGS_ENTITY_ID: &str = "00000000-0000-7000-8000-000000000062";
 
 const OPERATION: &str = "matching_settings.update";
 
@@ -221,11 +231,7 @@ async fn load(
 }
 
 async fn head_exists(conn: &mut SqliteConnection) -> Result<bool, ContractError> {
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM matching_settings_head")
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|e| storage(e.into()))?;
-    Ok(n > 0)
+    repo::settings_head_exists(conn).await.map_err(storage)
 }
 
 /// `matching_settings.get`.
@@ -253,20 +259,56 @@ pub async fn matching_settings_validate(
 ) -> Result<SettingsValidation, ContractError> {
     let mut conn = pool.acquire().await.map_err(|e| storage(e.into()))?;
     let base = load(&mut conn, Some(request.base_revision)).await?;
-    Ok(validation(&base, request))
+    check(&base, &request.patch)
 }
 
-fn validation(
+fn round_to(value: FiniteDecimal, scale: f64, field: &str) -> Result<FiniteDecimal, ContractError> {
+    scaled(unscaled(value, scale), scale, field)
+}
+
+/// The settings exactly as storage would keep them: every decimal rounded
+/// to its stored unit (ppm, micro degrees, milli degrees Celsius).
+fn as_stored(s: &MatchingSettings) -> Result<MatchingSettings, ContractError> {
+    let geometry = |g: &GeometryThresholds, f: &str| -> Result<GeometryThresholds, ContractError> {
+        Ok(GeometryThresholds {
+            coverage_min_percent: round_to(g.coverage_min_percent, 10_000.0, f)?,
+            center_separation_max_percent: round_to(g.center_separation_max_percent, 10_000.0, f)?,
+            rotation_max_deg: round_to(g.rotation_max_deg, 1e6, f)?,
+        })
+    };
+    Ok(MatchingSettings {
+        same_session: geometry(&s.same_session, "sameSession")?,
+        sibling: geometry(&s.sibling, "sibling")?,
+        mosaic: MosaicThresholds {
+            overlap_min_percent: round_to(s.mosaic.overlap_min_percent, 10_000.0, "mosaic")?,
+            overlap_max_percent: round_to(s.mosaic.overlap_max_percent, 10_000.0, "mosaic")?,
+            residual_sky_rotation_cap_deg: s.mosaic.residual_sky_rotation_cap_deg,
+        },
+        dark_thermal: DarkThermalThresholds {
+            moderate_deg: round_to(s.dark_thermal.moderate_deg, 1_000.0, "darkThermal")?,
+            severe_deg: round_to(s.dark_thermal.severe_deg, 1_000.0, "darkThermal")?,
+        },
+        flat_orientation: FlatOrientationThresholds {
+            normal_through_deg: round_to(s.flat_orientation.normal_through_deg, 1e6, "flat")?,
+            red_above_deg: round_to(s.flat_orientation.red_above_deg, 1e6, "flat")?,
+        },
+        ..s.clone()
+    })
+}
+
+/// The one check `validate` and `update` share: the base with the patch
+/// applied, rounded to storage units, with every issue in field-path order.
+fn check(
     base: &MatchingSettings,
-    request: &MatchingSettingsValidateRequest,
-) -> SettingsValidation {
-    let mut result = base.apply_patch(&request.patch).validate();
+    patch: &MatchingSettingsPatch,
+) -> Result<SettingsValidation, ContractError> {
+    let mut result = as_stored(&base.apply_patch(patch))?.validate();
     let mut issues = result.issues.clone().into_inner();
     issues.sort_by(|a, b| first_path(a).cmp(first_path(b)));
     if let Ok(sorted) = BoundedList::try_new(issues) {
         result.issues = sorted;
     }
-    result
+    Ok(result)
 }
 
 fn first_path(issue: &SettingsIssue) -> &str {
@@ -275,50 +317,55 @@ fn first_path(issue: &SettingsIssue) -> &str {
 
 /// Field paths whose value differs between two settings.
 fn changed_paths(old: &MatchingSettings, new: &MatchingSettings) -> Vec<&'static str> {
-    let pairs: [(&str, bool); 13] = [
+    let (o, n) = (old, new);
+    let pairs: [(&str, bool); 14] = [
         (
             "sameSession.coverageMinPercent",
-            old.same_session.coverage_min_percent != new.same_session.coverage_min_percent,
+            o.same_session.coverage_min_percent != n.same_session.coverage_min_percent,
         ),
         (
             "sameSession.centerSeparationMaxPercent",
-            old.same_session.center_separation_max_percent
-                != new.same_session.center_separation_max_percent,
+            o.same_session.center_separation_max_percent
+                != n.same_session.center_separation_max_percent,
         ),
         (
             "sameSession.rotationMaxDeg",
-            old.same_session.rotation_max_deg != new.same_session.rotation_max_deg,
+            o.same_session.rotation_max_deg != n.same_session.rotation_max_deg,
         ),
         (
             "sibling.coverageMinPercent",
-            old.sibling.coverage_min_percent != new.sibling.coverage_min_percent,
+            o.sibling.coverage_min_percent != n.sibling.coverage_min_percent,
         ),
         (
             "sibling.centerSeparationMaxPercent",
-            old.sibling.center_separation_max_percent != new.sibling.center_separation_max_percent,
+            o.sibling.center_separation_max_percent != n.sibling.center_separation_max_percent,
         ),
-        ("sibling.rotationMaxDeg", old.sibling.rotation_max_deg != new.sibling.rotation_max_deg),
+        ("sibling.rotationMaxDeg", o.sibling.rotation_max_deg != n.sibling.rotation_max_deg),
+        ("mosaic.overlapMinPercent", o.mosaic.overlap_min_percent != n.mosaic.overlap_min_percent),
+        ("mosaic.overlapMaxPercent", o.mosaic.overlap_max_percent != n.mosaic.overlap_max_percent),
+        ("darkThermal.moderateDeg", o.dark_thermal.moderate_deg != n.dark_thermal.moderate_deg),
+        ("darkThermal.severeDeg", o.dark_thermal.severe_deg != n.dark_thermal.severe_deg),
+        ("calibrationAge", o.calibration_age != n.calibration_age),
         (
-            "mosaic.overlapMinPercent",
-            old.mosaic.overlap_min_percent != new.mosaic.overlap_min_percent,
+            "flatOrientation.normalThroughDeg",
+            o.flat_orientation.normal_through_deg != n.flat_orientation.normal_through_deg,
         ),
         (
-            "mosaic.overlapMaxPercent",
-            old.mosaic.overlap_max_percent != new.mosaic.overlap_max_percent,
+            "flatOrientation.redAboveDeg",
+            o.flat_orientation.red_above_deg != n.flat_orientation.red_above_deg,
         ),
-        ("darkThermal.moderateDeg", old.dark_thermal.moderate_deg != new.dark_thermal.moderate_deg),
-        ("darkThermal.severeDeg", old.dark_thermal.severe_deg != new.dark_thermal.severe_deg),
-        ("calibrationAge", old.calibration_age != new.calibration_age),
-        ("flatOrientation", old.flat_orientation != new.flat_orientation),
-        ("flatAge.redAfterNights", old.flat_age != new.flat_age),
+        ("flatAge.redAfterNights", o.flat_age != n.flat_age),
     ];
     pairs.into_iter().filter(|(_, changed)| *changed).map(|(path, _)| path).collect()
 }
 
-/// A random UUID with the version 7 and RFC 4122 variant bits that
-/// `CanonicalId` requires (the workspace `uuid` has no `v7` feature).
+/// An RFC 9562 `UUIDv7`: 48-bit Unix milliseconds, then random bits (the
+/// workspace `uuid` has no `v7` feature).
 fn uuid_v7() -> String {
+    let millis = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+    let millis = u64::try_from(millis).unwrap_or(0).to_be_bytes();
     let mut b = *uuid::Uuid::new_v4().as_bytes();
+    b[..6].copy_from_slice(&millis[2..]);
     b[6] = (b[6] & 0x0f) | 0x70;
     b[8] = (b[8] & 0x3f) | 0x80;
     uuid::Uuid::from_bytes(b).hyphenated().to_string()
@@ -330,50 +377,121 @@ fn now() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
 }
 
+/// A spec `Digest`: `sha256:` and 64 lowercase hex characters (71 bytes).
 fn digest(value: &serde_json::Value) -> String {
     format!("sha256:{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
-/// `matching_settings.update`.
+fn safe(value: &str) -> Result<SafeText, ContractError> {
+    SafeText::try_new(value).map_err(|e| ContractError::internal(e.reason_code))
+}
+
+fn details(value: &SafeErrorDetails) -> Result<serde_json::Value, ContractError> {
+    serde_json::to_value(value).map_err(|e| ContractError::internal(e.to_string()))
+}
+
+/// A failed update: the error to return and, for a refused guard, the issue
+/// codes to audit once the update transaction has rolled back.
+struct Failure {
+    error: ContractError,
+    audit: Option<Vec<String>>,
+}
+
+impl From<ContractError> for Failure {
+    fn from(error: ContractError) -> Self {
+        Self { error, audit: None }
+    }
+}
+
+fn refused(error: ContractError, codes: Vec<String>) -> Failure {
+    Failure { error, audit: Some(codes) }
+}
+
+/// `matching_settings.update`, made by the trusted `actor`.
 ///
 /// # Errors
 ///
 /// - `concurrency.stale_revision` when `expectedRevision` is not the head.
 /// - `matching_settings.out_of_bounds` / `.cross_constraint` with the red issues.
 /// - `matching_settings.warning_unacknowledged` with the unacknowledged codes.
-/// - `validation.request_invalid` when `commandId` was used for other input.
+/// - `idempotency.payload_mismatch` when `commandId` was used for other input.
+/// - `validation.request_invalid` for an unknown override camera.
 pub async fn matching_settings_update(
     pool: &SqlitePool,
+    actor: &CanonicalId,
     request: &MatchingSettingsUpdateRequest,
 ) -> Result<MatchingSettingsUpdateResponse, ContractError> {
     let mut conn = pool.acquire().await.map_err(|e| storage(e.into()))?;
-    tx::enable_foreign_keys(&mut conn).await.map_err(storage)?;
-    tx::begin_immediate(&mut conn).await.map_err(storage)?;
-    let result = update_inner(&mut conn, request).await;
-    match result {
-        Ok(response) => {
-            tx::commit(&mut conn).await.map_err(storage)?;
-            Ok(response)
+    repo::enable_foreign_keys(&mut conn).await.map_err(storage)?;
+    let failure = {
+        // Rolls back on drop, so a cancelled or failed update never returns
+        // an open transaction to the pool.
+        let mut txn = conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| storage(e.into()))?;
+        match update_inner(&mut txn, actor, request).await {
+            Ok(response) => {
+                txn.commit().await.map_err(|e| storage(e.into()))?;
+                return Ok(response);
+            }
+            Err(failure) => {
+                let _ = txn.rollback().await;
+                failure
+            }
         }
-        Err(e) => {
-            tx::rollback(&mut conn).await;
-            Err(e)
+    };
+    if let Some(codes) = &failure.audit {
+        if let Err(e) = record_refusal(&mut conn, request, &failure.error, codes).await {
+            tracing::warn!(error = %e.message, "matching settings refusal audit failed");
         }
     }
+    Err(failure.error)
 }
 
-/// The validated settings, or the refusal for red or unacknowledged issues.
-fn guard(
-    base: &MatchingSettings,
+/// Audit a refused update in its own transaction; the head is untouched.
+async fn record_refusal(
+    conn: &mut SqliteConnection,
     request: &MatchingSettingsUpdateRequest,
-) -> Result<SettingsValidation, ContractError> {
-    let checked = validation(
-        base,
-        &MatchingSettingsValidateRequest {
-            base_revision: base.revision,
-            patch: request.patch.clone(),
+    error: &ContractError,
+    codes: &[String],
+) -> Result<(), ContractError> {
+    let reason = serde_json::to_value(error.code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let mut txn = conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| storage(e.into()))?;
+    let actual = load(&mut txn, None).await?.revision;
+    let audit_id = uuid_v7();
+    let payload = json!({
+        "expectedRevision": request.expected_revision,
+        "actualRevision": actual,
+        "issueCodes": codes,
+    })
+    .to_string();
+    let from = actual.to_string();
+    repo::insert_settings_audit(
+        &mut txn,
+        &repo::SettingsAudit {
+            audit_id: &audit_id,
+            entity_id: SETTINGS_ENTITY_ID,
+            from_state: &from,
+            to_state: None,
+            trigger: OPERATION,
+            outcome: "refused",
+            command_id: request.mutation_context.command_id.as_str(),
+            at: &now(),
+            payload: &payload,
+            reason_code: &reason,
         },
-    );
+    )
+    .await
+    .map_err(storage)?;
+    txn.commit().await.map_err(|e| storage(e.into()))
+}
+
+/// The red issues, or the unacknowledged warnings, as a refusal.
+fn guard(
+    checked: &SettingsValidation,
+    request: &MatchingSettingsUpdateRequest,
+) -> Result<(), Failure> {
     let reds: Vec<&SettingsIssue> =
         checked.issues.iter().filter(|i| i.severity == SettingsSeverity::Red).collect();
     if !reds.is_empty() {
@@ -382,270 +500,230 @@ fn guard(
         } else {
             ErrorCode::MatchingSettingsCrossConstraint
         };
-        return Err(
-            blocking(code, "settings have red issues").with_details(json!({ "issues": reds }))
-        );
+        let codes = reds.iter().map(|i| i.code.as_str().to_owned()).collect();
+        let error =
+            blocking(code, "settings have red issues").with_details(json!({ "issues": reds }));
+        return Err(refused(error, codes));
     }
-    let unacknowledged: Vec<&str> = checked
+    let unacknowledged: Vec<String> = checked
         .issues
         .iter()
         .filter(|i| i.severity == SettingsSeverity::Yellow)
         .map(|i| i.code.as_str())
         .filter(|code| !request.acknowledged_warning_codes.iter().any(|a| a.as_str() == *code))
+        .map(str::to_owned)
         .collect();
     if !unacknowledged.is_empty() {
-        return Err(blocking(
+        let error = blocking(
             ErrorCode::MatchingSettingsWarningUnacknowledged,
             "settings warnings are not acknowledged",
         )
-        .with_details(json!({ "warningCodes": unacknowledged })));
+        .with_details(json!({ "warningCodes": unacknowledged }));
+        return Err(refused(error, unacknowledged));
     }
-
-    Ok(checked)
-}
-
-#[derive(Clone, Copy)]
-struct Ids<'a> {
-    revision_number: i64,
-    revision_public_id: &'a str,
-    actor: i64,
-    command_row: i64,
-    sequence: i64,
-    at: &'a str,
-}
-
-/// Insert one settings revision and its camera overrides; returns its row.
-async fn insert_revision(
-    conn: &mut SqliteConnection,
-    effective: &MatchingSettings,
-    ids: &Ids<'_>,
-) -> Result<i64, ContractError> {
-    let Ids { revision_number, revision_public_id, actor, command_row, sequence, at } = *ids;
-    let canonical = serde_json::to_value(MatchingSettings { revision: 0, ..effective.clone() })
-        .map_err(|e| ContractError::internal(e.to_string()))?;
-    let revision_row: i64 = sqlx::query_scalar(
-        "INSERT INTO matching_settings_revision (
-             public_id, revision_number, predecessor_revision_row_id,
-             same_session_coverage_min_ppm, same_session_centre_max_ppm,
-             same_session_rotation_max_udeg, sibling_coverage_min_ppm, sibling_centre_max_ppm,
-             sibling_rotation_max_udeg, mosaic_overlap_min_ppm, mosaic_overlap_max_ppm,
-             dark_thermal_moderate_millic, dark_thermal_severe_millic,
-             flat_orientation_normal_udeg, flat_orientation_red_udeg, flat_red_age_days,
-             canonical_digest, actor_row_id, command_row_id, created_sequence, created_at)
-         VALUES (?, ?, (SELECT head_revision_row_id FROM matching_settings_head WHERE singleton = 1),
-                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         RETURNING row_id",
-    )
-    .bind(revision_public_id)
-    .bind(revision_number)
-    .bind(unscaled(effective.same_session.coverage_min_percent, 10_000.0))
-    .bind(unscaled(effective.same_session.center_separation_max_percent, 10_000.0))
-    .bind(unscaled(effective.same_session.rotation_max_deg, 1e6))
-    .bind(unscaled(effective.sibling.coverage_min_percent, 10_000.0))
-    .bind(unscaled(effective.sibling.center_separation_max_percent, 10_000.0))
-    .bind(unscaled(effective.sibling.rotation_max_deg, 1e6))
-    .bind(unscaled(effective.mosaic.overlap_min_percent, 10_000.0))
-    .bind(unscaled(effective.mosaic.overlap_max_percent, 10_000.0))
-    .bind(unscaled(effective.dark_thermal.moderate_deg, 1_000.0))
-    .bind(unscaled(effective.dark_thermal.severe_deg, 1_000.0))
-    .bind(unscaled(effective.flat_orientation.normal_through_deg, 1e6))
-    .bind(unscaled(effective.flat_orientation.red_above_deg, 1e6))
-    .bind(i64::from(effective.flat_age.red_after_nights))
-    .bind(format!("{}:{revision_number}", digest(&canonical)))
-    .bind(actor)
-    .bind(command_row)
-    .bind(sequence)
-    .bind(at)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(|e| storage(e.into()))?;
-    for policy in &effective.calibration_age {
-        let camera: Option<i64> =
-            sqlx::query_scalar("SELECT row_id FROM camera WHERE public_id = ?")
-                .bind(policy.camera_id.as_str())
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(|e| storage(e.into()))?;
-        let camera = camera.ok_or_else(|| {
-            blocking(ErrorCode::ValidationRequestInvalid, "unknown camera")
-                .with_details(json!({ "cameraId": policy.camera_id }))
-        })?;
-        sqlx::query(
-            "INSERT INTO matching_settings_camera_policy
-                 (settings_revision_row_id, camera_row_id, kind, fresh_age_days, red_age_days)
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(revision_row)
-        .bind(camera)
-        .bind(match policy.kind {
-            CalibrationAgeKind::Dark => "dark",
-            CalibrationAgeKind::Bias => "bias",
-        })
-        .bind(i64::from(policy.fresh_through_days))
-        .bind(i64::from(policy.red_after_days))
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| storage(e.into()))?;
-    }
-    Ok(revision_row)
-}
-
-/// Point the head at `revision_row`, by compare-and-set on the base revision.
-async fn move_head(
-    conn: &mut SqliteConnection,
-    base_revision: u64,
-    revision_row: i64,
-) -> Result<(), ContractError> {
-    let moved = if base_revision == 0 {
-        sqlx::query(
-            "INSERT INTO matching_settings_head (singleton, head_revision_row_id, head_generation)
-             VALUES (1, ?, 0)",
-        )
-        .bind(revision_row)
-        .execute(&mut *conn)
-        .await
-    } else {
-        sqlx::query(
-            "UPDATE matching_settings_head
-             SET head_revision_row_id = ?, head_generation = head_generation + 1
-             WHERE singleton = 1 AND head_revision_row_id =
-                 (SELECT row_id FROM matching_settings_revision WHERE revision_number = ?)",
-        )
-        .bind(revision_row)
-        .bind(i64::try_from(base_revision).map_err(|_| bad_value("revision"))?)
-        .execute(&mut *conn)
-        .await
-    }
-    .map_err(|e| storage(e.into()))?;
-    if moved.rows_affected() != 1 {
-        return Err(blocking(ErrorCode::ConcurrencyStaleRevision, "settings revision changed"));
-    }
-
     Ok(())
 }
 
-/// Record the applied update in the audit log; returns the audit ID.
-async fn write_audit(
+/// The camera row of every override, or `validation.request_invalid` with
+/// one field error per unknown camera.
+async fn camera_rows(
     conn: &mut SqliteConnection,
-    base: &MatchingSettings,
-    settings: &MatchingSettings,
-    warnings: &[SettingsIssue],
-    command_id: &str,
-    revision_public_id: &str,
-    at: &str,
-) -> Result<String, ContractError> {
-    let audit_id = uuid_v7();
-    let warning_codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
-    sqlx::query(
-        "INSERT INTO audit_log_entry (audit_id, entity_type, entity_id, from_state, to_state,
-             trigger, actor, outcome, severity, request_id, at, payload, reason_code)
-         VALUES (?, 'matching_settings', ?, ?, ?, ?, 'user', 'applied', 'workflow', ?, ?, ?,
-                 'settings_updated')",
-    )
-    .bind(&audit_id)
-    .bind(revision_public_id)
-    .bind(base.revision.to_string())
-    .bind(settings.revision.to_string())
-    .bind(OPERATION)
-    .bind(command_id)
-    .bind(at)
-    .bind(
-        json!({
-            "previousRevision": base.revision,
-            "revision": settings.revision,
-            "changedFieldPaths": changed_paths(base, settings),
-            "warningCodes": warning_codes,
-        })
-        .to_string(),
-    )
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| storage(e.into()))?;
-
-    Ok(audit_id)
+    effective: &MatchingSettings,
+) -> Result<Vec<(i64, &'static str, i64, i64)>, Failure> {
+    let mut rows = Vec::new();
+    let mut unknown = Vec::new();
+    for (index, policy) in effective.calibration_age.as_slice().iter().enumerate() {
+        match repo::camera_row_id(conn, policy.camera_id.as_str()).await.map_err(storage)? {
+            Some(row) => rows.push((
+                row,
+                match policy.kind {
+                    CalibrationAgeKind::Dark => "dark",
+                    CalibrationAgeKind::Bias => "bias",
+                },
+                i64::from(policy.fresh_through_days),
+                i64::from(policy.red_after_days),
+            )),
+            None if unknown.len() < 100 => unknown.push(FieldError {
+                field: safe(&format!("patch.calibrationAge[{index}].cameraId"))?,
+                reason_code: safe("unknown_camera")?,
+            }),
+            None => {}
+        }
+    }
+    if unknown.is_empty() {
+        return Ok(rows);
+    }
+    let fields =
+        BoundedList::try_new(unknown).map_err(|e| ContractError::internal(e.reason_code))?;
+    Err(blocking(ErrorCode::ValidationRequestInvalid, "unknown camera")
+        .with_details(details(&SafeErrorDetails::FieldErrors { fields })?)
+        .into())
 }
 
+fn stored_values(s: &MatchingSettings) -> [i64; 13] {
+    [
+        unscaled(s.same_session.coverage_min_percent, 10_000.0),
+        unscaled(s.same_session.center_separation_max_percent, 10_000.0),
+        unscaled(s.same_session.rotation_max_deg, 1e6),
+        unscaled(s.sibling.coverage_min_percent, 10_000.0),
+        unscaled(s.sibling.center_separation_max_percent, 10_000.0),
+        unscaled(s.sibling.rotation_max_deg, 1e6),
+        unscaled(s.mosaic.overlap_min_percent, 10_000.0),
+        unscaled(s.mosaic.overlap_max_percent, 10_000.0),
+        unscaled(s.dark_thermal.moderate_deg, 1_000.0),
+        unscaled(s.dark_thermal.severe_deg, 1_000.0),
+        unscaled(s.flat_orientation.normal_through_deg, 1e6),
+        unscaled(s.flat_orientation.red_above_deg, 1e6),
+        i64::from(s.flat_age.red_after_nights),
+    ]
+}
+
+fn stale(expected: u64, actual: u64) -> Result<ContractError, ContractError> {
+    let entity_id = CanonicalId::try_new(SETTINGS_ENTITY_ID)
+        .map_err(|e| ContractError::internal(e.reason_code))?;
+    Ok(blocking(ErrorCode::ConcurrencyStaleRevision, "settings revision changed").with_details(
+        details(&SafeErrorDetails::StaleEntity {
+            entity_type: safe("matching_settings")?,
+            entity_id,
+            expected_revision: expected,
+            actual_revision: actual,
+        })?,
+    ))
+}
+
+#[allow(clippy::too_many_lines)]
 async fn update_inner(
     conn: &mut SqliteConnection,
+    actor: &CanonicalId,
     request: &MatchingSettingsUpdateRequest,
-) -> Result<MatchingSettingsUpdateResponse, ContractError> {
+) -> Result<MatchingSettingsUpdateResponse, Failure> {
     let payload =
         serde_json::to_value(request).map_err(|e| ContractError::internal(e.to_string()))?;
-    let payload_digest = digest(&json!({ "operation": OPERATION, "request": payload }));
+    let payload_digest = digest(&json!({
+        "operation": OPERATION,
+        "actorId": actor.as_str(),
+        "request": payload,
+    }));
     let command_id = request.mutation_context.command_id.as_str();
 
-    // Idempotent retry: the same command ID returns its stored response.
-    let prior: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT canonical_payload_digest, response_json FROM command_execution WHERE public_id = ?",
-    )
-    .bind(command_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|e| storage(e.into()))?;
-    if let Some((prior_digest, response)) = prior {
+    // Idempotent retry: the same command and actor return the stored response.
+    if let Some((prior_digest, response)) =
+        repo::find_command(conn, command_id).await.map_err(storage)?
+    {
         if prior_digest != payload_digest {
-            return Err(blocking(ErrorCode::ValidationRequestInvalid, "commandId reused"));
+            let command_id = CanonicalId::try_new(command_id)
+                .map_err(|e| ContractError::internal(e.reason_code))?;
+            return Err(blocking(ErrorCode::IdempotencyPayloadMismatch, "commandId reused")
+                .with_details(details(&SafeErrorDetails::Idempotency { command_id })?)
+                .into());
         }
         let response =
             response.ok_or_else(|| ContractError::internal("command has no response"))?;
-        return serde_json::from_str(&response).map_err(|e| ContractError::internal(e.to_string()));
+        return serde_json::from_str(&response)
+            .map_err(|e| ContractError::internal(e.to_string()).into());
     }
 
     let base = load(conn, None).await?;
     if base.revision != request.expected_revision {
-        return Err(blocking(ErrorCode::ConcurrencyStaleRevision, "settings revision changed")
-            .with_details(json!({
-                "entityType": "matching_settings",
-                "entityId": "matching_settings",
-                "expectedRevision": request.expected_revision,
-                "actualRevision": base.revision,
-            })));
+        let error = stale(request.expected_revision, base.revision)?;
+        return Err(refused(error, vec!["concurrency.stale_revision".to_owned()]));
     }
-    let checked = guard(&base, request)?;
+    let checked = check(&base, &request.patch)?;
+    guard(&checked, request)?;
+    let effective = checked.effective.clone();
+    let camera_policies = camera_rows(conn, &effective).await?;
 
     let at = now();
-    let actor = ensure_spec062_actor(conn, LOCAL_ACTOR_ID, &at).await.map_err(storage)?;
-    let command_row: i64 = sqlx::query_scalar(
-        "INSERT INTO command_execution
-             (public_id, actor_row_id, operation, canonical_payload_digest, state,
-              created_at, started_at, finished_at)
-         VALUES (?, ?, ?, ?, 'executing', ?, ?, NULL) RETURNING row_id",
+    let actor_row = ensure_spec062_actor(conn, actor.as_str(), &at).await.map_err(storage)?;
+    let command_row = repo::insert_executing_command(
+        conn,
+        command_id,
+        actor_row,
+        OPERATION,
+        &payload_digest,
+        &at,
     )
-    .bind(command_id)
-    .bind(actor)
-    .bind(OPERATION)
-    .bind(&payload_digest)
-    .bind(&at)
-    .bind(&at)
-    .fetch_one(&mut *conn)
     .await
-    .map_err(|e| storage(e.into()))?;
+    .map_err(storage)?;
     let sequence = insert_repository_change(conn, Some(command_row), &at).await.map_err(storage)?;
 
-    let effective = checked.effective.clone();
-    let revision_number = i64::try_from(base.revision + 1).map_err(|_| bad_value("revision"))?;
+    let revision = base.revision + 1;
+    let revision_number = i64::try_from(revision).map_err(|_| bad_value("revision"))?;
     let revision_public_id = uuid_v7();
-    let revision_row = insert_revision(
+    let values = stored_values(&effective);
+    // The revision number keeps two revisions with equal values distinct.
+    let canonical_digest = digest(&json!({
+        "revision": revision,
+        "values": values,
+        "calibrationAge": effective.calibration_age,
+    }));
+    let revision_row = repo::insert_settings_revision(
         conn,
-        &effective,
-        &Ids {
+        &repo::NewSettingsRevision {
+            public_id: &revision_public_id,
             revision_number,
-            revision_public_id: &revision_public_id,
-            actor,
-            command_row,
-            sequence,
-            at: &at,
+            values,
+            canonical_digest: &canonical_digest,
+            actor_row_id: actor_row,
+            command_row_id: command_row,
+            created_sequence: sequence,
+            created_at: &at,
+            camera_policies,
         },
     )
-    .await?;
-    move_head(conn, base.revision, revision_row).await?;
+    .await
+    .map_err(storage)?;
+    let base_number = i64::try_from(base.revision).map_err(|_| bad_value("revision"))?;
+    if !repo::move_settings_head(conn, base_number, revision_row).await.map_err(storage)? {
+        return Err(stale(request.expected_revision, base.revision + 1)?.into());
+    }
 
     let settings = load(conn, None).await?;
     let warnings: Vec<SettingsIssue> =
         checked.issues.iter().filter(|i| i.severity == SettingsSeverity::Yellow).cloned().collect();
-    let audit_id =
-        write_audit(conn, &base, &settings, &warnings, command_id, &revision_public_id, &at)
-            .await?;
+    let warning_codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
+    let changed = changed_paths(&base, &settings);
+    let audit_id = uuid_v7();
+    let from = base.revision.to_string();
+    let to = settings.revision.to_string();
+    let audit_payload = json!({
+        "previousRevision": base.revision,
+        "revision": settings.revision,
+        "changedFieldPaths": changed,
+        "warningCodes": warning_codes,
+    });
+    repo::insert_settings_audit(
+        conn,
+        &repo::SettingsAudit {
+            audit_id: &audit_id,
+            entity_id: &revision_public_id,
+            from_state: &from,
+            to_state: Some(&to),
+            trigger: OPERATION,
+            outcome: "applied",
+            command_id,
+            at: &at,
+            payload: &audit_payload.to_string(),
+            reason_code: "settings_updated",
+        },
+    )
+    .await
+    .map_err(storage)?;
+    let event = json!({
+        "event": "matching_settings.updated",
+        "eventId": uuid_v7(),
+        "occurredAt": at,
+        "actorId": actor.as_str(),
+        "commandId": command_id,
+        "entityRefs": [],
+        "previousRevision": base.revision,
+        "revision": settings.revision,
+        "changedFieldPaths": changed,
+        "warningCodes": warning_codes,
+    });
+    insert_event_conn(conn, "matching_settings.updated", "user", &at, &event.to_string())
+        .await
+        .map_err(storage)?;
 
     let response = MatchingSettingsUpdateResponse {
         settings,
@@ -656,15 +734,6 @@ async fn update_inner(
     };
     let response_json =
         serde_json::to_string(&response).map_err(|e| ContractError::internal(e.to_string()))?;
-    sqlx::query(
-        "UPDATE command_execution SET state = 'applied', finished_at = ?, response_json = ?
-         WHERE row_id = ?",
-    )
-    .bind(&at)
-    .bind(response_json)
-    .bind(command_row)
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| storage(e.into()))?;
+    repo::finish_command_applied(conn, command_row, &at, &response_json).await.map_err(storage)?;
     Ok(response)
 }

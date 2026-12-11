@@ -21,6 +21,7 @@ use contracts_core::sessions::heterogeneity::settings::{
     MatchingSettings, MatchingSettingsGetRequest, MatchingSettingsUpdateRequest,
     MatchingSettingsUpdateResponse, MatchingSettingsValidateRequest, SettingsValidation,
 };
+use contracts_core::sessions::heterogeneity::CanonicalId;
 use contracts_core::ContractError;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -210,5 +211,8 @@ pub async fn matching_settings_update(
     request: IpcArg<MatchingSettingsUpdateRequest>,
 ) -> Result<MatchingSettingsUpdateResponse, ContractError> {
     let request = request.into_inner()?;
-    ms::matching_settings_update(state.repo.pool(), &request).await
+    // The desktop has one local principal; transport input cannot set it.
+    let actor = CanonicalId::try_new(ms::LOCAL_ACTOR_ID)
+        .map_err(|e| ContractError::internal(e.reason_code))?;
+    ms::matching_settings_update(state.repo.pool(), &actor, &request).await
 }
