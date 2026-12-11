@@ -6340,6 +6340,7 @@
   "wrapup_cleanup_summary": "{links} links · {copies} cópias · {size}",
   "wrapup_cleanup_copy": "Cópia",
   "wrapup_cleanup_link": "Link",
+  "wrapup_cleanup_link_unproven": "Original sem registro; o link fica",
   "wrapup_cleanup_previous": "Em View (previous)",
   "wrapup_cleanup_view_title": "Limpar a View",
   "wrapup_col_detail": "Detalhe",
@@ -8176,6 +8177,7 @@
   "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Registrado",
   "wrapup_archive_resumes": "O arquivamento parou antes de terminar: o PlateVault o retoma na próxima abertura",
+  "wrapup_archive_session_files": "Arquivos de {session}",
   "wrapup_kept_in_place": [
     {
       "declarations": [
@@ -8472,7 +8474,10 @@
   ],
   "wrapup_cleanup_no_references": "Nenhum",
   "wrapup_cleanup_original_missing": "Nenhum original mantido registrado",
+  "wrapup_cleanup_original_path": "Original: {path}",
   "wrapup_cleanup_original_placed_from": "Colocado a partir deste original; não corresponde mais a ele",
+  "wrapup_cleanup_outcome_deleted": "Link apagado",
+  "wrapup_cleanup_outcome_trashed": "Movido para a Lixeira",
   "wrapup_cleanup_sha256": "SHA-256 {digest}",
   "wrapup_cleanup_row_label": "{path}, {detail}",
   "wrapup_cleanup_referenced_notice": [
@@ -8490,6 +8495,9 @@
       }
     }
   ],
+  "wrapup_cleanup_review_delete": "Links a apagar",
+  "wrapup_cleanup_review_stay": "Fica no lugar",
+  "wrapup_cleanup_review_trash": "Para a Lixeira",
   "review_stars_overlay": "Estrelas",
   "review_announce_stars_on": "Sobreposição de estrelas ativada",
   "review_announce_stars_off": "Sobreposição de estrelas desativada",
