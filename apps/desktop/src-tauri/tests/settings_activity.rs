@@ -25,7 +25,45 @@ use serde_json::{json, Value};
 use support::Ipc;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
+
+/// Everything the process logs, for the tests that read warnings.
+static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+#[derive(Clone, Copy)]
+struct LogSink;
+
+impl std::io::Write for LogSink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOG.lock().expect("log").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for LogSink {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        *self
+    }
+}
+
+/// The log so far; the first call installs the capturing subscriber.
+fn log() -> String {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt().with_writer(LogSink).with_ansi(false).finish(),
+        )
+        .expect("one subscriber");
+    });
+    String::from_utf8_lossy(&LOG.lock().expect("log")).into_owned()
+}
 
 /// Text no Activity row may hold once a save refuses it.
 const MARKER: &str = "PRIVATE_MARKER_7f3a";
@@ -157,12 +195,14 @@ fn a_refused_naming_template_leaves_its_text_in_no_activity_row() {
         .invoke("naming_save", &json!({ "frameType": "light", "template": template }))
         .expect_err("an unknown token is refused");
     let code = refused["code"].clone();
-    assert_eq!(shell.announced().len(), 1, "the refusal is announced");
+    let announced = shell.announced();
+    assert_eq!(announced.len(), 1, "the refusal is announced");
 
     let shell = shell.restart();
     let rows = shell.activity();
     assert_eq!(rows.len(), 1, "one row for one refusal: {rows:?}");
     let row = &rows[0];
+    assert_eq!(row["id"], announced[0]["id"], "the event names the durable row Activity lists");
     assert_eq!(row["kind"], json!("refusal"));
     assert_eq!(row["action"], json!("naming_save"));
     assert_eq!(row["reasons"], json!([code]));
@@ -251,4 +291,36 @@ fn a_refused_close_is_one_row_for_its_project_with_the_refusals_code() {
     assert_eq!(row["subject"]["kind"], json!("project"));
     assert_eq!(row["subject"]["id"], json!(project));
     assert_eq!(row["reasons"], json!([refused["code"]]));
+}
+
+#[test]
+fn a_refusal_that_cannot_be_recorded_warns_by_code_and_never_by_text() {
+    let shell = Shell::new();
+    let _ = log();
+    let path = shell.dir.path().join("catalog.sqlite");
+    tauri::async_runtime::block_on(async {
+        use sqlx::Connection;
+        let mut conn = sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .expect("second connection");
+        sqlx::query("ALTER TABLE activity_records RENAME TO activity_records_gone")
+            .execute(&mut conn)
+            .await
+            .expect("break the audit write");
+    });
+    let template = format!("{{{MARKER}}}/../{MARKER}");
+    shell
+        .invoke("naming_save", &json!({ "frameType": "light", "template": template }))
+        .expect_err("the save is still refused");
+    assert!(shell.announced().is_empty(), "nothing was recorded, so nothing is announced");
+    let log = log();
+    let warning = log
+        .lines()
+        .find(|line| line.contains("could not record Activity"))
+        .unwrap_or_else(|| panic!("no warning in the log: {log}"));
+    assert!(warning.contains("naming_save"), "{warning}");
+    assert!(warning.contains("code="), "{warning}");
+    // Only this module's line: the command layer's own error log
+    // (`commands::library`) is older and echoes the diagnostic.
+    assert!(!warning.contains(MARKER), "the warning holds the template: {warning}");
 }
