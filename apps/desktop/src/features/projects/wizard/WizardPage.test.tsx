@@ -68,7 +68,10 @@ vi.mock('@/bindings/index', async (importOriginal) => {
       projectsList: mockListProjects,
       sessionsList: mockSessionsList,
       // Spec 024 FR-006 probe: an empty project folder, so Create is enabled.
-      manifestDetectExisting: async () => ({ status: 'ok', data: [] }),
+      manifestDetectExisting: async () => ({
+        status: 'ok',
+        data: { files: [], skipped: [] },
+      }),
     },
   };
 });

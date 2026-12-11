@@ -2127,13 +2127,14 @@ export const commands = {
 	/**
 	 *  `project.manifest.detect_existing` — list manifest files already in the
 	 *  folder a new project will use, as `notes/manifest-*.md` paths (FR-006).
+	 *  A matching file whose name is not valid UTF-8 is reported in `skipped`.
 	 * 
 	 *  # Errors
 	 *  `"path.invalid"` when the path cannot be anchored; `"internal"` when the
 	 *  folder lookup fails in the database; `"manifest.scan_failed"` when the
 	 *  `notes/` folder or a matching entry cannot be read.
 	 */
-	manifestDetectExisting: (request: ManifestDetectRequest) => typedError<string[], ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_detect_existing", { request })),
+	manifestDetectExisting: (request: ManifestDetectRequest) => typedError<ManifestDetectResponse, ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_detect_existing", { request })),
 	/**
 	 *  `preparedview.list` — list all prepared source views for a project.
 	 * 
@@ -6952,6 +6953,14 @@ export type ManifestDetectRequest = {
 	path: string,
 };
 
+/**  Result of `project.manifest.detect_existing`. */
+export type ManifestDetectResponse = {
+	/**  `notes/manifest-*.md` paths, sorted by name. */
+	files: string[],
+	/**  Files that look like manifests but are not in `files`, and why. */
+	skipped: ManifestScanWarning[],
+};
+
 /**  Full manifest including structured body. */
 export type ManifestDto = ManifestDto_Serialize | ManifestDto_Deserialize;
 
@@ -7065,6 +7074,19 @@ export type ManifestRevealRequest = {
 	/**  Absolute path of the manifest file to reveal. */
 	path: string,
 };
+
+/**  A file the manifest scan left out of the list. */
+export type ManifestScanWarning = {
+	/**  Why the file was left out. */
+	code: ManifestScanWarningCode,
+	/**  The file name for display only; it may not match the name on disk. */
+	name: string,
+};
+
+/**  Why the manifest scan left a file out. */
+export type ManifestScanWarningCode = 
+/**  The file name is not valid UTF-8, so it has no exact text name. */
+"name_not_utf8";
 
 /**  Lightweight summary for the manifest list drawer accordion. */
 export type ManifestSummaryDto = {

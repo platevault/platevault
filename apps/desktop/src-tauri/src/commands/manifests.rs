@@ -200,8 +200,37 @@ pub struct ManifestDetectRequest {
     pub path: String,
 }
 
+/// Result of `project.manifest.detect_existing`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestDetectResponse {
+    /// `notes/manifest-*.md` paths, sorted by name.
+    pub files: Vec<String>,
+    /// Files that look like manifests but are not in `files`, and why.
+    pub skipped: Vec<ManifestScanWarning>,
+}
+
+/// A file the manifest scan left out of the list.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestScanWarning {
+    /// Why the file was left out.
+    pub code: ManifestScanWarningCode,
+    /// The file name for display only; it may not match the name on disk.
+    pub name: String,
+}
+
+/// Why the manifest scan left a file out.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ManifestScanWarningCode {
+    /// The file name is not valid UTF-8, so it has no exact text name.
+    NameNotUtf8,
+}
+
 /// `project.manifest.detect_existing` — list manifest files already in the
 /// folder a new project will use, as `notes/manifest-*.md` paths (FR-006).
+/// A matching file whose name is not valid UTF-8 is reported in `skipped`.
 ///
 /// # Errors
 /// `"path.invalid"` when the path cannot be anchored; `"internal"` when the
@@ -212,7 +241,22 @@ pub struct ManifestDetectRequest {
 pub async fn manifest_detect_existing(
     state: State<'_, AppState>,
     request: ManifestDetectRequest,
-) -> Result<Vec<String>, ManifestOpError> {
+) -> Result<ManifestDetectResponse, ManifestOpError> {
     tracing::debug!("project.manifest.detect_existing path={}", request.path);
-    project_manifests::detect_existing(state.repo.pool(), &request.path).await
+    let found = project_manifests::detect_existing(state.repo.pool(), &request.path).await?;
+    Ok(ManifestDetectResponse {
+        files: found.files,
+        skipped: found
+            .skipped
+            .into_iter()
+            .map(|skipped| match skipped {
+                project_manifests::SkippedManifest::NameNotUtf8 { display } => {
+                    ManifestScanWarning {
+                        code: ManifestScanWarningCode::NameNotUtf8,
+                        name: display,
+                    }
+                }
+            })
+            .collect(),
+    })
 }

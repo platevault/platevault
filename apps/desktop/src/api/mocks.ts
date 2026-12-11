@@ -77,6 +77,7 @@ import type {
   PathPatternPreviewResponse,
   ProjectNoteGetResult,
   ProjectNoteUpdateResult,
+  ManifestDetectResponse,
   ManifestExportResponse,
   ManifestListResponse_Serialize,
   PlanSummary_Serialize,
@@ -1073,7 +1074,7 @@ const mockHandlers = {
   },
   // A new mock project folder holds no manifests yet (spec 024 FR-006).
   manifest_detect_existing: async () => {
-    return [] satisfies string[];
+    return { files: [], skipped: [] } satisfies ManifestDetectResponse;
   },
   projects_channels_reinfer: async (_args) => {
     const req = (_args as { req?: { projectId?: string } } | undefined)?.req;

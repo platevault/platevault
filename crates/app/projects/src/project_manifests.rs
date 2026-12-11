@@ -406,10 +406,10 @@ async fn export_copy_inner(
         manifest_op_error(code, &format!("{}: {}", rejected.message(), dest.display()))
     })?;
 
-    let bytes = tokio::task::spawn_blocking({
+    let mut opened = tokio::task::spawn_blocking({
         let root = std::path::PathBuf::from(&project.path);
         let rel = row.path.clone();
-        move || read_confined_manifest(&root, &rel)
+        move || open_confined_manifest(&root, &rel)
     })
     .await
     .map_err(|e| manifest_op_error("internal", &format!("export task failed: {e}")))?
@@ -417,8 +417,9 @@ async fn export_copy_inner(
         manifest_op_error("manifest.export_failed", &format!("{}: {e}", source.display()))
     })?;
     let written = tokio::task::spawn_blocking(move || {
-        use std::io::Write;
-        validated.write_atomically(|file| file.write_all(&bytes)).map(|_| validated)
+        validated
+            .write_atomically(|file| std::io::copy(&mut opened, file).map(|_| ()))
+            .map(|_| validated)
     })
     .await
     .map_err(|e| manifest_op_error("internal", &format!("export task failed: {e}")))?;
@@ -436,61 +437,63 @@ async fn export_copy_inner(
     }
 }
 
-/// Read a manifest's bytes from `<root>/notes/<name>` without following a
-/// link: the stored path must name a file directly inside `notes/`, neither
-/// `notes/` nor the file may be a link or junction, and the opened handle must
-/// be the regular file that was checked (FR-005).
-fn read_confined_manifest(root: &Path, rel: &str) -> std::io::Result<Vec<u8>> {
-    use std::io::{Error, ErrorKind, Read};
+/// Open a manifest at `<root>/notes/<name>` without following a link: the
+/// stored path must name a file directly inside `notes/`. `notes/` is opened
+/// once as itself and the file is opened relative to that handle, so a
+/// `notes/` swapped for a link meanwhile cannot redirect the read (FR-005).
+fn open_confined_manifest(root: &Path, rel: &str) -> std::io::Result<std::fs::File> {
+    open_confined_manifest_with(root, rel, || {})
+}
+
+/// [`open_confined_manifest`] with `after_notes_opened` run between opening
+/// `notes/` and opening the file; tests swap `notes/` through it.
+fn open_confined_manifest_with(
+    root: &Path,
+    rel: &str,
+    after_notes_opened: impl FnOnce(),
+) -> std::io::Result<std::fs::File> {
     use std::path::Component;
 
-    let refused = |why: &str| Error::new(ErrorKind::InvalidInput, why.to_owned());
     let parts: Vec<_> = Path::new(rel).components().collect();
     let name = match parts.as_slice() {
         [Component::Normal(dir), Component::Normal(name)] if dir.to_str() == Some("notes") => *name,
-        _ => return Err(refused("manifest is not a file directly in the notes folder")),
-    };
-    let notes = root.join("notes");
-    let notes_meta = std::fs::symlink_metadata(&notes)?;
-    if fs_pathsafe::is_link_or_junction_metadata(&notes_meta) || !notes_meta.is_dir() {
-        return Err(refused("the notes folder is a link or not a folder"));
-    }
-    let source = notes.join(name);
-    let meta = std::fs::symlink_metadata(&source)?;
-    if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_file() {
-        return Err(refused("manifest is a link or not a regular file"));
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: open a link as itself, never its target.
-        options.custom_flags(0x0020_0000);
-    }
-    let mut file = options.open(&source)?;
-    let opened = file.metadata()?;
-    if fs_pathsafe::is_link_or_junction_metadata(&opened) || !opened.is_file() {
-        return Err(refused("manifest is a link or not a regular file"));
-    }
-    #[cfg(unix)]
-    {
-        // shortcut: no O_NOFOLLOW constant without a libc dependency; the
-        // handle is matched to the checked entry instead.
-        use std::os::unix::fs::MetadataExt;
-        if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
-            return Err(refused("manifest changed while it was opened"));
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "manifest is not a file directly in the notes folder",
+            ))
         }
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    };
+    let notes = fs_pathsafe::nofollow::NoFollowDir::open(&root.join("notes"))?;
+    after_notes_opened();
+    notes.open_file(name)
 }
 
 // ── detect_existing (FR-006) ──────────────────────────────────────────────────
 
+/// Manifest files already in a project folder before it is onboarded
+/// (FR-006).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExistingManifests {
+    /// Project-relative `notes/manifest-*.md` paths, sorted by name.
+    pub files: Vec<String>,
+    /// Matching entries left out of `files`, sorted by display name.
+    pub skipped: Vec<SkippedManifest>,
+}
+
+/// A `notes/` entry that looks like a manifest but is not listed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SkippedManifest {
+    /// The file name is not valid UTF-8, so it has no exact text identity.
+    /// `display` is a lossy rendering for the user, never a key: two such
+    /// names can render the same.
+    NameNotUtf8 { display: String },
+}
+
 /// List `notes/manifest-*.md` files already in a project folder before it is
-/// onboarded, as project-relative paths sorted by name (FR-006).
+/// onboarded, as project-relative paths sorted by name (FR-006). A matching
+/// file whose name is not valid UTF-8 is not listed; it is returned in
+/// `skipped` instead.
 ///
 /// `raw_path` is the path the wizard sends to `projects.create`; it is
 /// anchored the same way. A missing folder or `notes/` folder yields an empty
@@ -504,7 +507,7 @@ fn read_confined_manifest(root: &Path, rel: &str) -> std::io::Result<Vec<u8>> {
 pub async fn detect_existing(
     pool: &SqlitePool,
     raw_path: &str,
-) -> Result<Vec<String>, ManifestOpError> {
+) -> Result<ExistingManifests, ManifestOpError> {
     let root = crate::project_setup::anchor_project_path(pool, raw_path).await.map_err(|e| {
         let code = if e.code == contracts_core::error_code::ErrorCode::PathInvalid {
             "path.invalid"
@@ -519,18 +522,30 @@ pub async fn detect_existing(
     };
     let mut entries = match tokio::fs::read_dir(&notes).await {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ExistingManifests::default())
+        }
         Err(e) => return Err(scan_failed(e)),
     };
-    let mut found = Vec::new();
+    let mut found = ExistingManifests::default();
     while let Some(entry) = entries.next_entry().await.map_err(scan_failed)? {
-        let name = entry.file_name().to_string_lossy().into_owned();
         let is_file = async { entry.file_type().await.map(|t| t.is_file()) };
-        if is_listed_manifest(&name, is_file).await.map_err(scan_failed)? {
-            found.push(format!("notes/{name}"));
+        match entry.file_name().into_string() {
+            Ok(name) => {
+                if is_listed_manifest(&name, is_file).await.map_err(scan_failed)? {
+                    found.files.push(format!("notes/{name}"));
+                }
+            }
+            Err(raw) => {
+                let display = raw.to_string_lossy().into_owned();
+                if is_listed_manifest(&display, is_file).await.map_err(scan_failed)? {
+                    found.skipped.push(SkippedManifest::NameNotUtf8 { display });
+                }
+            }
         }
     }
-    found.sort();
+    found.files.sort();
+    found.skipped.sort();
     Ok(found)
 }
 
@@ -1614,7 +1629,8 @@ mod tests {
 
         let found = detect_existing(&pool, &root.path().to_string_lossy()).await.unwrap();
 
-        assert_eq!(found, vec!["notes/manifest-a.md", "notes/manifest-b.md"]);
+        assert_eq!(found.files, vec!["notes/manifest-a.md", "notes/manifest-b.md"]);
+        assert_eq!(found.skipped, Vec::<SkippedManifest>::new());
     }
 
     #[tokio::test]
@@ -1625,6 +1641,52 @@ mod tests {
         let found =
             detect_existing(&pool, &root.path().join("fresh").to_string_lossy()).await.unwrap();
 
-        assert_eq!(found, Vec::<String>::new());
+        assert_eq!(found, ExistingManifests::default());
+    }
+
+    // Linux: macOS file systems refuse names that are not valid UTF-8.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn detect_existing_skips_a_manifest_whose_name_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let pool = setup().await;
+        let root = tempfile::tempdir().unwrap();
+        let notes = root.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("manifest-a.md"), "x").unwrap();
+        // Two names that render the same lossily.
+        for raw in [&b"manifest-\xff.md"[..], &b"manifest-\xfe.md"[..]] {
+            std::fs::write(notes.join(std::ffi::OsStr::from_bytes(raw)), "x").unwrap();
+        }
+
+        let found = detect_existing(&pool, &root.path().to_string_lossy()).await.unwrap();
+
+        assert_eq!(found.files, vec!["notes/manifest-a.md"]);
+        let lossy = SkippedManifest::NameNotUtf8 { display: "manifest-\u{fffd}.md".into() };
+        assert_eq!(found.skipped, vec![lossy.clone(), lossy]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_never_reads_through_a_notes_folder_swapped_for_a_link() {
+        use std::io::Read;
+        let root = tempfile::tempdir().unwrap();
+        let notes = root.path().join("notes");
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(&notes).unwrap();
+        std::fs::write(notes.join("manifest-a.md"), "inside").unwrap();
+        std::fs::write(outside.path().join("manifest-a.md"), "outside").unwrap();
+
+        let opened = open_confined_manifest_with(root.path(), "notes/manifest-a.md", || {
+            std::fs::rename(&notes, root.path().join("notes-old")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), &notes).unwrap();
+        });
+        let mut text = String::new();
+        if let Ok(mut file) = opened {
+            file.read_to_string(&mut text).unwrap();
+        }
+
+        assert_ne!(text, "outside");
+        assert!(open_confined_manifest(root.path(), "notes/manifest-a.md").is_err());
     }
 }

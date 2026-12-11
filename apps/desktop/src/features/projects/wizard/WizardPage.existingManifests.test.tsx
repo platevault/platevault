@@ -169,7 +169,7 @@ beforeEach(() => {
   localStorage.removeItem('alm-project-wizard-draft');
   mockListProjects.mockResolvedValue({ status: 'ok', data: [] });
   mockSessionsList.mockResolvedValue({ status: 'ok', data: [] });
-  mockDetect.mockResolvedValue({ status: 'ok', data: [] });
+  mockDetect.mockResolvedValue({ status: 'ok', data: found([]) });
   mockCallCreateProject.mockResolvedValue({
     projectId: 'proj-new-001',
     lifecycle: 'setup_incomplete',
@@ -212,6 +212,13 @@ async function advanceToReview() {
 
 const FOUND = ['notes/manifest-2026-01-01.md', 'notes/manifest-2026-02-01.md'];
 
+function found(files: string[], skipped: string[] = []) {
+  return {
+    files,
+    skipped: skipped.map((name) => ({ code: 'name_not_utf8' as const, name })),
+  };
+}
+
 describe('FR-006: existing manifests in the project folder', () => {
   it('probes the same path the wizard will create', async () => {
     renderWizard();
@@ -222,7 +229,7 @@ describe('FR-006: existing manifests in the project folder', () => {
   });
 
   it('names each found file and holds Create until the user chooses', async () => {
-    mockDetect.mockResolvedValue({ status: 'ok', data: FOUND });
+    mockDetect.mockResolvedValue({ status: 'ok', data: found(FOUND) });
     renderWizard();
     await advanceToReview();
 
@@ -234,7 +241,7 @@ describe('FR-006: existing manifests in the project folder', () => {
   });
 
   it('keeping them enables Create and creates the project', async () => {
-    mockDetect.mockResolvedValue({ status: 'ok', data: FOUND });
+    mockDetect.mockResolvedValue({ status: 'ok', data: found(FOUND) });
     renderWizard();
     await advanceToReview();
 
@@ -247,7 +254,7 @@ describe('FR-006: existing manifests in the project folder', () => {
   });
 
   it('choosing to check the folder first leaves without creating', async () => {
-    mockDetect.mockResolvedValue({ status: 'ok', data: FOUND });
+    mockDetect.mockResolvedValue({ status: 'ok', data: found(FOUND) });
     renderWizard();
     await advanceToReview();
 
@@ -273,7 +280,7 @@ describe('FR-006: existing manifests in the project folder', () => {
       expect(screen.getByTestId('wizard-create-btn')).toBeEnabled(),
     );
 
-    mockDetect.mockResolvedValue({ status: 'ok', data: FOUND });
+    mockDetect.mockResolvedValue({ status: 'ok', data: found(FOUND) });
     fireEvent.click(screen.getByText('← Back'));
     fireEvent.click(screen.getByText(/Next: review/i));
 
@@ -283,13 +290,13 @@ describe('FR-006: existing manifests in the project folder', () => {
   });
 
   it('a Keep covers only the list the user reviewed', async () => {
-    mockDetect.mockResolvedValue({ status: 'ok', data: [FOUND[0]] });
+    mockDetect.mockResolvedValue({ status: 'ok', data: found([FOUND[0]]) });
     renderWizard();
     await advanceToReview();
     fireEvent.click(await screen.findByTestId('wizard-manifests-keep'));
     expect(screen.getByTestId('wizard-create-btn')).toBeEnabled();
 
-    mockDetect.mockResolvedValue({ status: 'ok', data: FOUND });
+    mockDetect.mockResolvedValue({ status: 'ok', data: found(FOUND) });
     fireEvent.click(screen.getByText('← Back'));
     fireEvent.click(screen.getByText(/Next: review/i));
 
@@ -298,7 +305,7 @@ describe('FR-006: existing manifests in the project folder', () => {
     expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
     expect(screen.getByTestId('wizard-manifests-keep')).toBeInTheDocument();
 
-    mockDetect.mockResolvedValue({ status: 'ok', data: [FOUND[0]] });
+    mockDetect.mockResolvedValue({ status: 'ok', data: found([FOUND[0]]) });
     fireEvent.click(screen.getByText('← Back'));
     fireEvent.click(screen.getByText(/Next: review/i));
     await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(3));
@@ -322,7 +329,7 @@ describe('FR-006: existing manifests in the project folder', () => {
     fireEvent.click(screen.getByText(/Next: review/i));
     await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(2));
     await act(async () => {
-      finishFirst({ status: 'ok', data: [] });
+      finishFirst({ status: 'ok', data: found([]) });
     });
 
     expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
@@ -353,7 +360,7 @@ describe('FR-006: existing manifests in the project folder', () => {
     await advanceToReview();
     await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(2));
     await act(async () => {
-      finishFirst({ status: 'ok', data: [] });
+      finishFirst({ status: 'ok', data: found([]) });
     });
 
     expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
@@ -385,5 +392,20 @@ describe('FR-006: existing manifests in the project folder', () => {
       expect(screen.getByTestId('wizard-create-btn')).toBeEnabled(),
     );
     expect(screen.queryByTestId('wizard-manifests-error')).toBeNull();
+  });
+
+  it('names files it could not list by name and holds Create until Keep', async () => {
+    mockDetect.mockResolvedValue({
+      status: 'ok',
+      data: found([], ['manifest-\uFFFD.md', 'manifest-\uFFFD.md']),
+    });
+    renderWizard();
+    await advanceToReview();
+
+    const skipped = await screen.findByTestId('wizard-manifests-skipped');
+    expect(skipped.querySelectorAll('li')).toHaveLength(2);
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('wizard-manifests-keep'));
+    expect(screen.getByTestId('wizard-create-btn')).toBeEnabled();
   });
 });

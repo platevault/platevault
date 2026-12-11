@@ -34,6 +34,11 @@ export interface StepReviewState {
  */
 export interface StepReviewExistingManifests {
   files: string[];
+  /**
+   * Display names of matching files that have no exact text name; never used
+   * as a key or identity.
+   */
+  skipped: string[];
   /** Set when the folder could not be checked; Create stays blocked. */
   error: string | null;
   onRetry: () => void;
@@ -90,39 +95,52 @@ export function StepReview({
         </div>
       )}
 
-      {existingManifests && existingManifests.files.length > 0 && (
-        <div data-testid="wizard-existing-manifests">
-          <Box title={m.projects_wizard_existing_manifests_title()}>
-            <p>{m.projects_wizard_existing_manifests_desc()}</p>
-            <ul className="pv-mono">
-              {existingManifests.files.map((f) => (
-                <li key={f}>{f}</li>
-              ))}
-            </ul>
-            {existingManifests.kept ? (
-              <p>{m.projects_wizard_existing_manifests_kept()}</p>
-            ) : (
-              <div className="pv-wizard-review__manifest-actions">
-                <Btn
-                  variant="primary"
-                  size="sm"
-                  onClick={existingManifests.onKeep}
-                  data-testid="wizard-manifests-keep"
-                >
-                  {m.projects_wizard_existing_manifests_keep()}
-                </Btn>
-                <Btn
-                  size="sm"
-                  onClick={existingManifests.onInspect}
-                  data-testid="wizard-manifests-inspect"
-                >
-                  {m.projects_wizard_existing_manifests_inspect()}
-                </Btn>
-              </div>
-            )}
-          </Box>
-        </div>
-      )}
+      {existingManifests &&
+        existingManifests.files.length + existingManifests.skipped.length >
+          0 && (
+          <div data-testid="wizard-existing-manifests">
+            <Box title={m.projects_wizard_existing_manifests_title()}>
+              <p>{m.projects_wizard_existing_manifests_desc()}</p>
+              <ul className="pv-mono">
+                {existingManifests.files.map((f) => (
+                  <li key={f}>{f}</li>
+                ))}
+              </ul>
+              {existingManifests.skipped.length > 0 && (
+                <div data-testid="wizard-manifests-skipped">
+                  <p>{m.projects_wizard_existing_manifests_skipped()}</p>
+                  <ul className="pv-mono">
+                    {existingManifests.skipped.map((name, i) => (
+                      // Display names may repeat, so the position is the key.
+                      <li key={i}>{name}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {existingManifests.kept ? (
+                <p>{m.projects_wizard_existing_manifests_kept()}</p>
+              ) : (
+                <div className="pv-wizard-review__manifest-actions">
+                  <Btn
+                    variant="primary"
+                    size="sm"
+                    onClick={existingManifests.onKeep}
+                    data-testid="wizard-manifests-keep"
+                  >
+                    {m.projects_wizard_existing_manifests_keep()}
+                  </Btn>
+                  <Btn
+                    size="sm"
+                    onClick={existingManifests.onInspect}
+                    data-testid="wizard-manifests-inspect"
+                  >
+                    {m.projects_wizard_existing_manifests_inspect()}
+                  </Btn>
+                </div>
+              )}
+            </Box>
+          </div>
+        )}
 
       <div className="pv-wizard-review__grid">
         {/* Left: real selections summary */}

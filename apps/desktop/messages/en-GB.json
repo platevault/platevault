@@ -721,6 +721,7 @@
   "projects_wizard_existing_manifests_inspect": "Check the folder first",
   "projects_wizard_existing_manifests_keep": "Keep them and start a new series",
   "projects_wizard_existing_manifests_kept": "They stay as they are. New manifests get new file names.",
+  "projects_wizard_existing_manifests_skipped": "These files look like manifests, but their names cannot be read as text, so they are not listed by name. Check them in the folder:",
   "projects_wizard_existing_manifests_title": "Existing manifests found",
   "projects_wizard_filter_filter_placeholder": "Filter by filter…",
   "projects_wizard_filter_target_placeholder": "Filter by target…",

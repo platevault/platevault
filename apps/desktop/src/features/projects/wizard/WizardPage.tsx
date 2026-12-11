@@ -290,10 +290,18 @@ export function WizardPage() {
     refetchOnMount: 'always',
     networkMode: 'always',
   });
-  const existingManifests = manifestProbe.data ?? [];
+  const existingManifests = manifestProbe.data?.files ?? [];
+  // Display names only: a name that is not valid UTF-8 has no exact text.
+  const skippedManifests = (manifestProbe.data?.skipped ?? []).map(
+    (w) => w.name,
+  );
   // Keep answers for the exact list the user reviewed: a probe that returns
   // any other list clears it, so files the user never saw are never kept.
-  const reviewedList = JSON.stringify([reviewPath, existingManifests]);
+  const reviewedList = JSON.stringify([
+    reviewPath,
+    existingManifests,
+    skippedManifests,
+  ]);
   const [manifestsKeptFor, setManifestsKeptFor] = useState<string | null>(null);
   if (
     manifestsKeptFor !== null &&
@@ -306,7 +314,8 @@ export function WizardPage() {
   const manifestsUnanswered =
     !manifestProbe.isSuccess ||
     manifestProbe.isFetching ||
-    (existingManifests.length > 0 && manifestsKeptFor !== reviewedList);
+    (existingManifests.length + skippedManifests.length > 0 &&
+      manifestsKeptFor !== reviewedList);
 
   const { data: allSessions } = useQuery({
     queryKey: queryKeys.sessions.all(),
@@ -818,6 +827,7 @@ export function WizardPage() {
             }}
             existingManifests={{
               files: existingManifests,
+              skipped: skippedManifests,
               error: manifestProbe.isError
                 ? manifestProbeErrorMessage(manifestProbe.error)
                 : null,
