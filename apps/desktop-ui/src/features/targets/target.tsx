@@ -297,7 +297,7 @@ function fitValue(m: Messages, rigId: string, read: RigFitRead["read"]) {
   const fit = read.data.row.fit.find((f) => f.equipmentId === rigId)?.fit
   if (!fit) return "–"
   const words = fitText(m, fit)
-  return words.unknown ? <UnknownValue reason={words.text} /> : words.text
+  return words.unknown ? <UnknownValue label="-" reason={words.text} /> : words.text
 }
 
 function noWindowText(m: Messages, reason: NoWindowReason): string {

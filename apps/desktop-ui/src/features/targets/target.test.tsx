@@ -158,7 +158,7 @@ describe("Target page", () => {
       renderTarget()
       const label = await screen.findByText(m.targets_fit_rig({ rig: "RedCat" }))
       const want = reason === "size_unknown" ? m.target_size_unknown() : m.domain_fov_unknown()
-      await waitFor(() => expect(label.parentElement?.textContent).toContain(want))
+      await waitFor(() => expect(label.parentElement?.textContent).toContain(`- · ${want}`))
     },
     TEST_MS,
   )
