@@ -22,13 +22,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use platevault_model::{
-    counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
-    ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference, ClosePolicy,
-    ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase,
-    ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
-    ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
-    WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
+    ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome, ArchiveProgress, Asset,
+    Availability, CleanUpReference, ClosePolicy, ClosedSnapshot, FileIdentity, InputRef,
+    ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location,
+    ManifestEntry, MeasurementMethod, NativePath, ObservationFingerprint, PinState, PinTarget,
+    ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision, StorageItemDraft,
+    StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus,
+    WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -1544,34 +1544,28 @@ const KEPT_LINKS: &str = "SELECT e.project_id, e.generation, e.seq, e.asset_id, 
          AND r.generation = e.generation AND r.seq = e.seq) \
      ORDER BY p.name, e.project_id, e.generation, e.seq";
 
-/// A session's confirmed Target designation, or `None` for Unclassified. Naming
-/// (Frame Review, Import, Archive) fills `{target}` from this, never from the
-/// frame's OBJECT label (D-W107, D-W129).
+/// A session's Target designation, or `None` for Unclassified: its user
+/// confirmation or the one current Target holding every light's pointing
+/// ([`crate::admission::current_target_association`]), never a stored
+/// inferred association. Naming (Frame Review, Import, Archive) fills
+/// `{target}` from this, never from the frame's OBJECT label (D-W107, D-W129,
+/// D-W124).
 ///
 /// # Errors
-/// `PersistenceFailure` for a corrupt association record.
+/// `NotFound` for an unknown session; `PersistenceFailure` for a corrupt
+/// record.
 pub async fn confirmed_target(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Option<String>> {
-    let association = sqlx::query(
-        "SELECT state, evidence, target_id FROM associations \
-         WHERE session_id = ?1 AND kind = 'target'",
-    )
-    .bind(session_id.to_string())
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(association) = association else { return Ok(None) };
-    let state: AssociationState = from_text(&association.try_get::<String, _>("state")?)?;
-    let evidence: Vec<EvidenceItem> = from_json(&association.try_get::<String, _>("evidence")?)?;
-    if !counts_as_confirmed(&state, &evidence) {
-        return Ok(None);
-    }
-    let Some(target_id) = association.try_get::<Option<String>, _>("target_id")? else {
+    let targets = crate::admission::CurrentTargets::read(conn).await?;
+    let Some(target_id) =
+        crate::admission::session_target(conn, session_id, &targets).await?.target()
+    else {
         return Ok(None);
     };
     Ok(sqlx::query_scalar("SELECT designation FROM targets WHERE id = ?1")
-        .bind(target_id)
+        .bind(target_id.to_string())
         .fetch_optional(&mut *conn)
         .await?)
 }

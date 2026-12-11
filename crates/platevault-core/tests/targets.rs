@@ -386,6 +386,7 @@ async fn missing_or_failing_providers_fail_explicitly_while_local_search_works()
 /// A light frame through a 400 mm / 3.76 µm / 6248×4176 train (inscribed radius ≈ 1.12°).
 fn light(object: Option<&str>, wcs: Option<(f64, f64)>) -> CaptureMetadata {
     CaptureMetadata {
+        image_type: Some("LIGHT".into()),
         object: object.map(str::to_owned),
         wcs_ra_deg: wcs.map(|p| p.0),
         wcs_dec_deg: wcs.map(|p| p.1),
@@ -580,8 +581,12 @@ fn a_library_target_without_an_extent_pointed_at_asks_for_review() {
     })
     .unwrap();
     assert_eq!(extentless.angular_size, None);
-    let unknown_field =
-        CaptureMetadata { ra_deg: Some(120.0), dec_deg: Some(-10.0), ..CaptureMetadata::default() };
+    let unknown_field = CaptureMetadata {
+        image_type: Some("LIGHT".into()),
+        ra_deg: Some(120.0),
+        dec_deg: Some(-10.0),
+        ..CaptureMetadata::default()
+    };
     let saved = [extentless.clone()];
     let candidates = index().candidates_for_frames(std::slice::from_ref(&unknown_field), &saved);
     let mine: Vec<&AssociationState> =
@@ -657,6 +662,28 @@ fn saved_seed_targets_read_with_the_seed_catalogue_facts() {
     .unwrap();
     index().attach_catalogue_facts(&mut user);
     assert!(user.catalogues.is_empty() && user.angular_size.is_none());
+}
+
+/// D-W124: only LIGHT frames point a session at a Target. Darks and flats
+/// pointed inside a footprint suggest nothing, and a non-light frame without
+/// a pointing never keeps the lights from associating.
+#[test]
+fn only_light_frames_take_part_in_pointing_association() {
+    let at_ngc7000 = Some((314.695_833, 44.33));
+    let ngc7000 = sized(seed("NGC 7000"), 120.0, 100.0);
+    let saved = [ngc7000.clone()];
+    let typed = |image_type: &str, wcs| CaptureMetadata {
+        image_type: Some(image_type.into()),
+        ..light(None, wcs)
+    };
+    let suggested = |frames: &[CaptureMetadata]| {
+        index()
+            .candidates_for_frames(frames, &saved)
+            .iter()
+            .any(|a| a.candidate.id == ngc7000.id && a.state == AssociationState::Suggested)
+    };
+    assert!(!suggested(&[typed("DARK", at_ngc7000), typed("FLAT", at_ngc7000)]));
+    assert!(suggested(&[light(None, at_ngc7000), typed("DARK", None)]));
 }
 
 /// D-W153 with D-W124: the session's confirmed Target is assessed even off

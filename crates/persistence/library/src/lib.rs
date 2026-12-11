@@ -20,16 +20,16 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use platevault_model::{
-    counts_as_confirmed, file_ids_match, logical_quality, ApplicableQuality, Asset, AssetReference,
-    Association, AssociationKind, AssociationState, Availability, CaptureKey, CaptureMetadata,
-    CorrectionInput, CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset,
-    ExpectedSession, FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location,
-    LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, PathSensitivity,
-    Provenance, Quality, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
-    RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
-    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
-    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
-    TargetCone, TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    file_ids_match, logical_quality, ApplicableQuality, Asset, AssetReference, Association,
+    AssociationKind, AssociationState, Availability, CaptureKey, CaptureMetadata, CorrectionInput,
+    CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset, ExpectedSession,
+    FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location, LocationLifecycle,
+    LocationRole, NativePath, ObservationFingerprint, PathSensitivity, Provenance, Quality,
+    ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview, RetireAsset, RetireBlock,
+    RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch, ScanFile, ScanIssue,
+    ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState, Session,
+    SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate, TargetCone,
+    TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -2142,7 +2142,9 @@ impl Catalog {
 impl Catalog {
     /// Target coverage from recorded observations and library decisions.
     ///
-    /// Counts Confirmed and evidence-qualified Suggested associations. Values are the
+    /// Counts the current sessions whose Target is this one: a user
+    /// confirmation or the one current Target holding every light's pointing
+    /// ([`admission::current_target_association`]). Values are the
     /// last recorded evidence; offline contributions keep their last observation.
     /// Usable exposure counts each decision as of its last completed verification
     /// and is labelled with the oldest one it relies on (D19). Reading coverage
@@ -2172,21 +2174,19 @@ where
 {
     let mut tx = conn.begin().await?;
     load_target(&mut tx, target_id).await?;
+    let targets = admission::CurrentTargets::read(&mut tx).await?;
+    let resolved = admission::current_session_targets(&mut tx, &targets).await?;
     let rows = sqlx::query(
-        "SELECT s.id, s.date_basis, a.state, a.evidence FROM associations a \
-         JOIN sessions s ON s.id = a.session_id WHERE a.kind = 'target' \
-         AND a.target_id = ?1 AND s.superseded_by IS NULL ORDER BY s.date_basis, s.id",
+        "SELECT s.id, s.date_basis FROM sessions s WHERE s.superseded_by IS NULL \
+         ORDER BY s.date_basis, s.id",
     )
-    .bind(target_id.to_string())
     .fetch_all(&mut *tx)
     .await?;
     between().await;
     let mut counted = Vec::new();
     let mut sessions = Vec::new();
     for row in &rows {
-        let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-        let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
-        if !counts_as_confirmed(&state, &evidence) {
+        if resolved.get(&parse_uuid(&row.try_get::<String, _>("id")?)?) != Some(&target_id) {
             continue;
         }
         let session_id = parse_uuid(&row.try_get::<String, _>("id")?)?;
@@ -8784,6 +8784,47 @@ mod tests {
         drop(conn);
         assert_eq!(ids, vec![session.id], "the filter read calibration declined after the listing");
         assert_eq!(catalog.list_session_ids(&needs_calibration).await.unwrap(), Vec::<Uuid>::new());
+        catalog.close().await.unwrap();
+    }
+
+    /// Admission read across a Target confirmation and a calibration change
+    /// reports the session as it stood when the read began: the intake and the
+    /// calibration come from one snapshot, never a mix of two commits.
+    #[tokio::test]
+    async fn session_admission_reads_one_snapshot_across_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let session =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let before = catalog.session_admission(session.id).await.unwrap();
+        assert!(!before.intake.target_confirmed, "no Target yet");
+        let as_json = |admission: &platevault_model::SessionAdmission| {
+            serde_json::to_value(admission).unwrap()
+        };
+
+        let mut conn = catalog.reader().await.unwrap();
+        let during = admission::admission_snapshot(&mut conn, session.id, || async {
+            let expected = ExpectedSession {
+                session_id: session.id,
+                grouping_revision: session.grouping_revision,
+                decision_revision: session.decision_revision,
+            };
+            catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+            let generation =
+                catalog.session_calibration(session.id).await.unwrap().calibration.generation;
+            catalog
+                .decline_calibration(&[(session.id, generation)], platevault_model::InputKind::Dark)
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(as_json(&during), as_json(&before), "admission mixed commits");
+        let after = catalog.session_admission(session.id).await.unwrap();
+        assert!(after.intake.target_confirmed, "the writer confirmed the Target");
+        assert_ne!(as_json(&after)["calibration"], as_json(&before)["calibration"]);
         catalog.close().await.unwrap();
     }
 

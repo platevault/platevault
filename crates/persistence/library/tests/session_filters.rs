@@ -22,9 +22,9 @@ use persistence_library::{
 };
 use platevault_model::{
     AdmissionBasis, AssociationKind, AssociationState, Equipment, EvidenceItem, InputKind,
-    Location, Project, ProjectInput, ProjectQuery, Provenance, Quality, ScanFile, ScanObservation,
-    ScanProgress, ScanState, Session, SessionFilterCounts, SessionReadiness, SubjectInput,
-    TargetRecord,
+    LibraryError, Location, Project, ProjectInput, ProjectQuery, Provenance, Quality, ScanFile,
+    ScanObservation, ScanProgress, ScanState, Session, SessionFilterCounts, SessionReadiness,
+    SubjectInput, TargetRecord,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -691,5 +691,68 @@ async fn create_project_from_a_row_holds_the_session_only_when_settled() {
     let [group] = desired.groups.as_slice() else { panic!("{desired:#?}") };
     assert_eq!((group.id, group.rig_id), (member.group_id, world.redcat.id));
     assert!(!world.listed(SessionFilter::NotInAnyProject).await.contains(&ha));
+    world.catalog.close().await.unwrap();
+}
+
+/// D-W124, review probe: Create Project re-reads the session's current Target
+/// in its write. A Ready, settled session prefilled as M 81 by pointing alone
+/// moves to NGC 7000 when M 81 moves off the pointing and NGC 7000 gains a
+/// footprint that holds it. Admission still passes (NGC 7000 is the one
+/// match) and `ExpectedSession` is unchanged, but the original prefill is
+/// refused as stale and no Project is saved.
+#[tokio::test]
+async fn create_project_refuses_a_prefill_the_current_target_no_longer_matches() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let footprint = |target: &TargetRecord| {
+        let mut candidate = target.candidate.clone();
+        if let Some(coordinates) = candidate.coordinates.as_mut() {
+            coordinates.frame = "icrs".into();
+        }
+        candidate.angular_size = Some(platevault_model::AngularSize {
+            major_arcmin: 30.0,
+            minor_arcmin: Some(20.0),
+            pa_deg: None,
+        });
+        candidate
+    };
+    catalog.save_target(&footprint(&world.m81), Some(world.m81.decision_revision)).await.unwrap();
+    let oiii = world.id(RC_OIII).await;
+    admit(catalog, oiii, Quality::Usable).await;
+    let intake = catalog.session_admission(oiii).await.unwrap().intake;
+    assert_eq!(intake.readiness(), SessionReadiness::Ready, "{intake:?}");
+    let prefill = catalog.project_prefill(oiii).await.unwrap();
+    assert_eq!(prefill.subjects[0].target_id, world.m81.candidate.id);
+    let session = expected_session(&world.session(RC_OIII).await);
+    let (groups, adds) = place(&[], oiii, world.redcat.id, None);
+
+    let ngc = &world.ngc7000;
+    catalog.save_target(&footprint(ngc), Some(ngc.decision_revision)).await.unwrap();
+    let m81 = catalog.target(world.m81.candidate.id).await.unwrap();
+    let mut moved = footprint(&m81);
+    if let Some(coordinates) = moved.coordinates.as_mut() {
+        coordinates.ra_deg = 148.9;
+        coordinates.dec_deg = 69.07;
+    }
+    catalog.save_target(&moved, Some(m81.decision_revision)).await.unwrap();
+    let intake = catalog.session_admission(oiii).await.unwrap().intake;
+    assert_eq!(intake.readiness(), SessionReadiness::Ready, "still Ready, on NGC 7000");
+    let now = expected_session(&world.session(RC_OIII).await);
+    assert_eq!(
+        (now.grouping_revision, now.decision_revision),
+        (session.grouping_revision, session.decision_revision),
+        "no session change"
+    );
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+    let error =
+        catalog.create_project_with_session(&prefill, &session, &groups, &adds).await.unwrap_err();
+
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert!(
+        matches!(error, LibraryError::StalePrefill { session_id, current: Some(now) }
+            if session_id == oiii && now == ngc.candidate.id),
+        "{error:?}"
+    );
+    assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "no Project is saved");
     world.catalog.close().await.unwrap();
 }

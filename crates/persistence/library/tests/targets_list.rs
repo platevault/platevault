@@ -221,14 +221,15 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
 
     let marks = catalog.my_target_marks().await.unwrap();
     assert!(marks.contains(confirmed_target.candidate.id), "confirmed indexed session");
-    assert!(marks.contains(qualified_target.candidate.id), "qualified pointing association");
+    // D-W124: a stored row never counts; these frames have no pointing.
+    assert!(
+        !marks.contains(qualified_target.candidate.id),
+        "a stored suggestion is not membership"
+    );
     assert!(!marks.contains(suggested_target.candidate.id), "suggestion alone is not membership");
     assert!(marks.favourites.is_empty(), "session membership does not favourite targets");
     assert!(marks.badges.is_empty(), "session membership adds no Project badge");
-    assert_eq!(
-        marks.sessions,
-        [confirmed_target.candidate.id, qualified_target.candidate.id].into()
-    );
+    assert_eq!(marks.sessions, [confirmed_target.candidate.id].into());
     assert_eq!(catalog.target_generation().await.unwrap(), generation);
     let saved = catalog.list_targets(0, 0).await.unwrap();
     assert_eq!(saved.len(), 3, "membership reads do not create Target records");
@@ -439,7 +440,7 @@ async fn captured_excludes_trashed() {
 /// D-W124: target activity includes a Suggested Target only when its agreeing
 /// alias and qualified geometry make it count as confirmed.
 #[tokio::test]
-async fn target_activity_counts_evidence_qualified_suggested_target() {
+async fn target_activity_counts_the_current_target_not_a_stored_suggestion() {
     let fx = Fixture::new();
     for frame in &FRAMES {
         fx.write(frame.path, frame.path.as_bytes());
@@ -479,6 +480,10 @@ async fn target_activity_counts_evidence_qualified_suggested_target() {
             .collect(),
     };
     catalog.record_suggestions(&[suggestion]).await.unwrap();
+    // D-W124: a stored suggestion never counts; these frames have no pointing.
+    let activity = catalog.target_activity().await.unwrap();
+    assert!(!activity.contains_key(&target.candidate.id), "{activity:?}");
+    catalog.associate_target(&[expected_session(&session)], target.candidate.id).await.unwrap();
     let activity = catalog.target_activity().await.unwrap();
     assert_eq!(
         activity.get(&target.candidate.id).unwrap(),

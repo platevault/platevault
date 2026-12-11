@@ -189,6 +189,14 @@ pub enum LibraryError {
         .key.target_id()
     )]
     WindowConflict { key: WindowKey, site: String, current: Revision },
+    /// Create Project from a session row was submitted for subjects that no
+    /// longer hold the session's Target: a Target edit moved the session's
+    /// current association (a user confirmation or the one current Target
+    /// holding its lights) since the prefill, to `current` or to none. Nothing
+    /// is written. The wire code is `conflict`; the response's identity names
+    /// the session.
+    #[error("session {session_id} no longer resolves to a submitted Target; current {current:?}")]
+    StalePrefill { session_id: Uuid, current: Option<Uuid> },
     #[error("filesystem identity conflict: {0}")]
     IdentityConflict(String),
     /// An `identity_conflict` refusing Open: View entries the application
@@ -508,6 +516,7 @@ impl LibraryError {
             error @ (Self::Context { .. }
             | Self::Conflict { .. }
             | Self::WindowConflict { .. }
+            | Self::StalePrefill { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
             error => {
                 Self::Context { error: Box::new(error), scope: None, identity: Some(identity) }
@@ -522,7 +531,9 @@ impl LibraryError {
         match self {
             Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
             Self::NotFound(_) => LibraryErrorCode::NotFound,
-            Self::Conflict { .. } | Self::WindowConflict { .. } => LibraryErrorCode::Conflict,
+            Self::Conflict { .. } | Self::WindowConflict { .. } | Self::StalePrefill { .. } => {
+                LibraryErrorCode::Conflict
+            }
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
@@ -571,6 +582,7 @@ impl LibraryError {
                 response.current_revision = Some(*current);
                 response.successors.clone_from(successors);
             }
+            Self::StalePrefill { session_id, .. } => response.identity = Some(*session_id),
             Self::WindowConflict { key, current, .. } => {
                 response.identity = Some(key.target_id());
                 response.current_revision = Some(*current);

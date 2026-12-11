@@ -400,7 +400,7 @@ async fn in_project_counts_held_sessions_minus_exclusions_rejects_trashed() {
 /// D-W124: held goal attribution follows an agreeing current Target association,
 /// not only a user's explicit confirmation or the Target used when the session joined.
 #[tokio::test]
-async fn held_session_uses_its_evidence_qualified_target_for_goal_attribution() {
+async fn held_session_attribution_ignores_a_stored_suggestion() {
     let world = world(&[], &[]).await;
     let ngc = world.ngc.candidate.id;
     let m81 = world.m81.candidate.id;
@@ -454,12 +454,10 @@ async fn held_session_uses_its_evidence_qualified_target_for_goal_attribution() 
             .in_project
             .frames
     };
-    assert_eq!(tally(ngc_subject), 0, "the stale joined Target no longer owns the held frames");
-    assert_eq!(
-        tally(m81_subject),
-        4,
-        "qualified current evidence attributes every held Ha frame to M 81"
-    );
+    // D-W124: a stored row never moves attribution; these frames have no
+    // pointing, so they stay on the Target they joined on.
+    assert_eq!(tally(ngc_subject), 4, "the joined Target keeps the held frames");
+    assert_eq!(tally(m81_subject), 0, "a stored suggestion attributes nothing");
     world.catalog.close().await.unwrap();
 }
 /// PRJ-FR-04, PRJ-FR-09: "captured" is the frames of the Project's own

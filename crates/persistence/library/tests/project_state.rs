@@ -264,7 +264,7 @@ async fn duplicate_continues_a_closed_project_with_its_joined_target() {
 /// D-W124: Wrap up's archive naming uses an agreeing Suggested Target exactly
 /// like a user-confirmed Target, but an alias without qualified geometry is ignored.
 #[tokio::test]
-async fn archive_assets_use_only_evidence_qualified_suggested_targets() {
+async fn archive_assets_never_name_a_stored_suggestion() {
     let world = world().await;
     let catalog = &world.catalog;
     let (_, session) = held(&world).await;
@@ -311,10 +311,9 @@ async fn archive_assets_use_only_evidence_qualified_suggested_targets() {
     .unwrap();
     conn.close().await.unwrap();
 
-    assert_eq!(
-        archive_target(&catalog.archive_assets(&sessions).await.unwrap()).as_deref(),
-        Some("NGC 7000")
-    );
+    // D-W124: a stored row never names the archive; these frames have no
+    // pointing, so the session has no current Target.
+    assert_eq!(archive_target(&catalog.archive_assets(&sessions).await.unwrap()), None);
     world.catalog.close().await.unwrap();
 }
 /// CAL-FR-06, RES-FR-07: the offer transaction independently refuses Hide and

@@ -1739,6 +1739,82 @@ async fn the_sole_current_match_is_the_target_after_a_shrink_or_a_first_add() {
     assert_eq!(prefill.subjects[0].target_id, m32.id);
 }
 
+/// D-W124, review probe: every reader of a session's Target follows the
+/// current association, never the stored suggestion. Two 300 s lights scanned
+/// with only M 31 saved store M 31; adding M 32 and shrinking M 31 to 2', with
+/// no rescan, moves them to M 32. Archive naming, coverage, Target activity,
+/// My Targets marks and Project candidates all name M 32 and credit M 31
+/// nothing.
+#[tokio::test]
+async fn every_target_reader_follows_the_current_association_not_the_stored_row() {
+    let (_temp, library, session) = scanned_at_m32(true).await;
+    let catalog = library.catalog();
+    let m31 = seed_target(&library, "M31").await;
+    let m32 = seed_target(&library, "M32").await;
+    let rig = Equipment {
+        id: Uuid::new_v4(),
+        name: "Probe rig".into(),
+        camera: None,
+        telescope: None,
+        focal_length_mm: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
+        color_kind: None,
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    };
+    let rig = catalog.save_equipment(&rig, None).await.unwrap();
+    let current = catalog.session(session).await.unwrap().summary.session;
+    catalog.confirm_equipment(&[expected_session_of(&current)], rig.id).await.unwrap();
+    let project_on = |name: &'static str, target: Uuid| {
+        let input = ProjectInput {
+            name: name.into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target, name: None }],
+            rig_ids: vec![rig.id],
+            goals: Vec::new(),
+        };
+        async move { catalog.create_project(&input).await.unwrap() }
+    };
+    let on_m31 = project_on("On M 31", m31.id).await;
+    let sessions = BTreeSet::from([session]);
+    let captured = |coverage: TargetCoverage| -> f64 {
+        coverage.contributions.iter().map(|c| c.captured_seconds).sum()
+    };
+    let candidate_sessions = |project: Uuid| async move {
+        let found = catalog.project_candidates(project).await.unwrap();
+        found.into_iter().map(|candidate| candidate.session_id).collect::<Vec<_>>()
+    };
+
+    // Before: M 31 is the one current match, as stored.
+    let names = catalog.archive_assets(&sessions).await.unwrap();
+    assert!(names.iter().all(|a| a.target.as_deref() == Some("M 31")), "{names:?}");
+    assert!((captured(catalog.target_coverage(m31.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    assert_eq!(candidate_sessions(on_m31.id).await, [session]);
+
+    library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
+    let narrow = TargetCandidate { angular_size: Some(extent(2.0, 2.0)), ..m31.clone() };
+    catalog.record_seed_target(&narrow).await.unwrap();
+    let stored = catalog.session(session).await.unwrap();
+    assert_eq!(stored_target(&stored), (AssociationState::Suggested, Some(m31.id)), "no rescan");
+    let on_m32 = project_on("On M 32", m32.id).await;
+
+    let names = catalog.archive_assets(&sessions).await.unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(names.iter().all(|a| a.target.as_deref() == Some("M 32")), "{names:?}");
+    assert!(captured(catalog.target_coverage(m31.id).await.unwrap()).abs() < 1e-9);
+    assert!((captured(catalog.target_coverage(m32.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    let activity = catalog.target_activity().await.unwrap();
+    assert!(!activity.contains_key(&m31.id), "M 31 has no session now");
+    assert_eq!(activity.get(&m32.id).map(|a| a.sessions), Some(1));
+    let marks = catalog.my_target_marks().await.unwrap();
+    assert!(marks.sessions.contains(&m32.id) && !marks.sessions.contains(&m31.id));
+    assert_eq!(candidate_sessions(on_m31.id).await, Vec::<Uuid>::new());
+    assert_eq!(candidate_sessions(on_m32.id).await, [session]);
+}
+
 /// D-W124: a version 32 catalog's saved Targets have no stored extent after
 /// the upgrade (`upgrade_from_32`). Admission reads the bundled seed's extent
 /// for them, as the scan does, so a scan's sole match admits.

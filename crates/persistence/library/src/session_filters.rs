@@ -143,7 +143,9 @@ impl Catalog {
     ///
     /// # Errors
     /// As [`Catalog::create_project`], and as
-    /// [`Catalog::add_session_to_project`] for the session.
+    /// [`Catalog::add_session_to_project`] for the session; `StalePrefill`
+    /// when the session's current Target, re-read in this write, is none or
+    /// not one of `input`'s subjects.
     pub async fn create_project_with_session(
         &self,
         input: &ProjectInput,
@@ -154,11 +156,28 @@ impl Catalog {
         require_only(expected, adds)?;
         let project = write_txn!(self, |conn| {
             check_expected_sessions(conn, std::slice::from_ref(expected)).await?;
+            require_current_prefill(conn, expected.session_id, input).await?;
             let id = insert_project(conn, input).await?;
             project_inputs::add_members(conn, id, groups, adds).await?;
             load_project(conn, id).await?
         });
         Ok(project)
+    }
+}
+
+/// The session's current Target, re-read in the write's snapshot, must be one
+/// of the submitted subjects: a Target edit since the prefill (D-W124) need not
+/// change the session's revisions, so `ExpectedSession` cannot catch it.
+async fn require_current_prefill(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    input: &ProjectInput,
+) -> Result<()> {
+    let targets = CurrentTargets::read(conn).await?;
+    let current = admission::session_target(conn, session_id, &targets).await?.target();
+    match current {
+        Some(target) if input.subjects.iter().any(|subject| subject.target_id == target) => Ok(()),
+        current => Err(LibraryError::StalePrefill { session_id, current }),
     }
 }
 

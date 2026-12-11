@@ -697,6 +697,11 @@ impl TargetIndex {
         saved: &[TargetCandidate],
         confirmed: Option<Uuid>,
     ) -> Vec<TargetAssessment> {
+        // Only lights point a session at a Target: a calibration frame or one
+        // of unknown type takes no part (D-W124).
+        let lights: Vec<CaptureMetadata> =
+            frames.iter().filter(|frame| frame.is_light() == Some(true)).cloned().collect();
+        let frames = lights.as_slice();
         let keys: BTreeSet<String> = frames
             .iter()
             .filter_map(|frame| frame.object.as_deref())
