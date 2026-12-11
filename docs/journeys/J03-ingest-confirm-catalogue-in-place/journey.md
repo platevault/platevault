@@ -1,7 +1,7 @@
 ---
 id: J03
 title: Catalogue an already-organized folder without moving files
-version: 5
+version: 6
 status: draft
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
@@ -77,44 +77,14 @@ hashes on disk are byte-for-byte unchanged from before confirm.
   layout detail, shared across both ingest modes).
 
 ### S2 — Confirm the item {#S2}
-- **Do:** The user clicks Confirm on the classified item.
-- **Expect:** The response reports a move count of 0 and a catalogue count
-  equal to the file count; every resulting plan action is "catalogue in
-  place" (destination equals source, staying under the organized root); no
-  destination-root picker is shown.
-- **Expect (negative):** No destination-root picker appears — there is
-  nothing to pick, since the files are staying where they are.
-- **Expect (light-frame items — attribution pick):** The attribution
-  picker described in J02/S5 appears here too. Candidates are ranked
-  identically regardless of organized-vs-unorganized routing, and the
-  pick persists framing/project membership at confirm time with zero
-  filesystem I/O.
-- **Trace:** crates/app/inbox/src/confirm.rs:293-303 (OrganizationState::
-  Organized routes every file to the `catalogue` action);
-  `apps/desktop/src/features/inbox/InboxDetail.tsx` `applicableRoots`
-  (filtered by the item's `organizationState`, not just frame-type
-  category, per PR #938 fixes #768 — previously the picker rendered
-  whenever more than one applicable root existed for the frame type, even
-  for an organized-source item, though any selection there was silently
-  ignored server-side).
-- **Trace:** `crates/app/inbox/src/attribution.rs` (`suggest_candidates`
-  reads staged per-file metadata, so it is organization-state-agnostic);
-  `crates/app/inbox/src/confirm.rs` (the apply-path runs before the
-  catalogue/move dispatch). See J02/S5 for the UI trace. Issue: #943.
+- **Do:** Register the organized folder in Settings → Locations with Add, or from Import with Add existing library folder.
+- **Expect:** Registration records access and indexing intent only. It indexes the folder in place and does not move, copy or rename files (LIB-FR-02). There is no per-item Confirm and no destination picker.
+- **Trace (current):** `specs/064-library-inventory/spec.md:91,105`; `specs/071-storage-custody/spec.md:118` (STO-IMP-FR-01). The per-item Confirm is out of date (w1 J03 S2). The Import entry is a product defect, reported separately (w1 J03 S1).
 
 ### S3 — Review the plan {#S3}
-- **Do:** The user opens the plan review overlay ("Review plans (N)"), the
-  same overlay used for move-mode plans.
-- **Expect:** Each item reads as a catalogue action, still shows its
-  (unchanged) path, and Escape/Discard both close without mutation.
-- **Expect (negative):** The destructive-destination control (Archive vs.
-  System Trash) is absent for a plan made entirely of catalogue actions —
-  it only appears when at least one action in the plan requires destructive
-  confirmation.
-- **Trace:** apps/desktop/src/features/inbox/PlanPanel.tsx (destructive
-  control rendered only when an action requires destructive confirm, per
-  `PlanPanel.test.tsx: 'does NOT show the destructive control when no
-  action requires destructive confirm'`).
+- **Do:** Check the registered folder in Settings → Locations and its indexed Sessions.
+- **Expect:** The registration dialog asks for folder and display name. Indexing runs and shows progress (files discovered, metadata read, unsupported, unreadable, completed scope). Import's Copy/Move choice applies only to transfers, not to registration.
+- **Trace (current):** `specs/064-library-inventory/spec.md:91, LIB-FR-03`; `specs/071-storage-custody/spec.md:118-121`. The all-catalogue review plan is out of date (w1 J03 S3).
 
 ### S4 — Apply the plan {#S4}
 - **Do:** The user applies the plan (per-item or Apply-all).
@@ -140,13 +110,9 @@ hashes on disk are byte-for-byte unchanged from before confirm.
   read, never minted); PR #1740.
 
 ### S5 — Mixed-root run routes independently per root {#S5}
-- **Do:** In the same Inbox session, the user confirms one item sourced from
-  an organized root and another item of the same frame type sourced from an
-  unorganized (inbox) root.
-- **Expect:** The organized-root item's plan is entirely catalogue actions;
-  the unorganized-root item's plan is entirely move actions — the routing
-  is decided purely by each file's source root's organization state, never
-  by frame type or file kind.
+- **Do:** Register a folder for in-place indexing and an unorganized folder for Import in the same session.
+- **Expect:** Routing follows the operation, not a per-root flag. Registration indexes in place. Import moves or copies files only after its own Copy/Move choice.
+- **Trace (current):** `specs/071-storage-custody/spec.md:118,120`; `specs/064-library-inventory/spec.md:91`. The organized-flag switch is out of date (w1 J03 S5).
 
 ## Success criteria
 
