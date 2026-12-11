@@ -801,6 +801,7 @@
   ],
   "home_column_needs": "Needs",
   "session_add_to_project": "Add to Project",
+  "session_target_changed": "This session's Target changed. Check the Target and add again.",
   "session_label": "Session",
   "session_adds_subject": "Adds subject {name}, with the Project's goals",
   "session_adds_rig": "Adds rig {name}",

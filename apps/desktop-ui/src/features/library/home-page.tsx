@@ -275,7 +275,7 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
         onRowClick={(w) => follow(sessionLink(w.sessionId))}
         empty={firstRun ? <EmptyState icon={Import} title={m.home_import_to_start()} action={<ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />} /> : m.home_nothing_to_sort()}
       />
-      {adding ? <AddToProjectDialog session={adding.session} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
+      {adding ? <AddToProjectDialog session={adding.session} target={null} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
     </>
   )
 }

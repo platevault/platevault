@@ -146,7 +146,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
         ]}
       />
       <CorrectMetadataDialog session={session} open={correcting} onOpenChange={setCorrecting} />
-      {adding ? <AddToProjectDialog session={expectedSession(session)} sessionName={label} open onOpenChange={setAdding} /> : null}
+      {adding ? <AddToProjectDialog session={expectedSession(session)} target={target} sessionName={label} open onOpenChange={setAdding} /> : null}
     </>
   )
 }

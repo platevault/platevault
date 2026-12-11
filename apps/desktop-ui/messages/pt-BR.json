@@ -853,6 +853,7 @@
   ],
   "home_column_needs": "Falta",
   "session_add_to_project": "Adicionar ao Projeto",
+  "session_target_changed": "O alvo desta sessão mudou. Confira o alvo e adicione de novo.",
   "session_label": "Sessão",
   "session_adds_subject": "Adiciona o objeto {name}, com as metas do Projeto",
   "session_adds_rig": "Adiciona o setup {name}",
