@@ -1326,7 +1326,7 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     };
     let channel = goal.goal.channel();
     for frame in frames {
-        if frame.light == Some(false) || !channel_matches(channel, frame.channel.as_deref()) {
+        if frame.light == Some(false) || frame.channel.as_deref() != channel {
             continue;
         }
         let mut held = frame.holdings.iter().filter(|holding| {
@@ -1351,13 +1351,6 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     }
     progress.met = goal.goal.met_by(&progress.in_project);
     progress
-}
-
-/// Whether a frame's channel serves a goal's channel. A frame with no FILTER
-/// is an unfiltered one-shot-colour light, so it serves the broadband "OSC"
-/// goal and no other (a missing FILTER is not dual-band, nor a named filter).
-fn channel_matches(goal: Option<&str>, frame: Option<&str>) -> bool {
-    frame == goal || (goal == Some("OSC") && frame.is_none())
 }
 
 /// Whether every bar admits `frame`; `None` when none refuses it and one cannot
@@ -1777,12 +1770,13 @@ mod tests {
         }
     }
 
-    /// An applied OSC broadband template counts an unfiltered light (no
-    /// FILTER), but a Dual-band goal and a named-filter goal do not.
+    /// The applied OSC broadband built-in counts an OSC light with no FILTER;
+    /// the Dual-band built-in and a named-filter goal do not.
     #[test]
-    fn the_osc_goal_counts_an_unfiltered_light_and_no_other_channel_does() {
+    fn the_osc_broadband_goal_counts_an_unfiltered_light_and_no_other_channel_does() {
         use platevault_model::{
-            ApplicableQuality, GoalSpec, Microseconds, ProjectGoal, QualityCriterion,
+            builtin_goal_templates, ApplicableQuality, GoalSpec, Microseconds, ProjectGoal,
+            QualityCriterion,
         };
         use std::collections::BTreeSet;
 
@@ -1801,24 +1795,28 @@ mod tests {
                 counts: true,
             }],
         }];
-        let progress = |channel: &str| {
-            let goal = ProjectGoal {
-                id: Uuid::new_v4(),
-                subject_id: subject,
-                group_id: None,
-                goal: GoalSpec::Integration {
-                    channel: Some(channel.to_owned()),
-                    goal_seconds: 3600,
-                    quality_bars: vec![QualityCriterion::UsableOnly],
-                },
-            };
+        let progress = |goal: GoalSpec| {
+            let goal =
+                ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
             super::goal_progress(&goal, &frames)
         };
-        let osc = progress("OSC");
+        let builtin = |name: &str| {
+            builtin_goal_templates()
+                .into_iter()
+                .find(|template| template.name == name)
+                .map(|template| template.goals[0].clone())
+                .expect("a built-in")
+        };
+        let osc = progress(builtin("OSC broadband"));
         assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
-        for other in ["Dual-band", "Ha"] {
+        let ha = GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 3600,
+            quality_bars: vec![QualityCriterion::UsableOnly],
+        };
+        for (name, other) in [("dual-band", builtin("OSC dual-band")), ("Ha", ha)] {
             let none = progress(other);
-            assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "{other}");
+            assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "{name}");
         }
     }
 

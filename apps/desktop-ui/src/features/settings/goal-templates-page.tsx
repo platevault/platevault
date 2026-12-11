@@ -34,7 +34,7 @@ function specText(m: Messages, spec: GoalSpec): string {
   const limit = fwhm?.criterion === "max_fwhm_median" && fwhm.maxArcsec !== null ? m.domain_quality_max_fwhm({ arcsec: numberText(fwhm.maxArcsec) }) : null
   const usable = (spec.qualityBars ?? []).some((c) => c.criterion === "usable_only") ? m.status_usable() : null
   const amount = spec.kind === "integration" ? formatHours(spec.goalSeconds) : m.target_goal_frames({ count: formatCount(spec.goalFrames) })
-  return m.domain_goal_line({ channel: spec.channel ?? "–", amounts: [amount, usable, limit].filter((part): part is string => part !== null).join(" · ") })
+  return m.domain_goal_line({ channel: spec.channel ?? m.domain_template_osc_broadband_channel(), amounts: [amount, usable, limit].filter((part): part is string => part !== null).join(" · ") })
 }
 
 function columns(m: Messages): Column<GoalTemplate>[] {
@@ -124,7 +124,7 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
       }}
     >
       <TextField label={m.site_name()} value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />
-      <GoalValuesEditor values={values.goals} channels={[]} onChange={(goals) => set({ goals })} />
+      <GoalValuesEditor values={values.goals} channels={[]} noFilterLabel={m.domain_template_osc_broadband_channel()} onChange={(goals) => set({ goals })} />
     </FormDialog>
   )
 }

@@ -2836,7 +2836,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
 })
 
 describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
-  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "OSC", goalSeconds: 36_000, qualityBars: [{ criterion: "usable_only" }] }] }
+  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: null, goalSeconds: 36_000, qualityBars: [{ criterion: "usable_only" }] }] }
   const TWO_HA: GoalTemplate = {
     id: "tpl-ha",
     name: "Ha twice",
@@ -2858,10 +2858,10 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
   }
 
   it(
-    "duplicating the OSC template shows its OSC goal with its FWHM field",
+    "duplicating the OSC template shows its OSC (broadband) goal with its FWHM field",
     async () => {
       const dialog = await duplicate(OSC)
-      const row = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: "OSC" }) })
+      const row = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.domain_template_osc_broadband_channel() }) })
       expect(within(row).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(10)
       expect(within(row).getByRole("spinbutton", { name: m.goal_fwhm_max() })).toBeInTheDocument()
       expect(within(dialog).queryByText(m.projects_no_goals())).toBeNull()
@@ -2884,7 +2884,7 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
   )
 
   it(
-    "lists the Usable bar and the FWHM limit of each built-in goal",
+    "lists the Usable bar, the FWHM limit and the OSC (broadband) label of each built-in goal",
     async () => {
       const LRGB: GoalTemplate = {
         id: "builtin:lrgb",
@@ -2896,11 +2896,14 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
           { kind: "integration", channel: "R", goalSeconds: 7200, qualityBars: [{ criterion: "usable_only" }] },
         ],
       }
-      serve(catalog({ templates: [LRGB] }))
+      serve(catalog({ templates: [LRGB, OSC] }))
       renderAt("/settings/goal-templates")
       const row = (await screen.findByRole("rowheader", { name: "LRGB" })).closest("tr") as HTMLElement
       const usable = m.status_usable()
       expect(within(row).getByText(new RegExp(`L .*${usable} · ${m.domain_quality_max_fwhm({ arcsec: "3" })}.*R .*${usable}$`))).toBeInTheDocument()
+      const osc = (await screen.findByRole("rowheader", { name: "OSC broadband" })).closest("tr") as HTMLElement
+      const label = m.domain_template_osc_broadband_channel().replace(/[()]/g, "\\$&")
+      expect(within(osc).getByText(new RegExp(`^${label} .*${usable}$`))).toBeInTheDocument()
     },
     TEST_MS,
   )

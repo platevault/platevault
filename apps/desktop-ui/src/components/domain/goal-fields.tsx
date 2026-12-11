@@ -220,11 +220,14 @@ export function GoalValuesEditor({
   channels,
   onChange,
   templates,
+  noFilterLabel,
 }: {
   values: GoalTemplateValue[]
   channels: GoalChannel[]
   onChange: (next: GoalTemplateValue[]) => void
   templates?: { items: GoalTemplateChoice[]; apply: (id: string) => void }
+  /** The name of the no-filter channel; "No filter" when unset. */
+  noFilterLabel?: string
 }) {
   const m = useMessages()
   const editorId = useId()
@@ -268,7 +271,7 @@ export function GoalValuesEditor({
         : ids.map((rowId, index) => {
             const value = values[index]
             if (!value) return null
-            const named = value.channel ?? m.palette_session_no_filter()
+            const named = value.channel ?? noFilterLabel ?? m.palette_session_no_filter()
             // Two goals on one channel (hours and frames) are told apart by their unit.
             const twin = values.some((other, i) => i !== index && other.channel === value.channel)
             const channel = !twin ? named : unitOf(value) === "frames" ? m.goal_channel_frames({ channel: named }) : m.goal_channel_hours({ channel: named })

@@ -680,9 +680,9 @@ pub struct ProjectProgress {
 
 const HOUR: u64 = 3600;
 
-fn hours(channel: &str, count: u64) -> GoalSpec {
+fn hours(channel: Option<&str>, count: u64) -> GoalSpec {
     GoalSpec::Integration {
-        channel: Some(channel.to_owned()),
+        channel: channel.map(str::to_owned),
         goal_seconds: count * HOUR,
         quality_bars: vec![QualityCriterion::UsableOnly],
     }
@@ -690,7 +690,7 @@ fn hours(channel: &str, count: u64) -> GoalSpec {
 
 /// Luminance also carries the sharpness bar, FWHM at most 3 arcsec (D-W47).
 fn sharp_hours(channel: &str, count: u64) -> GoalSpec {
-    let mut goal = hours(channel, count);
+    let mut goal = hours(Some(channel), count);
     if let GoalSpec::Integration { quality_bars, .. } = &mut goal {
         quality_bars.push(QualityCriterion::MaxFwhmMedian { max_arcsec: 3.0 });
     }
@@ -699,8 +699,9 @@ fn sharp_hours(channel: &str, count: u64) -> GoalSpec {
 
 /// The built-in goal templates (D-W47), in display order. Their ids are fixed
 /// and they are never stored, edited or deleted. Every goal carries the Usable
-/// bar and L adds FWHM <= 3 arcsec. The OSC templates use the "OSC" and
-/// "Dual-band" channels; every copied value stays editable in the Project.
+/// bar and L adds FWHM <= 3 arcsec. One-shot-colour broadband lights record no
+/// FILTER, so OSC broadband keeps the no-filter channel (the UI labels it "OSC
+/// (broadband)"); OSC dual-band uses "Dual-band". Copied values stay editable.
 #[must_use]
 pub fn builtin_goal_templates() -> Vec<GoalTemplate> {
     let template = |id: u128, name: &str, goals: Vec<GoalSpec>| GoalTemplate {
@@ -714,27 +715,28 @@ pub fn builtin_goal_templates() -> Vec<GoalTemplate> {
         template(
             0x0650_7e00_0000_4000_8000_0000_0000_0001,
             "HOO",
-            vec![hours("Ha", 10), hours("OIII", 10)],
+            vec![hours(Some("Ha"), 10), hours(Some("OIII"), 10)],
         ),
         template(
             0x0650_7e00_0000_4000_8000_0000_0000_0002,
             "SHO",
-            vec![hours("Ha", 10), hours("OIII", 10), hours("SII", 10)],
+            vec![hours(Some("Ha"), 10), hours(Some("OIII"), 10), hours(Some("SII"), 10)],
         ),
         template(
             0x0650_7e00_0000_4000_8000_0000_0000_0003,
             "LRGB",
-            vec![sharp_hours("L", 6), hours("R", 2), hours("G", 2), hours("B", 2)],
+            vec![
+                sharp_hours("L", 6),
+                hours(Some("R"), 2),
+                hours(Some("G"), 2),
+                hours(Some("B"), 2),
+            ],
         ),
-        template(
-            0x0650_7e00_0000_4000_8000_0000_0000_0004,
-            "OSC broadband",
-            vec![hours("OSC", 10)],
-        ),
+        template(0x0650_7e00_0000_4000_8000_0000_0000_0004, "OSC broadband", vec![hours(None, 10)]),
         template(
             0x0650_7e00_0000_4000_8000_0000_0000_0005,
             "OSC dual-band",
-            vec![hours("Dual-band", 15)],
+            vec![hours(Some("Dual-band"), 15)],
         ),
     ]
 }

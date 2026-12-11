@@ -4460,6 +4460,7 @@
   "domain_device_evidence_nina": "Pastas LIGHT do N.I.N.A.",
   "domain_template_osc_broadband": "OSC banda larga",
   "domain_template_osc_dualband": "OSC banda dupla",
+  "domain_template_osc_broadband_channel": "OSC (banda larga)",
   "op_measure_title": "Medição de frames",
   "op_apply_copied": "Copiado",
   "op_apply_failed": "Falha ao aplicar",

@@ -68,14 +68,14 @@ afterEach(() => {
 
 const NGC7000 = { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonName: "North America Nebula", objectType: "HII", coordinates: null, provenance: { source: "user" as const }, providerId: null }
 const SEARCH: TargetsSearchResults = { results: [{ target: NGC7000 as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }
-// The built-in shapes of crates/platevault-model/src/project.rs (`builtin_goal_templates`): no quality bar, and the OSC ones on the no-filter channel.
+// The built-in shapes of crates/platevault-model/src/project.rs (`builtin_goal_templates`): HOO kept bare here, OSC broadband on the no-filter channel and OSC dual-band on Dual-band, both with the Usable bar.
 const builtin = (id: string, name: string, goals: GoalTemplate["goals"]): GoalTemplate => ({ id, name, builtin: true, revision: 1, goals })
 const HOO = builtin("hoo", "HOO", [
   { kind: "integration", channel: "Ha", goalSeconds: 36_000 },
   { kind: "integration", channel: "OIII", goalSeconds: 36_000 },
 ])
-const OSC_BROADBAND = builtin("osc-broadband", "OSC broadband", [{ kind: "integration", channel: null, goalSeconds: 36_000 }])
-const OSC_DUAL_BAND = builtin("osc-dual-band", "OSC dual-band", [{ kind: "integration", channel: null, goalSeconds: 54_000 }])
+const OSC_BROADBAND = builtin("osc-broadband", "OSC broadband", [{ kind: "integration", channel: null, goalSeconds: 36_000, qualityBars: [{ criterion: "usable_only" }] }])
+const OSC_DUAL_BAND = builtin("osc-dual-band", "OSC dual-band", [{ kind: "integration", channel: "Dual-band", goalSeconds: 54_000, qualityBars: [{ criterion: "usable_only" }] }])
 const TEMPLATES = [HOO, OSC_BROADBAND, OSC_DUAL_BAND]
 const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 
@@ -220,20 +220,20 @@ describe("New Project", () => {
   })
 
   it.each([
-    ["OSC broadband", 10],
-    ["OSC dual-band", 15],
-  ])("shows %s's no-filter goal as an editable row and creates it on the no-filter channel with the edited hours", async (name, hours) => {
+    ["OSC broadband", null, 10],
+    ["OSC dual-band", "Dual-band", 15],
+  ])("shows %s's goal as an editable row and creates it on its channel (%s) with the edited hours", async (name, channel, hours) => {
     const created = host()
     const { user } = renderDialog()
     await readySheet(user)
     await applyTemplate(user, name)
-    const row = await screen.findByRole("group", { name: m.goal_channel_goal({ channel: m.palette_session_no_filter() }) })
-    const amount = within(row).getByRole("spinbutton", { name: m.goal_hours() })
+    const row = await screen.findByRole("group", { name: m.goal_channel_goal({ channel: channel ?? m.palette_session_no_filter() }) })
+    const amount = within(row).getByRole("spinbutton", { name: m.goal_usable_hours() })
     expect(amount).toHaveValue(hours)
     await user.clear(amount)
     await user.type(amount, "12")
     await user.click(createButton())
-    expect(await createdGoals(created)).toEqual([{ targetId: "t-ngc7000", kind: "integration", channel: null, goalSeconds: 43_200 }])
+    expect(await createdGoals(created)).toEqual([{ targetId: "t-ngc7000", kind: "integration", channel, goalSeconds: 43_200, qualityBars: [{ criterion: "usable_only" }] }])
   })
 
   it("takes a FWHM limit per goal, as each goal keeps its own quality bar, and creates it on that goal only", async () => {
