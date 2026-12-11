@@ -1,8 +1,8 @@
 ---
 id: J07
 title: Archive a completed project, then trash or permanently delete it
-version: 6
-status: draft
+version: 7
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [archive, projects, plans, audit]
@@ -29,35 +29,24 @@ trace:
 
 An astrophotographer who considers a project's imaging work finished moves
 that project's files out of the active library into a reviewable, audited
-archive location, and can later remove the archived files — first to the OS
-trash, or, with an explicit typed confirmation, permanently. "Done" means:
-the project's files are relocated only through an approved, reviewable plan;
-the project's lifecycle field reads `archived` only after that plan has
-actually been applied; and no permanent deletion ever happens without the
-user typing the literal word `DELETE`.
+archive location. Before archiving, reviewed files go to the OS Trash. "Done"
+means: the project's files are relocated only through an approved, reviewable
+plan; the project's lifecycle field reads `archived` only after that plan has
+actually been applied; and no permanent deletion exists.
 
 ## Preconditions
 
-- P1: A project exists in the `completed` lifecycle state.
+- P1: An open Project exists with no change pending and no PlateVault operation running on it.
 - P2: The project has real files on disk under a registered library root
   (source) available to archive.
-- P3: For S7's success path only: "Block permanent delete" is off in
-  Cleanup/Protection settings. It defaults to on, so a default install
-  refuses permanent deletion outright.
 
 ## Steps
 
-### S1 — Attempt to archive a completed project {#S1}
-- **Do:** From the completed project's detail view, choose the action to
-  archive it.
-- **Expect:** The lifecycle transition is refused server-side because no
-  archive plan yet exists for this project; the client responds to that
-  refusal by generating the archive plan and opening the plan review in the
-  same interaction — no separate manual step and no backend-only command is
-  needed.
-- **Expect (negative):** The project's lifecycle does not change on this
-  click alone; a bare refusal never silently flips state.
-- **Trace:** apps/desktop/src/features/projects/ProjectDetail.tsx (`handleGenerateArchivePlan`).
+### S1 — Start wrapping up a Project {#S1}
+- **Do:** From the Project's menu choose **Wrap up…**. Press **Proceed** on Clean up, then on Move to Trash (S6 runs here, before any archive), until Finish opens. S2 and S3 follow on the same Project after Finish.
+- **Expect:** One Wrap up dialog runs Clean up, Move to Trash, then Finish, in that order. Each step lists the exact files its action moves, and **Back** reopens the step before. Finish offers **Archive and close** or **Close without archive**. Archive and close stays disabled until a destination is set and at least one session is checked.
+- **Expect (negative):** Opening or proceeding through the dialog never marks the Project Archived; an empty step records Skipped or Finished and moves nothing. Escape and Cancel change nothing only on a step not yet confirmed: **Proceed** calls projectCleanUp or projectWrapUpTrash at once, and closing the dialog afterwards does not undo either call.
+- **Trace:** `065 PRJ-FR-14` (the Wrap up… item, the step order); `apps/desktop-ui/src/features/projects/wrap-up.tsx:1-22,23-28,126-130,259,346`; `apps/desktop-ui/src/features/projects/wrap-up-flow.tsx:81,146`; `docs/journeys/REBUILD-MAPPING.json:36-38`; J34.
 
 ### S2 — Review the generated archive plan {#S2}
 - **Do:** Review the plan's item list before approving.
@@ -105,118 +94,38 @@ user typing the literal word `DELETE`.
   (`triggers_pause` is false for both codes,
   `crates/fs/executor/src/failure.rs:168-170`); PR #1738.
 
-### S4 — Find the archived project on the Archive page {#S4}
-- **Do:** Open Archive; search by name, reason, or original path; sort by
-  name, type, reason, size, or archived date.
-- **Expect:** The archived project appears as a row with its type, reason,
-  size, and archived timestamp, reflecting only real archived projects.
-- **Expect (negative):** No placeholder/fixture rows ever appear on this
-  page.
-- **Expect (negative):** A missing reason or size is never rendered as a
-  fabricated value (e.g. a bare `0`) — it renders through the shared
-  `renderValue()` as a distinct unresolved state; absence is only ever used
-  as the lowest sort key, never as the displayed value.
-- **Trace:** apps/desktop/src/features/archive/ArchiveTable.tsx (`renderValue`,
-  `compareEntries`); PR #849; specs/030-ui-audit-revision/spec.md
-  FR-135–FR-138.
+### S4 — Find the archived Project in the Projects list {#S4}
+- **Do:** Open Projects and set the State filter to **Archived**. Search by Project name or subject, and sort by any column.
+- **Expect:** The archived Project appears as a row with its subjects, rigs, goals, next step, pending changes and State **Archived**. A Closing Project reads with Closed. The list holds only real Projects.
+- **Expect:** Opening the row opens the Project page. There is no separate Archive page.
+- **Expect (negative):** A missing value reads **None**, never a fabricated `0`. The search does not match archive reason or original path.
+- **Trace:** `apps/desktop-ui/src/features/projects/projects-page.tsx:2-10,34-38,67,98,124`; `065 PRJ-FR-25,32`; `docs/journeys/REBUILD-MAPPING.json:36-38`.
 
-### S5 — View archived project detail and its audit history {#S5}
-- **Do:** Select the archived row. Resize the window across the
-  wide-window threshold.
-- **Expect:** The archive detail uses the same shared adaptive dock as
-  Sessions/Calibration/Projects/Targets: a full-height, drag-resizable side
-  panel on a wide window (width + per-page pin persist), a bottom dock when
-  narrow. The detail pane header shows the project name (title), its
-  entity type (pill), and its original path (subtitle, or a stated
-  fallback when there is no path), plus a dated, human-readable
-  audit-history table (timestamp + detail text) for this project (durable
-  `audit_log_entry` history, not the live event bus). Archived-at, reason,
-  and size are intentionally not repeated in the detail pane — they live
-  only on the Archive row (S4); a former duplicate "Details" table
-  repeating those fields was removed.
-- **Expect (negative):** The audit-history table is not simply a repeat of
-  the row's own list columns.
-- **Trace:** apps/desktop/src/features/archive/ArchiveDetail.tsx; PR #849
-  (dropped the duplicate Details table per decision T133, "detail-as-delta
-  audit"); specs/030-ui-audit-revision/spec.md FR-139–FR-140. Corrects the
-  prior migrated claim that archived-at/reason/size/entity-type/path all
-  appear in the detail pane — that table was removed by #849 (merged
-  2026-07-14T20:01Z). spec-054/FR-004 (shared adaptive dock).
+### S5 — Read the archived Project and its Activity journal {#S5}
+- **Do:** Open the archived Project, then open Activity.
+- **Expect:** The Project header reads Archived and its menu has no Wrap up… and **Edit…** is unavailable, saying "Project closed · Duplicate ▸". Storage custody requires Activity to list the archive transfer as its own entries, each with its per-item phases (copied, written, verified, references updated, retired).
+- **Expect (negative):** The Project page holds no transfer journal of its own, and Activity shows no entry for a transfer that never ran.
+- **Gap:** Today Activity builds rows from scans, measurements and adoptions only (`apps/desktop-ui/src/features/activity/activity-page.tsx:40-47,62-72`), so archive entries and per-file phases cannot be read there yet. See G7.
+- **Trace:** `065 PRJ-FR-25`; `071 STO-FR-06,07`; `apps/desktop-ui/src/features/projects/project-page.tsx:5-8`; `apps/desktop-ui/src/routes.tsx:153`; J28 S5, S6.
 
-### S5a — Restore an archived project through a reviewable plan {#S5a}
-- **Do:** With an archived project selected, choose Restore, then review and
-  apply the generated plan.
-- **Expect:** Restore generates a plan rather than moving anything itself: a
-  `restore`-origin plan of `move` items lands in `ready_for_review`, each
-  item's source the archive path and its destination the original path, and
-  it opens in the same shared plan-review overlay used at S2.
-- **Expect:** Applying that plan returns the files to their original paths
-  and closes the lifecycle with trigger `archive.plan.restore.applied`.
-- **Expect:** The control is offered only for a row that was archived
-  through a plan; without an `archivedViaPlanId` it is disabled.
-- **Expect (negative):** Generating the restore plan moves, renames, or
-  deletes no file on disk.
-- **Expect (negative):** Restore never overwrites a file already present at
-  the original path — such an item fails with `conflict.destination_exists`.
-- **Trace:** `archive-restore-btn`; contract operation
-  `archive.plan.generate_restore`; `archive_generator::generate_restore`;
-  message keys `archive_restore_project_btn`,
-  `archive_restore_plan_created_toast`, `archive_restore_generate_failed`.
+### S5a — A closed Project cannot be restored {#S5a}
+- **Do:** Open the archived Project's menu.
+- **Expect:** The menu offers **Duplicate…**; **Edit…** is unavailable. There is no Restore, no Reopen and no Wrap up…. Duplicate… copies only the parts the user leaves on (goals, notes and settings can each be turned off; `apps/desktop-ui/src/features/projects/duplicate-dialog.tsx:67-69`; `065 PRJ-FR-30`), and no files; it is how the user continues the work.
+- **Expect (negative):** No path returns archived files to their original location or reopens the Project.
+- **Trace:** `065 PRJ-FR-25,30`; `docs/journeys/J28-verified-archive-transfer/journey.md:23`; `apps/desktop-ui/src/features/projects/project-page.tsx:5-8`.
 
-### S6 — Send archived files to the OS trash {#S6}
-- **Do:** With the archived project selected, choose "Send to trash".
-- **Expect:** Each file under the archive path is handed to the OS
-  trash/Recycle Bin, so it leaves the archive location on disk. Recovery is
-  through the OS bin only — the app records no per-item trash location.
-- **Expect:** A durable audit event `archive.sent_to_trash` records
-  `items_moved`, counted from operations that actually succeeded rather than
-  from the archive's item count.
-- **Expect:** A file already absent from disk counts as a no-op rather than
-  a failure; the command raises only when zero items moved (`archive.empty`
-  when the archive holds nothing).
-- **Expect:** A failed trash call surfaces its own reason —
-  `os_trash.permission.denied`, `os_trash.unavailable`, or `os_trash.full`.
-  This path supplies no archive fallback, so a trash failure is a hard
-  failure and the affected files stay in the archive location.
-- **Expect:** When some files trash and others fail, the command still
-  reports success; the shortfall shows only as `items_moved` being lower
-  than the archive's item count (G5).
-- **Expect (negative):** `items_moved` is never reported as the archive's
-  item count when fewer files actually moved — the recorded number is the
-  real outcome.
-- **Trace:** `plans::archive::send_archive_to_trash`;
-  `fs_executor::ops::trash_op::trash_file`; audit topic
-  `archive.sent_to_trash`; contract operation `archive.send_to_trash`;
-  PR #883.
+### S6 — Move files to the OS Trash before archiving {#S6}
+- **Do:** Run this from S1, before Finish and before S3: once S3 archives the Project, Wrap up… is gone from its menu. Otherwise start S6 on a second open Project that has eligible files. In Wrap up, on **Move to Trash**, tick the groups to move (rejected frames, Processing files, duplicate copies) and press **Proceed**.
+- **Expect:** The step lists each file it moves, and each refused file with its reason, such as "Linked by {project} ▸". Approved files go to the OS Trash once they pass the custody rules. The step shows per-item outcomes and an exact complete or partial summary,.
+- **Expect:** Trash comes before Archive. Proceeding with nothing selected records the step Skipped.
+- **Expect (negative):** A volume with no Trash refuses the item and offers Keep files or Reveal location. No file is deleted permanently.
+- **Trace:** `065 PRJ-FR-14,15`; `071 STO-FR-05`; `apps/desktop-ui/src/features/projects/wrap-up.tsx:12-14`.
 
-### S7 — Permanently delete archived files {#S7}
-- **Do:** Choose "Delete permanently"; a confirmation dialog requires typing
-  the literal word `DELETE`.
-- **Expect:** The confirm control stays disabled until the typed text is an
-  exact, case-sensitive match for `DELETE` (UI constant
-  `DELETE_CONFIRM_TEXT`); the backend independently rejects a mismatched
-  `confirm_text` against `PERMANENT_DELETE_CONFIRM_TEXT` with
-  `confirm.text.mismatch`.
-- **Expect:** Confirming removes each archived file from disk. The removal
-  is permanent: it does not pass through the OS trash, the executor records
-  no rollback for a delete, and the app offers no restore path for a deleted
-  archive.
-- **Expect:** A durable audit event `archive.permanently_deleted` records
-  `items_deleted`, counted from removals that actually happened. A file
-  already gone counts as a no-op; the command raises only when nothing was
-  deleted.
-- **Expect:** A failed removal surfaces its own reason —
-  `path.permission_denied` or `archive.delete_failed`.
-- **Expect (negative):** A half-typed or wrong-case entry leaves the confirm
-  control disabled; Cancel leaves every file on disk.
-- **Expect (negative):** While "Block permanent delete" is on, the deletion
-  is refused server-side (`plan.blocked_by_protection`) and no file is
-  removed. That setting defaults to on (P3).
-- **Trace:** `plans::archive::permanently_delete_archive`;
-  `fs_executor::ops::delete_op::delete_file`; audit topic
-  `archive.permanently_deleted`; contract operation
-  `archive.permanently_delete`; `ArchivePage` (`DELETE_CONFIRM_TEXT`, delete
-  modal); PR #883.
+### S7 — No permanent deletion exists {#S7}
+- **Do:** Look in the Project menu, every Wrap up step and Finish for a permanent-delete command.
+- **Expect:** None exists. Trash is the only removal, and recovery relies on the OS Trash, with no guarantee once it is emptied.
+- **Expect (negative):** No typed-confirmation delete and no setting that adds one. Do not add a destructive command to satisfy this step.
+- **Trace:** `071 STO-FR-05` ("No permanent-delete fallback exists"); `065 PRJ-FR-15`; `docs/journeys/REBUILD-MAPPING.json:36-38` (permanent delete has no successor).
 
 ### S8 — Reveal archived files {#S8}
 - **Do:** Choose the platform-native reveal control ("Show in File
@@ -229,24 +138,13 @@ user typing the literal word `DELETE`.
 
 ## Success criteria
 
-- SC1: Choosing Archive on a completed project with no existing plan always
-  ends with a plan generated and its review open in the same interaction
-  (S1) — no case reaches a dead-end refusal.
+- SC1: Wrap up… on an open Project opens one dialog whose steps run Clean up, Move to Trash, Finish, and no step changes the lifecycle on its own (S1).
 - SC2: A project's lifecycle field reads `archived` if and only if an
   `origin=archive` plan for that project has been applied (S3).
-- SC3: The permanent-delete confirm control is enabled if and only if the
-  typed input is exactly `DELETE` (S7).
-- SC4: Every permanent-delete attempt while "Block permanent delete" is
-  enabled is refused, with zero files removed (S7).
 - SC5: Every protected-item acknowledgement during archive-plan review
   (S2) resolves to a durable `audit_log_entry` row.
-- SC6: Every completed "Send to trash" leaves zero of that archive's files
-  at the archive path, and `items_moved` equals the number of files that
-  actually left it (S6).
-- SC7: Every confirmed permanent delete removes the archived files from disk
-  with no OS-trash copy and no app restore path (S7).
-- SC8: Applying a generated restore plan returns every restored item to the
-  path it was archived from, or fails that item with a stated reason (S5a).
+- SC6: Every Trash step lists each file it moves and each refusal with its reason, and sends nothing to permanent deletion (S6).
+- SC7: No permanent-delete command and no Restore exists anywhere in the Project menu or Wrap up (S5a, S7).
 - SC9: Every file written by an applied archive plan lies under the library
   root its source lay under; an item that would write outside it ends
   `refused` with zero bytes written and does not stop the run (S3).
@@ -255,17 +153,8 @@ user typing the literal word `DELETE`.
 
 - G1: (dissolved 2026-07-15) — tracked as issue #885; Restore is a reviewable restore-plan generator, archive confirmed a real file move.
 - G2: (dissolved 2026-07-15) — tracked as issue #886; masters archivable tracked as #886; targets stay non-archivable (DB-only); session files archivable via session-scoped cleanup flow (J06 S5-S6).
+- G7: Activity does not yet list archive transfers or their per-file phases (S5).
 - G3: (dissolved 2026-07-15) — tracked as issue #874; reveal is a permanently disabled stub.
-- G4: After S6 or S7 the archive row keeps its `archivedViaPlanId`, so
-  Restore (S5a) stays enabled and still generates a plan; every item of that
-  plan then fails at apply with `source.missing`. The enabled control is not
-  an available recovery path. Tracked as astro-plan-vuubi.
-- G5: A partially successful S6 or S7 reports success, with the shortfall
-  visible only in the recorded count. Tracked as astro-plan-mlcyq.
-- G6: The OS-trash refusal paths (`os_trash.permission.denied`,
-  `os_trash.unavailable`, `os_trash.full`) and the delete refusal
-  `path.permission_denied` cannot be induced from the desktop UI; validating
-  them needs OS-level setup outside this journey.
 
 ## Delta log
 
@@ -311,3 +200,7 @@ user typing the literal word `DELETE`.
   succeeded.
   Evidence: PR #1738 (de30f13c8), astro-plan-zboex · by: journey-scribe
   (intent-gated)
+
+- **Δ7** 2026-12-11 · S1, S4, S5, S5a, S6, S7, −P3, SC1, SC3, SC4, SC6, SC7, SC8, −G4, G5, G6, +G7 · behavior-change
+  Archive starts from Project › Wrap up… (Clean up, Move to Trash, Finish), not an Archive action on a completed Project. Archived Projects are found in Projects › State › Archived, and transfer history is in Activity. Trash comes before archive. There is no Restore and no permanent delete. S6 now runs from S1 before archive; Duplicate copies only the chosen parts; Activity archive entries are a recorded gap (G7).
+  Evidence: specs/065-project-goals PRJ-FR-14,15,25,30; specs/071-storage-custody STO-FR-05,06; docs/journeys/REBUILD-MAPPING.json:36-38; astro_plan-801zg · by: journey-scribe (intent-gated)

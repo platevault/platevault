@@ -25,6 +25,7 @@ use apply_support::{
 use metadata_core::MetadataExtractor;
 use platevault_core::apply::{ApplyControl, Unattended};
 use platevault_core::custody::trash::OsTrash;
+use platevault_core::library::InventoryProbe;
 use platevault_core::*;
 use serde_json::{json, Value};
 
@@ -274,8 +275,13 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
     let flats = world.session_of(&world.calibration, FRESH[0]).await;
     let input =
         InputRef::RawSet { session_id: flats.id, grouping_revision: flats.grouping_revision };
-    let generation =
-        world.catalog().session_calibration(session).await.unwrap().calibration.generation;
+    let generation = world
+        .catalog()
+        .session_calibration(session, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .generation;
     world.library.reassign_calibration(session, InputKind::Flat, input, generation).await.unwrap();
     let reassigned = world.preview().await;
     assert!(
@@ -287,6 +293,102 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
         world.library.apply(&World::request(&reassigned), &Unattended).await.unwrap().outcome,
         Some(ApplyOutcome::Applied)
     );
+}
+
+/// LIB-AC-33, LIB-FR-23 (astro_plan-15mt2): a pinned flat's recorded bytes
+/// return as a new file with a new inode and mtime. Apply compares its bytes
+/// with the pin's digest and proceeds; other bytes of the same size in a new
+/// file still block it as changed.
+#[tokio::test]
+async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_lets_apply_proceed() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let flat = world.calibration_file(HA_FLATS[1]);
+    let recorded = fs::read(&flat).unwrap();
+    let modified = fs::metadata(&flat).unwrap().modified().unwrap();
+    let replace = |bytes: &[u8], seconds: u64| {
+        let copy = flat.with_extension("copy");
+        fs::write(&copy, bytes).unwrap();
+        let later = modified + std::time::Duration::from_secs(seconds);
+        fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+        fs::rename(&copy, &flat).unwrap();
+    };
+    let drifted = |blockers: &[ApplyBlocker]| {
+        blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { session_id, kind: InputKind::Flat, .. } if *session_id == session))
+    };
+
+    let other: Vec<u8> = recorded.iter().rev().copied().collect();
+    assert_ne!(other, recorded, "same length, other bytes");
+    replace(&other, 30);
+    let changed = world.preview().await;
+    assert!(
+        changed.blockers.contains(&ApplyBlocker::PinDrift {
+            session_id: session,
+            kind: InputKind::Flat,
+            path: Some(NativePath::from_path(&flat)),
+            health: PinHealth::Changed
+        }),
+        "{:#?}",
+        changed.blockers
+    );
+
+    replace(&recorded, 60);
+    let restored = world.preview().await;
+    assert!(!drifted(&restored.blockers), "{:#?}", restored.blockers);
+    // The re-index records the new file's observation, which Apply places.
+    let root = world.calibration.path.to_path_buf().unwrap();
+    scan(&world.library, &world.calibration, &root, &calibration_frames()).await;
+    let restored = world.preview().await;
+    assert!(!drifted(&restored.blockers), "{:#?}", restored.blockers);
+    let report = world.library.apply(&World::request(&restored), &Unattended).await.unwrap();
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+}
+
+/// LIB-AC-33, STO-FR-07: Apply preview reads a drifted pin's bytes from its
+/// location root without following a link, as the build does. The recorded
+/// bytes return as a new file in a folder that is then swapped for a link to
+/// a folder outside the root; the preview does not read through it and
+/// reports the pin changed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pinned_flat_reached_through_a_linked_folder_is_not_read() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let flat = world.calibration_file(HA_FLATS[1]);
+    let recorded = fs::read(&flat).unwrap();
+    let modified = fs::metadata(&flat).unwrap().modified().unwrap();
+    let copy = flat.with_extension("copy");
+    fs::write(&copy, &recorded).unwrap();
+    let later = modified + std::time::Duration::from_secs(60);
+    fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+    fs::rename(&copy, &flat).unwrap();
+    let drifted = |blockers: &[ApplyBlocker]| {
+        blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { session_id, kind: InputKind::Flat, .. } if *session_id == session))
+    };
+    let restored = world.preview().await;
+    assert!(
+        !drifted(&restored.blockers),
+        "the restored bytes hold the pin: {:#?}",
+        restored.blockers
+    );
+
+    let folder = flat.parent().unwrap().to_path_buf();
+    let root = world.calibration.path.to_path_buf().unwrap();
+    let outside = root.parent().unwrap().join("outside-Ha");
+    fs::rename(&folder, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+    let linked = world.preview().await;
+    assert!(
+        linked.blockers.contains(&ApplyBlocker::PinDrift {
+            session_id: session,
+            kind: InputKind::Flat,
+            path: Some(NativePath::from_path(&flat)),
+            health: PinHealth::Changed
+        }),
+        "a flat reached through a linked folder is not read: {:#?}",
+        linked.blockers
+    );
+    assert!(world.library.apply(&World::request(&linked), &Unattended).await.is_err());
 }
 
 #[tokio::test]
@@ -2241,7 +2343,13 @@ async fn reassigning_from_a_master_flat_to_raw_flats_places_the_raw_flats() {
     const MASTER: &str = "masters/masterFlat_Ha.fit";
     let world = world(ViewMode::Symlinks).await;
     let session = world.session_of(&world.captures, HA[0]).await.id;
-    let raw = world.catalog().session_calibration(session).await.unwrap().calibration.flat;
+    let raw = world
+        .catalog()
+        .session_calibration(session, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .flat;
     let raw = raw.target().expect("the night's raw flats are pinned").input.id();
 
     // A Siril master flat in a Results folder, adopted into the library.
@@ -2309,7 +2417,11 @@ async fn reassigning_from_a_master_flat_to_raw_flats_places_the_raw_flats() {
     let reassign = |input: InputRef| {
         let world = &world;
         async move {
-            let calibration = world.catalog().session_calibration(session).await.unwrap();
+            let calibration = world
+                .catalog()
+                .session_calibration(session, InventoryProbe::default())
+                .await
+                .unwrap();
             let generation = calibration.calibration.generation;
             world
                 .library

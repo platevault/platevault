@@ -17,18 +17,19 @@
 
 use uuid::Uuid;
 
-/// The fixed namespace UUID for astro-plan target identities.
-///
-/// Computed as `UUIDv5(namespace=dns, name="astro-plan.targets")` and
-/// cached here to avoid recomputing it on every call.
-///
-/// Value: derived from `Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"astro-plan.targets")`
+/// The seed the astro-plan target namespace is derived from.
+const NAMESPACE_SEED: &str = "astro-plan.targets";
+
+/// The fixed namespace UUID for astro-plan target identities, cached so it is
+/// derived once.
 static NAMESPACE: std::sync::OnceLock<Uuid> = std::sync::OnceLock::new();
 
-/// Return the astro-plan target namespace UUID.
+/// Return the astro-plan target namespace UUID:
+/// `UUIDv5(namespace=dns, name="astro-plan.targets")`, via
+/// [`simbad_resolver::identity::namespace`].
 #[must_use]
 pub fn target_namespace() -> Uuid {
-    *NAMESPACE.get_or_init(|| Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"astro-plan.targets"))
+    *NAMESPACE.get_or_init(|| simbad_resolver::identity::namespace(NAMESPACE_SEED))
 }
 
 /// Derive the deterministic UUIDv5 for a target given its canonical
@@ -39,8 +40,7 @@ pub fn target_namespace() -> Uuid {
 /// precedence-winning entry (see `CatalogId::precedence`).
 #[must_use]
 pub fn target_id(catalog_id: &str, designation: &str) -> Uuid {
-    let canonical = format!("{catalog_id}:{designation}");
-    Uuid::new_v5(&target_namespace(), canonical.as_bytes())
+    target_id_from_designation(&format!("{catalog_id}:{designation}"))
 }
 
 /// Derive the deterministic UUIDv5 for a target from its canonical designation
@@ -49,14 +49,15 @@ pub fn target_id(catalog_id: &str, designation: &str) -> Uuid {
 ///
 /// Used by the spec-035 resolution cache, where a SIMBAD-resolved identity is
 /// keyed by its precedence-winning `primary_designation` rather than a single
-/// catalog slug. The derivation is `UUIDv5(NAMESPACE, "<designation>")`; it is
-/// stable across machines for the same designation.
+/// catalog slug. The derivation is `UUIDv5(NAMESPACE, "<designation>")`, via
+/// [`simbad_resolver::identity::target_id_from_designation`]; it is stable
+/// across machines for the same designation.
 ///
 /// The `designation` must be non-empty; callers choose the precedence-winning
 /// designation (see `CatalogId::precedence`).
 #[must_use]
 pub fn target_id_from_designation(designation: &str) -> Uuid {
-    Uuid::new_v5(&target_namespace(), designation.as_bytes())
+    simbad_resolver::identity::target_id_from_designation(&target_namespace(), designation)
 }
 
 #[cfg(test)]
@@ -116,5 +117,41 @@ mod tests {
         // the literal NAMESPACE value rather than recomputing it.
         let expected = Uuid::parse_str("b83f6123-043f-569d-bf50-ab3a74c86897").unwrap();
         assert_eq!(target_namespace(), expected);
+    }
+
+    /// Golden ids recorded from the pre-delegation implementation (spec 050,
+    /// astro_plan-d0syr). Literals, not recomputed: if delegating to
+    /// simbad-resolver ever changed a single byte of a derived id, persisted
+    /// `canonical_target.id` values would split, and these fail.
+    #[test]
+    fn target_id_matches_golden_values() {
+        for (catalog, designation, expected) in [
+            ("messier", "M31", "0f6abf97-e34f-59cd-998a-940c021a617b"),
+            ("openngc", "NGC 224", "45a57399-b9cb-57fd-b27d-4bd6a20d9ee7"),
+            ("caldwell", "C 14", "5e80a7e2-d446-5f9e-ac05-50120de10792"),
+        ] {
+            assert_eq!(
+                target_id(catalog, designation),
+                Uuid::parse_str(expected).unwrap(),
+                "{catalog}:{designation}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_id_from_designation_matches_golden_values() {
+        for (designation, expected) in [
+            ("M 31", "28dad912-5e8f-52b3-ad71-a708fb4a19df"),
+            ("NGC 7000", "206df094-8fdd-5715-8deb-7bed0c91911a"),
+            ("Sh2-155", "24cc9c3a-95a4-5121-b751-d171528a40b6"),
+            ("Andromeda Galaxy", "7b358319-2855-5648-9627-7adb42ccda8e"),
+            ("M\u{00e9}", "8bd3c852-e732-5e4b-928f-f141ed15359f"),
+        ] {
+            assert_eq!(
+                target_id_from_designation(designation),
+                Uuid::parse_str(expected).unwrap(),
+                "{designation:?}"
+            );
+        }
     }
 }
