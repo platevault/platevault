@@ -374,12 +374,12 @@ pub async fn write_session_camera(
     Ok(())
 }
 
-/// Upgrade a version 33 catalog to version 34, in the schema transaction: add
+/// Upgrade a version 34 catalog to version 35, in the schema transaction: add
 /// the cameras' Mono or OSC kind and sensor geometry. Each field takes the
 /// value every rig whose latest version mounts the camera agrees on; rigs
 /// that disagree, or none with a value, leave it unknown. No revision moves:
 /// the values are ones the user already gave.
-pub async fn upgrade_from_33(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_34(conn: &mut SqliteConnection) -> Result<()> {
     for statement in [
         "ALTER TABLE cameras ADD COLUMN color_kind TEXT \
          CHECK (color_kind IN ('mono', 'osc'))",
