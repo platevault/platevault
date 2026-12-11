@@ -1062,7 +1062,7 @@ fn stage_overrides(
 
 /// Save `staged` in the caller's transaction, in order.
 ///
-/// `frameType` writes through the evidence row (`set_manual_override_reset_stale`)
+/// `frameType` writes through the evidence row (`set_manual_override_reset_stale_conn`)
 /// AND the durable group-keyed table (`set_file_override`) so it survives
 /// evidence rebuilds (#854).  All other keys write only to `inbox_file_overrides`
 /// (index-only, fill-missing semantics, R-13).

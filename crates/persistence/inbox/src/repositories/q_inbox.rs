@@ -52,26 +52,6 @@ pub async fn get_source_group_by_id(
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn set_manual_override_reset_stale(
-    pool: &SqlitePool,
-    inbox_item_id: &str,
-    relative_file_path: &str,
-    frame_type: &str,
-) -> DbResult<()> {
-    set_manual_override_reset_stale_conn(
-        pool.acquire().await?.as_mut(),
-        inbox_item_id,
-        relative_file_path,
-        frame_type,
-    )
-    .await
-}
-
-/// Connection-level variant of [`set_manual_override_reset_stale`], for a
-/// caller's transaction.
-///
-/// # Errors
-/// Returns `persistence_core::DbError::Database` on connection failure.
 pub async fn set_manual_override_reset_stale_conn(
     conn: &mut SqliteConnection,
     inbox_item_id: &str,
