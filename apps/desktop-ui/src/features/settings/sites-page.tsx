@@ -207,7 +207,7 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
     latitudeDeg: within(values.latitudeDeg, 90) ? undefined : m.site_error_latitude(),
     longitudeDeg: within(values.longitudeDeg, 180) ? undefined : m.site_error_longitude(),
     elevationM: values.elevationM === null || Number.isFinite(values.elevationM) ? undefined : m.site_error_elevation(),
-    obstructionFloorDeg: values.obstructionFloorDeg === null || (Number.isFinite(values.obstructionFloorDeg) && values.obstructionFloorDeg >= 0 && values.obstructionFloorDeg <= 90) ? undefined : m.site_error_obstruction_floor(),
+    obstructionFloorDeg: values.obstructionFloorDeg === null || (Number.isFinite(values.obstructionFloorDeg) && values.obstructionFloorDeg >= 0 && values.obstructionFloorDeg < 90) ? undefined : m.site_error_obstruction_floor(),
     timeZone: values.timeZone.trim() ? undefined : m.site_error_time_zone_empty(),
   }
   // Built only once both coordinates are set: Save is unavailable until then (`errors`).
@@ -234,7 +234,7 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
         onChange={(next) => set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation })}
         errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
       />
-      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={90} step={1} error={shown(errors, "obstructionFloorDeg")} />
+      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} error={shown(errors, "obstructionFloorDeg")} />
       <TextField label={m.site_time_zone()} placeholder={m.site_time_zone_placeholder()} value={values.timeZone} onChange={(timeZone) => set({ timeZone })} error={shown(errors, "timeZone")} />
     </FormDialog>
   )

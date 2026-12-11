@@ -181,6 +181,25 @@ describe("Settings › Observing sites", () => {
   )
 
   it(
+    "refuses an obstruction floor of 90 before save, because the site model needs it below 90",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      const row = (await screen.findByRole("rowheader", { name: "Test Alpha" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Test Alpha/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const floor = within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_obstruction_floor_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })
+      await user.clear(floor)
+      await user.type(floor, "90")
+      await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
+      expect(await within(dialog).findByText(m.site_error_obstruction_floor())).toBeInTheDocument()
+      expect(host.sent("planning_save_site")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "fills the coordinates from Use my location, names a denied permission, and shows Map unavailable offline (J15 S6)",
     async () => {
       serve([], null)
