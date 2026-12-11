@@ -15,15 +15,16 @@ use platevault_model::{
     Classification, ClosePolicy, ClosedSnapshot, CopyBasis, CorrectedField, DeclineOrigin,
     EntryEvidence, EntryInput, EntryKind, EntryName, EntryPlacement, EntrySource, Evaluation,
     ExclusionBasis, ExpectedTree, FileIdentity, ForeignItem, ForeignItemState, GroupKeywords,
-    GroupName, GroupOrigin, InclusionBasis, InputKind, InputRef, ManifestEntry, ManifestState,
-    MasterBasis, MasterEvidence, MasterOfferState, MoonAvoidanceCurve, NativePath,
-    ObservationFingerprint, OpticsSignature, OutputKind, OutputObservation, OutputOrigin,
-    OutputState, PathSensitivity, PendingChange, PinHealth, PinOrigin, PinState, PinTarget,
-    PinnedFile, PreviousItem, PreviousItemReason, PreviousItemReview, ProcessingMasterOffer,
-    ProjectBasis, ProjectCapture, ProjectDesired, ProjectGroup, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, ProjectOperationState, ProjectSessionMember, ProjectViewSettings,
-    RigVersion, RotatorPresence, SessionCalibration, SessionIntake, SessionPlacement,
-    SessionReadiness, SettledPin, ViewManifest, ViewMode, VolumeIdentity, WorkflowSettings,
+    GroupName, GroupOrigin, InclusionBasis, InputKind, InputRef, LifecycleTransition,
+    ManifestEntry, ManifestState, MasterBasis, MasterEvidence, MasterOfferState,
+    MoonAvoidanceCurve, NativePath, ObservationFingerprint, OpticsSignature, OutputKind,
+    OutputObservation, OutputOrigin, OutputState, PathSensitivity, PendingChange, PinHealth,
+    PinOrigin, PinState, PinTarget, PinnedFile, PreviousItem, PreviousItemReason,
+    PreviousItemReview, ProcessingMasterOffer, ProjectBasis, ProjectCapture, ProjectDesired,
+    ProjectGroup, ProjectLifecycle, ProjectOperation, ProjectOperationKind, ProjectOperationState,
+    ProjectSessionMember, ProjectViewSettings, RigVersion, RotatorPresence, SessionCalibration,
+    SessionIntake, SessionPlacement, SessionReadiness, SettledPin, TransitionRefusal,
+    TransitionTrigger, ViewManifest, ViewMode, VolumeIdentity, WorkflowSettings, WrapUpBlocker,
     WrapUpOutcome, WrapUpRecord, WrapUpStep,
 };
 use serde::de::DeserializeOwned;
@@ -45,6 +46,15 @@ fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(val
 
 fn night() -> time::Date {
     time::Date::parse(DATE, time::macros::format_description!("[year]-[month]-[day]")).unwrap()
+}
+
+/// The field a refused validation names (spec 063 FR-045): an
+/// `invalid_input` refusal carries the failing field's path on the validated
+/// value, not only English text.
+fn named<T: std::fmt::Debug>(result: Result<T, platevault_model::LibraryError>) -> String {
+    let error = result.expect_err("refused");
+    assert_eq!(error.code(), platevault_model::LibraryErrorCode::InvalidInput, "{error:?}");
+    error.field().unwrap_or_else(|| panic!("{error:?} names no field")).to_string()
 }
 
 fn fingerprint(file: u32) -> ObservationFingerprint {
@@ -342,6 +352,52 @@ fn the_provisional_close_rules_are_one_policy() {
     assert!(!changed.allows(Open, Archived), "closing itself is settled");
 }
 
+/// J12 S1: every move from a state names what triggers it and, when it
+/// can't happen now, why, so a client never offers a forbidden edge and
+/// never shows a gated one without its reason.
+#[test]
+fn each_lifecycle_move_names_its_trigger_and_why_it_is_refused() {
+    use ProjectLifecycle::{Archived, Closed, Closing, Open};
+    let refusal = |moves: &[LifecycleTransition], to| {
+        let found = moves.iter().find(|edge| edge.to == to).unwrap();
+        (found.trigger, found.refusal.clone())
+    };
+    let open = Open.transitions(None, Some(WrapUpStep::Archive));
+    assert_eq!(open.len(), 3, "every other state once: {open:?}");
+    assert_eq!(refusal(&open, Closed), (Some(TransitionTrigger::CloseProject), None));
+    assert_eq!(refusal(&open, Closing), (Some(TransitionTrigger::CloseProject), None));
+    assert_eq!(refusal(&open, Archived), (None, Some(TransitionRefusal::Forbidden)));
+
+    let early = Open.transitions(None, Some(WrapUpStep::Trash));
+    assert_eq!(
+        refusal(&early, Closed).1,
+        Some(TransitionRefusal::StepOutstanding { step: WrapUpStep::Trash })
+    );
+    let pending = WrapUpBlocker::PendingChanges { count: 2 };
+    let blocked = Open.transitions(Some(&pending), Some(WrapUpStep::CleanUp));
+    assert_eq!(
+        refusal(&blocked, Closed).1,
+        Some(TransitionRefusal::WrapUpBlocked { blocker: pending }),
+        "the Wrap up blocker outranks the outstanding step"
+    );
+
+    let closing = Closing.transitions(Some(&WrapUpBlocker::NotOpen { lifecycle: Closing }), None);
+    assert_eq!(refusal(&closing, Archived), (Some(TransitionTrigger::ArchiveRun), None));
+    assert_eq!(refusal(&closing, Open), (None, Some(TransitionRefusal::Forbidden)));
+    let closed = Closed.transitions(Some(&WrapUpBlocker::NotOpen { lifecycle: Closed }), None);
+    assert_eq!(
+        refusal(&closed, Open),
+        (Some(TransitionTrigger::Reopen), Some(TransitionRefusal::ReopenOff))
+    );
+    assert!(Closed.transition(Open).unwrap_err().to_string().contains("closed"));
+    assert_eq!(
+        serde_json::to_value(&closed).unwrap()[0],
+        serde_json::json!({"from": "closed", "to": "open", "trigger": "reopen",
+            "refusal": {"kind": "reopen_off"}})
+    );
+    round_trip(&blocked);
+}
+
 // ── Settings ─────────────────────────────────────────────────────────────────
 
 #[test]
@@ -448,16 +504,16 @@ fn each_band_has_its_own_moon_avoidance_curve() {
 fn group_keywords_are_wbpp_keyword_names_distinct_from_each_other_and_the_reserved_ones() {
     GroupKeywords::new("GROUP", "PANEL").unwrap();
     GroupKeywords::new("SET", "TILE").unwrap();
-    for (group, panel) in [
-        ("GROUP", "group"),
-        ("NIGHT", "PANEL"),
-        ("GROUP", "GAIN"),
-        ("Offset", "PANEL"),
-        ("GR OUP", "PANEL"),
-        ("GROUP_A", "PANEL"),
-        ("", "PANEL"),
+    for (group, panel, field) in [
+        ("GROUP", "group", "panel"),
+        ("NIGHT", "PANEL", "group"),
+        ("GROUP", "GAIN", "panel"),
+        ("Offset", "PANEL", "group"),
+        ("GR OUP", "PANEL", "group"),
+        ("GROUP_A", "PANEL", "group"),
+        ("", "PANEL", "group"),
     ] {
-        assert!(GroupKeywords::new(group, panel).is_err(), "{group} / {panel}");
+        assert_eq!(named(GroupKeywords::new(group, panel)), field, "{group} / {panel}");
     }
     let parsed: Result<GroupKeywords, _> =
         serde_json::from_str(r#"{"group":"NIGHT","panel":"PANEL"}"#);
@@ -479,7 +535,7 @@ fn group_names_are_trimmed_display_text_compared_by_their_key() {
     assert_eq!(name.as_str(), "RedCat · Framing 2");
     assert_eq!(name.key(), GroupName::new("redcat · framing 2").unwrap().key());
     for bad in ["", "   ", "Red\u{7}Cat", "Red\nCat"] {
-        assert!(GroupName::new(bad).is_err(), "{bad:?}");
+        assert_eq!(named(GroupName::new(bad)), "name", "{bad:?}");
     }
     let parsed: Result<GroupName, _> = serde_json::from_str(r#""  ""#);
     assert!(parsed.is_err());
@@ -498,17 +554,17 @@ fn a_capture_is_keyed_by_its_smallest_copy_and_holds_each_copy_once() {
         CaptureInclusion::Included { basis: InclusionBasis::Usable },
         ApplicableQuality::Usable,
     );
-    assert!(empty.is_err());
+    assert_eq!(named(empty), "copies");
     let twice = ProjectCapture::new(
         id(20),
         vec![copy(30), copy(30)],
         CaptureInclusion::Excluded { basis: ExclusionBasis::User },
         ApplicableQuality::Usable,
     );
-    assert!(twice.is_err());
+    assert_eq!(named(twice), "copies.1.assetId");
     let mut rekeyed = capture(20, &[30, 31]);
     rekeyed.capture_key = id(31);
-    assert!(rekeyed.validate().is_err(), "the key is the smallest copy");
+    assert_eq!(named(rekeyed.validate()), "captureKey", "the key is the smallest copy");
 }
 
 #[test]
@@ -519,25 +575,37 @@ fn the_desired_state_holds_whole_sessions_in_groups_and_each_capture_once() {
 
     let mut orphan = desired();
     orphan.sessions.push(member(21, 99));
-    assert!(orphan.validate().is_err(), "a session sits in one of the Project's groups");
+    assert_eq!(named(orphan.validate()), "sessions.1.groupId", "a session sits in a group");
 
     let mut unheld = desired();
     unheld.captures.push(capture(22, &[40]));
-    assert!(unheld.validate().is_err(), "a capture belongs to a held session");
+    assert_eq!(named(unheld.validate()), "captures.1.sessionId", "a capture's session is held");
 
     let mut twice = desired();
     twice.sessions.push(member(21, 10));
     twice.captures.push(capture(21, &[31]));
-    assert!(twice.validate().is_err(), "a copy is allocated once per Project");
+    assert_eq!(named(twice.validate()), "captures.1.copies.0.assetId", "a copy is allocated once");
 
     let mut same_name = desired();
     same_name.groups.push(group(11, "redcat"));
-    assert!(same_name.validate().is_err(), "two groups never share a name");
+    assert_eq!(named(same_name.validate()), "groups.1.name", "two groups never share a name");
 
     let mut held_twice = desired();
     held_twice.groups.push(group(11, "RedCat · 2"));
     held_twice.sessions.push(member(20, 11));
-    assert!(held_twice.validate().is_err(), "a session is held once");
+    assert_eq!(named(held_twice.validate()), "sessions.1.sessionId", "a session is held once");
+
+    let mut same_id = desired();
+    same_id.groups.push(group(10, "Esprit"));
+    assert_eq!(named(same_id.validate()), "groups.1.id", "a group is listed once");
+
+    let mut unfocused = desired();
+    unfocused.groups[0].optics.focal_length_mm = Some("-1".into());
+    assert_eq!(named(unfocused.validate()), "groups.0.optics.focalLengthMm");
+
+    let mut bad_copy = desired();
+    bad_copy.captures[0].copies.reverse();
+    assert_eq!(named(bad_copy.validate()), "captures.0.captureKey", "a capture keeps its order");
 
     let mut other_rig = desired();
     let mut panel = group(11, "Panel 1");
@@ -642,18 +710,26 @@ fn a_pin_names_its_exact_files_and_digests() {
     raw_target().validate().unwrap();
     let mut master_with_frames = master_target();
     master_with_frames.files.push(master_with_frames.files[0].clone());
-    assert!(master_with_frames.validate().is_err(), "a master is one file");
+    assert_eq!(named(master_with_frames.validate()), "files", "a master is one file");
+    let mut master_as_frame = master_target();
+    master_as_frame.files[0].asset_id = Some(id(801));
+    assert_eq!(named(master_as_frame.validate()), "files.0.assetId", "a master is no frame");
     let mut raw_without_ids = raw_target();
     raw_without_ids.files[0].asset_id = None;
-    assert!(raw_without_ids.validate().is_err(), "a raw set names its frames");
+    assert_eq!(named(raw_without_ids.validate()), "files.0.assetId", "a raw set names its frames");
+    let mut raw_twice = raw_target();
+    raw_twice.files[1].asset_id = raw_twice.files[0].asset_id;
+    assert_eq!(named(raw_twice.validate()), "files.1.assetId", "a raw set names a frame once");
     let mut no_files = raw_target();
     no_files.files.clear();
-    assert!(no_files.validate().is_err());
+    assert_eq!(named(no_files.validate()), "files");
     let mut short = master_target();
     short.files[0].sha256 = "abc".into();
-    assert!(short.validate().is_err(), "a pinned digest is SHA-256 hex");
+    assert_eq!(named(short.validate()), "files.0.sha256", "a pinned digest is SHA-256 hex");
     let mut own = settled_calibration(id(800));
-    own.validate().expect_err("a session never calibrates itself");
+    assert_eq!(named(own.validate()), "flat.target.input", "a session never calibrates itself");
+    let settled = settled_calibration(id(800)).settled().unwrap();
+    assert_eq!(named(settled.validate(id(800))), "flat.target.input");
     own.flat = PinState::Unresolved;
     own.validate().unwrap();
 }
@@ -863,7 +939,11 @@ fn the_applied_basis_holds_each_session_and_capture_once_with_settled_calibratio
     second.name = GroupName::new("Panel 1").unwrap();
     twice.groups.push(second);
     assert!(twice.has_group_folders());
-    assert!(twice.validate().is_err(), "a session sits in one group");
+    assert_eq!(
+        named(twice.validate()),
+        "groups.1.sessions.0.sessionId",
+        "a session sits in one group"
+    );
 }
 
 /// D-W81, 063 FR-005: every Copies entry is its own file, so no placement
@@ -890,7 +970,11 @@ fn a_manifest_places_each_path_once_in_its_mode_and_never_as_a_hard_link() {
     }];
     patched.validate().unwrap();
     patched.entries[0].written = Some(fingerprint(30).identity);
-    assert!(patched.validate().is_err(), "a written patched copy records its digest");
+    assert_eq!(
+        named(patched.validate()),
+        "entries.0.patchedSha256",
+        "a written patched copy records its digest"
+    );
     patched.entries[0].patched_sha256 = Some(SHA.into());
     patched.validate().unwrap();
     round_trip(&patched);
@@ -901,7 +985,7 @@ fn a_manifest_places_each_path_once_in_its_mode_and_never_as_a_hard_link() {
         light_entry(0, "NIGHT_2026-10-14/Lights/Ha/a.fits", EntryPlacement::Copy),
         light_entry(1, "NIGHT_2026-10-14/Lights/Ha/a.fits", EntryPlacement::Clone),
     ]);
-    assert!(clash.validate().is_err(), "a path is placed once");
+    assert_eq!(named(clash.validate()), "entries.1.path", "a path is placed once");
 
     let hard_link = serde_json::json!({"kind": "hardlink", "of": 0});
     assert!(
@@ -1044,10 +1128,14 @@ fn output_observations_infer_a_panel_only_from_output_panels_and_copies_carry_th
         origin: OutputOrigin::Copied,
         ..observed.clone()
     };
-    assert!(copied.validate().is_err(), "Copy to Output records the verified digest");
+    assert_eq!(named(copied.validate()), "sha256", "Copy to Output records the verified digest");
+    let short = OutputObservation { sha256: Some("abc".into()), ..copied.clone() };
+    assert_eq!(named(short.validate()), "sha256");
+    let blank = OutputObservation { channel: Some(" ".into()), ..observed.clone() };
+    assert_eq!(named(blank.validate()), "channel");
     OutputObservation { sha256: Some(SHA.into()), ..copied }.validate().unwrap();
     let escaping = OutputObservation { path: path("../View/a.fits"), ..observed };
-    assert!(escaping.validate().is_err(), "an observation stays inside Output/");
+    assert_eq!(named(escaping.validate()), "path", "an observation stays inside Output/");
     round_trip(&OutputKind::CalibrationMaster { input: InputKind::Flat });
 }
 
@@ -1082,14 +1170,16 @@ fn a_processing_master_is_offered_as_a_master_with_its_digest() {
     assert_eq!(undated.captured_on, None, "an offer recorded before dates were kept reads");
     let misdated =
         ProcessingMasterOffer { captured_on: Some("2026-09-01T00:00".into()), ..offer.clone() };
-    assert!(misdated.validate().is_err(), "a capture date is a calendar date");
+    assert_eq!(named(misdated.validate()), "capturedOn", "a capture date is a calendar date");
+    let short = ProcessingMasterOffer { sha256: "abc".into(), ..offer.clone() };
+    assert_eq!(named(short.validate()), "sha256");
     let raw = ProcessingMasterOffer {
         classification: Classification { kind: InputKind::Flat, master: None },
         ..offer.clone()
     };
-    assert!(raw.validate().is_err(), "only a master is offered");
+    assert_eq!(named(raw.validate()), "classification.master", "only a master is offered");
     let undecided = ProcessingMasterOffer { state: MasterOfferState::Dismissed, ..offer };
-    assert!(undecided.validate().is_err(), "a decision records when");
+    assert_eq!(named(undecided.validate()), "decidedAt", "a decision records when");
 }
 
 // ── Foreign files and leftovers ──────────────────────────────────────────────

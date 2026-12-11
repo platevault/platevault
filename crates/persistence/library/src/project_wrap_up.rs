@@ -183,7 +183,16 @@ async fn read_status(conn: &mut SqliteConnection, project_id: Uuid) -> Result<Wr
     } else {
         None
     };
-    Ok(WrapUpStatus { project_id, lifecycle, desired_revision, blocker, records, current })
+    let transitions = lifecycle.transitions(blocker.as_ref(), current);
+    Ok(WrapUpStatus {
+        project_id,
+        lifecycle,
+        desired_revision,
+        blocker,
+        records,
+        current,
+        transitions,
+    })
 }
 
 async fn read_records(conn: &mut SqliteConnection, project_id: Uuid) -> Result<Vec<WrapUpRecord>> {

@@ -39,7 +39,7 @@ const INPUTS: ProjectInputs_Serialize = {
   heldFrames: [],
 }
 const recorded = (step: "clean_up" | "trash") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
-const atArchive: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive" }
+const atArchive: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive", transitions: [] }
 const dest = { location: { id: "loc-a", name: "Archive/Long-term", lifecycle: "active", availability: "available" }, isDefault: true }
 const file = { assetId: "a1", from: path("/Astro-T7/Captures/a1.fit"), to: path("/loc-a/a1.fit"), sizeBytes: 5 }
 
@@ -47,7 +47,7 @@ const VOLUME = { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, c
 const healthy: ArchiveReview["destinationCheck"] = { volume: VOLUME, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }
 
 function review(over: Partial<ArchiveReview> = {}): ArchiveReview {
-  return { projectId: P, destination: "loc-a", sessions: [{ sessionId: S1, files: [file], keptBy: [], hold: null }], links: [], destinationCheck: healthy, destinationRefusal: null, digest: "d", ...over }
+  return { projectId: P, destination: "loc-a", sessions: [{ sessionId: S1, files: [file], keptBy: [], hold: null }], links: [], destinationCheck: healthy, destinationRefusal: null, digest: "d", emptyReason: null, ...over }
 }
 
 type Answer = (args: Record<string, unknown>) => unknown

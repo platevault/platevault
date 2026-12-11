@@ -136,7 +136,7 @@ impl Catalog {
         expected: Revision,
         sessions: &[Uuid],
     ) -> Result<ProjectDesired> {
-        require_distinct(sessions.iter().copied(), "session")?;
+        require_distinct(sessions.iter().copied(), "session", "sessions")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             for session in sessions {
@@ -165,7 +165,7 @@ impl Catalog {
         sessions: &[Uuid],
         group_id: Uuid,
     ) -> Result<ProjectDesired> {
-        require_distinct(sessions.iter().copied(), "session")?;
+        require_distinct(sessions.iter().copied(), "session", "sessions")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             move_sessions(conn, id, sessions, group_id).await?;
@@ -189,7 +189,7 @@ impl Catalog {
         group: &NewGroup,
         sessions: &[Uuid],
     ) -> Result<ProjectDesired> {
-        require_distinct(sessions.iter().copied(), "session")?;
+        require_distinct(sessions.iter().copied(), "session", "sessions")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             insert_group(conn, id, group).await?;
@@ -319,9 +319,9 @@ impl Catalog {
         choice: FrameChoice,
     ) -> Result<ProjectDesired> {
         if capture_keys.is_empty() {
-            return Err(LibraryError::InvalidInput("no frame chosen".into()));
+            return Err(LibraryError::invalid_field("captureKeys", "no frame chosen"));
         }
-        require_distinct(capture_keys.iter().copied(), "capture")?;
+        require_distinct(capture_keys.iter().copied(), "capture", "captureKeys")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             let held = read_captures(conn, id).await?;
@@ -562,11 +562,15 @@ pub fn live_quality(live: &[&Asset]) -> Option<ApplicableQuality> {
     (!live.is_empty()).then(|| logical_quality(live))
 }
 
-fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str) -> Result<()> {
+/// Each of `ids` once; a repeat is refused at its position in `field`.
+pub fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str, field: &str) -> Result<()> {
     let mut seen = BTreeSet::new();
-    for id in ids {
+    for (index, id) in ids.enumerate() {
         if !seen.insert(id) {
-            return Err(LibraryError::InvalidInput(format!("{what} {id} is listed twice")));
+            return Err(LibraryError::invalid_field(
+                &format!("{field}.{index}"),
+                format!("{what} {id} is listed twice"),
+            ));
         }
     }
     Ok(())
@@ -813,9 +817,17 @@ pub async fn add_members(
     adds: &[SessionAdd],
 ) -> Result<()> {
     if adds.is_empty() {
-        return Err(LibraryError::InvalidInput("no session to add".into()));
+        return Err(LibraryError::invalid_field("sessions", "no session to add"));
     }
-    require_distinct(adds.iter().map(|add| add.session_id), "session")?;
+    // Placement may reorder the adds, so the list is named, not a position.
+    require_distinct(adds.iter().map(|add| add.session_id), "session", "sessions").map_err(
+        |error| match error {
+            LibraryError::InvalidField { message, .. } => {
+                LibraryError::invalid_field("sessions", message)
+            }
+            error => error,
+        },
+    )?;
     if let Some(group) = groups.iter().find(|group| adds.iter().all(|add| add.group_id != group.id))
     {
         return Err(LibraryError::InvalidInput(format!(

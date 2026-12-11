@@ -38,7 +38,7 @@ const INPUTS: ProjectInputs_Serialize = {
   heldFrames: [],
 }
 const recorded = (step: "clean_up" | "trash") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
-let status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive" }
+let status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive", transitions: [] }
 const atStep = (current: "clean_up" | "trash" | "archive") => {
   const order = ["clean_up", "trash"] as const
   status = { ...status, current, records: order.slice(0, ["clean_up", "trash", "archive"].indexOf(current)).map(recorded) }
@@ -47,7 +47,7 @@ const dest = (id: string, name: string, isDefault: boolean, availability = "avai
 const file = (assetId: string, root: string) => ({ assetId, from: path(`/Astro-T7/Captures/${assetId}.fit`), to: path(`/${root}/${assetId}.fit`), sizeBytes: 5 })
 
 function review(destination: string, over: Partial<ArchiveReview> = {}): ArchiveReview {
-  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], destinationCheck: { volume: { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, case: "sensitive", normalization: "sensitive" }, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }, destinationRefusal: null, digest: "d", ...over }
+  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], destinationCheck: { volume: { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, case: "sensitive", normalization: "sensitive" }, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }, destinationRefusal: null, digest: "d", emptyReason: null, ...over }
 }
 
 type Answer = (args: Record<string, unknown>) => unknown
@@ -130,7 +130,7 @@ const cleanUpReview: CleanUpReview = {
       sizeBytes: 10,
       preselected: true,
       otherProjects: [],
-      retainedOriginal: { evidence: "missing" },
+      retainedOriginal: { evidence: "on_record", root: path("/A"), path: path("/A/a.fit"), sizeBytes: 10, sha256: "ab".repeat(32) },
     },
   ],
 }

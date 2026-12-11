@@ -17,10 +17,6 @@ use uuid::Uuid;
 
 use crate::{LibraryError, ProjectLifecycle, Revision};
 
-fn invalid(message: String) -> LibraryError {
-    LibraryError::InvalidInput(message)
-}
-
 /// Exposure in whole microseconds. Each frame is rounded once and totals are
 /// integer sums, so whether a goal is met never depends on floating-point
 /// summation. The wire carries seconds.
@@ -163,12 +159,13 @@ pub fn validate_rigs(rig_ids: &[Uuid]) -> Result<(), LibraryError> {
 /// A Project needs a subject and a rig to Apply or to suggest sessions.
 ///
 /// # Errors
-/// `InvalidInput` naming what is missing.
+/// `InvalidInput` naming the empty list: `subjects` first, then `rigIds`.
 pub fn require_subjects_and_rigs(subjects: usize, rigs: usize) -> Result<(), LibraryError> {
+    let missing = |field: &str, message: &str| Err(LibraryError::invalid_field(field, message));
     match (subjects, rigs) {
-        (0, 0) => Err(invalid("the Project has no subject and no rig".into())),
-        (0, _) => Err(invalid("the Project has no subject".into())),
-        (_, 0) => Err(invalid("the Project has no rig".into())),
+        (0, 0) => missing("subjects", "the Project has no subject and no rig"),
+        (0, _) => missing("subjects", "the Project has no subject"),
+        (_, 0) => missing("rigIds", "the Project has no rig"),
         _ => Ok(()),
     }
 }
