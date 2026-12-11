@@ -17,6 +17,14 @@ import { libraryKey, libraryQuery } from "@/api/query"
 /** How many durable operations one Activity read lists per kind; the page names the rest it does not show. */
 export const ACTIVITY_PAGE = 200
 
+/** Activity's feed of everything the library recorded as one operation: archives and transfers read here. */
+export const activityFeedQuery = () => libraryQuery("activityListOperations", null, 0, ACTIVITY_PAGE)
+/** The transfers and archives running now: a bounded read of running rows only, so it is the one Activity polls; the feed is read again only when this set changes. */
+export const runningActivityQuery = () => ({ ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 })
+/** The stored default reminder lead time, at its own revision. */
+export const reminderLeadTimeQuery = () => libraryQuery("planningReminderLeadTime")
+/** Reminder subscriptions, the permission and the recorded deliveries, in one read. */
+export const reminderStatusQuery = () => libraryQuery("planningReminderStatus", 0, ACTIVITY_PAGE)
 export const locationsQuery = () => libraryQuery("libraryListLocations")
 /** Every location's scans, newest first: Activity's list. */
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
@@ -79,6 +87,15 @@ export function invalidateSettingsReads(client: QueryClient): Promise<void> {
 /** True for the library's stale-revision answer. */
 export function isConflict(result: ActionResult<unknown>): boolean {
   return !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
+}
+
+/**
+ * True for a failed write that may have committed: its reply was lost (an
+ * IPC failure) or the library could not tell (`persistence_failure`). Any
+ * other refusal wrote nothing.
+ */
+export function mayHaveCommitted(result: ActionResult<unknown>): boolean {
+  return !result.ok && (result.failure.source === "ipc" || result.failure.error.code === "persistence_failure")
 }
 
 /**

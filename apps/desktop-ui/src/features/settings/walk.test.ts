@@ -43,3 +43,16 @@ describe("walk with blocked storage", () => {
     expect(walk.walkIsOpen()).toBe(false)
   })
 })
+
+describe("walk stops", () => {
+  it("opens the Import sheet at the Import stop and the page of every other stop", async () => {
+    const { walkStops } = await import("./walk")
+    const { m } = await import("@/lib/i18n")
+    const visited: string[] = []
+    const steps = walkStops(m, () => true, (to) => visited.push(to))
+    for (const step of steps) step.onEnter?.()
+    expect(steps.map((s) => s.id)).toEqual(visited)
+    // Only the Import stop lifts its card over a layer; the click tests are in e2e/walk-layers.spec.ts.
+    expect(steps.filter((s) => s.raised).map((s) => s.id)).toEqual(["/import"])
+  })
+})

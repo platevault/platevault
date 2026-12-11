@@ -46,7 +46,7 @@ mod retry;
 #[cfg(test)]
 mod tests;
 
-pub use approve::approve_plan;
+pub use approve::{approve_plan, compute_item_snapshots};
 pub use archive::{permanently_delete_archive, send_archive_to_trash};
 pub use auto_apply::{
     auto_apply_mkdir_only_plan, plan_qualifies_for_mkdir_auto_apply, AUTO_APPLY_MKDIR_ACTOR,
@@ -230,18 +230,21 @@ fn item_row_to_detail(row: repo::PlanItemRow) -> PlanItemDetail {
 
 /// Build a `from_root_id → absolute library root path` map for the given
 /// archived items (T023a pattern, `crate::plan_apply::resolve_root_path`).
+///
+/// astro-plan-2k9bh: a lookup error is returned, so callers refuse before
+/// they snapshot, trash or delete anything; only a genuine miss is absent.
 async fn build_root_map(
     pool: &SqlitePool,
     items: &[&repo::PlanItemRow],
-) -> HashMap<String, Utf8PathBuf> {
+) -> Result<HashMap<String, Utf8PathBuf>, ContractError> {
     let mut root_map = HashMap::new();
     for rid in items.iter().filter_map(|i| i.from_root_id.as_deref()) {
         if root_map.contains_key(rid) {
             continue;
         }
-        if let Some(path) = resolve_root_path(pool, rid).await {
+        if let Some(path) = resolve_root_path(pool, rid).await.map_err(db_err)? {
             root_map.insert(rid.to_owned(), Utf8PathBuf::from(path));
         }
     }
-    root_map
+    Ok(root_map)
 }

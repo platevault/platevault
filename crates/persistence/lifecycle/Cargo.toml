@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 audit_types = { path = "../../audit-types" }
 domain_core = { path = "../../domain/core" }
+futures-util.workspace = true
 patterns = { path = "../../patterns" }
 persistence_core = { path = "../core" }
 serde.workspace = true

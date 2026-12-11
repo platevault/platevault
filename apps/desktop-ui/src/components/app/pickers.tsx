@@ -10,7 +10,9 @@
  *   "Manage sites…".
  * - SiteLocationField: latitude, longitude and elevation fields, which stay
  *   the source of truth, plus an OpenStreetMap map (decision C5), a place
- *   search (Nominatim) and "Use my location". Offline, or when tiles or the
+ *   search (Nominatim) and "Use my location". The map loads no tile until
+ *   Show map (installer privacy notice), and a place search runs only on
+ *   Search or Enter (Nominatim's policy forbids autocomplete). Offline, or when tiles or the
  *   search fail, the map and the search give way to "Map unavailable"; the
  *   fields keep working.
  * - TargetPicker: a combobox over My targets, the catalogues and the online lookup.
@@ -305,7 +307,6 @@ export interface SiteLocationFieldProps {
 
 /** Nominatim's usage policy: at most one request per second per application, so the limit is shared by every field. */
 const PLACE_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
-const PLACE_DEBOUNCE_MS = 1000
 const PLACE_INTERVAL_MS = 1000
 const PLACE_MIN_QUERY = 3
 let lastPlaceSearchAt = 0
@@ -332,6 +333,7 @@ export function SiteLocationField({ value, onChange, errors = {}, disabled = fal
   const reachable = useOnline(online)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [shown, setShown] = useState(false)
   const available = reachable && !failed
   const set = (key: keyof SiteLocation) => (next: number | null) => onChange({ ...value, [key]: next })
   const place = (latitude: number, longitude: number) => onChange({ ...value, latitude, longitude })
@@ -355,7 +357,11 @@ export function SiteLocationField({ value, onChange, errors = {}, disabled = fal
             </Button>
           </div>
           {location.state.status === "error" ? <ActionError id={locateErrorId} message={location.state.message} /> : null}
-          {available ? (
+          {available && !shown ? (
+            <Button variant="outline" className="self-start" disabled={disabled} onClick={() => setShown(true)}>
+              {m.picker_map_show()}
+            </Button>
+          ) : available ? (
             <Suspense fallback={<MapLoading />}>
               <LazySiteMap key={attempt} latitude={value.latitude} longitude={value.longitude} onPick={place} onUnavailable={() => setFailed(true)} disabled={disabled} />
             </Suspense>
@@ -414,26 +420,32 @@ interface NominatimPlace {
 const TYPED = new Set(["input-change", "input-clear", "input-paste"])
 
 /**
- * Find a place by name. Requests wait for a 1 s pause in typing and never
- * run closer than 1 s apart; a newer query cancels the one in flight. A
- * failed request makes the map unavailable, so the host stops offering it.
+ * Find a place by name. A request runs only on Search or Enter, never while
+ * typing, and never closer than 1 s to the last; a newer query cancels the
+ * one in flight. A failed request makes the map unavailable, so the host
+ * stops offering it.
  */
 function PlaceSearch({ disabled, onPlace, onUnavailable }: { disabled: boolean; onPlace: (latitude: number, longitude: number) => void; onUnavailable: () => void }) {
   const m = useMessages()
   const [query, setQuery] = useState("")
+  const [submitted, setSubmitted] = useState("")
   const [state, setState] = useState<PlaceState>({ status: "idle" })
   const unavailable = useRef(onUnavailable)
   unavailable.current = onUnavailable
+  const searchable = query.trim().length >= PLACE_MIN_QUERY
+  const submit = () => {
+    if (searchable) setSubmitted(query.trim())
+  }
 
   useEffect(() => {
-    const text = query.trim()
+    const text = submitted
     if (text.length < PLACE_MIN_QUERY) {
       setState({ status: "idle" })
       return
     }
     setState({ status: "searching" })
     const controller = new AbortController()
-    const wait = Math.max(PLACE_DEBOUNCE_MS, lastPlaceSearchAt + PLACE_INTERVAL_MS - Date.now())
+    const wait = Math.max(0, lastPlaceSearchAt + PLACE_INTERVAL_MS - Date.now())
     const timer = window.setTimeout(() => {
       lastPlaceSearchAt = Date.now()
       const url = `${PLACE_SEARCH_URL}?${new URLSearchParams({ q: text, format: "jsonv2", limit: "6", "accept-language": getLocale() })}`
@@ -454,41 +466,60 @@ function PlaceSearch({ disabled, onPlace, onUnavailable }: { disabled: boolean; 
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [query])
+  }, [submitted])
 
-  const places = state.status === "done" ? state.places : []
+  const places = state.status === "done" && submitted === query.trim() ? state.places : []
   return (
-    <Field label={m.picker_place_search()} className="min-w-0 flex-1">
-      {(control) => (
-        <Combobox
-          items={places}
-          filter={null}
-          value={null}
-          inputValue={query}
-          onInputValueChange={(next, details) => {
-            if (TYPED.has(details.reason)) setQuery(next)
-          }}
-          onValueChange={(place: Place | null) => {
-            if (!place) return
-            onPlace(place.latitude, place.longitude)
-            setQuery("")
-          }}
-          disabled={disabled}
-        >
-          <ComboboxInput {...control} placeholder={m.picker_place_placeholder()} disabled={disabled} showTrigger={false} className="w-full" aria-busy={state.status === "searching" || undefined} />
-          <ComboboxContent>
-            <ComboboxEmpty>{state.status === "searching" ? m.picker_place_searching() : state.status === "done" ? m.picker_place_none() : m.picker_place_hint()}</ComboboxEmpty>
-            <ComboboxList>
-              {(place: Place) => (
-                <ComboboxItem key={place.value} value={place}>
-                  <span className="line-clamp-2">{place.label}</span>
-                </ComboboxItem>
-              )}
-            </ComboboxList>
-          </ComboboxContent>
-        </Combobox>
-      )}
-    </Field>
+    <div className="flex min-w-0 flex-1 items-end gap-2">
+      <Field label={m.picker_place_search()} className="min-w-0 flex-1">
+        {(control) => (
+          <Combobox
+            items={places}
+            filter={null}
+            value={null}
+            inputValue={query}
+            onInputValueChange={(next, details) => {
+              if (TYPED.has(details.reason)) setQuery(next)
+            }}
+            onValueChange={(place: Place | null) => {
+              if (!place) return
+              onPlace(place.latitude, place.longitude)
+              setQuery("")
+              setSubmitted("")
+            }}
+            disabled={disabled}
+          >
+            <ComboboxInput
+              {...control}
+              placeholder={m.picker_place_placeholder()}
+              disabled={disabled}
+              showTrigger={false}
+              className="w-full"
+              aria-busy={state.status === "searching" || undefined}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && query.trim() !== submitted) {
+                  event.preventDefault()
+                  submit()
+                }
+              }}
+            />
+            <ComboboxContent>
+              <ComboboxEmpty>{state.status === "searching" ? m.picker_place_searching() : places.length === 0 && state.status === "done" && submitted === query.trim() ? m.picker_place_none() : m.picker_place_hint()}</ComboboxEmpty>
+              <ComboboxList>
+                {(place: Place) => (
+                  <ComboboxItem key={place.value} value={place}>
+                    <span className="line-clamp-2">{place.label}</span>
+                  </ComboboxItem>
+                )}
+              </ComboboxList>
+            </ComboboxContent>
+          </Combobox>
+        )}
+      </Field>
+      <Button variant="outline" disabled={disabled || !searchable} onClick={submit}>
+        {m.picker_place_submit()}
+      </Button>
+    </div>
   )
 }
 
@@ -550,6 +581,9 @@ export interface TargetPickerProps extends Pick<FieldProps, "label" | "descripti
   groups: readonly TargetResultGroup[]
   /** The result's primary action: open it, add it, choose it. The input clears afterwards. */
   onPick: (option: TargetOption, source: TargetSource) => void
+  /** The current search failed: the list says so, with Retry, and shows no matches: the list says so. Loading wins while a retry runs. */
+  searchFailed?: boolean
+  onRetry?: () => void
   placeholder?: string
   disabled?: boolean
 }
@@ -567,13 +601,15 @@ function lookupLine(m: ReturnType<typeof useMessages>, status: NonNullable<Targe
 }
 
 /** Search across My targets, the catalogues and the online lookup; a result acts when chosen (click or Enter). */
-export function TargetPicker({ query, onQueryChange, groups, onPick, placeholder, disabled = false, label, description, ...chrome }: TargetPickerProps) {
+export function TargetPicker({ query, onQueryChange, groups, onPick, searchFailed = false, onRetry, placeholder, disabled = false, label, description, ...chrome }: TargetPickerProps) {
   const m = useMessages()
   const ordered = SOURCE_ORDER.flatMap((source) => groups.filter((g) => g.source === source))
   const items = ordered.filter((g) => g.items.length > 0).map((g) => ({ value: g.source, items: g.items.map((item): PickerItem => ({ ...item, source: g.source })) }))
   const lookups = ordered.filter((g): g is TargetResultGroup & { status: NonNullable<TargetResultGroup["status"]> } => g.status !== undefined)
   const searching = lookups.some((g) => g.status === "loading")
-  const noMatch = query.trim() !== "" && items.length === 0 && !searching
+  // A pending retry shows loading, not the previous failure.
+  const failed = searchFailed && !searching
+  const noMatch = query.trim() !== "" && items.length === 0 && !searching && !searchFailed
   const status = [...lookups.map((g) => lookupLine(m, g.status)), ...(noMatch ? [m.targets_no_match({ query: query.trim() })] : [])]
   return (
     <Field
@@ -610,7 +646,18 @@ export function TargetPicker({ query, onQueryChange, groups, onPick, placeholder
         >
           <ComboboxInput {...control} placeholder={placeholder ?? m.project_search_placeholder()} disabled={disabled} showTrigger={false} className="w-full" />
           <ComboboxContent>
-            <ComboboxEmpty>{searching ? lookupLine(m, "loading") : m.fields_no_match()}</ComboboxEmpty>
+            {failed ? (
+              <div role="alert" className="flex items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground">
+                <span>{m.picker_search_failed()}</span>
+                {onRetry ? (
+                  <Button variant="outline" size="sm" onClick={onRetry}>
+                    {m.verb_retry()}
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <ComboboxEmpty>{searching ? lookupLine(m, "loading") : m.fields_no_match()}</ComboboxEmpty>
+            )}
             <ComboboxList>
               {(group: (typeof items)[number]) => (
                 <ComboboxGroup key={group.value} items={group.items}>

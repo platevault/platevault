@@ -335,7 +335,7 @@ async fn closed_project_refuses_master_offer_catalog_operations() {
     };
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &path, &sha256, &classification)
+        .offer_processing_master(project.id, &path, &sha256, &classification, None)
         .await
         .unwrap()
         .unwrap();
@@ -380,7 +380,7 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     let classification = dark_classification();
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .offer_processing_master(project.id, &first, &sha256, &classification, None)
         .await
         .unwrap()
         .unwrap();
@@ -388,7 +388,7 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     // Offered, moved.
     let again = world
         .catalog
-        .offer_processing_master(project.id, &second, &sha256, &classification)
+        .offer_processing_master(project.id, &second, &sha256, &classification, None)
         .await
         .unwrap();
     assert!(again.is_none(), "the digest was offered before: no second offer");
@@ -401,7 +401,7 @@ async fn moved_master_bytes_move_the_offer_path_and_keep_its_state() {
     world.catalog.dismiss_processing_master(offer.id, &sha256).await.unwrap();
     world
         .catalog
-        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .offer_processing_master(project.id, &first, &sha256, &classification, None)
         .await
         .unwrap();
     let hidden = world.catalog.processing_master_offer(offer.id).await.unwrap();
@@ -427,14 +427,14 @@ async fn restore_refuses_an_offer_that_moved_since_it_was_read() {
     let classification = dark_classification();
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &first, &sha256, &classification)
+        .offer_processing_master(project.id, &first, &sha256, &classification, None)
         .await
         .unwrap()
         .unwrap();
     world.catalog.dismiss_processing_master(offer.id, &sha256).await.unwrap();
     world
         .catalog
-        .offer_processing_master(project.id, &second, &sha256, &classification)
+        .offer_processing_master(project.id, &second, &sha256, &classification, None)
         .await
         .unwrap();
     let refused = world.catalog.restore_processing_master(offer.id, &sha256, &first).await;
@@ -460,13 +460,13 @@ async fn changed_bytes_at_a_new_path_are_a_new_offer() {
     let classification = dark_classification();
     let offer = world
         .catalog
-        .offer_processing_master(project.id, &first, &old, &classification)
+        .offer_processing_master(project.id, &first, &old, &classification, None)
         .await
         .unwrap()
         .unwrap();
     let fresh = world
         .catalog
-        .offer_processing_master(project.id, &second, &new, &classification)
+        .offer_processing_master(project.id, &second, &new, &classification, None)
         .await
         .unwrap()
         .expect("different bytes are a new offer");
@@ -474,5 +474,88 @@ async fn changed_bytes_at_a_new_path_are_a_new_offer() {
     assert_eq!(world.catalog.processing_master_offer(offer.id).await.unwrap().path, first);
     assert_eq!(world.catalog.processing_master_offers(project.id).await.unwrap().len(), 2);
 
+    world.catalog.close().await.unwrap();
+}
+
+async fn raw(world: &World) -> SqliteConnection {
+    SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&world.fx.db))
+        .await
+        .unwrap()
+}
+
+fn desired_copies(desired: &platevault_model::ProjectDesired) -> BTreeSet<Uuid> {
+    desired.captures.iter().flat_map(|c| c.copies.iter().map(|copy| copy.asset_id)).collect()
+}
+
+fn held_copies(held: &[platevault_model::HeldFrame]) -> BTreeSet<Uuid> {
+    held.iter().map(|frame| frame.asset_id).collect()
+}
+
+/// astro_plan-d3t9w: the held copies and `desired.captures` come from one
+/// snapshot. The production read is held after its first read while a second
+/// connection removes the session and commits; the read still names the same
+/// copies on both sides, where two snapshots would disagree.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "test-counters"),
+    ignore = "needs the read pause: run with --features test-counters"
+)]
+async fn held_frames_and_desired_read_one_snapshot() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let (project, session) = held(&world).await;
+
+    #[cfg(feature = "test-counters")]
+    {
+        let before = revision(catalog, project).await;
+        let (reached, resume) = Catalog::pause_held_frames_read_for_test(project);
+        let remove = async {
+            reached.await.expect("the read reaches its pause");
+            // The catalog's writer, a second connection, commits the removal.
+            catalog.remove_project_sessions(project, before, &[session]).await.unwrap();
+            resume.send(()).unwrap();
+        };
+        let (read, ()) = tokio::join!(catalog.project_desired_and_held_frames(project), remove);
+        let (desired, held) = read.unwrap();
+        assert!(!desired_copies(&desired).is_empty(), "{desired:#?}");
+        assert_eq!(held_copies(&held), desired_copies(&desired), "one snapshot agrees");
+    }
+
+    #[cfg(not(feature = "test-counters"))]
+    let _ = session;
+
+    // Control: a fresh read sees the removal on both sides.
+    let (desired, held) = catalog.project_desired_and_held_frames(project).await.unwrap();
+    assert_eq!(held_copies(&held), desired_copies(&desired));
+    assert!(held.is_empty(), "{held:?}");
+    world.catalog.close().await.unwrap();
+}
+
+/// astro_plan-d3t9w: a stored availability no state names is a corrupt record,
+/// never a live (Resolved) copy, even in an active location.
+#[tokio::test]
+async fn an_invalid_stored_availability_is_a_persistence_failure() {
+    let world = world().await;
+    let (project, _) = held(&world).await;
+    let mut conn = raw(&world).await;
+    let changed = sqlx::query(
+        "UPDATE assets SET availability = 'misplaced' WHERE id IN \
+         (SELECT asset_id FROM project_capture_copies WHERE project_id = ?1)",
+    )
+    .bind(project.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert!(changed > 0);
+    let lifecycles: Vec<String> = sqlx::query_scalar("SELECT DISTINCT lifecycle FROM locations")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(lifecycles, ["active"], "the copies' location is active");
+
+    let error = persistence_library::read_held_frames(&mut conn, project).await.unwrap_err();
+    assert!(matches!(error, platevault_model::LibraryError::PersistenceFailure(_)), "{error:?}");
+    conn.close().await.unwrap();
     world.catalog.close().await.unwrap();
 }

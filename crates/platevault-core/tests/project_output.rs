@@ -31,7 +31,8 @@ use uuid::Uuid;
 
 const PROJECT: &str = "NGC 7000 HOO";
 const AT: &str = "2026-10-16T08:00:00Z";
-const OPTICS: &str = r#"{"cameraId":null,"focalLengthMm":"250","reducer":null}"#;
+const OPTICS: &str =
+    r#"{"cameraId":null,"telescopeId":null,"focalLengthMm":"250","reducerId":null}"#;
 const MASTER_DARK: [(&str, &str); 2] = [("IMAGETYP", "'Dark'"), ("STACKCNT", "20")];
 
 /// Fast pacing: a 300 ms stable-size window and a sweep far beyond any test,
@@ -184,6 +185,12 @@ impl World {
         self.library.catalog().processing_master_offers(self.project).await.unwrap()
     }
 
+    /// The listing row of offer `id`.
+    async fn listed(&self, id: Uuid) -> ProcessingMasterListing {
+        let listed = self.library.project_processing_master_offers(self.project).await.unwrap();
+        listed.into_iter().find(|row| row.offer.id == id).unwrap()
+    }
+
     /// Rescan, wait out the stable-size window, Rescan again.
     async fn settled(&self, watch: &OutputWatch) -> Vec<OutputObservation> {
         watch.rescan(self.project).await.unwrap();
@@ -242,6 +249,13 @@ fn stack(path: &Path, cards: &[(&str, &str)]) {
     fits(path, cards).unwrap();
 }
 
+/// A master dark at `path` whose DATE-OBS lies `days` before today (UTC).
+fn dated_dark(path: &Path, days: i64) {
+    let today = time::OffsetDateTime::now_utc().date();
+    let stamp = format!("'{}T22:00:00'", today - time::Duration::days(days));
+    stack(path, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "20"), ("DATE-OBS", &stamp)]);
+}
+
 fn find<'a>(outputs: &'a [OutputObservation], path: &str) -> &'a OutputObservation {
     outputs
         .iter()
@@ -286,6 +300,16 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (String, SystemTime)> {
 // ── The watcher ──────────────────────────────────────────────────────────────
 /// Reading the recorded listing does not consult disk, preserves catalog order,
 /// and remains available after Close even when the Output folder is missing.
+/// The picker's start folder is the Project's own `Processing/`, resolved from its record.
+#[tokio::test]
+async fn the_library_resolves_the_projects_processing_folder() {
+    let world = World::new().await;
+    let found = world.library.project_processing_folder(world.project).await.unwrap();
+    assert_eq!(found, Some(world.processing()));
+    let unknown = world.library.project_processing_folder(Uuid::new_v4()).await.unwrap_err();
+    assert!(matches!(unknown, LibraryError::NotFound(_)), "{unknown:?}");
+}
+
 #[tokio::test]
 async fn project_output_list_reads_catalog_without_filesystem_access() {
     let world = World::new().await;
@@ -794,6 +818,220 @@ async fn a_generated_master_is_offered_once_per_digest() {
         .unwrap();
     assert_eq!(copied.kind, Some(OutputKind::CalibrationMaster { input: InputKind::Dark }));
     watch.shutdown().await;
+}
+
+/// astro_plan-ixjo4 (J26 S8-S9c, RES-FR-11, CAL-FR-06, CAL-FR-15): the Output
+/// step lists every offer of the Project, a hidden one as hidden. A dark or
+/// bias carries its age from the header's DATE-OBS (not from when it was
+/// offered) and whether it is old; a flat is exempt.
+#[tokio::test]
+async fn processing_master_offers_list_age_from_capture_date_and_hidden() {
+    let world = World::new().await;
+    let today = time::OffsetDateTime::now_utc().date();
+    let stamp = |days: i64| format!("'{}T22:00:00'", today - time::Duration::days(days));
+    let write = |name: &str, kind: &str, days: i64| {
+        stack(
+            &world.processing().join("WBPP/master").join(name),
+            &[("IMAGETYP", kind), ("STACKCNT", "20"), ("DATE-OBS", &stamp(days))],
+        );
+    };
+    write("masterDark.fit", "'Dark'", 120);
+    write("masterBias.fit", "'Bias'", 10);
+    write("masterFlat.fit", "'Flat'", 400);
+    let watch = world.watch();
+    world.settled(&watch).await;
+
+    let listed = world.library.project_processing_master_offers(world.project).await.unwrap();
+    let by = |name: &str| {
+        listed.iter().find(|row| row.offer.path.display().ends_with(name)).unwrap().clone()
+    };
+    assert_eq!(listed.len(), 3, "{listed:#?}");
+    let dark = by("masterDark.fit");
+    assert_eq!((dark.age_days, dark.old, dark.hidden), (Some(120), true, false));
+    let bias = by("masterBias.fit");
+    assert_eq!((bias.age_days, bias.old), (Some(10), false));
+    let flat = by("masterFlat.fit");
+    assert_eq!((flat.age_days, flat.old), (None, false), "a flat is exempt from the Old badge");
+
+    world.library.dismiss_processing_master(dark.offer.id, &dark.offer.sha256).await.unwrap();
+    let dark = world
+        .library
+        .project_processing_master_offers(world.project)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.offer.id == dark.offer.id)
+        .unwrap();
+    assert!(dark.hidden, "a hidden offer is listed as hidden");
+    assert_eq!(dark.offer.state, MasterOfferState::Dismissed);
+
+    world.library.restore_processing_master(dark.offer.id, &dark.offer.sha256).await.unwrap();
+    let dark = world.listed(dark.offer.id).await;
+    assert!(!dark.hidden, "a restored offer is listed as offered again");
+    assert_eq!(dark.offer.state, MasterOfferState::Offered);
+    watch.shutdown().await;
+}
+
+/// ixjo4 review: the age belongs to the digest the offer names. A hidden old
+/// dark rewritten at its path with a fresh dark, and then replaced by a link
+/// to a fresh dark outside `Processing/`, keeps the age of the bytes it
+/// offered; the fresh bytes are their own offer with their own age.
+#[tokio::test]
+async fn a_hidden_offer_keeps_its_own_age_after_its_path_is_replaced() {
+    let world = World::new().await;
+    let source = world.processing().join("WBPP/master/masterDark.fit");
+    dated_dark(&source, 120);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    let [old] = <[_; 1]>::try_from(world.offers().await).unwrap();
+    world.library.dismiss_processing_master(old.id, &old.sha256).await.unwrap();
+    assert_eq!(world.listed(old.id).await.age_days, Some(120));
+
+    dated_dark(&source, 10);
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    let listed = world.library.project_processing_master_offers(world.project).await.unwrap();
+    assert_eq!(listed.len(), 2, "{listed:#?}");
+    let hidden = world.listed(old.id).await;
+    assert_eq!((hidden.age_days, hidden.old, hidden.hidden), (Some(120), true, true));
+    let fresh = listed.iter().find(|row| row.offer.id != old.id).unwrap();
+    assert_eq!((fresh.age_days, fresh.old), (Some(10), false));
+
+    #[cfg(unix)]
+    {
+        let outside = world.temp.path().join("elsewhere/masterDark.fit");
+        dated_dark(&outside, 1);
+        fs::remove_file(&source).unwrap();
+        std::os::unix::fs::symlink(&outside, &source).unwrap();
+        assert_eq!(world.listed(old.id).await.age_days, Some(120), "a link is never read");
+    }
+}
+
+/// ixjo4 review: an offer recorded before dates were kept is dated from its
+/// file only while that file holds the offered bytes and is reached without
+/// a link; a rewrite at the same path or a link leaves it undated.
+#[tokio::test]
+async fn an_undated_offer_reads_a_date_only_from_its_verified_file() {
+    let world = World::new().await;
+    let relative = native("WBPP/master/masterDark.fit");
+    let source = world.processing().join("WBPP/master/masterDark.fit");
+    dated_dark(&source, 120);
+    let classification = Classification {
+        kind: InputKind::Dark,
+        master: Some(MasterEvidence {
+            basis: MasterBasis::HeaderStackCount,
+            stack_count: Some(20),
+            detector: "test".into(),
+        }),
+    };
+    let offer = world
+        .library
+        .catalog()
+        .offer_processing_master(world.project, &relative, &digest(&source), &classification, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.captured_on, None);
+    assert_eq!(world.listed(offer.id).await.age_days, Some(120), "the file holds its bytes");
+
+    dated_dark(&source, 10);
+    assert_eq!(world.listed(offer.id).await.age_days, None, "other bytes give no date");
+
+    #[cfg(unix)]
+    {
+        let outside = world.temp.path().join("elsewhere/masterDark.fit");
+        dated_dark(&outside, 120);
+        assert_eq!(digest(&outside), offer.sha256);
+        fs::remove_file(&source).unwrap();
+        std::os::unix::fs::symlink(&outside, &source).unwrap();
+        assert_eq!(world.listed(offer.id).await.age_days, None, "a link is never read");
+    }
+}
+
+/// ixjo4 review: the Output basis, the offers and the Old threshold are read
+/// from one snapshot. While a location change and then an offer commit in
+/// turn, every read that holds an offer also holds the location it followed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn processing_master_basis_is_one_snapshot() {
+    let world = Arc::new(World::new().await);
+    // Many recorded Output rows make the basis read long, so a split read
+    // would see the writes land between its parts.
+    write(&world.output().join("final.tif"), b"result");
+    let watch = world.watch();
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    world
+        .sql(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+             INSERT INTO project_outputs SELECT o.project_id, randomblob(16), o.observation, \
+             o.state, o.origin, o.panel_group_id, o.sha256, o.first_seen_at, \
+             o.last_observed_at FROM project_outputs o, n WHERE o.project_id = ?1",
+            &[&world.project.to_string()],
+        )
+        .await
+        .unwrap();
+    let rounds = 300;
+    // A handshake, not timing: each write starts while a read is in flight,
+    // and the second half waits for a second read, so the reads overlap the
+    // writes on any scheduler, however slow.
+    let (reading, mut read_state) = tokio::sync::watch::channel((0_u32, false));
+    let classification = Classification {
+        kind: InputKind::Dark,
+        master: Some(MasterEvidence {
+            basis: MasterBasis::HeaderStackCount,
+            stack_count: Some(20),
+            detector: "test".into(),
+        }),
+    };
+    let writer = {
+        let world = Arc::clone(&world);
+        tokio::spawn(async move {
+            let options = SqliteConnectOptions::new().filename(&world.db);
+            let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+            for round in 1..=rounds {
+                let started = if round > rounds / 2 { 2 } else { 1 };
+                read_state
+                    .wait_for(|&(reads, in_flight)| in_flight && reads >= started)
+                    .await
+                    .unwrap();
+                let parent =
+                    NativePath::from_path(&world.temp.path().join(format!("Astro{round}")));
+                sqlx::query("UPDATE projects SET processing_parent = ?2 WHERE id = ?1")
+                    .bind(world.project.to_string())
+                    .bind(serde_json::to_string(&parent).unwrap())
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                let path = native(&format!("WBPP/master/masterDark_{round}.fit"));
+                let sha256 = format!("{round:064x}");
+                world
+                    .library
+                    .catalog()
+                    .offer_processing_master(world.project, &path, &sha256, &classification, None)
+                    .await
+                    .unwrap();
+            }
+            conn.close().await.unwrap();
+        })
+    };
+    let mut reads = 0;
+    while !writer.is_finished() || reads == 0 {
+        reading.send_modify(|(started, in_flight)| {
+            *started += 1;
+            *in_flight = true;
+        });
+        let (basis, offers, _) =
+            world.library.catalog().processing_master_basis(world.project).await.unwrap();
+        reading.send_modify(|(_, in_flight)| *in_flight = false);
+        let parent = basis.parent.map_or(0, |parent| {
+            parent.display().rsplit("Astro").next().unwrap().parse::<u32>().unwrap_or(0)
+        });
+        let newest = u32::try_from(offers.len()).unwrap();
+        assert!(newest <= parent, "offer {newest} read with the location of round {parent}");
+        reads += 1;
+    }
+    writer.await.unwrap();
+    assert!(reads > 1, "the reads overlapped the writes");
 }
 
 /// wre19.5 review: a copy of an offered master leaves the offer on the file

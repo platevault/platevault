@@ -1,13 +1,13 @@
 ---
 id: J32
 title: Work from the Home dashboard and follow each Project's Next action
-version: 7
+version: 8
 status: draft
 last_reviewed: 2026-10-06
 actors: [primary-user]
 surfaces: [home, projects, sessions, frame-review, targets, planning, view-review, wrap-up, locations, indexing, duplicates, activity]
 interfaces: [desktop-ui, desktop-ui-macos]
-trace: [063-clean-rebuild-contract, 064-library-inventory, 065-project-goals, 067-frame-review, 072-observing-plans, D-W14, D-W27, D-W96, D-W89, D-W36, D-W95, D-W40, D-W59, D-W60, D-W63, D-W118, astro-plan-rzbzu.1, specs/063-clean-rebuild-contract/spec.md, specs/063-clean-rebuild-contract/workflow-decisions.md, specs/064-library-inventory/spec.md, specs/065-project-goals/spec.md, specs/067-frame-review/spec.md, specs/072-observing-plans/spec.md, HARNESS-V5-IA.md#S1, HARNESS-V5-IA.md#S3, HARNESS-V5-IA.md#S9, HARNESS-V5-IA.md#S10, HARNESS-V5-FEEDBACK-R1.md#round-5, HARNESS-V5-FEEDBACK-R1.md#round-6, P-PLAN2, P-STO2, P-WRAP1, apps/prototype/src/features/v5/a-home/home.tsx, apps/prototype/src/domain/derive.ts#projectNext, 068-calibration-inputs, 070-results-reuse, D-W92, D-W94, D-W98, D-W100, D-W101, D-W105, D-W106, PRJ-FR-17, PRJ-FR-18, PRJ-FR-19, PRJ-AC-18, PRJ-AC-20, LIB-FR-17, LIB-FR-20, LIB-FR-23, CAL-FR-06, RES-FR-11]
+trace: [063-clean-rebuild-contract, 064-library-inventory, 065-project-goals, 067-frame-review, 072-observing-plans, D-W14, D-W27, D-W96, D-W89, D-W36, D-W95, D-W40, D-W59, D-W60, D-W63, D-W118, astro-plan-rzbzu.1, specs/063-clean-rebuild-contract/spec.md, specs/063-clean-rebuild-contract/workflow-decisions.md, specs/064-library-inventory/spec.md, specs/065-project-goals/spec.md, specs/067-frame-review/spec.md, specs/072-observing-plans/spec.md, HARNESS-V5-IA.md#S1, HARNESS-V5-IA.md#S3, HARNESS-V5-IA.md#S9, HARNESS-V5-IA.md#S10, HARNESS-V5-FEEDBACK-R1.md#round-5, HARNESS-V5-FEEDBACK-R1.md#round-6, P-PLAN2, P-STO2, P-WRAP1, apps/prototype/src/features/v5/a-home/home.tsx, apps/prototype/src/domain/derive.ts#projectNext, 068-calibration-inputs, 070-results-reuse, D-W92, D-W94, D-W98, D-W100, D-W101, D-W105, D-W106, PRJ-FR-17, PRJ-FR-17a, PRJ-FR-18, PRJ-FR-19, PRJ-AC-18, PRJ-AC-51, PRJ-AC-20, LIB-FR-17, LIB-FR-20, LIB-FR-23, CAL-FR-06, RES-FR-11]
 ---
 
 ## Goal
@@ -89,11 +89,11 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 
 ### S5 — Follow the other Next actions {#S5}
 
-- **Do:** Return to Home after each action. Click `M 31 OSC`'s Next, then `Veil Mosaic HOO`'s **Plan tonight**. Then click the `IC 1396 Ha` row and, on its Project page, open its header's **Wrap up ▾**.
+- **Do:** Return to Home after each action. Click `M 31 OSC`'s Next, then `Veil Mosaic HOO`'s **Plan tonight**. Then click the `IC 1396 Ha` row and, on its Project page, pick **Wrap up…** in its Project menu.
 - **Expect:**
   - `M 31 OSC`'s Next opens its View step, where the failed Apply is shown on the Project.
   - **Plan tonight** on `Veil Mosaic HOO` opens the Targets page with its night set to tonight and scoped to that Project (`?project=`). It lists `Veil Mosaic` with its panels and unmet goals, and its best window and altitude are computed for the mosaic's centre at Backyard.
-  - The `IC 1396 Ha` row opens its Project page, and its header's **Wrap up ▾** lists Close, Clean up, Move to Trash and Archive.
+  - The `IC 1396 Ha` row opens its Project page, and **Wrap up…** opens one dialog on its first step not yet recorded, with the steps Clean up, Move to Trash and Finish at the top. There is no Wrap up ▾ dropdown.
 - **Expect (negative):** Following these actions moves, trashes or archives nothing and Applies no changes. `IC 1396 Ha` remains Open, and its View and Output are unchanged. No Open work row offers Wrap up as its Next, and Home has no header **Plan tonight** button. No action opens a separate Plan page: `/plan` redirects to the Targets page.
 - **Trace:** PRJ-FR-14, PRJ-FR-17, PRJ-FR-18 · PRJ-AC-19 · PLAN-FR-11 · D-W89, D-W94, D-W97
 
@@ -123,6 +123,13 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 - **Expect:** The Calendar shows five weeks of nights, starting with the week of 6 Oct. Each night shows its Moon phase, its hours of darkness, the number of unfinished goals it suits and the number of Targets planned for it. The night of 7 Oct counts 1 planned Target, and every other night counts 0. The card for 7 Oct lists its dark window, the Moon's illumination, rise and set, the goals it suits best first, the goals the Moon rules out, and NGC 7000 as its planned Target. Choosing the night opens Targets set to 7 Oct.
 - **Expect (negative):** Hovering, focusing or choosing a night creates no plan or reminder and changes no Project.
 - **Trace:** PRJ-FR-17 · PLAN-FR-12 · PLAN-AC-14 · D-W89 · HARNESS-V5-FEEDBACK-R1.md Round 9 C8
+
+### S7b — Rearrange Home's sections {#S7b}
+
+- **Do:** At 1280 px, Tab to Status's More button, press Enter and choose **Move up**. Then open Tonight's More menu with the pointer and choose **Move down**. Reload the window. Then open any More menu and choose **Reset order**.
+- **Expect:** After Move up, the left column reads Pending ingestions, Pending work and Status, and the right column Open work, Tonight and the calendar; focus stays on Status's More button and "Status moved to 3 of 6" is announced. After Move down, the calendar and Tonight swap. In each order the two Boxes of a row end on one line and no empty area is left in the grid. The reload keeps the order. **Reset order** restores the default of S1, and the More menus no longer offer it. The first section's menu has no Move up and the last section's menu has no Move down.
+- **Expect (negative):** Rearranging hides, resizes or changes no section's rows, and adds no text that explains the layout.
+- **Trace:** PRJ-FR-17, PRJ-FR-17a · PRJ-AC-51 · astro-plan-28tz9
 
 ### S8 — Read goal progress in Open work {#S8}
 

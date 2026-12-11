@@ -51,7 +51,7 @@ import { ActionError } from "@/components/app/feedback"
 import { useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
-import { type CriteriaField, criteriaErrors, criteriaOf, type CriteriaDraft, draftOf, homeCriteriaQuery } from "@/components/domain/plan-criteria"
+import { type CriteriaField, criteriaErrors, criteriaOf, type CriteriaDraft, homeDraftOf, homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaFields } from "@/components/domain/plan-criteria-fields"
 import { SetupFrame } from "@/components/templates/app-frame"
 import { StepPage } from "@/components/templates/step-page"
@@ -138,7 +138,7 @@ export function SetupPage() {
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListLocations"))
   const record = stored.data
   // The draft starts from what is stored, which is nothing until the user sets the criteria (D-W170).
-  const { values, set, shown } = useDialogForm<CriteriaDraft>(record != null, () => draftOf(record?.criteria ?? null))
+  const { values, set, shown } = useDialogForm<CriteriaDraft>(record != null, () => homeDraftOf(record?.criteria ?? null))
   const errors = criteriaErrors(m, values)
   const criteria = criteriaOf(values)
   const valid = criteria !== null && !Object.values(errors).some(Boolean)
@@ -228,7 +228,7 @@ export function SetupPage() {
                     expand={failureDetail}
                     loading={rows === null && !error}
                     scroll="none"
-                    empty={required ? <StatusBadge kind="role" value="unset" label={m.setup_captures_needed()} /> : m.site_optional()}
+                    empty={required ? <StatusBadge kind="role" value="unset" label={m.setup_captures_needed()} /> : m.status_not_set()}
                   />
                 </Section>
               )
@@ -236,7 +236,7 @@ export function SetupPage() {
             {onWindows() ? <DeveloperModeCheck rows={active} /> : null}
             <Section id="setup-scan" title={m.setup_scan_title()}>
               {record ? (
-                <PlanCriteriaFields values={values} set={set} errorOf={(field) => shown(errors, field)} quiet />
+                <PlanCriteriaFields moon={false} values={values} set={set} errorOf={(field) => shown(errors, field)} quiet />
               ) : stored.isError ? (
                 <ActionError message={readError(m, stored.error)} onRetry={() => void stored.refetch()} />
               ) : null}

@@ -1,5 +1,11 @@
 # Contracts — 044 Track B (Ephemeris & Observer-Location Engine)
 
+> **Amended 2026-12-10 (D-W175)**: `observing.usable_altitude_deg` and the per-site twilight are
+> superseded by the library planning criteria and the Project override. The per-site
+> `minHorizonAltDeg` stays the site's obstruction floor for rise, set and visibility; in the rebuilt
+> library it is the library site's `obstructionFloorDeg` (D-W176), and nothing maps it from this legacy store. Their IPC is
+> [`plan-criteria-ipc.md`](../../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4). `settings.observing.json` stays as history for those keys.
+
 Track B adds **one** contract surface: observing-site settings. Everything else is frontend,
 non-persisted computation with no contract boundary (astronomy math runs in the React shell per
 [ADR-0001](../../../docs/adr/0001-astronomy-compute-boundary.md) — the values are UI-derived, not

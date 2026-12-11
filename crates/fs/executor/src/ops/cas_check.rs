@@ -17,8 +17,8 @@ use crate::failure::{FailureCode, PlanItemFailure};
 
 /// Snapshot recorded at plan approval time (R-FS-1).
 ///
-/// Both fields are optional because legacy plans may not have them.
-/// When both are `None` the CAS check is skipped (permissive mode).
+/// Both fields are optional in storage. A `None` in either is treated as
+/// stale by [`check_cas`], never as "skip the check".
 #[derive(Clone, Debug)]
 pub struct CasSnapshot {
     /// ISO-8601 mtime string as stored in `plan_items.approved_mtime`.
@@ -29,9 +29,10 @@ pub struct CasSnapshot {
 
 /// Check whether `path` still matches the approval-time snapshot.
 ///
-/// Returns `Ok(())` when:
-/// - Both snapshot fields are `None` (no snapshot was taken; permissive).
-/// - The current mtime and size match the stored snapshot.
+/// Returns `Ok(())` when the current mtime and size match the stored snapshot.
+///
+/// Returns `Err(PlanItemFailure { code: ItemStale })` when either snapshot
+/// field is `None`.
 ///
 /// Returns `Err(PlanItemFailure { code: ItemStale })` on mismatch.
 /// Returns `Err(PlanItemFailure { code: SourceMissing })` if the path
@@ -41,9 +42,14 @@ pub struct CasSnapshot {
 ///
 /// Returns `Err(PlanItemFailure)` on mismatch or filesystem access error.
 pub fn check_cas(path: &Utf8Path, snapshot: &CasSnapshot) -> Result<(), PlanItemFailure> {
-    // Both absent → skip check (no snapshot was recorded at approval).
-    if snapshot.approved_mtime.is_none() && snapshot.approved_size_bytes.is_none() {
-        return Ok(());
+    // astro_plan-h1bjk: an approved item with a missing snapshot field has no
+    // reliable baseline. Refuse it (re-approval re-snapshots) instead of
+    // skipping the check.
+    if snapshot.approved_mtime.is_none() || snapshot.approved_size_bytes.is_none() {
+        return Err(PlanItemFailure::with_code(
+            FailureCode::ItemStale,
+            format!("approval snapshot is missing for {path}; re-approve the plan"),
+        ));
     }
 
     let meta = match std::fs::metadata(path) {
@@ -146,11 +152,28 @@ mod tests {
     }
 
     #[test]
-    fn skips_check_when_no_snapshot() {
+    fn refuses_when_no_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = utf8(dir.path()).join("test.fits");
+        std::fs::write(&file, b"hello").unwrap();
         let snapshot = CasSnapshot { approved_mtime: None, approved_size_bytes: None };
-        // Path does not need to exist when snapshot is absent.
-        let result = check_cas(Utf8Path::new("/nonexistent"), &snapshot);
-        assert!(result.is_ok());
+        let err = check_cas(&file, &snapshot).unwrap_err();
+        assert_eq!(err.code, FailureCode::ItemStale);
+        assert!(err.message.contains("snapshot is missing"));
+    }
+
+    #[test]
+    fn refuses_when_one_snapshot_field_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = utf8(dir.path()).join("test.fits");
+        std::fs::write(&file, b"hello").unwrap();
+        let only_size = CasSnapshot { approved_mtime: None, approved_size_bytes: Some(5) };
+        assert_eq!(check_cas(&file, &only_size).unwrap_err().code, FailureCode::ItemStale);
+        let only_mtime = CasSnapshot {
+            approved_mtime: snapshot_from_metadata(&file).unwrap().approved_mtime,
+            approved_size_bytes: None,
+        };
+        assert_eq!(check_cas(&file, &only_mtime).unwrap_err().code, FailureCode::ItemStale);
     }
 
     #[test]
@@ -160,7 +183,7 @@ mod tests {
         std::fs::write(&file, b"hello").unwrap();
 
         let snapshot = CasSnapshot {
-            approved_mtime: None,
+            approved_mtime: Some("1970-01-01T00:00:00Z".to_owned()),
             approved_size_bytes: Some(999), // wrong size
         };
         let err = check_cas(&file, &snapshot).unwrap_err();
@@ -174,13 +197,17 @@ mod tests {
         let file = utf8(dir.path()).join("test.fits");
         std::fs::write(&file, b"hello").unwrap(); // 5 bytes
 
-        let snapshot = CasSnapshot { approved_mtime: None, approved_size_bytes: Some(5) };
+        let mtime = snapshot_from_metadata(&file).unwrap().approved_mtime;
+        let snapshot = CasSnapshot { approved_mtime: mtime, approved_size_bytes: Some(5) };
         assert!(check_cas(&file, &snapshot).is_ok());
     }
 
     #[test]
     fn returns_source_missing_for_absent_file() {
-        let snapshot = CasSnapshot { approved_mtime: None, approved_size_bytes: Some(10) };
+        let snapshot = CasSnapshot {
+            approved_mtime: Some("1970-01-01T00:00:00Z".to_owned()),
+            approved_size_bytes: Some(10),
+        };
         let err = check_cas(Utf8Path::new("/absolutely/does/not/exist/file.fits"), &snapshot)
             .unwrap_err();
         assert_eq!(err.code, FailureCode::SourceMissing);

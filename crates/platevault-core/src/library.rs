@@ -263,6 +263,12 @@ impl Library {
         &self.catalog
     }
 
+    /// The catalog, shared, for work that must outlive its caller.
+    #[must_use]
+    pub fn catalog_shared(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog)
+    }
+
     /// Measurement runs, previews, star diagnostics and imports (spec 067).
     #[must_use]
     pub const fn frame_review(&self) -> &FrameReview {
@@ -690,7 +696,15 @@ impl Library {
         let detail = self.catalog.session(id).await?;
         let frames = detail.assets.iter().map(|asset| asset.effective.clone()).collect::<Vec<_>>();
         let saved = self.saved_targets().await?;
-        let target_assessments = self.targets.candidates_for_frames(&frames, &saved);
+        let confirmed = detail
+            .associations
+            .iter()
+            .find(|association| {
+                association.kind == AssociationKind::Target
+                    && association.state == AssociationState::Confirmed
+            })
+            .and_then(|association| association.subject_id);
+        let target_assessments = self.targets.candidates_for_session(&frames, &saved, confirmed);
         Ok(LibrarySession { detail, target_assessments })
     }
 
@@ -1626,8 +1640,13 @@ mod tests {
             Ok(probed)
         }
 
-        fn handle_volume_id(&self, _path: &Path) -> Option<String> {
-            Some(self.mounted.lock().unwrap().clone())
+        fn handle_volume(
+            &self,
+            _path: &Path,
+            _meta: &std::fs::Metadata,
+        ) -> Option<crate::inventory::HandleVolume> {
+            let id = self.mounted.lock().unwrap().clone();
+            Some(crate::inventory::HandleVolume { id, mount: String::new() })
         }
     }
 

@@ -9,9 +9,10 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { ArchiveReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
+import type { ArchiveReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, Session, WrapUpStatus } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
+import { sessionLabel } from "@/components/domain/session-label"
 import { formatBytes } from "@/lib/format"
 import { m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
@@ -36,6 +37,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 const recorded = (step: "clean_up" | "trash") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
 const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive" }
@@ -104,13 +106,10 @@ function renderAt(url: string) {
   return { history }
 }
 
-const archiveButton = () => within(screen.getByRole("dialog", { name: m.wrapup_archive_title() })).getByRole("button", { name: m.wrapup_archive_title() })
-/** Opens Archive from the Wrap up menu. */
+const archiveButton = () => within(screen.getByRole("dialog", { name: m.wrapup_action() })).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+/** Opens Wrap up…, which resumes at Finish with Archive picked. */
 async function openArchive() {
-  const user = userEvent.setup()
-  await openWrapUp(user)
-  await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
-  return screen.findByRole("dialog", { name: m.wrapup_archive_title() })
+  return openWrapUp(userEvent.setup())
 }
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 
@@ -159,6 +158,68 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(defaultName))
     expect(sent("project_close")).toHaveLength(0)
     expect(sent("archive_default_set")).toHaveLength(0)
+  })
+
+  it("lists each session's own files from and to, and names the session beside each link it repoints", async () => {
+    const S2 = "33333333-3333-3333-3333-333333333333"
+    const keys: Record<string, string> = { [S1]: "night=2026-10-01|filter=Ha|exposure_s=300", [S2]: "night=2026-10-02|filter=OIII|exposure_s=300" }
+    const sessionOf = (id: string) => ({ key: keys[id] ?? "", framing: null }) as unknown as Session
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      library_session: ({ sessionId }) => ({ detail: { summary: { session: sessionOf(String(sessionId)) } } }),
+      project_wrap_up_archive_review: ({ destination }) =>
+        review(String(destination), {
+          sessions: [
+            { sessionId: S1, files: [file("a1", String(destination))], keptBy: [], hold: null },
+            { sessionId: S2, files: [file("b1", String(destination)), file("b2", String(destination))], keptBy: [], hold: null },
+          ],
+          links: [{ projectId: OTHER, project: "Sadr region", generation: 1, seq: 1, assetId: "b1", link: path("/Views/Sadr/b1.fit") }],
+        }),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    const ha = sessionLabel(m, sessionOf(S1))
+    const oiii = sessionLabel(m, sessionOf(S2))
+    // Each session's row opens to its own files, from and to.
+    const filesOf = (label: string) =>
+      within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: label }) }))
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => [within(row).getByRole("rowheader").textContent, row.textContent?.includes(`/loc-a/${row.textContent.match(/(\w+)\.fit/)?.[1]}.fit`)])
+    await waitFor(() => expect(filesOf(oiii)).toEqual([["/Astro-T7/Captures/b1.fit", true], ["/Astro-T7/Captures/b2.fit", true]]))
+    expect(filesOf(ha)).toEqual([["/Astro-T7/Captures/a1.fit", true]])
+    expect(within(dialog).getByRole("button", { name: m.table_row_details({ name: oiii }) })).toHaveAttribute("aria-expanded", "true")
+    const links = within(dialog).getByRole("table", { name: m.wrapup_link_updates() })
+    const row = within(links).getByText("/Views/Sadr/b1.fit").closest("tr")!
+    expect(within(row).getByText(oiii)).toBeInTheDocument()
+  })
+
+  it("names two sessions that share a label apart by their whole id, in the row and its files", async () => {
+    // The two ids share their first eight characters.
+    const S2 = `${S1.slice(0, 8)}-9999-9999-9999-999999999999`
+    const twin = { key: "night=2026-10-01|filter=Ha|exposure_s=300", framing: null } as unknown as Session
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      library_session: () => ({ detail: { summary: { session: twin } } }),
+      project_wrap_up_archive_review: ({ destination }) =>
+        review(String(destination), {
+          sessions: [
+            { sessionId: S1, files: [file("a1", String(destination))], keptBy: [], hold: null },
+            { sessionId: S2, files: [file("b1", String(destination))], keptBy: [], hold: null },
+          ],
+        }),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    const label = sessionLabel(m, twin)
+    const named = (id: string) => `${label} · ${id}`
+    const filesOf = (id: string) => within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: named(id) }) })).getAllByRole("rowheader").map((c) => c.textContent)
+    await waitFor(() => expect(filesOf(S1)).toEqual(["/Astro-T7/Captures/a1.fit"]))
+    expect(filesOf(S2)).toEqual(["/Astro-T7/Captures/b1.fit"])
+    // The visible Session column says the same.
+    const sessions = within(dialog).getByRole("table", { name: m.wrapup_choose_sessions() })
+    expect(within(sessions).getByRole("rowheader", { name: named(S1) })).toBeInTheDocument()
+    expect(within(sessions).getByRole("rowheader", { name: named(S2) })).toBeInTheDocument()
   })
 
   it("doesn't blame a healthy destination for one session's naming error, and archives the other session", async () => {

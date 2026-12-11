@@ -32,7 +32,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "copies", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
     sessions: [],
     captures: [],
   },
@@ -42,6 +42,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 const file = (name: string, over: Partial<OutputObservation_Serialize> = {}): OutputObservation_Serialize => ({
@@ -164,7 +165,8 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-busy", "true")
     release()
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-    expect(within(await row("b.fit")).getByText(`${m.domain_result_channel_product()} · Ha`)).toBeInTheDocument()
+    expect(within(await row("b.fit")).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_channel_product())
+    expect(within(await row("b.fit")).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toHaveTextContent("Ha")
     expect(sent("project_output_rescan")).toHaveLength(0)
   })
 
@@ -237,7 +239,8 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
     expect(sent("project_output_set_details")[0]!.args).toMatchObject({ kind: { kind: "assembled_mosaic" }, channel: "HOO" })
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-    expect(within(await row("a.fit")).getByText(`${m.domain_result_assembled_mosaic()} · HOO`)).toBeInTheDocument()
+    expect(within(await row("a.fit")).getByRole("combobox", { name: m.output_label_kind({ name: "a.fit" }) })).toHaveTextContent(m.domain_result_assembled_mosaic())
+    expect(within(await row("a.fit")).getByRole("combobox", { name: m.output_label_channel({ name: "a.fit" }) })).toHaveTextContent("HOO")
   })
 
   it("keeps a Channel outside the list as a choice", async () => {
@@ -288,3 +291,89 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS }, () => {
+  it("edits Kind and Channel in the row's own cells without a dialog", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_output_set_details: (args) => file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(sent("project_output_set_details")[0]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: null })
+    await pick(user, await row("b.fit"), m.output_label_channel({ name: "b.fit" }), "OIII")
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
+    expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "OIII" })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("locks a row's cells while one of its saves is in flight, so the two cells cannot undo each other", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toBeDisabled()
+    release()
+    await waitFor(() => expect(within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toBeEnabled())
+    await pick(user, await row("b.fit"), m.output_label_channel({ name: "b.fit" }), "G")
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
+    expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "G" })
+  })
+
+  it("a dialog opened during a row save submits the row's current Kind, and waits for the save", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let first = true
+    const { sent } = host({
+      project_output_set_details: async (args) => {
+        if (first) { first = false; await held }
+        return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null })
+      },
+    })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    await user.click(within(r).getByRole("button", { name: `${m.output_kind_channel()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.output_kind_channel_title({ name: "b.fit" }) })
+    await pick(user, dialog, m.output_label_channel({ name: "b.fit" }), "Ha")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(sent("project_output_set_details")).toHaveLength(1)
+    release()
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
+    expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "Ha" })
+  })
+
+  it("starts Copy to Output in the Project's Processing folder", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ library_pick_file_in: () => null })
+    renderOutput()
+    await user.click(await screen.findByRole("button", { name: `${m.project_copy_to_output()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: `${m.verb_choose()}…` }))
+    await waitFor(() => expect(sent("library_pick_file_in")).toHaveLength(1))
+    // The library resolves the folder from the Project; the caller sends only its id.
+    expect(sent("library_pick_file_in")[0]!.args).toEqual({ projectId: P })
+    expect(sent("library_pick_file")).toHaveLength(0)
+  })
+
+  it("lists the recorded Output of a Closed Project beside the locked notice", async () => {
+    const { sent } = host({
+      project_list: () => [{ ...summary, lifecycle: "closed" }],
+      project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, lifecycle: "closed" } }),
+    })
+    renderOutput()
+    expect(await screen.findByText(m.output_locked())).toBeInTheDocument()
+    expect(await row("a.fit")).toBeInTheDocument()
+    expect(screen.queryByRole("combobox", { name: m.output_label_kind({ name: "a.fit" }) })).toBeNull()
+    expect(screen.queryByRole("button", { name: `${m.project_copy_to_output()}…` })).toBeNull()
+    expect(sent("project_output_list").length).toBeGreaterThan(0)
+    expect(sent("project_output_rescan")).toHaveLength(0)
+  })
+})

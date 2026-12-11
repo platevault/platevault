@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Historical for the key plannerMoonAvoidance: retired by D-W175 (2026-12-10); settings_update answers InvalidInput with field key for it. See specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md.",
   "$id": "https://astro-plan/contracts/settings.update.json",
   "title": "settings.update",
   "description": "Write a single settings key. Implements the no-op guard and emits a non-noisy audit event when value changes.",

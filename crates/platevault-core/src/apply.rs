@@ -65,11 +65,12 @@ use crate::library::{blocking, Library};
 use crate::patched_copy::{self, HeaderPatch};
 use crate::{
     require_subjects_and_rigs, ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase,
-    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, EntryEvidence,
-    EntryPlacement, ErrorResponse, ExpectedTree, FileIdentity, ForeignFile, ForeignItem,
-    ForeignItemFailure, ForeignItemState, InputKind, ItemReason, LibraryError, ManifestEntry,
-    NativePath, PinHealth, PreviousItem, PreviousItemReview, Profile, ReasonCode, Revision,
-    SymlinkCapability, ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
+    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, CorrectedField,
+    CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
+    FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
+    ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
+    PreviousItemReview, Profile, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
+    ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -767,6 +768,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         probe: os.clones,
         volumes: BTreeMap::new(),
     };
+    let free = free_space(clones.folder, |folder| fs4::available_space(folder));
     let entries: Vec<ViewPlanEntry> = checked
         .plan
         .iter()
@@ -798,10 +800,21 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         mode: inputs.basis.mode,
         entries,
         footprint,
+        installed_footprint: inputs.installed.as_ref().map(manifest_footprint).unwrap_or_default(),
+        free_bytes: free.0,
+        free_unreadable: free.1,
         foreign,
         changed_copies,
         leftovers: inputs.leftovers.clone(),
         dark_keys: plan::dark_keys(&inputs.metadata),
+        corrected: corrected_values(
+            &inputs.basis,
+            checked
+                .plan
+                .iter()
+                .flat_map(|plan| &plan.entries)
+                .filter_map(|entry| Some((entry.source, entry.patch.as_ref()?.changes.as_slice()))),
+        ),
         blockers: checked.blockers,
     }
 }
@@ -983,6 +996,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
 /// so Apply refuses before it builds and the source value never reaches
 /// the tool (D-W123).
 fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<ApplyBlocker>) {
+    let route = correction_route(inputs);
     for entry in &mut plan.entries {
         let Some(corrected) = inputs.corrected.get(&entry.source_id) else { continue };
         let Some(source) = inputs.sources.get(&entry.source_id) else { continue };
@@ -995,10 +1009,12 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             .to_path_buf()
             .map_or(Ok(()), |path| patched_copy::check(&path, corrected.format, &changes));
         match checked {
-            Ok(()) => {
-                entry.placement = EntryPlacement::Copy;
-                entry.patch = Some(HeaderPatch { format: corrected.format, changes });
-            }
+            Ok(()) => match route {
+                crate::CorrectionRoute::PatchedCopies => {
+                    entry.placement = EntryPlacement::Copy;
+                    entry.patch = Some(HeaderPatch { format: corrected.format, changes });
+                }
+            },
             Err(refused) => blockers.push(ApplyBlocker::CorrectionUndeliverable {
                 session_id: corrected.session_id,
                 path: source.path.clone(),
@@ -1007,6 +1023,16 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             }),
         }
     }
+}
+
+/// The route Apply delivers corrected values by: the Project's profile's
+/// `correction_route`, the same field the Applications page shows, or the
+/// default when the Project has no profile.
+fn correction_route(inputs: &ApplyInputs) -> crate::CorrectionRoute {
+    inputs
+        .profile
+        .as_ref()
+        .map_or_else(crate::CorrectionRoute::default, |profile| profile.correction_route)
 }
 
 /// The processing location as a real folder, and the Project folder in it.
@@ -1370,51 +1396,116 @@ fn recover_folders(
 /// What an installed View delivers: its isolated patched copies
 /// (PREP-FR-03), "N corrected values written to patched copies", and its
 /// footprint as the build placed it (PREP-FR-04).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Delivered {
-    /// One per held session and corrected field.
+    /// One per held session, field and distinct value (J23 S10).
     corrected_values: u64,
+    corrected: Vec<CorrectedValue>,
     patched_copies: u64,
     footprint: ViewFootprint,
 }
 
 impl Delivered {
     fn of(manifest: &ViewManifest) -> Self {
-        let session_of: BTreeMap<Uuid, Uuid> = manifest
-            .basis
-            .groups
-            .iter()
-            .flat_map(|group| &group.sessions)
-            .flat_map(|session| {
-                session.captures.iter().map(|capture| (capture.capture_key, session.session_id))
-            })
-            .collect();
         let patched: Vec<&ManifestEntry> =
             manifest.entries.iter().filter(|entry| !entry.header_patch.is_empty()).collect();
-        let values: BTreeSet<(Option<Uuid>, &str)> = patched
-            .iter()
-            .flat_map(|entry| {
-                let session = match entry.source {
-                    crate::EntrySource::Light { capture_key, .. } => {
-                        session_of.get(&capture_key).copied()
-                    }
-                    _ => None,
-                };
-                entry.header_patch.iter().map(move |change| (session, change.field.as_str()))
-            })
-            .collect();
+        let corrected = corrected_values(
+            &manifest.basis,
+            patched.iter().map(|entry| (entry.source, entry.header_patch.as_slice())),
+        );
         let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         Self {
-            corrected_values: count(values.len()),
+            corrected_values: count(corrected.len()),
+            corrected,
             patched_copies: count(patched.len()),
-            footprint: ViewFootprint::of(
-                manifest
-                    .entries
-                    .iter()
-                    .map(|entry| (entry.placement, entry.source_fingerprint.size_bytes)),
-            ),
+            footprint: manifest_footprint(manifest),
         }
     }
+}
+
+/// Free bytes at the processing location, and whether the read failed.
+/// No location chosen is `(None, false)`; a chosen location whose volume
+/// can't be read is `(None, true)`, so the sheet never treats it as room.
+fn free_space(
+    folder: Option<&Path>,
+    read: impl FnOnce(&Path) -> std::io::Result<u64>,
+) -> (Option<u64>, bool) {
+    match folder.map(read) {
+        None => (None, false),
+        Some(Ok(bytes)) => (Some(bytes), false),
+        Some(Err(_)) => (None, true),
+    }
+}
+
+/// An installed View's footprint as its build placed it (PREP-FR-04).
+fn manifest_footprint(manifest: &ViewManifest) -> ViewFootprint {
+    ViewFootprint::of(
+        manifest.entries.iter().map(|entry| (entry.placement, entry.source_fingerprint.size_bytes)),
+    )
+}
+
+/// Each corrected value the patched copies of `entries` carry (PREP-FR-03,
+/// J23 S10), one per held session, field and distinct header and corrected
+/// value, in night, session and field order: two frames of one session
+/// corrected to different values list both. The sheet lists them from the
+/// plan before Apply and the report from the installed manifest, both
+/// through here, so the two never disagree.
+fn corrected_values<'a>(
+    basis: &crate::ProjectBasis,
+    entries: impl IntoIterator<Item = (EntrySource, &'a [CorrectedField])>,
+) -> Vec<CorrectedValue> {
+    let session_of: BTreeMap<Uuid, (Uuid, Option<time::Date>)> = basis
+        .groups
+        .iter()
+        .flat_map(|group| &group.sessions)
+        .flat_map(|session| {
+            session
+                .captures
+                .iter()
+                .map(|capture| (capture.capture_key, (session.session_id, session.night)))
+        })
+        .collect();
+    let mut values = BTreeSet::new();
+    for (source, changes) in entries {
+        let session = match source {
+            EntrySource::Light { capture_key, .. } => session_of.get(&capture_key).copied(),
+            _ => None,
+        };
+        let (session_id, night) = (session.map(|s| s.0), session.and_then(|s| s.1));
+        for (field, header, corrected) in listed(changes) {
+            values.insert((night, session_id, field, header, corrected));
+        }
+    }
+    values
+        .into_iter()
+        .map(|(night, session_id, field, header, corrected)| CorrectedValue {
+            session_id,
+            night,
+            field,
+            header,
+            corrected,
+        })
+        .collect()
+}
+
+/// The capture fields one rig choice at intake sets (J19 S10).
+const RIG_FIELDS: [&str; 3] = ["telescope", "camera", "focalLengthMm"];
+
+/// One frame's patch as the sheet lists it, as (field, header, corrected):
+/// its rig fields as one `equipment` value, the telescope's, else the
+/// camera's, else the focal length's (J23 S10); every other field as is.
+/// The patch itself still writes each rig field.
+fn listed(changes: &[CorrectedField]) -> Vec<(String, Option<String>, Option<String>)> {
+    let rig = RIG_FIELDS
+        .iter()
+        .find_map(|field| changes.iter().find(|change| change.field == *field))
+        .map(|change| ("equipment".to_owned(), change.header.clone(), change.catalog.clone()));
+    changes
+        .iter()
+        .filter(|change| !RIG_FIELDS.contains(&change.field.as_str()))
+        .map(|change| (change.field.clone(), change.header.clone(), change.catalog.clone()))
+        .chain(rig)
+        .collect()
 }
 
 /// An Apply whose reservation committed, claimed by this process, with
@@ -1535,6 +1626,7 @@ impl Run<'_> {
             leftovers,
             kept_missing: self.kept_missing.clone(),
             corrected_values: delivered.corrected_values,
+            corrected: delivered.corrected,
             patched_copies: delivered.patched_copies,
             footprint: delivered.footprint,
             stop: self.journal.stop,
@@ -2367,6 +2459,76 @@ mod tests {
         ProjectBasis, ProjectLifecycle,
     };
 
+    /// PREP-FR-03 (D-W122): one patched copy carrying three corrected fields
+    /// reports three corrected values and one patched copy, so swapping the
+    /// two counts fails.
+    #[test]
+    fn one_copy_with_three_corrected_fields_lists_three_values() {
+        let basis = ProjectBasis {
+            mode: ViewMode::Copies,
+            keywords: GroupKeywords::default(),
+            groups: Vec::new(),
+        };
+        let field = |name: &str, header: &str, catalog: &str| CorrectedField {
+            field: name.into(),
+            keywords: Vec::new(),
+            header: Some(header.into()),
+            catalog: Some(catalog.into()),
+        };
+        let patch = [
+            field("object", "M 1", "NGC 7000"),
+            field("telescope", "A", "RedCat 51"),
+            field("filter", "Ha", "H-alpha"),
+        ];
+        let source = EntrySource::Light { capture_key: Uuid::nil(), asset_id: Uuid::nil() };
+        let entry = |seq: u32, header_patch: Vec<CorrectedField>| ManifestEntry {
+            seq,
+            path: NativePath::from_path(Path::new(&format!("frame-{seq}.fits"))),
+            group_id: None,
+            night: None,
+            source,
+            placement: EntryPlacement::Copy,
+            source_sha256: String::new(),
+            source_fingerprint: crate::ObservationFingerprint {
+                identity: FileIdentity {
+                    volume: crate::VolumeIdentity {
+                        filesystem: "apfs".into(),
+                        stable_id: None,
+                        file_ids_stable: true,
+                        case: crate::PathSensitivity::Sensitive,
+                        normalization: crate::PathSensitivity::Sensitive,
+                    },
+                    file_id: None,
+                },
+                size_bytes: 0,
+                modified_ns: 0,
+                content_sha256: None,
+            },
+            written: None,
+            header_patch,
+            patched_sha256: None,
+        };
+        let manifest = ViewManifest {
+            project_id: Uuid::nil(),
+            generation: 1,
+            state: crate::ManifestState::Installed,
+            operation_id: Uuid::nil(),
+            desired_revision: 1,
+            basis,
+            entries: vec![entry(1, patch.to_vec()), entry(2, Vec::new())],
+        };
+        let delivered = Delivered::of(&manifest);
+        assert_eq!(
+            (delivered.corrected_values, delivered.patched_copies),
+            (3, 1),
+            "{:#?}",
+            delivered.corrected
+        );
+        let fields: Vec<&str> =
+            delivered.corrected.iter().map(|value| value.field.as_str()).collect();
+        assert_eq!(fields, ["equipment", "filter", "object"]);
+    }
+
     #[allow(clippy::unnecessary_wraps)]
     fn developer_mode_off(_folder: &Path) -> std::io::Result<SymlinkCapability> {
         Ok(SymlinkCapability::DeveloperModeOff)
@@ -2399,6 +2561,7 @@ mod tests {
             kind: ProfileKind::Generic,
             executable: None,
             args: Vec::new(),
+            correction_route: crate::CorrectionRoute::default(),
             capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
             revision: 1,
             created_at: String::new(),
@@ -2473,6 +2636,20 @@ mod tests {
     fn symlinks_mode_without_a_profile_meets_no_input_write_refusal() {
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(blockers_with(temp.path(), ViewMode::Symlinks, None), Vec::new());
+    }
+
+    /// Apply delivers corrections by the Project's profile's
+    /// `correction_route`, the field the Applications page shows, and by
+    /// the default route only when the Project has no profile.
+    #[test]
+    fn apply_takes_the_correction_route_of_the_projects_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = profile(InputBehavior::ReadOnly, true);
+        let shown = profile.correction_route;
+        let with = ApplyInputs { profile: Some(profile), ..inputs(temp.path(), ViewMode::Copies) };
+        assert_eq!(correction_route(&with), shown);
+        let without = inputs(temp.path(), ViewMode::Copies);
+        assert_eq!(correction_route(&without), crate::CorrectionRoute::default());
     }
 
     fn inputs(parent: &Path, mode: ViewMode) -> ApplyInputs {
@@ -2632,11 +2809,60 @@ mod tests {
         assert_eq!(unplaced, EntryPlacement::Copy);
     }
 
+    /// A chosen location whose free space can't be read is an error, not
+    /// "no location".
+    #[test]
+    fn an_unreadable_free_space_is_reported_apart_from_no_location() {
+        let folder = Path::new("/processing");
+        let failing = |_: &Path| Err(std::io::Error::other("volume gone"));
+        assert_eq!(free_space(Some(folder), failing), (None, true));
+        assert_eq!(free_space(None, failing), (None, false));
+        assert_eq!(free_space(Some(folder), |_| Ok(7)), (Some(7), false));
+    }
+
     #[test]
     fn other_blockers_refuse_as_invalid_input() {
         assert!(matches!(
             refusal(&[ApplyBlocker::NoProcessingLocation]),
             LibraryError::InvalidInput(_)
         ));
+    }
+
+    /// J23 S10: a frame's rig fields list as one Equipment value; any other
+    /// field lists as is.
+    #[test]
+    fn a_frame_lists_its_rig_fields_as_one_equipment_value() {
+        let change = |field: &str, header: Option<&str>, catalog: &str| CorrectedField {
+            field: field.into(),
+            keywords: Vec::new(),
+            header: header.map(Into::into),
+            catalog: Some(catalog.into()),
+        };
+        let row = |field: &str, header: Option<&str>, corrected: &str| {
+            (field.to_owned(), header.map(Into::into), Some(corrected.to_owned()))
+        };
+        let cases = [
+            (vec![change("object", None, "NGC 7000")], vec![row("object", None, "NGC 7000")]),
+            (
+                vec![
+                    change("telescope", None, "RedCat 51"),
+                    change("camera", None, "ZWO ASI2600MM Pro"),
+                    change("focalLengthMm", None, "250.0"),
+                ],
+                vec![row("equipment", None, "RedCat 51")],
+            ),
+            (
+                vec![
+                    change("camera", Some("ASI"), "ZWO ASI2600MM Pro"),
+                    change("filter", None, "Ha"),
+                ],
+                vec![row("filter", None, "Ha"), row("equipment", Some("ASI"), "ZWO ASI2600MM Pro")],
+            ),
+            (vec![change("focalLengthMm", None, "250.0")], vec![row("equipment", None, "250.0")]),
+            (Vec::new(), Vec::new()),
+        ];
+        for (changes, expected) in cases {
+            assert_eq!(listed(&changes), expected, "{changes:#?}");
+        }
     }
 }

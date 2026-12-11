@@ -60,8 +60,11 @@ time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct SiteInput {
     pub name: String,
+    // Required: rendered `number`, not specta's `number | null` for `f64`.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub latitude_deg: f64,
     /// East-positive.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub longitude_deg: f64,
     #[serde(default)]
     pub elevation_m: Option<f64>,
@@ -246,14 +249,31 @@ pub struct DefaultSiteSaved {
     pub needs_reconfirmation: Vec<Uuid>,
 }
 
-/// The Planned mark of a saved Target. A Target without a stored mark reads not
-/// Planned at revision 0. Writing it never changes the Target record.
+/// A committed site removal: the planning settings after it (the default moves
+/// to the first remaining site by name when the default was removed) and the
+/// Targets whose subscriptions it moved to `needs_reconfirmation`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct TargetPlan {
-    pub target_id: Uuid,
-    pub planned: bool,
+pub struct SiteRemoved {
+    pub site_id: Uuid,
+    pub settings: PlanningSettings,
+    pub needs_reconfirmation: Vec<Uuid>,
+}
+
+/// A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
+/// that site-local evening date, in schedule order, under the plan's own
+/// revision. A night with no stored plan reads empty at revision 0, and a
+/// plan keeps its revision after its last Target leaves. Writing it never
+/// changes a Target record.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlanRecord {
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub night: Date,
+    pub targets: Vec<Uuid>,
     pub revision: Revision,
     pub updated_at: Option<String>,
 }

@@ -276,6 +276,15 @@ pub struct ApplyPreview {
     /// The new View's footprint (PREP-FR-04): what the entries above take.
     /// The old View stays until the swap, so Copies needs room for both.
     pub footprint: ViewFootprint,
+    /// The installed View's footprint, zero before the first Apply. It stays
+    /// until the swap, so a Copies Apply needs room for both Views (J25 S5).
+    pub installed_footprint: ViewFootprint,
+    /// Free bytes on the processing location's volume; `None` when no
+    /// location is chosen or its volume can't be read.
+    pub free_bytes: Option<u64>,
+    /// A processing location is chosen but its free space could not be read;
+    /// the shortfall check is unknown, not passing.
+    pub free_unreadable: bool,
     pub foreign: Vec<ForeignFile>,
     /// Copies in the current View that differ from what `PlateVault`
     /// placed; they stay in `View (previous)/` (VSEL-AC-28).
@@ -285,6 +294,31 @@ pub struct ApplyPreview {
     /// Each light session's dark settings key: darks match within one key.
     pub dark_keys: BTreeMap<Uuid, String>,
     pub blockers: Vec<ApplyBlocker>,
+    /// "N corrected values" (J23 S10; PREP-FR-03): each corrected value the
+    /// new View's patched copies will carry, one per held session and
+    /// field, worked out as Apply reports them. Absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrected: Vec<CorrectedValue>,
+}
+
+/// One corrected value a View's patched copies carry (PREP-FR-03): a held
+/// session's field, as its frames' header holds it and as the catalog
+/// corrected it. One per session and field.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CorrectedValue {
+    /// The held session; `None` when the frame is no session's light.
+    pub session_id: Option<Uuid>,
+    #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
+    #[serde(default, with = "crate::iso_date::option")]
+    pub night: Option<time::Date>,
+    /// The capture field as the catalog names it, such as `object`.
+    pub field: String,
+    /// The value the source header holds; `None` when it holds none.
+    pub header: Option<String>,
+    /// The corrected catalog value; `None` when the correction clears it.
+    pub corrected: Option<String>,
 }
 
 /// What the user confirmed in the sheet.
@@ -393,6 +427,10 @@ pub struct ApplyReport {
     /// Applied. It claims nothing about what an application reads from
     /// them: per-tool delivery evidence is open (D-W123, J23 G10).
     pub corrected_values: u64,
+    /// Those corrected values, each with its session, field, header value
+    /// and corrected value; absent unless Applied with corrections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrected: Vec<CorrectedValue>,
     /// The isolated patched copies the installed View holds, one per held
     /// frame with a recorded correction; 0 unless Applied. Each was re-read
     /// to differ from its original only by its corrected header.

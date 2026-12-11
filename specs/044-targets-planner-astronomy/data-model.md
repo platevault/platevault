@@ -8,6 +8,23 @@ engine's per-night result shapes and the shared planning context (read-only proj
 
 ---
 
+## 0. Amended 2026-12-10 — library criteria and Project override (D-W175)
+
+Superseded for the usable altitude and darkness by the library planning criteria (owner's ruling
+of 2026-12-10, quoted in D-W175). The `usableAltitudeDeg` key and the per-site `twilight` field
+below are history. The per-site `minHorizonAltDeg` stays: `rise` / `set` and `visibleTonight`
+use it, never the criteria. The effective `min_altitude_deg` bounds usable imaging windows only,
+and a usable sample is also at or above `minHorizonAltDeg`. The live model is:
+
+| Store | Fields | Notes |
+| --- | --- | --- |
+| `library_plan_criteria` (one row, `id = 1`) | `min_altitude_deg`, `darkness`, `moon`, `min_duration_minutes`, `revision` | Seeded at revision 1: 30°, `astronomical`, spec 047's curves, 60 minutes. Settings saves it over its revision. |
+| `observing_sites.obstruction_floor_deg` (library site, D-W176) | `REAL NOT NULL DEFAULT 0`, in [0, 90) | The library site's obstruction floor, the rebuild's `minHorizonAltDeg`: rise, set, `visibleTonight`, Moon-up. Existing sites read 0. |
+| `project_plan_criteria_override` (one row per Project, optional) | the same four fields; the three scalar columns are `NULL` = inherit; `moon` is non-null JSON (`'{}'` by default) holding only the overridden bands, a band left out inheriting | Its own revision; no row = no override at revision 0. |
+
+Merge: field by field; the Moon per band, each band's curve as a whole. Full shape, SQL and IPC:
+[`plan-criteria-ipc.md`](../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4).
+
 ## 1. Persisted — settings extension (spec 018 store)
 
 Added to `SettingsState` in `crates/domain/core/src/settings.rs`, persisted in the SQLite `settings`
@@ -83,8 +100,8 @@ computed against a default.
 | Field | Type | Derivation |
 |-------|------|------------|
 | `maxAltDeg` | `number` | max of `samples[].altDeg` (= transit alt). |
-| `visibleTonight` | `boolean` | any dark-window sample with `altDeg ≥ usableAltitudeDeg` (FR-005). |
-| `totalImagingMinutes` | `number` | Σ dark-window intervals where `altDeg ≥ usableAltitudeDeg` (band-free — FR-005). |
+| `visibleTonight` | `boolean` | any dark-window sample with `altDeg ≥ minHorizonAltDeg`, the site floor (FR-005; amended by D-W175: was `usableAltitudeDeg`). It can be true with `totalImagingMinutes` 0 (D-W176). |
+| `totalImagingMinutes` | `number` | Σ dark-window intervals where `altDeg ≥ max(minHorizonAltDeg, usableAltitudeDeg)` (band-free — FR-005; the threshold is the effective minimum altitude, D-W175). |
 | `bestDate` | `{ dateMs: number; inDays: number }` | Date the target transits at local midnight (anti-solar; FR-009). Sortable by `inDays`. |
 | `separationScalars` | `{ atTransitDeg; minOverDarkDeg; atDarkMidpointDeg }` (each `number \| "moon-not-up"`) | Three reference separations (FR-020). |
 | `moonFreeMinutesByBand` | `Record<Band, number>` | Per band `b`: Σ dark-window intervals where `altDeg ≥ usableAltitudeDeg` **AND NOT** (`moonAlt > minHorizon` **AND** `separation < lorentzianMinSep(b, moonAge)`). The per-band rule + params come from **Track A (047)**; Track B integrates (FR-022). Bands: `Ha, SII, OIII, L, R, G, B`. |

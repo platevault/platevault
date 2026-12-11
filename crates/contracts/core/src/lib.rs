@@ -19,6 +19,7 @@ pub mod inbox;
 pub mod ingestion;
 pub mod inventory;
 pub mod inventory_frame;
+pub mod ipc_request;
 pub mod library_requests;
 pub mod lifecycle;
 pub mod log;
@@ -298,6 +299,41 @@ impl ContractError {
     #[must_use]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(error_code::ErrorCode::InternalError, message, ErrorSeverity::Blocking, false)
+    }
+
+    /// `validation.request_invalid` with one entry per offending field.
+    ///
+    /// The entries go in `details` as the 062 portable `field_errors` case
+    /// (`{ kind, fields: [{ field, reasonCode }] }`) and stay in
+    /// `fieldErrors` for the desktop's own readers.
+    #[must_use]
+    pub fn request_invalid(field_errors: Vec<FieldError>) -> Self {
+        let fields: Vec<Value> = field_errors
+            .iter()
+            .map(|e| serde_json::json!({ "field": e.field, "reasonCode": e.code }))
+            .collect();
+        let mut error = Self::new(
+            error_code::ErrorCode::ValidationRequestInvalid,
+            "Request is invalid.",
+            ErrorSeverity::Blocking,
+            false,
+        )
+        .with_details(serde_json::json!({ "kind": "field_errors", "fields": fields }));
+        error.field_errors = field_errors;
+        error
+    }
+
+    /// `resource.unavailable`: detail-free (`details` is `null`), so a
+    /// missing and an unauthorized resource look the same to the caller.
+    #[must_use]
+    pub fn resource_unavailable() -> Self {
+        Self::new(
+            error_code::ErrorCode::ResourceUnavailable,
+            "Resource unavailable.",
+            ErrorSeverity::Blocking,
+            false,
+        )
+        .with_details(Value::Null)
     }
 
     #[must_use]

@@ -223,6 +223,10 @@ pub struct ImportItem {
     pub destination_path: Option<NativePath>,
     /// Template tokens that resolved to their fallback.
     pub fallbacks: Vec<NamingFallback>,
+    /// Template tokens left out of `destination_path` for having no value, in
+    /// template order (STO-IMP-FR-07). Empty on records written before it.
+    #[serde(default)]
+    pub omitted: Vec<String>,
     pub rig: Option<ImportRig>,
     pub unknown_filter: Option<UnknownFilter>,
     pub phase: ImportItemPhase,

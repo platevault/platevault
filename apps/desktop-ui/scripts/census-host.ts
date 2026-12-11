@@ -9,7 +9,7 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
@@ -43,7 +43,7 @@ const LIBRARY_SESSION: LibrarySession_Serialize = {
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
 }
 
-const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
+const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
 const PROJECT: ProjectSummary = { id: PROJECT_ID, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
 const GROUP = "33333333-3333-3333-3333-333333333333"
 const INPUTS: ProjectInputs_Serialize = {
@@ -52,7 +52,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: GROUP, rigId: "rig-1", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    groups: [{ id: GROUP, rigId: "rig-1", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
     sessions: [{ sessionId: SESSION_ID, groupId: GROUP, placement: "framing", targetId: TARGET_ID, groupingRevision: 4, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
     captures: [],
   },
@@ -62,6 +62,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 const TONIGHT: Tonight_Serialize = {
@@ -121,8 +122,8 @@ const CALENDAR: PlanningCalendar_Serialize = {
   timeZone: "Europe/Amsterdam",
   criteria: CRITERIA,
   nights: [
-    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [] },
-    { night: "2026-10-30", moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [] },
+    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: "2026-10-30", moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
   ],
   method: "skymath",
   unavailableReason: null,
@@ -173,11 +174,20 @@ const ANSWERS: LibraryAnswers = {
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [] }),
-  // The Project header's Wrap up ▾ (D-W174): an open Project at its first item.
+  // Wrap up… in the Project menu (D-W180): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }) satisfies WrapUpStatus,
+  // Its first step's review: one copy in the View, ticked.
+  project_clean_up_review: () =>
+    ({
+      projectId: PROJECT_ID,
+      desiredRevision: 4,
+      generation: 1,
+      entries: [{ path: path("/Astro/Projects/Cygnus HOO/View/L_001.fit"), kind: { kind: "placed", seq: 1, placement: { kind: "copy" } }, sizeBytes: 48_000_000, preselected: true, otherProjects: [], retainedOriginal: { evidence: "missing" } }],
+    }) satisfies CleanUpReview,
   project_previous_items: () => [],
   archive_destinations: () => [],
   prepare_profiles: () => [PROFILE],
+  prepare_profile_detect: () => [{ name: "Siril", kind: "siril", executable: path("/Applications/Siril.app") }],
   planning_target_rows: () => targetsPage([row(M31)]),
   planning_project_windows: () => ({
     projectId: PROJECT_ID,

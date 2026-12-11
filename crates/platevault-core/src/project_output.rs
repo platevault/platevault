@@ -41,14 +41,15 @@ use workflow_artifacts::watcher::{check_stability, FileSnapshot, StabilityStatus
 
 use crate::calibration::Rules;
 use crate::custody::trash::{OsTrash, SystemTrash};
-use crate::custody::{observe_entry, observe_source};
+use crate::custody::{observe_entry, observe_source, observe_with_prefix};
 use crate::inventory::{self, VolumeCache};
 use crate::layout::{self, OUTPUT_FOLDER, PROCESSING_FOLDER};
 use crate::library::{blocking, Library};
 use crate::{
-    CalibrationRules, CaptureMetadata, Classification, EntryKind, ItemOutcome, ItemReason,
-    LibraryError, LibraryErrorCode, MasterOfferState, NativePath, ObservationFingerprint,
-    OutputKind, OutputObservation, OutputOrigin, OutputState, ProcessingMasterOffer, ReasonCode,
+    CalibrationMasterAge, CalibrationRules, CaptureMetadata, Classification, EntryEvidence,
+    EntryKind, InputKind, ItemOutcome, ItemReason, LibraryError, LibraryErrorCode,
+    MasterOfferState, NativePath, ObservationFingerprint, OutputKind, OutputObservation,
+    OutputOrigin, OutputState, ProcessingMasterListing, ProcessingMasterOffer, ReasonCode,
     TransferDestination, OUTPUT_PANELS,
 };
 
@@ -308,6 +309,95 @@ pub(crate) fn header_metadata(path: &Path) -> Option<CaptureMetadata> {
     raw.ok().flatten().map(|raw| CaptureMetadata::from(&raw))
 }
 
+/// How many leading bytes of `path` a header adapter reads: none for a file
+/// no adapter reads.
+fn header_prefix_limit(path: &Path) -> usize {
+    let Some(extension) = path.extension() else {
+        return 0;
+    };
+    let extension = extension.to_string_lossy().to_ascii_lowercase();
+    if FitsExtractor.supports_extension(&extension) {
+        metadata_fits::HEADER_PREFIX_MAX
+    } else if XisfExtractor.supports_extension(&extension) {
+        metadata_xisf::HEADER_PREFIX_MAX
+    } else {
+        0
+    }
+}
+
+/// [`header_metadata`] of `prefix`, the leading bytes of the file at `path`
+/// already read, so the header is of exactly those bytes.
+fn header_from_prefix(path: &Path, prefix: &[u8]) -> Option<CaptureMetadata> {
+    let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    let raw = if FitsExtractor.supports_extension(&extension) {
+        FitsExtractor.extract_from_prefix(path, prefix)
+    } else if XisfExtractor.supports_extension(&extension) {
+        XisfExtractor.extract_from_prefix(path, prefix)
+    } else {
+        return None;
+    };
+    raw.ok().flatten().map(|raw| CaptureMetadata::from(&raw))
+}
+
+/// One no-follow read of the file at `path`, reached from `root` one folder
+/// at a time: its evidence, with its digest, and the leading bytes a header
+/// adapter reads, taken from that same read. The seam tests replace.
+type ReadHashed<'a> = &'a dyn Fn(&Path, &Path) -> Result<(EntryEvidence, Vec<u8>), LibraryError>;
+
+fn read_hashed(root: &Path, path: &Path) -> Result<(EntryEvidence, Vec<u8>), LibraryError> {
+    observe_with_prefix(Some(root), path, header_prefix_limit(path))
+}
+
+const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
+    time::macros::format_description!("[year]-[month]-[day]");
+
+/// The capture date a master's header names (CAL-FR-15): its DATE-OBS, else
+/// DATE-LOC, else `None`. A value that is not a whole date or timestamp is
+/// skipped for the next.
+pub(crate) fn captured_on(observed: &CaptureMetadata) -> Option<time::Date> {
+    [observed.date_obs.as_deref(), observed.date_local.as_deref()]
+        .into_iter()
+        .find_map(|text| capture_date(text?))
+}
+
+/// The UTC calendar date of a FITS or XISF date value: `YYYY-MM-DD`, or that
+/// with `Thh:mm:ss` and optional fractional seconds. A timestamp with `Z` or
+/// a `+hh:mm`/`-hh:mm` offset is moved to UTC first; one without is read as
+/// written (FITS DATE-OBS is UTC). Anything else, including another
+/// separator than `T`, trailing text, an impossible time or a UTC date out
+/// of range, is `None`.
+fn capture_date(text: &str) -> Option<time::Date> {
+    const LOCAL: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second][optional [.[subsecond]]]"
+    );
+    const ZONED: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second][optional [.[subsecond]]][offset_hour sign:mandatory]:[offset_minute]"
+    );
+    let text = text.trim();
+    if let Ok(date) = time::Date::parse(text, DATE) {
+        return Some(date);
+    }
+    if let Ok(at) = time::PrimitiveDateTime::parse(text, LOCAL) {
+        return Some(at.date());
+    }
+    // `Rfc3339` skips the date-time separator without checking it, so the
+    // zoned form is spelled out here, `T` included.
+    if let Some(utc) = text.strip_suffix('Z') {
+        return time::PrimitiveDateTime::parse(utc, LOCAL).ok().map(time::PrimitiveDateTime::date);
+    }
+    let at = time::OffsetDateTime::parse(text, ZONED).ok()?;
+    let offset = at.offset();
+    if offset.whole_hours().abs() > 23 {
+        return None;
+    }
+    // Checked arithmetic, not `to_offset`: a UTC day outside the supported
+    // years is no date, never a panic (`checked_to_offset` still trips a
+    // debug assertion at the lower bound in `time` 0.3.54).
+    time::PrimitiveDateTime::new(at.date(), at.time())
+        .checked_sub(time::Duration::seconds(offset.whole_seconds().into()))
+        .map(time::PrimitiveDateTime::date)
+}
+
 /// A generated calibration master by CAL's classification of its header and
 /// name (CAL-FR-06), with the header it read: only a master, never a raw
 /// calibration frame.
@@ -328,27 +418,45 @@ struct MasterCandidate {
 }
 
 /// What reading one candidate found: a master hashed at the fingerprint it
-/// settled with, or no master.
+/// settled with, with the capture date its header named, or no master.
 struct Classified {
     candidate: MasterCandidate,
-    master: Option<(Classification, String)>,
+    master: Option<(Classification, String, Option<String>)>,
 }
 
-/// Classify each candidate and hash each master (blocking). A file that
-/// changed while it was read is left for the next pass.
-fn classify(candidates: Vec<MasterCandidate>) -> Vec<Classified> {
+/// Classify each candidate of `processing` and hash each master (blocking).
+/// A file that changed while it was read is left for the next pass.
+fn classify(processing: &Path, candidates: Vec<MasterCandidate>) -> Vec<Classified> {
+    classify_with(&read_hashed, processing, candidates)
+}
+
+/// [`classify`] through `read`. A master's classification and capture date
+/// come from the header bytes of the read that hashed it, never from another
+/// read of the path.
+fn classify_with(
+    read: ReadHashed<'_>,
+    processing: &Path,
+    candidates: Vec<MasterCandidate>,
+) -> Vec<Classified> {
     candidates
         .into_iter()
         .filter_map(|candidate| {
-            let Some((classification, _)) =
-                master_classification(&candidate.path, &candidate.relative)
+            // A cheap first look skips files that are not masters unhashed.
+            if master_classification(&candidate.path, &candidate.relative).is_none() {
+                return Some(Classified { candidate, master: None });
+            }
+            let (evidence, prefix) = read(processing, &candidate.path).ok()?;
+            let sha256 =
+                evidence.sha256.filter(|_| evidence.fingerprint == candidate.fingerprint)?;
+            let observed = header_from_prefix(&candidate.path, &prefix).unwrap_or_default();
+            let Some(classification) = Rules
+                .classify(&observed, &NativePath::from_path(&candidate.relative))
+                .filter(|classification| classification.master.is_some())
             else {
                 return Some(Classified { candidate, master: None });
             };
-            let evidence = observe_entry(&candidate.path).ok()?;
-            let sha256 =
-                evidence.sha256.filter(|_| evidence.fingerprint == candidate.fingerprint)?;
-            Some(Classified { candidate, master: Some((classification, sha256)) })
+            let captured = captured_on(&observed).and_then(|date| date.format(DATE).ok());
+            Some(Classified { candidate, master: Some((classification, sha256, captured)) })
         })
         .collect()
 }
@@ -451,6 +559,28 @@ pub(crate) fn holding(
     }
 }
 
+/// The capture date in the header of `source` while it holds the bytes with
+/// `sha256` (blocking): one rooted, no-follow read hashes the file and keeps
+/// its header bytes, and the date is read from those bytes only once their
+/// digest is `sha256`, so it is never another file's. `None` for a file that
+/// is gone, linked, rewritten or unreadable.
+fn verified_capture_date(processing: &Path, source: &Path, sha256: &str) -> Option<time::Date> {
+    verified_capture_date_with(&read_hashed, processing, source, sha256)
+}
+
+fn verified_capture_date_with(
+    read: ReadHashed<'_>,
+    processing: &Path,
+    source: &Path,
+    sha256: &str,
+) -> Option<time::Date> {
+    let (evidence, prefix) = read(processing, source).ok()?;
+    if evidence.kind != EntryKind::File || evidence.sha256.as_deref() != Some(sha256) {
+        return None;
+    }
+    captured_on(&header_from_prefix(source, &prefix)?)
+}
+
 /// Whether `source` is known not to be a regular file reached from
 /// `processing` through folders alone: an entry on the way is gone, a link,
 /// or not a folder, or the entry itself is not a regular file.
@@ -505,6 +635,62 @@ impl Library {
         project_id: Uuid,
     ) -> Result<Vec<OutputObservation>, LibraryError> {
         self.catalog().project_outputs(project_id).await
+    }
+
+    /// The Project's `Processing/` folder as its record names it, where the
+    /// file picker for Copy to Output starts; `None` until the Project has a
+    /// processing location. The folder need not exist yet.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; catalog errors.
+    pub async fn project_processing_folder(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<PathBuf>, LibraryError> {
+        let basis = self.catalog().output_basis(project_id).await?;
+        Ok(Place::of(&basis)?.map(|place| place.processing()))
+    }
+
+    /// Every generated master the Project's `Processing/` offered, hidden ones
+    /// included and listed as hidden (J26 S8-S9c, RES-FR-11, CAL-FR-06). A dark
+    /// or bias carries its age and Old flag from the capture date recorded
+    /// with its digest (CAL-FR-15); a flat is exempt. An offer recorded before
+    /// dates were kept is dated from its file only while that file, reached
+    /// from `Processing/` without a link, still holds the offered bytes. The
+    /// catalog inputs come from one snapshot, and today is read once.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; catalog errors.
+    pub async fn project_processing_master_offers(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ProcessingMasterListing>, LibraryError> {
+        let (basis, offers, settings) = self.catalog().processing_master_basis(project_id).await?;
+        let processing = Place::of(&basis)?.map(|place| place.processing());
+        let old_after_days = settings.calibration.old_master_after_days;
+        let today = time::OffsetDateTime::now_utc().date();
+        let mut listed = Vec::with_capacity(offers.len());
+        for offer in offers {
+            let captured = match (&offer.captured_on, &processing, offer.classification.kind) {
+                (_, _, InputKind::Flat) | (None, None, _) => None,
+                (Some(date), _, _) => time::Date::parse(date, DATE).ok(),
+                (None, Some(processing), _) => {
+                    let root = processing.clone();
+                    let file = processing.join(offer.path.relative_path()?);
+                    let sha256 = offer.sha256.clone();
+                    blocking(move || Ok(verified_capture_date(&root, &file, &sha256))).await?
+                }
+            };
+            let age = captured
+                .map(|date| CalibrationMasterAge::from_capture_date(date, today, old_after_days));
+            listed.push(ProcessingMasterListing {
+                hidden: offer.state == MasterOfferState::Dismissed,
+                age_days: age.map(|age| age.days),
+                old: age.is_some_and(|age| age.old),
+                offer,
+            });
+        }
+        Ok(listed)
     }
 
     /// Set the Kind and Channel of the Result at `path`, relative to the
@@ -666,7 +852,7 @@ impl Library {
         &self,
         project_id: Uuid,
     ) -> Result<OutputProtection, LibraryError> {
-        let basis = self.catalog().output_basis(project_id).await?;
+        let (basis, offers, _) = self.catalog().processing_master_basis(project_id).await?;
         let Some(place) = Place::of(&basis)? else {
             return Ok(OutputProtection {
                 output: None,
@@ -676,7 +862,6 @@ impl Library {
             });
         };
         let processing = place.processing();
-        let offers = self.catalog().processing_master_offers(project_id).await?;
         let masters = offers
             .iter()
             .filter(|offer| offer.state != MasterOfferState::Adopted)
@@ -736,5 +921,199 @@ impl OutputProtection {
             .iter()
             .find(|(source, _)| source == path)
             .map(|(_, digest)| digest.as_str())
+    }
+}
+
+#[cfg(test)]
+mod capture_date_tests {
+    use super::{capture_date, captured_on, CaptureMetadata};
+
+    fn day(text: &str) -> time::Date {
+        time::Date::parse(text, super::DATE).unwrap()
+    }
+
+    #[test]
+    fn whole_dates_and_timestamps_are_read() {
+        assert_eq!(capture_date("2026-09-01"), Some(day("2026-09-01")));
+        assert_eq!(capture_date(" 2026-09-01T22:00:00 "), Some(day("2026-09-01")));
+        assert_eq!(capture_date("2026-09-01T22:00:00.123456"), Some(day("2026-09-01")));
+        assert_eq!(capture_date("2026-09-01T22:00:00Z"), Some(day("2026-09-01")));
+    }
+
+    #[test]
+    fn an_offset_moves_the_timestamp_to_its_utc_day() {
+        assert_eq!(capture_date("2026-09-01T00:30:00+02:00"), Some(day("2026-08-31")));
+        assert_eq!(capture_date("2026-08-31T23:30:00-02:00"), Some(day("2026-09-01")));
+    }
+
+    #[test]
+    fn malformed_values_have_no_date() {
+        for text in [
+            "2026-09-01T99:99:99",
+            "2026-09-01garbage",
+            "2026-09-01T22:00",
+            "2026-09-01T22:00:00+25:00",
+            "2026-13-01",
+            "",
+            "yesterday",
+        ] {
+            assert_eq!(capture_date(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_date_obs_falls_back_to_date_loc_then_none() {
+        let both = CaptureMetadata {
+            date_obs: Some("2026-09-01T99:99:99".into()),
+            date_local: Some("2026-08-15T21:00:00".into()),
+            ..CaptureMetadata::default()
+        };
+        assert_eq!(captured_on(&both), Some(day("2026-08-15")));
+        let neither =
+            CaptureMetadata { date_obs: Some("2026-09-01x".into()), ..CaptureMetadata::default() };
+        assert_eq!(captured_on(&neither), None);
+        assert_eq!(captured_on(&CaptureMetadata::default()), None, "no date at all");
+    }
+
+    /// `Rfc3339` in `time` 0.3.54 skips the separator byte unchecked; a
+    /// zoned DATE-OBS with another separator is not a date.
+    #[test]
+    fn a_zoned_timestamp_needs_its_t_separator() {
+        for text in ["2026-09-01X22:00:00Z", "2026-09-01 22:00:00Z", "2026-09-01t22:00:00+02:00"] {
+            assert_eq!(capture_date(text), None, "{text:?}");
+        }
+        let header = CaptureMetadata {
+            date_obs: Some("2026-09-01X22:00:00Z".into()),
+            date_local: Some("2026-08-15T21:00:00".into()),
+            ..CaptureMetadata::default()
+        };
+        assert_eq!(captured_on(&header), Some(day("2026-08-15")));
+    }
+
+    /// A timestamp whose UTC day leaves the supported year range is no date,
+    /// never a panic.
+    #[test]
+    fn a_utc_day_out_of_range_falls_back_to_date_loc() {
+        assert_eq!(capture_date("9999-12-31T23:30:00-02:00"), None);
+        assert_eq!(capture_date("-9999-01-01T00:30:00+02:00"), None);
+        assert_eq!(capture_date("9999-12-31T21:30:00-02:00"), Some(day("9999-12-31")));
+        let header = CaptureMetadata {
+            date_obs: Some("9999-12-31T23:30:00-02:00".into()),
+            date_local: Some("2026-08-15".into()),
+            ..CaptureMetadata::default()
+        };
+        assert_eq!(captured_on(&header), Some(day("2026-08-15")));
+    }
+}
+
+/// The date and the digest of a master come from one read: a file replaced
+/// right after that read never lends its date to the digest.
+#[cfg(test)]
+mod single_read_tests {
+    use std::fs;
+    use std::path::Path;
+
+    use sha2::{Digest, Sha256};
+
+    use super::{
+        classify_with, read_hashed, verified_capture_date, verified_capture_date_with,
+        MasterCandidate, DATE,
+    };
+    use crate::inventory;
+
+    /// A FITS master dark whose DATE-OBS is `date` (same length for every date).
+    fn dark(date: &str) -> Vec<u8> {
+        let mut header = Vec::new();
+        for text in [
+            "SIMPLE  =                    T".to_owned(),
+            "BITPIX  =                   16".to_owned(),
+            "NAXIS   =                    0".to_owned(),
+            "IMAGETYP= 'Dark'".to_owned(),
+            "STACKCNT= 20".to_owned(),
+            format!("DATE-OBS= '{date}T22:00:00'"),
+            "END".to_owned(),
+        ] {
+            let mut card = [b' '; 80];
+            card[..text.len()].copy_from_slice(text.as_bytes());
+            header.extend_from_slice(&card);
+        }
+        header.resize(2880, b' ');
+        header
+    }
+
+    /// A reader that, right after the real read, rewrites the file in place
+    /// with `other` (same size) and puts its modification time back, so no
+    /// later metadata probe can tell.
+    fn swapping_after_read(
+        other: &[u8],
+    ) -> impl Fn(&Path, &Path) -> Result<(crate::EntryEvidence, Vec<u8>), crate::LibraryError> + '_
+    {
+        move |root, path| {
+            let read = read_hashed(root, path)?;
+            let modified = fs::metadata(path).unwrap().modified().unwrap();
+            fs::write(path, other).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+            Ok(read)
+        }
+    }
+
+    /// A reader that, right before the real read, rewrites the file in place
+    /// with `other` (same size) and puts its modification time back, so the
+    /// fingerprint still matches and only a read after the first look differs.
+    fn swapping_before_read(
+        other: &[u8],
+    ) -> impl Fn(&Path, &Path) -> Result<(crate::EntryEvidence, Vec<u8>), crate::LibraryError> + '_
+    {
+        move |root, path| {
+            let modified = fs::metadata(path).unwrap().modified().unwrap();
+            fs::write(path, other).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+            read_hashed(root, path)
+        }
+    }
+
+    fn day(text: &str) -> time::Date {
+        time::Date::parse(text, DATE).unwrap()
+    }
+
+    #[test]
+    fn a_legacy_offer_is_dated_from_the_bytes_its_digest_matched() {
+        let place = tempfile::tempdir().unwrap();
+        let processing = place.path();
+        let file = processing.join("master_dark.fits");
+        let first = dark("2026-09-01");
+        let second = dark("2025-01-01");
+        assert_eq!(first.len(), second.len());
+        fs::write(&file, &first).unwrap();
+        let sha256 = hex::encode(Sha256::digest(&first));
+
+        let read = swapping_after_read(&second);
+        assert_eq!(
+            verified_capture_date_with(&read, processing, &file, &sha256),
+            Some(day("2026-09-01")),
+            "the date is of the hashed bytes, not of the file that replaced them"
+        );
+        assert_eq!(verified_capture_date(processing, &file, &sha256), None, "digest now differs");
+    }
+
+    #[test]
+    fn a_new_offer_is_dated_from_the_bytes_it_hashed() {
+        let place = tempfile::tempdir().unwrap();
+        let processing = place.path();
+        let file = processing.join("master_dark.fits");
+        let first = dark("2026-09-01");
+        fs::write(&file, &first).unwrap();
+        let fingerprint = inventory::probe_fingerprint(&file).unwrap();
+        let candidate =
+            MasterCandidate { path: file, relative: "master_dark.fits".into(), fingerprint };
+
+        let second = dark("2025-01-01");
+        let read = swapping_before_read(&second);
+        let classified = classify_with(&read, processing, vec![candidate]);
+        let (_, sha256, captured) =
+            classified[0].master.as_ref().expect("the hashed bytes are a master dark");
+        // Dating from a read before the hash would pair B's digest with A's date.
+        assert_eq!(*sha256, hex::encode(Sha256::digest(&second)));
+        assert_eq!(captured.as_deref(), Some("2025-01-01"));
     }
 }

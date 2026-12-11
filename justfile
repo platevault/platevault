@@ -15,6 +15,9 @@ test:
     node scripts/assemble-updater-manifest.test.mjs
     node scripts/release/check-rc-provenance.test.mjs
     node scripts/release/stamp-candidate-version.test.mjs
+    node scripts/release/verify-updater-signatures.test.mjs
+    node scripts/release/macos-check-app-signature.test.mjs
+    node scripts/release/release-publish.test.mjs
 
 # Lint and format. This recipe is the single local definition of the lint set;
 # the root package.json `lint` script delegates here so the two cannot drift.

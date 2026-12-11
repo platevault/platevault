@@ -9,7 +9,7 @@
 //! shapes live here. Follows the `inventory.rs`/`targets.rs` free-fn idiom —
 //! no repo struct/trait.
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::repositories::inbox::InboxSourceGroupRow;
 use persistence_core::DbResult;
@@ -52,8 +52,8 @@ pub async fn get_source_group_by_id(
 ///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
-pub async fn set_manual_override_reset_stale(
-    pool: &SqlitePool,
+pub async fn set_manual_override_reset_stale_conn(
+    conn: &mut SqliteConnection,
     inbox_item_id: &str,
     relative_file_path: &str,
     frame_type: &str,
@@ -68,7 +68,7 @@ pub async fn set_manual_override_reset_stale(
     .bind(frame_type)
     .bind(inbox_item_id)
     .bind(relative_file_path)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }

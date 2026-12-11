@@ -369,6 +369,8 @@ impl Catalog {
             return Ok(BTreeMap::new());
         }
         let mut conn = self.reader().await?;
+        // One read transaction: the reference, previous-entry and held reads agree.
+        let mut conn = conn.begin().await?;
         let project = project_id.to_string();
         let ids = json_ids(sources)?;
         let mut add = |source: Uuid, other: Uuid, name: String| {
@@ -725,7 +727,7 @@ impl Catalog {
     /// `NotFound` for an operation no Trash step recorded.
     pub async fn wrap_up_trash(&self, storage_operation_id: Uuid) -> Result<WrapUpTrash> {
         let mut conn = self.reader().await?;
-        read_trash(&mut conn, storage_operation_id).await
+        read_trash_snapshot(&mut conn, storage_operation_id, || async {}).await
     }
 
     /// Every live capture of the library with its copies, read in one
@@ -750,7 +752,10 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn cleanup_holds(&self, assets: &BTreeSet<Uuid>) -> Result<BTreeMap<Uuid, String>> {
         let mut conn = self.reader().await?;
-        holds_now(&mut conn, assets).await
+        let mut snapshot = conn.begin().await?;
+        let holds = holds_now(&mut snapshot, assets).await?;
+        snapshot.rollback().await?;
+        Ok(holds)
     }
 
     /// Reserve items `seqs` of library clean-up `storage_operation_id` for
@@ -1051,10 +1056,33 @@ impl Catalog {
     }
 }
 
-async fn read_trash(
+// A Trash step read in its own read transaction, so a commit between its
+// items and its operation cannot pair them. `between` runs after the items
+// are read; production passes a no-op.
+async fn read_trash_snapshot<F, Fut>(
     conn: &mut SqliteConnection,
     storage_operation_id: Uuid,
-) -> Result<WrapUpTrash> {
+    between: F,
+) -> Result<WrapUpTrash>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let trash = read_trash_with(&mut snapshot, storage_operation_id, between).await?;
+    snapshot.rollback().await?;
+    Ok(trash)
+}
+
+async fn read_trash_with<F, Fut>(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+    between: F,
+) -> Result<WrapUpTrash>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let rows = sqlx::query(
         "SELECT seq, operation_id, trash_group, item_id, asset_id, recorded_at \
          FROM wrap_up_trash_items WHERE storage_operation_id = ?1 ORDER BY seq",
@@ -1062,6 +1090,7 @@ async fn read_trash(
     .bind(storage_operation_id.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    between().await;
     let first = rows
         .first()
         .ok_or_else(|| LibraryError::NotFound(format!("trash step {storage_operation_id}")))?;
@@ -1515,6 +1544,38 @@ const KEPT_LINKS: &str = "SELECT e.project_id, e.generation, e.seq, e.asset_id, 
          AND r.generation = e.generation AND r.seq = e.seq) \
      ORDER BY p.name, e.project_id, e.generation, e.seq";
 
+/// A session's confirmed Target designation, or `None` for Unclassified. Naming
+/// (Frame Review, Import, Archive) fills `{target}` from this, never from the
+/// frame's OBJECT label (D-W107, D-W129).
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt association record.
+pub async fn confirmed_target(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<Option<String>> {
+    let association = sqlx::query(
+        "SELECT state, evidence, target_id FROM associations \
+         WHERE session_id = ?1 AND kind = 'target'",
+    )
+    .bind(session_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(association) = association else { return Ok(None) };
+    let state: AssociationState = from_text(&association.try_get::<String, _>("state")?)?;
+    let evidence: Vec<EvidenceItem> = from_json(&association.try_get::<String, _>("evidence")?)?;
+    if !counts_as_confirmed(&state, &evidence) {
+        return Ok(None);
+    }
+    let Some(target_id) = association.try_get::<Option<String>, _>("target_id")? else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_scalar("SELECT designation FROM targets WHERE id = ?1")
+        .bind(target_id)
+        .fetch_optional(&mut *conn)
+        .await?)
+}
+
 /// A live frame copy of a session Archive may transfer.
 #[derive(Clone, Debug)]
 pub struct ArchiveAsset {
@@ -1549,6 +1610,8 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn archive_assets(&self, sessions: &BTreeSet<Uuid>) -> Result<Vec<ArchiveAsset>> {
         let mut conn = self.reader().await?;
+        // One read transaction: each row's session read agrees with the rows.
+        let mut conn = conn.begin().await?;
         let rows = sqlx::query(asset_sql!(live
             "WHERE a.session_id IN (SELECT value FROM json_each(?1)) \
              ORDER BY l.created_at, l.id, a.path_key"
@@ -1566,35 +1629,7 @@ impl Catalog {
                     .await?;
             let session_id =
                 parse_uuid(&session.ok_or_else(|| corrupt("archive frame without a session"))?)?;
-            let association = sqlx::query(
-                "SELECT state, evidence, target_id FROM associations \
-                 WHERE session_id = ?1 AND kind = 'target'",
-            )
-            .bind(session_id.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
-            let target = if let Some(association) = association {
-                let state: AssociationState =
-                    from_text(&association.try_get::<String, _>("state")?)?;
-                let evidence: Vec<EvidenceItem> =
-                    from_json(&association.try_get::<String, _>("evidence")?)?;
-                if counts_as_confirmed(&state, &evidence) {
-                    if let Some(target_id) =
-                        association.try_get::<Option<String>, _>("target_id")?
-                    {
-                        sqlx::query_scalar("SELECT designation FROM targets WHERE id = ?1")
-                            .bind(target_id)
-                            .fetch_optional(&mut *conn)
-                            .await?
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            let target = confirmed_target(&mut conn, session_id).await?;
             assets.push(ArchiveAsset { session_id, asset, target });
         }
         Ok(assets)
@@ -1610,6 +1645,8 @@ impl Catalog {
         assets: &BTreeSet<Uuid>,
     ) -> Result<Vec<KeptLinkRecord>> {
         let mut conn = self.reader().await?;
+        // One read transaction: each link's repoint read agrees with the links.
+        let mut conn = conn.begin().await?;
         let rows = sqlx::query(KEPT_LINKS)
             .bind(json_ids(assets)?)
             .bind(project.map(|id| id.to_string()))
@@ -1774,7 +1811,7 @@ impl Catalog {
     /// `NotFound` for an operation no archive journaled.
     pub async fn archive_run(&self, storage_operation_id: Uuid) -> Result<ArchiveRun> {
         let mut conn = self.reader().await?;
-        read_archive(&mut conn, storage_operation_id).await
+        read_archive_snapshot(&mut conn, storage_operation_id, || async {}).await
     }
 
     /// The latest durable Close/archive run for `project_id`, if it closed with an archive.
@@ -2068,15 +2105,47 @@ async fn journal_archive(
     Ok(storage)
 }
 
+// An archive run read in its own read transaction, so a commit between its
+// moves and its operation cannot pair them. `between` runs after the moves
+// are read; production passes a no-op.
+async fn read_archive_snapshot<F, Fut>(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+    between: F,
+) -> Result<ArchiveRun>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let run = read_archive_with(&mut snapshot, storage_operation_id, between).await?;
+    snapshot.rollback().await?;
+    Ok(run)
+}
+
+// Reads on the caller's transaction.
 async fn read_archive(
     conn: &mut SqliteConnection,
     storage_operation_id: Uuid,
 ) -> Result<ArchiveRun> {
+    read_archive_with(conn, storage_operation_id, || async {}).await
+}
+
+async fn read_archive_with<F, Fut>(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+    between: F,
+) -> Result<ArchiveRun>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let rows =
         sqlx::query("SELECT * FROM archive_moves WHERE storage_operation_id = ?1 ORDER BY seq")
             .bind(storage_operation_id.to_string())
             .fetch_all(&mut *conn)
             .await?;
+    between().await;
     let first = rows
         .first()
         .ok_or_else(|| LibraryError::NotFound(format!("archive {storage_operation_id}")))?;
@@ -2272,4 +2341,135 @@ pub async fn move_asset_record(
     let rebound = HashMap::from([(asset.id, (asset.fingerprint.clone(), fingerprint.clone()))]);
     rebind_association_bases(conn, &rebound).await?;
     Ok(at)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use platevault_model::ProjectOperationState;
+    use tokio::sync::MutexGuard;
+
+    use super::*;
+    use crate::project_view::project_state_support::{self, World};
+    use crate::test_support as support;
+
+    // A running operation of `kind` on a new Project, and a writer with
+    // foreign keys off, so the journal rows the test inserts need no storage
+    // journal, session, location or asset. `checked` turns them back on.
+    async fn running(
+        world: &World,
+        kind: ProjectOperationKind,
+    ) -> (Uuid, Uuid, MutexGuard<'_, SqliteConnection>) {
+        let project = world.project("Wrap up", Vec::new()).await;
+        let mut writer = world.catalog.writer().await.unwrap();
+        let operation =
+            project_operations::reserve_operation(&mut writer, project.id, kind).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut *writer).await.unwrap();
+        (project.id, operation.id, writer)
+    }
+
+    async fn checked(mut writer: MutexGuard<'_, SqliteConnection>) {
+        sqlx::query("PRAGMA foreign_keys = ON").execute(&mut *writer).await.unwrap();
+    }
+
+    // A second connection marks the item and settles the operation in one
+    // commit, between the reader's item read and its operation read.
+    async fn settle(world: &World, item: &'static str, operation: Uuid, storage: Uuid) {
+        let mut writer = world.catalog.writer().await.unwrap();
+        let mut txn = writer.begin().await.unwrap();
+        sqlx::query(item).bind(storage.to_string()).execute(&mut *txn).await.unwrap();
+        sqlx::query(
+            "UPDATE project_operations SET state = 'settled', settled_at = 't' WHERE id = ?1",
+        )
+        .bind(operation.to_string())
+        .execute(&mut *txn)
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        drop(writer);
+    }
+
+    #[tokio::test]
+    async fn wrap_up_trash_reads_items_and_operation_from_one_snapshot() {
+        let world = project_state_support::world().await;
+        let (project, operation, mut writer) = running(&world, ProjectOperationKind::Trash).await;
+        let storage = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO wrap_up_trash_items (storage_operation_id, seq, project_id, \
+             operation_id, trash_group) VALUES (?1, 0, ?2, ?3, 'processing_files')",
+        )
+        .bind(storage.to_string())
+        .bind(project.to_string())
+        .bind(operation.to_string())
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        checked(writer).await;
+        let mut conn = world.catalog.reader().await.unwrap();
+        let read = read_trash_snapshot(&mut conn, storage, || {
+            settle(
+                &world,
+                "UPDATE wrap_up_trash_items SET recorded_at = 't' WHERE storage_operation_id = ?1",
+                operation,
+                storage,
+            )
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(!read.items[0].recorded, "{read:?}");
+        assert_eq!(read.operation.state, ProjectOperationState::Active, "{read:?}");
+        let fresh = world.catalog.wrap_up_trash(storage).await.unwrap();
+        assert!(fresh.items[0].recorded, "{fresh:?}");
+        assert_eq!(fresh.operation.state, ProjectOperationState::Settled, "{fresh:?}");
+    }
+
+    #[tokio::test]
+    async fn archive_run_reads_moves_and_operation_from_one_snapshot() {
+        let world = project_state_support::world().await;
+        let (project, operation, mut writer) = running(&world, ProjectOperationKind::Archive).await;
+        let storage = Uuid::new_v4();
+        let path = path_key(&NativePath::from_path(Path::new("a.fits")));
+        let fingerprint = ObservationFingerprint {
+            identity: FileIdentity { volume: support::volume(), file_id: Some("1".into()) },
+            size_bytes: 5,
+            modified_ns: 1,
+            content_sha256: None,
+        };
+        sqlx::query(
+            "INSERT INTO archive_moves (storage_operation_id, seq, project_id, \
+             project_operation_id, session_id, asset_id, from_location_id, from_path, \
+             from_fingerprint, to_location_id, to_path, size_bytes, links) \
+             VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6, ?7, 5, '[]')",
+        )
+        .bind(storage.to_string())
+        .bind(project.to_string())
+        .bind(operation.to_string())
+        .bind(Uuid::new_v4().to_string())
+        .bind(Uuid::new_v4().to_string())
+        .bind(Uuid::new_v4().to_string())
+        .bind(&path)
+        .bind(to_json(&fingerprint).unwrap())
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        checked(writer).await;
+        let mut conn = world.catalog.reader().await.unwrap();
+        let read = read_archive_snapshot(&mut conn, storage, || {
+            settle(
+                &world,
+                "UPDATE archive_moves SET repointed_at = 't' WHERE storage_operation_id = ?1",
+                operation,
+                storage,
+            )
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        let state = |run: &ArchiveRun| run.project_operation.as_ref().map(|op| op.state);
+        assert!(!read.moves[0].repointed, "{read:?}");
+        assert_eq!(state(&read), Some(ProjectOperationState::Active), "{read:?}");
+        let fresh = world.catalog.archive_run(storage).await.unwrap();
+        assert!(fresh.moves[0].repointed, "{fresh:?}");
+        assert_eq!(state(&fresh), Some(ProjectOperationState::Settled), "{fresh:?}");
+    }
 }

@@ -34,6 +34,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 const criteria: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "min_separation", minSeparationDeg: 40 }, minDurationMinutes: 60 }
@@ -51,7 +52,7 @@ const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.
 
 /** `planning_target_rows` scoped to the Project: the night's basis, Moon and darkness at `siteId`, or `no_site` without one. */
 function nightPage(siteId: string | null): TargetsPage_Serialize {
-  const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [] }
+  const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [], storedCriteria: null }
   if (!siteId) return { ...base, basis: null, moon: null, darkness: null, planningUnavailable: "no_site" }
   return {
     ...base,

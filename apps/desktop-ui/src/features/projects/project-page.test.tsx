@@ -38,7 +38,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
     sessions: [{ sessionId: S1, groupId: G1, placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z" }],
     captures: [],
   },
@@ -48,10 +48,11 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
+  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
 }
 
 function report(over: Partial<ApplyReport_Serialize> = {}): ApplyReport_Serialize {
@@ -349,12 +350,10 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host({ project_wrap_up_status: () => status({ records: [recorded("clean_up"), recorded("trash")], current: "archive" }) })
     renderAt(`/projects/${P}`)
-    await openWrapUp(user)
-    await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
-    const dialog = await screen.findByRole("dialog", { name: m.wrapup_archive_title() })
+    const dialog = await openWrapUp(user)
     await waitFor(() => expect(sent("library_list_locations").length).toBeGreaterThan(0))
-    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
-    await waitFor(() => expect(archive).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.wrapup_archive_title() })} · ${m.wrapup_no_archive_location()}`))
+    const archive = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await waitFor(() => expect(archive).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.projects_wrap_up_archive_and_close() })} · ${m.wrapup_no_archive_location()}`))
     expect(archive).toHaveAttribute("aria-disabled", "true")
     await user.click(archive)
     expect(sent("project_close")).toHaveLength(0)
@@ -603,17 +602,17 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
     expect(sent("project_set_subjects")).toEqual([])
   })
 
-  it("keeps Save unavailable without a rig", async () => {
+  it("saves with no rig", async () => {
     const user = userEvent.setup()
-    const { sent } = host(answers())
+    const { sent } = host(answers({ project_set_rigs: () => ({ ...record, revision: 5, rigIds: [] }) }))
     const dialog = await openSubjects(user)
     await user.click(within(dialog).getByRole("checkbox", { name: "RedCat" }))
     await user.click(within(dialog).getByRole("checkbox", { name: "Esprit" }))
     const save = within(dialog).getByRole("button", { name: m.settings_save() })
-    expect(save).toHaveAttribute("aria-disabled", "true")
-    expect(save).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
+    expect(save).not.toHaveAttribute("aria-disabled", "true")
     await user.click(save)
-    expect(sent("project_set_rigs")).toEqual([])
+    await waitFor(() => expect(sent("project_set_rigs")).toHaveLength(1))
+    expect(sent("project_set_rigs")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, rigIds: [] })
   })
 })
 
@@ -1038,5 +1037,62 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     await run([...many(3, included, 0), ...many(2, unusable, 10), ...many(4, user, 20)])
     expect(await screen.findByText("3 / 9")).toBeInTheDocument()
     expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+})
+
+describe("Held frames of a frozen Project (LIB-FR-18)", { timeout: TEST_MS }, () => {
+  const copy = (assetId: string) => ({ captureKey: `k-${assetId}`, sessionId: S1, copies: [{ assetId }], inclusion: { state: "included" as const, basis: "usable" as const }, qualityWhenAdded: "usable" as const })
+  it.each(["closed", "archived"] as const)("marks the trashed copy of a %s Project Trashed and leaves its live sibling plain", async (lifecycle) => {
+    const inputs = { ...INPUTS, desired: { ...INPUTS.desired, lifecycle, captures: [copy("live-a"), copy("gone-a")] }, heldFrames: [{ captureKey: "k-live-a", assetId: "live-a", state: "resolved" as const }, { captureKey: "k-gone-a", assetId: "gone-a", state: "trashed" as const }] }
+    host({ project_list: () => [summary(lifecycle)], project_inputs: () => inputs })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const marks = await screen.findAllByText(m.status_trashed())
+    expect(marks).toHaveLength(1)
+    expect(marks[0]).toHaveAttribute("data-asset-id", "gone-a")
+    expect(document.querySelector("[data-asset-id='live-a']")).toBeNull()
+  })
+})
+
+describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: TEST_MS }, () => {
+  const suggestion = { sessionId: S1, subjectId: "s1", rigId: "rig-redcat", basis: {}, blockers: [] }
+  const withInputs = () => ({ project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
+  const cases: [string, ProjectSummary, string][] = [
+    ["no subject", { ...summary(), subjects: [] }, m.project_subject_required()],
+    ["no rig", { ...summary(), rigCount: 0 }, m.project_rig_required()],
+  ]
+
+  it.each(cases)("disables Apply and both suggestion buttons with %s, and the hover names it", async (_name, header, reason) => {
+    host({ ...withInputs(), project_list: () => [header] })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const apply = await screen.findByRole("button", { name: `${m.project_apply()}…` })
+    expect(apply).toHaveAttribute("aria-disabled", "true")
+    expect(apply).toHaveAccessibleDescription(expect.stringContaining(reason))
+    const addAll = await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })
+    expect(addAll).toHaveAttribute("aria-disabled", "true")
+    expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
+  })
+
+  it("shows the row Add reason only on hover or focus, not before", async () => {
+    host({ ...withInputs(), project_list: () => [{ ...summary(), subjects: [] }] })
+    renderAt(`/projects/${P}`)
+    const user = userEvent.setup()
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    // The suggestion table is the second with row menus; its row menu is the last one.
+    await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
+    const add = await screen.findByRole("menuitem", { name: m.verb_add() })
+    expect(add).toHaveAccessibleDescription(m.project_subject_required())
+    expect(screen.queryByText(m.project_subject_required(), { selector: ":not(.sr-only)" })).toBeNull()
+    await user.hover(add)
+    expect((await screen.findAllByText(m.project_subject_required())).some((e) => !e.classList.contains("sr-only"))).toBe(true)
+  })
+
+  it("enables Apply and Add suggested with one subject and one rig", async () => {
+    host(withInputs())
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    await waitFor(() => expect(screen.getByRole("button", { name: `${m.project_apply()}…` })).not.toHaveAttribute("aria-disabled", "true"))
+    expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
   })
 })

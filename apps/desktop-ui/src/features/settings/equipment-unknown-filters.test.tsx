@@ -15,7 +15,7 @@ import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { catalog, settingsHost } from "./__fixtures__/settings-host"
+import { catalog, refusal, settingsHost } from "./__fixtures__/settings-host"
 import { guessBands } from "./equipment-unknown-filters"
 
 const TEST_MS = 30_000
@@ -53,8 +53,8 @@ function serve(opts: { hiddenGate?: Promise<void>; failUnknown?: () => boolean }
   return host
 }
 
-function renderAt(url: string) {
-  render(<AppRoot router={createAppRouter(createMemoryHistory({ initialEntries: [url] }))} client={createQueryClient()} />)
+function renderAt(url: string, client = createQueryClient()) {
+  render(<AppRoot router={createAppRouter(createMemoryHistory({ initialEntries: [url] }))} client={client} />)
   return userEvent.setup()
 }
 
@@ -137,12 +137,92 @@ describe.each(LOCALES)("Settings › Equipment unknown filters in %s", (locale) 
         equipmentId: "rig-1",
         expectedRevision: 2,
         filters: [
-          { id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
-          { id: "f-oiii", name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
-          { id: null, name: "Halpha", matchValues: ["Halpha"], bands: ["Ha"] },
+          { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
+          { id: "f-oiii", createId: null, name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
+          { id: null, createId: expect.any(String), name: "Halpha", matchValues: ["Halpha"], bands: ["Ha"] },
         ],
+        edits: [],
+        removed: [],
       })
+      expect(host.submissionIds("rig_filters_save")).toEqual([expect.any(String)])
       await waitFor(() => expect(screen.queryByText(TITLE())).toBeNull())
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Retry of an Add filter save whose reply was lost sends the same ids and adds Halpha once",
+    async () => {
+      const host = serve()
+      let lost = false
+      const answer = host.handler
+      host.handler = (command, args) => {
+        const result = answer(command, args)
+        if (command === "rig_filters_save" && !lost) {
+          lost = true
+          throw refusal("persistence_failure")
+        }
+        return result
+      }
+      const user = renderAt("/settings/equipment")
+      await user.click(within(await notice()).getByRole("button", { name: new RegExp(`^${m.equipment_add_filter()}…?$`) }))
+      const dialog = await screen.findByRole("dialog", { name: m.equipment_add_value({ value: "Halpha" }) })
+      const save = () => within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) })
+      await user.click(save())
+      await waitFor(() => expect(host.sent("rig_filters_save")).toHaveLength(1))
+      await user.click(save())
+      await waitFor(() => expect(host.sent("rig_filters_save")).toHaveLength(2))
+      const [first, second] = host.sent("rig_filters_save")
+      expect(second).toEqual(first)
+      const [a, b] = host.submissionIds("rig_filters_save")
+      expect(a).toEqual(expect.any(String))
+      expect(b).toBe(a)
+      // The retry answers the recorded save, so it succeeds instead of meeting the list's new revision.
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII", "Halpha"])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "while a lost save's outcome is unknown the bands are locked, and Retry after a rig refresh resends it unchanged",
+    async () => {
+      const host = serve()
+      let lost = false
+      const answer = host.handler
+      host.handler = (command, args) => {
+        const result = answer(command, args)
+        if (command === "rig_filters_save" && !lost) {
+          lost = true
+          throw refusal("persistence_failure")
+        }
+        return result
+      }
+      const client = createQueryClient()
+      const user = renderAt("/settings/equipment", client)
+      await user.click(within(await notice()).getByRole("button", { name: new RegExp(`^${m.equipment_add_filter()}…?$`) }))
+      const dialog = await screen.findByRole("dialog", { name: m.equipment_add_value({ value: "Halpha" }) })
+      const save = () => within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) })
+      await user.click(save())
+      await waitFor(() => expect(host.sent("rig_filters_save")).toHaveLength(1))
+      // The rig list refreshes: it now holds the committed Halpha at a new revision.
+      const reads = () => host.calls.filter((c) => c.command === "library_list_rig_filters").length
+      const before = reads()
+      await act(() => client.invalidateQueries())
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+      const oiii = within(within(dialog).getByRole("group", { name: m.equipment_bands() })).getByRole("checkbox", { name: "OIII" })
+      expect(oiii).toHaveAttribute("aria-disabled", "true")
+      await user.click(oiii)
+      expect(oiii).not.toBeChecked()
+      expect(within(dialog).getByRole("button", { name: m.verb_cancel() })).toBeEnabled()
+      await user.click(save())
+      await waitFor(() => expect(host.sent("rig_filters_save")).toHaveLength(2))
+      const [first, second] = host.sent("rig_filters_save")
+      expect(second).toEqual(first)
+      const [a, b] = host.submissionIds("rig_filters_save")
+      expect(b).toBe(a)
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.filters.filters.map((f) => f.name)).toEqual(["Ha", "OIII", "Halpha"])
     },
     TEST_MS,
   )

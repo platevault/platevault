@@ -33,7 +33,7 @@ use crate::project_groups::{
 };
 use crate::{
     AdmissionBasis, AdmissionRefusal, ExpectedSession, FramingEvidence, GroupKeywords, GroupName,
-    GroupOrigin, LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded,
+    GroupOrigin, HeldFrame, LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded,
     ProjectDesired, ProjectGroup, ProjectInput, ProjectSuggestion, ProjectViewSettings,
     ReferenceKind, Revision, SessionPlacement,
 };
@@ -73,10 +73,16 @@ pub struct ProjectInputs {
     pub suggestions: Vec<ProjectSuggestion>,
     pub panels: Vec<crate::project_groups::PanelOutline>,
     pub panel_offers: Vec<crate::project_groups::PanelOffer>,
+    /// Every held copy and whether it still resolves to a live frame.
+    pub held_frames: Vec<HeldFrame>,
 }
 
-const UNKNOWN_OPTICS: OpticsSignature =
-    OpticsSignature { camera_id: None, focal_length_mm: None, reducer: None };
+const UNKNOWN_OPTICS: OpticsSignature = OpticsSignature {
+    camera_id: None,
+    telescope_id: None,
+    focal_length_mm: None,
+    reducer_id: None,
+};
 
 impl Library {
     /// The Project's Sessions step. Read-only.
@@ -86,7 +92,7 @@ impl Library {
     /// record.
     pub async fn project_inputs(&self, id: Uuid) -> Result<ProjectInputs, LibraryError> {
         let catalog = self.catalog();
-        let desired = catalog.project_desired(id).await?;
+        let (desired, held_frames) = catalog.project_desired_and_held_frames(id).await?;
         let workflow = catalog.workflow_settings().await?.0;
         let keywords =
             desired.settings.keywords.clone().unwrap_or_else(|| workflow.keywords.clone());
@@ -99,7 +105,16 @@ impl Library {
         let panel_offers = crate::project_groups::panel_offers(&desired.groups, &workflow.framing);
         let pending = catalog.project_pending_changes(id).await?;
         let suggestions = catalog.project_suggestions(id).await?;
-        Ok(ProjectInputs { desired, keywords, folders, pending, suggestions, panels, panel_offers })
+        Ok(ProjectInputs {
+            desired,
+            keywords,
+            folders,
+            pending,
+            suggestions,
+            panels,
+            panel_offers,
+            held_frames,
+        })
     }
 
     /// Add whole sessions to Project `id` in one edit (PRJ-FR-08): each into

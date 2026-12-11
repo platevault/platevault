@@ -123,6 +123,10 @@ jobs:
         id: filter
         with:
           list-files: csv
+          # Needs v4.0.3+. With no '!' pattern a filter matches as with 'some';
+          # `unclassified` below is the one filter that uses excludes. ('every'
+          # would apply to every filter and turn their OR lists into ANDs.)
+          predicate-quantifier: some-with-excludes
           filters: |
             all:
               - '**'
@@ -193,75 +197,65 @@ jobs:
               - 'PRODUCT.md'
               - 'CLAUDE.md'
               - 'AGENTS.md'
+            # True when some changed file matches none of the patterns above,
+            # so a doc beside it cannot hide it. The '!' list is every pattern
+            # of the other filters (except `all`), verbatim;
+            # scripts/ci/test-decide-lanes.sh fails when the two drift.
+            # Accepted gap: a filename containing a line break matches no filter, so it is not flagged here.
+            unclassified:
+              - '**'
+              - '!justfile'
+              - '!scripts/**'
+              - '!.github/workflows/ci.yml'
+              - '!**/Cargo.toml'
+              - '!Cargo.lock'
+              - '!**/package.json'
+              - '!pnpm-lock.yaml'
+              - '!apps/desktop/vitest.config.ts'
+              - '!apps/desktop/vite.config.ts'
+              - '!apps/desktop/vitest.setup.ts'
+              - '!apps/desktop/tsconfig*.json'
+              - '!apps/desktop/src/styles/**'
+              - '!apps/desktop/messages/**'
+              - '!packages/**'
+              - '!crates/**'
+              - '!apps/desktop/src-tauri/**'
+              - '!tests/**'
+              - '!**/*.rs'
+              - '!assets/seed/**'
+              - '!apps/desktop/src/**'
+              - '!apps/desktop-ui/**'
+              - '!apps/desktop/public/**'
+              - '!apps/desktop/index.html'
+              - '!**/*.ts'
+              - '!**/*.tsx'
+              - '!**/*.css'
+              - '!specs/*/contracts/**'
+              - '!docs/**'
+              - '!e2e-agentic-test/**'
+              - '!specs/**'
+              - '!**/*.md'
+              - '!.apm/**'
+              - '!PRODUCT.md'
+              - '!CLAUDE.md'
+              - '!AGENTS.md'
       - id: decide
         shell: bash
+        env:
+          ALL: ${{ steps.filter.outputs.all }}
+          FORCE_FULL_SHARED: ${{ steps.filter.outputs.force_full_shared }}
+          FORCE_FULL_RUST: ${{ steps.filter.outputs.force_full_rust }}
+          FORCE_FULL_FRONTEND: ${{ steps.filter.outputs.force_full_frontend }}
+          FRONTEND_FULL: ${{ steps.filter.outputs.frontend_full }}
+          RUST: ${{ steps.filter.outputs.rust }}
+          FRONTEND: ${{ steps.filter.outputs.frontend }}
+          SCRIPTS: ${{ steps.filter.outputs.scripts }}
+          DOCS: ${{ steps.filter.outputs.docs }}
+          UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
         run: |
           set -euo pipefail
-          shared="${{ steps.filter.outputs.force_full_shared }}"
-          rust=false
-          frontend=false
-          if [ "$shared" = "true" ] || [ "${{ steps.filter.outputs.force_full_rust }}" = "true" ] || [ "${{ steps.filter.outputs.rust }}" = "true" ]; then
-            rust=true
-          fi
-          # `frontend_full` activates the frontend lane as well as widening it.
-          # The two were independent, which was incoherent: an i18n catalogue
-          # change (`apps/desktop/messages/**`, JSON — matched by frontend_full
-          # but by no other frontend pattern) set frontend_full=true while
-          # leaving the lane off, so the flag asked for every frontend spec while
-          # no frontend step ran at all. It also activated no lane, which made
-          # such a PR unmergeable for the same reason described below.
-          if [ "$shared" = "true" ] || [ "${{ steps.filter.outputs.force_full_frontend }}" = "true" ] || [ "${{ steps.filter.outputs.frontend }}" = "true" ] || [ "${{ steps.filter.outputs.frontend_full }}" = "true" ]; then
-            frontend=true
-          fi
-          # Fail closed on paths no filter recognises. The filter list is an
-          # allowlist of things we know how to classify; a path matching none of
-          # them is not evidence that nothing can break, it is evidence that we
-          # do not know. `apps/desktop/scripts/*.mjs` (the token generator) and
-          # `.design-sync/**` both land here today.
-          #
-          # Without this, such a change activates no lane, so `integration` is
-          # skipped and its required contexts are never published — the PR is
-          # unmergeable. Treating the unknown as "run everything" makes it both
-          # mergeable and actually tested, instead of green because nothing ran.
-          # Every meaningful filter counts as "recognised", including the
-          # force_full_* ones. Omitting them would drag a Cargo.lock bump — which
-          # matches force_full_rust but not `rust` — into the catch-all and run
-          # the frontend suite too, exactly the lane separation the filter
-          # comments above argue for.
-          if [ "${{ steps.filter.outputs.all }}" = "true" ] \
-            && [ "${{ steps.filter.outputs.rust }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.frontend }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.frontend_full }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.force_full_shared }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.force_full_rust }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.force_full_frontend }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.scripts }}" != "true" ] \
-            && [ "${{ steps.filter.outputs.docs }}" != "true" ]; then
-            echo "::notice::No path filter matched this change; running both lanes rather than assuming it is inert."
-            rust=true
-            frontend=true
-          fi
-          # frontend_full: run every vitest spec rather than the `related`
-          # subset. Any shared driver or lockfile change, or a frontend input
-          # invisible to the module graph, disables scoping.
-          frontend_full=false
-          if [ "$shared" = "true" ] \
-            || [ "${{ steps.filter.outputs.force_full_frontend }}" = "true" ] \
-            || [ "${{ steps.filter.outputs.frontend_full }}" = "true" ]; then
-            frontend_full=true
-          fi
-          # docs_only: at least one doc changed and nothing drives Rust/frontend.
-          docs_only=false
-          if [ "$rust" = "false" ] && [ "$frontend" = "false" ] && [ "${{ steps.filter.outputs.docs }}" = "true" ]; then
-            docs_only=true
-          fi
-          {
-            echo "rust=$rust"
-            echo "frontend=$frontend"
-            echo "frontend_full=$frontend_full"
-            echo "docs_only=$docs_only"
-          } >> "$GITHUB_OUTPUT"
-          echo "changes: rust=$rust frontend=$frontend frontend_full=$frontend_full docs_only=$docs_only scripts=${{ steps.filter.outputs.scripts }}"
+          bash scripts/ci/test-decide-lanes.sh
+          bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
       # PR that reintroduces an ignore rule for `.github/` may touch nothing
@@ -672,6 +666,19 @@ jobs:
           cargo nextest run --profile ci -p desktop_shell --no-tests=fail
           -E 'binary(catalog_owner_process) | test(/refusal_tests::/)'
 
+      # The dev MCP bridge endpoint code exists only with `dev-tools`, and the
+      # desktop_shell pair (the binary the E2E harness launches) also needs
+      # `e2e` to run two copies at once. The steps above build neither, so the
+      # endpoint unit tests and the two-app process tests run here, under Xvfb.
+      - name: MCP bridge endpoint tests (Linux, Xvfb, e2e + dev-tools)
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        env:
+          PV_REQUIRE_DISPLAY: '1'
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24"
+          cargo nextest run --profile ci -p desktop_shell --features e2e,dev-tools --no-tests=fail
+          -E 'binary(mcp_bridge_endpoints) | test(/mcp_bridge_endpoint::/)'
+
       # nextest does not run doctests; keep them in a dedicated step. Doctest
       # output is OS-agnostic, so Linux-only avoids running it 3x.
       - name: Rust doctests
@@ -1023,6 +1030,12 @@ jobs:
       # port must be free, the server must stay alive and must serve this run's marker.
       - name: Install Playwright chromium (desktop-ui)
         run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
+      # J42 keyboard-only driver (apps/desktop-ui/e2e): the @astro-plan/desktop step above runs tests/e2e, not this directory. The list line shows all six cases in the log.
+      - name: J42 keyboard driver (desktop-ui)
+        working-directory: apps/desktop-ui
+        run: |
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts --list
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts
       - name: Rendered census budgets (desktop-ui, dev server)
         working-directory: apps/desktop-ui
         timeout-minutes: 15
@@ -1114,6 +1127,42 @@ jobs:
   # `just` — so it adds negligible wall-clock time to the post-merge queue.
   # It is NOT a branch-protection required check; it is a canary that surfaces
   # accumulated debt on main before it can block a contributor's PR.
+  # The release publishing scripts on each runner OS the release matrix uses,
+  # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
+  # runner. It also checks the shape of build-installers.yml and
+  # signed-build-check.yml (one publish job behind the whole matrix, no
+  # mapfile, no --clobber, a keyless candidate guard before the signing job),
+  # and scripts/macos-check-app-signature.sh with stubbed codesign. It
+  # reads no secret and writes no release.
+  release-scripts:
+    name: Release scripts (${{ matrix.os }})
+    needs: changes
+    if: >-
+      needs.changes.outputs.scripts == 'true'
+      || contains(needs.changes.outputs.all_files, '.github/workflows/build-installers.yml')
+      || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Release publishing tests
+        run: node scripts/release/release-publish.test.mjs
+      - name: Updater signature verifier tests
+        run: node scripts/release/verify-updater-signatures.test.mjs
+      # Stubbed codesign and hdiutil; needs bash and openssl, so not Windows.
+      - name: macOS signature checker tests
+        if: runner.os != 'Windows'
+        run: node scripts/release/macos-check-app-signature.test.mjs
+
   dead-caller-main:
     name: Dead-caller ratchet (main)
     if: github.event_name == 'push'

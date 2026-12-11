@@ -1,9 +1,10 @@
 /**
- * Wrap up ▾ in the Project header (owner 2026-12-10, D-W174): Close, Clean
- * up, Move to Trash and Archive, with no Wrap up stage; the old stage link
- * redirects. Close's dialog has a title and one confirm; confirming closes the
- * Project with `archive: null`, leaving every file where it is. Escape and
- * Cancel send nothing, and Archive never closes without an archive.
+ * Wrap up… in the Project menu (D-W180): one guided dialog, no Wrap up ▾
+ * dropdown and no Wrap up stage; the old stage link redirects. Finish offers
+ * Archive, read Archive and close, or Close without archive, read Close
+ * project, which closes with `archive: null` and leaves every file where it
+ * is. Escape and Cancel send nothing, and Archive never closes without an
+ * archive.
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
@@ -35,6 +36,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 const recorded = (step: "clean_up" | "trash") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
 const atArchive: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive" }
@@ -121,41 +123,31 @@ afterEach(() => {
   resetArchiveChoices()
 })
 
-async function openItem(user: ReturnType<typeof userEvent.setup>, label: string) {
-  await openWrapUp(user)
-  await user.click(await screen.findByRole("menuitem", { name: `${label}…` }))
-  return screen.findByRole("dialog", { name: label })
-}
+const closeChoice = () => screen.getByText(m.projects_wrap_up_close_without_archive())
 
 describe("Wrap up in the Project header", { timeout: TEST_MS }, () => {
-  it("is a header dropdown listing Close, Clean up, Move to Trash and Archive, in that order", async () => {
+  it("is one Wrap up… item in the Project menu, with no Wrap up dropdown", async () => {
     const user = userEvent.setup()
     host(atArchive)
     renderAt(`/projects/${P}`)
-    const trigger = await screen.findByRole("button", { name: m.wrapup_action() })
+    const trigger = await screen.findByRole("button", { name: m.project_noun() })
     expect(trigger.closest("header")).not.toBeNull()
+    expect(screen.queryByRole("button", { name: m.wrapup_action() })).toBeNull()
     expect(screen.queryByRole("tab", { name: m.wrapup_action() })).toBeNull()
-    const items = within(await openWrapUp(user)).getAllByRole("menuitem")
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([`${m.wrapup_close_title()}…`, `${m.wrapup_clean_up()}…`, `${m.common_move_to_trash()}…`, `${m.wrapup_archive_title()}…`])
+    await user.click(trigger)
+    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem")
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([`${m.project_edit()}…`, `${m.project_duplicate()}…`, `${m.wrapup_action()}…`])
   })
 
-  it("opens by keyboard, moves with the arrows and opens an item's dialog", async () => {
+  it("moves focus into the dialog, and Escape returns it to the Project menu", async () => {
     const user = userEvent.setup()
     host(atArchive)
     renderAt(`/projects/${P}`)
-    // Let the page settle first (wrap-up.test-utils.ts), then work it from the keyboard alone.
-    await openWrapUp(user)
+    const dialog = await openWrapUp(user)
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
     await user.keyboard("{Escape}")
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
-    const trigger = screen.getByRole("button", { name: m.wrapup_action() })
-    expect(trigger).toHaveFocus()
-    await user.keyboard("{Enter}")
-    await screen.findByRole("menu")
-    await waitFor(() => expect(screen.getByRole("menuitem", { name: `${m.wrapup_close_title()}…` })).toHaveFocus())
-    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}")
-    await waitFor(() => expect(screen.getByRole("menuitem", { name: `${m.wrapup_archive_title()}…` })).toHaveFocus())
-    await user.keyboard("{Enter}")
-    expect(await screen.findByRole("dialog", { name: m.wrapup_archive_title() })).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await waitFor(() => expect(screen.getByRole("button", { name: m.project_noun() })).toHaveFocus())
   })
 
   it("redirects the old Wrap up stage to the Project page", async () => {
@@ -163,27 +155,29 @@ describe("Wrap up in the Project header", { timeout: TEST_MS }, () => {
     const { history } = renderAt(`/projects/${P}?stage=wrap-up&step=archive`)
     await waitFor(() => expect(history.location.search).toBe(""))
     expect(history.location.pathname).toBe(`/projects/${P}`)
-    expect(await screen.findByRole("button", { name: m.wrapup_action() })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: m.project_noun() })).toBeInTheDocument()
   })
 })
 
-describe("Wrap up Close", { timeout: TEST_MS }, () => {
-  it("opens its own dialog with one confirm and no settings", async () => {
+describe("Wrap up Finish", { timeout: TEST_MS }, () => {
+  it("offers Close without archive, with no settings, read Close project", async () => {
     const user = userEvent.setup()
     host(atArchive)
     renderAt(`/projects/${P}`)
-    const dialog = await openItem(user, m.wrapup_close_title())
+    const dialog = await openWrapUp(user)
+    await user.click(closeChoice())
     expect(within(dialog).queryByRole("combobox")).toBeNull()
     expect(within(dialog).queryByRole("table")).toBeNull()
-    expect(within(dialog).getByRole("button", { name: m.wrapup_close_title() })).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.stepflow_close_project() })).toBeInTheDocument()
   })
 
   it("closes the Project with no archive, exactly once", async () => {
     const user = userEvent.setup()
     const { sent } = host(atArchive, { project_close: () => ({ lifecycle: "closed", snapshot: null, archive: null }) })
     renderAt(`/projects/${P}`)
-    const dialog = await openItem(user, m.wrapup_close_title())
-    await user.click(within(dialog).getByRole("button", { name: m.wrapup_close_title() }))
+    const dialog = await openWrapUp(user)
+    await user.click(closeChoice())
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_close_project() }))
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
     expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: null })
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
@@ -194,31 +188,33 @@ describe("Wrap up Close", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     const { sent } = host(atArchive)
     renderAt(`/projects/${P}`)
-    await openItem(user, m.wrapup_close_title())
+    await openWrapUp(user)
+    await user.click(closeChoice())
     await user.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-    const dialog = await openItem(user, m.wrapup_close_title())
+    const dialog = await openWrapUp(user)
     await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(sent("project_close")).toHaveLength(0)
   })
 
-  it("is held until Archive's turn, like Archive", async () => {
+  it("is not reachable before Finish: Wrap up resumes at Clean up", async () => {
     const user = userEvent.setup()
-    host({ ...atArchive, records: [], current: "clean_up" })
+    host({ ...atArchive, records: [], current: "clean_up" }, { project_clean_up_review: () => ({ projectId: P, desiredRevision: 4, generation: 1, entries: [] }) })
     renderAt(`/projects/${P}`)
-    await openWrapUp(user)
-    const close = await screen.findByRole("menuitem", { name: `${m.wrapup_close_title()}…` })
-    expect(close).toHaveAttribute("aria-disabled", "true")
+    const dialog = await openWrapUp(user)
+    await within(dialog).findByRole("button", { name: m.stepflow_proceed() })
+    expect(within(dialog).queryByText(m.projects_wrap_up_close_without_archive())).toBeNull()
+    expect(within(dialog).queryByRole("button", { name: m.stepflow_close_project() })).toBeNull()
   })
 
   it("never lets Archive close without an archive", async () => {
     const user = userEvent.setup()
     const { sent } = host(atArchive, { project_wrap_up_archive_review: () => review({ sessions: [] }) })
     renderAt(`/projects/${P}`)
-    const dialog = await openItem(user, m.wrapup_archive_title())
+    const dialog = await openWrapUp(user)
     await within(dialog).findByText(m.wrapup_nothing_to_archive())
-    const confirm = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    const confirm = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
     await waitFor(() => expect(confirm).toHaveAttribute("aria-disabled", "true"))
     await user.click(confirm)
     expect(sent("project_close")).toHaveLength(0)

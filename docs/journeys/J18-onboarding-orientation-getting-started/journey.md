@@ -1,7 +1,7 @@
 ---
 id: J18
 title: Get oriented after setup and make a first import, Project and View
-version: 11
+version: 12
 status: draft
 last_reviewed: 2026-10-29
 actors: [astrophotographer]
@@ -47,10 +47,10 @@ first Apply builds the Project's View from the original sessions.
 
 ### S1 — Orientation walk launches automatically after setup {#S1}
 
-- **Do:** On the setup page, add `Empty/Captures` as the Captures location and leave Calibration unset. In the Scan section, set Home's planning criteria and click **Start scan**. When indexing has finished, click **Open library**.
+- **Do:** On the setup page, add `Empty/Captures` as the Captures location and leave Calibration unset. In the Scan section, leave Home's planning criteria as seeded and click **Start scan**. When indexing has finished, click **Open library**.
 - **Expect:** Setup closes and hands over to Home, and the orientation walk opens at its first stop without any further click. On the `desktop-ui` lane, setup's locations show a Windows Developer Mode row reading Off, with **Open Windows settings** and **Check again**, and the Scan section stays available; on the `desktop-ui-macos` lane it shows no such row.
-- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks nothing in setup. The Scan section fills in no planning criterion.
-- **Trace:** LIB-FR-01 (primary), LIB-FR-03, LIB-FR-10, LIB-FR-27, LIB-FR-31 · LIB-AC-35 · PLAN-FR-11 · PRJ-FR-17, PREP-FR-15 · D-W89, D-W117, D-W170, D-W172 · product decision 2026-07-18 (spec 056 FR-001) · prototype src/features/t1/setup/setup-pages.tsx · HARNESS-V5-FEEDBACK-R1.md §Round 7 P-PREP3 ("Windows prerequisite": checked in setup)
+- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks nothing in setup. The Scan section shows the seeded criteria (30°, Astronomical, 60 min) before any edit, and Home plans under them with no step from the user.
+- **Trace:** LIB-FR-01 (primary), LIB-FR-03, LIB-FR-10, LIB-FR-27, LIB-FR-31 · LIB-AC-35 · PLAN-FR-11 (`specs/072-observing-plans/spec.md:142`; `crates/platevault-model/src/plan_criteria.rs:55-58`; `crates/platevault-core/tests/home_criteria.rs:33-46` (a new catalog reads the seed at revision 1); `apps/desktop-ui/src/features/settings/setup-pages.tsx:134-142,239` (Setup reads the stored criteria and renders them in the Scan section)) · PRJ-FR-17, PREP-FR-15 · D-W89, D-W117, D-W170, D-W172 · product decision 2026-07-18 (spec 056 FR-001) · prototype src/features/t1/setup/setup-pages.tsx · HARNESS-V5-FEEDBACK-R1.md §Round 7 P-PREP3 ("Windows prerequisite": checked in setup)
 
 ### S2 — Complete the walk end to end {#S2}
 
@@ -119,7 +119,7 @@ first Apply builds the Project's View from the original sessions.
 ### S9a — Create a real Project {#S9a}
 
 - **Do:** In Home's Open work empty state, choose **New Project…** and create a Project named `First light` with subject NGC 7000 and rig `RedCat`. Open Home.
-- **Expect:** Once `First light` is saved, it appears in Home's Open work with its next step. Its Project page shows Sessions, Calibrate, View and Output, with Wrap up ▾ in its header.
+- **Expect:** Once `First light` is saved, it appears in Home's Open work with its next step. Its Project page shows Sessions, Calibrate, View and Output, with Wrap up… in its Project menu.
 - **Expect (negative):** No demo, sample or placeholder Project is created. `First light` is the only Project, with the subject and rig the user entered.
 - **Trace:** PRJ-FR-01 (primary), PRJ-FR-07, PRJ-FR-17, PRJ-FR-22 · LIB-FR-05 · D-W94, D-W96, D-W98
 
@@ -234,3 +234,7 @@ steps above were checked against it.
 - **Δ11** 2026-12-09 · S1, S3, SC10 · behavior-change
   First-run setup is one page at `/setup` with no step header and no Set up locations, Continue or Index later. Its only exit is Open library; **Start scan** is the footer's scan action.
   Evidence: D-W172, LIB-FR-27, LIB-FR-31 · owner's design ruling, 2026-12-09, astro_plan-d6b35 · by: SetupOnePage (intent-gated)
+- **Δ12** 2026-12-11 · S1 · behavior-change
+  Home's planning criteria are seeded at 30°, Astronomical and 60 min, so S1 no longer sets them. S3 and S6 still describe unset criteria and are not part of this change.
+  Review fix: S1 now cites the seed read and how Setup displays it (source on origin/main).
+  Evidence: D-W175, PLAN-FR-11 (specs/072-observing-plans/spec.md:142) · bead astro_plan-vhrwf · by: w1-ui (intent-gated)

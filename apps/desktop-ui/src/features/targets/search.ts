@@ -29,24 +29,41 @@ export function useResultAction(open: (targetId: string) => void, query: string)
   const m = useMessages()
   const client = useQueryClient()
   const [pending, setPending] = useState<string | null>(null)
-  const [failed, setFailed] = useState<ResultAction["failed"]>(null)
+  const [failure, setFailure] = useState<{ result: TargetsSearchResult; failure: LibraryFailure; search: number } | null>(null)
   // A ref as well as the state, so a second click before the re-render is ignored too.
   const running = useRef(false)
-  useEffect(() => setFailed(null), [query])
+  // One id per search, bumped on every query change (adjusted while rendering, so no render sees the old id
+  // with the new query). Text is never compared: returning to an earlier query is a new search.
+  const [search, setSearch] = useState({ query, id: 0 })
+  let current = search.id
+  if (search.query !== query) {
+    current = search.id + 1
+    setSearch({ query, id: current })
+  }
+  // The newest id, for an action that finishes after it changed.
+  const latest = useRef(current)
+  useEffect(() => {
+    latest.current = current
+    setFailure(null)
+  }, [current])
+  // Derived while rendering: a failure from an older search is never committed, not even for one frame.
+  const failed = failure && failure.search === current ? { result: failure.result, failure: failure.failure } : null
   async function act(result: TargetsSearchResult) {
     if (running.current) return
     running.current = true
+    const started = current
     setPending(result.target.id)
-    setFailed(null)
+    setFailure(null)
     const outcome = await targetsWrite(client, () => library.targetsSearchResultAction(result))
     running.current = false
     setPending(null)
     if (!outcome.ok) {
-      setFailed({ result, failure: outcome.failure })
+      if (started !== latest.current) return
+      setFailure({ result, failure: outcome.failure, search: started })
       return
     }
     if (outcome.data.action === "open") open(outcome.data.target.candidate.id)
     else toast({ message: m.store_saved_added_to_my_targets({ name: outcome.data.target.candidate.designation }) })
   }
-  return { act, pending, failed, dismiss: () => setFailed(null) }
+  return { act, pending, failed, dismiss: () => setFailure(null) }
 }

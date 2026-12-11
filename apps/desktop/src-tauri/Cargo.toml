@@ -64,6 +64,9 @@ tauri-plugin-opener = { workspace = true }
 # enabled. Release binaries MUST omit that feature so the WebSocket control
 # server is absent from the binary rather than merely unstarted.
 tauri-plugin-mcp-bridge = { workspace = true, optional = true }
+# Client the dev bridge uses to prove which port it serves (`mcp_bridge_endpoint`).
+# The same version the plugin already pulls in, so no new crate is added.
+tungstenite = { version = "0.28", optional = true }
 # Spec 051 shell integration plugins.
 tauri-plugin-single-instance = { workspace = true }
 tauri-plugin-window-state = { workspace = true }
@@ -138,7 +141,7 @@ fits_fixtures = { path = "../../../crates/testing/fits-fixtures" }
 # glob to `capabilities/dev/`, which is where the plugin's permission grant
 # lives. With the feature off the plugin's ACL manifest does not exist, so an
 # ungated grant would fail the build.
-dev-tools = ["app_core/dev-tools", "dep:tauri-plugin-mcp-bridge"]
+dev-tools = ["app_core/dev-tools", "dep:tauri-plugin-mcp-bridge", "dep:tungstenite"]
 # E2E automation gate (spec 037). Embeds tauri-plugin-webdriver so the app
 # binary accepts W3C WebDriver sessions from the tauri-webdriver CLI proxy.
 # The embedded server listens on 127.0.0.1:4445; the tauri-webdriver CLI

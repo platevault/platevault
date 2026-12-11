@@ -75,11 +75,11 @@ function makeProposal(
 }
 
 function makeEmptyPage(): Page<RelationProposal> {
-  return { items: [], readWatermark: 1 };
+  return { items: [], watermark: '1' };
 }
 
 function makePage(items: RelationProposal[]): Page<RelationProposal> {
-  return { items, readWatermark: 1 };
+  return { items, watermark: '1' };
 }
 
 function renderList(

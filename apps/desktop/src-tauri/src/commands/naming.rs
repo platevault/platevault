@@ -55,7 +55,8 @@ pub async fn naming_restore_defaults(
 }
 
 /// Live preview of an unsaved template against `sample`, or the frame type's
-/// built-in sample, naming every fallback token used. Stores nothing.
+/// built-in sample, naming every token left out for having no value. Stores
+/// nothing.
 ///
 /// # Errors
 /// `InvalidInput`, as for [`naming_save`].

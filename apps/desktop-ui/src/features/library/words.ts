@@ -69,6 +69,11 @@ export function deviceNote(m: Messages, device: RemovableDevice): string | null 
 
 // Import items ---------------------------------------------------------------
 
+/** The naming tokens left out of a name for having no value, or null when none were (STO-IMP-FR-07). */
+export function leftOutText(m: Messages, omitted: string[] | undefined): string | null {
+  return omitted?.length ? m.naming_left_out_tokens({ tokens: omitted.join(", ") }) : null
+}
+
 export function frameTypeText(m: Messages, type: NamingFrameType | null): string {
   switch (type) {
     case "light":

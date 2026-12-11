@@ -164,9 +164,10 @@ pub struct TargetsSort {
 /// evening date (absent: tonight), the sort (absent: the preset's sort, else
 /// Designation ascending), the row filters and an optional page. The filters
 /// apply before the page, so a long list filters whole (PLAN-TGT-FR-15). The
-/// criteria are Home's stored ones, the one source every planning read
-/// shares. The default is the list request with every field absent.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+/// criteria are the query's edited ones, else the stored ones every
+/// planning read shares. The default is the list request with every field
+/// absent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct TargetsQuery {
@@ -203,6 +204,18 @@ pub struct TargetsQuery {
     /// Show mode (PLAN-FR-10).
     #[serde(default)]
     pub project_id: Option<Uuid>,
+    /// The filter bar's search (owner 2026-12-10): only rows whose
+    /// designation, common name, alias or catalogue designation contains it,
+    /// ignoring case, spaces and punctuation, before paging. Absent or blank:
+    /// every row.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Criteria the filter bar edited, never saved: the rows plan under them
+    /// instead of the stored ones, and only rows with at least their minimum
+    /// time (or unknown planning values) stay, before paging. Absent: the
+    /// stored criteria and no time filter.
+    #[serde(default)]
+    pub criteria: Option<PlanCriteria>,
 }
 
 /// The toolbar's rig selector (PLAN-TGT-FR-11): no rig (the default), one rig
@@ -231,7 +244,7 @@ impl TargetsQuery {
                 "limit must be at least 1 when given",
             ));
         }
-        Ok(())
+        self.criteria.as_ref().map_or(Ok(()), PlanCriteria::validate)
     }
     /// The sort in effect.
     #[must_use]
@@ -557,6 +570,10 @@ pub struct TargetsPage {
     /// Rows before paging.
     pub total: u32,
     pub rows: Vec<TargetRow>,
+    /// The criteria the list plans under without the query's `criteria`:
+    /// the Project's basis with `projectId`, else Home's stored ones. Absent
+    /// while none are stored. The filter bar starts from these.
+    pub stored_criteria: Option<PlanCriteria>,
     /// The selected rigs, in selector order; empty with no rig.
     pub rigs: Vec<TargetsRig>,
     /// The Filters strip: all seven bands with no rig, else the union of the

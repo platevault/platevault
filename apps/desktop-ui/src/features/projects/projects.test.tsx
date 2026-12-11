@@ -8,7 +8,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { ApplyPreview_Serialize, ApplyReport_Serialize, ApplyStatus_Serialize, NativePathWire, ProjectInputs_Serialize, ProjectSummary, WrapUpStatus } from "@/api/ipc"
+import type { ApplyPreview_Serialize, ApplyReport_Serialize, ApplyStatus_Serialize, NativePathWire, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
@@ -16,7 +16,6 @@ import { applyPreviewQuery, inputsQuery } from "./queries"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { applyBlocker, stopText } from "./apply-words"
 import { outputName } from "./output-tab"
-import { wrapUpItemUnavailable } from "./wrap-up"
 
 const PROJECT = "11111111-1111-1111-1111-111111111111"
 const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
@@ -32,6 +31,8 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
     mode: "symlinks",
     entries: [],
     footprint: { frames: 0, bytes: 0, cloned: 0 },
+    installedFootprint: { frames: 0, bytes: 0, cloned: 0 },
+    freeBytes: null, freeUnreadable: false,
     foreign: [],
     changedCopies: [],
     leftovers: [],
@@ -51,6 +52,7 @@ function inputsAt(revision: number): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   }
 }
 
@@ -203,21 +205,5 @@ describe("words", () => {
   it("encodes an Output name like the source path", () => {
     expect(outputName("é.fits", path("/x")).payload).toEqual([...new TextEncoder().encode("é.fits")])
     expect(outputName("é", { encoding: "windows-utf16", payload: [], display: "C:\\x" }).payload).toEqual([0xe9])
-  })
-})
-
-describe("Wrap up menu items", () => {
-  const status = (over: Partial<WrapUpStatus>): WrapUpStatus => ({ projectId: PROJECT, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", ...over })
-
-  it("opens only the library's current action; a recorded one names its outcome, a later one what comes first", () => {
-    const s = status({ records: [{ step: "clean_up", outcome: "skipped", operationId: null, recordedAt: "2026-10-29T10:00:00Z" }], current: "trash" })
-    expect(wrapUpItemUnavailable(m, s, "clean_up", null)?.reason).toBe(m.stepflow_skip())
-    expect(wrapUpItemUnavailable(m, s, "trash", null)).toBeUndefined()
-    expect(wrapUpItemUnavailable(m, s, "archive", null)?.reason).toBe(m.wrapup_after({ step: m.common_move_to_trash() }))
-  })
-
-  it("holds the current action while changes are pending", () => {
-    const gate = { reason: m.flow_wrapup_pending({ count: 2 }), blockers: [] }
-    expect(wrapUpItemUnavailable(m, status({ blocker: { blocker: "pending_changes", count: 2 } }), "clean_up", gate)).toMatchObject(gate)
   })
 })

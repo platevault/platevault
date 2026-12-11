@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkHost, checkRoute, LOAD_FAILURES } from "./census.mjs"
+import { checkBudget, checkFixture, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, homeRows, homeSpans, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
   const rules = { raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, tipMaximum: 1, tipApprovals: [], combosMaximum: 4, pageErrors: 0 }
   const passing = () => ({ route: "/", raw: 0, pill: 0, handRolled: 0, overflowX: 0, rowMisalign: 0, ttl: 1, ttlTruncation: 1, tip: 0, combos: 4, sort: 2, headers: 3, dataHeaders: 2 })
@@ -13,13 +13,14 @@ describe("census route budgets", () => {
   })
 
   // Home's cards as two rows of pairs at 1280 px: ingestions | status, then pending | tonight.
-  const card = (id, over = {}) => ({ id, top: 97, left: 21, bottom: 359, titleTop: 106, header: 32, surfaceGap: 0, emptyOffsets: [0], tableGaps: [0], ...over })
+  const card = (id, over = {}) => ({ id, top: 97, left: 21, right: 629, bottom: 359, titleTop: 106, header: 32, surfaceGap: 0, emptyOffsets: [0], tableGaps: [0], ...over })
   const grid = () => [
     card("home-ingestions"),
-    card("home-status", { left: 650 }),
+    card("home-status", { left: 650, right: 1258 }),
     card("home-pending", { top: 375, bottom: 637, titleTop: 384 }),
-    card("home-tonight", { top: 375, left: 650, bottom: 637, titleTop: 384 }),
-    card("home-calendar", { top: 653, bottom: 900, titleTop: 662 }),
+    card("home-tonight", { top: 375, left: 650, right: 1258, bottom: 637, titleTop: 384 }),
+    card("home-calendar", { top: 653, right: 1258, bottom: 900, titleTop: 662 }),
+    card("home-open", { top: 916, right: 1258, bottom: 1100, titleTop: 925 }),
   ]
   const home = (cards) => ({ ...passing(), cards })
   const swap = (cards, id, over) => cards.map((c) => (c.id === id ? { ...c, ...over } : c))
@@ -31,9 +32,24 @@ describe("census route budgets", () => {
     assert.deepEqual(checkHomeRow("/", "1280px", home(swap(grid(), "home-tonight", { bottom: 561 }))), ["home: row home-pending | home-tonight bottoms differ by 76px"])
     assert.deepEqual(checkHomeRow("/", "1280px", home(swap(grid(), "home-status", { left: 21 }))), ["home: home-ingestions | home-status are not side by side"])
     assert.deepEqual(checkHomeRow("/", "1280px", home(grid().filter((c) => c.id !== "home-tonight"))), ["home: row home-pending | home-tonight is missing a card"])
-    assert.equal(checkHomeRow("/", "1280px", home([])).length, 2)
+    assert.equal(checkHomeRow("/", "1280px", home([])).length, 4)
     assert.deepEqual(checkHomeRow("/", "1280px at 125% zoom", home([])), [])
     assert.deepEqual(checkHomeRow("/projects", "1280px", home([])), [])
+  })
+
+  it("pairs Home's rows from a rearranged order: the i-th left section beside the i-th right one", () => {
+    assert.deepEqual(homeRows(), [["home-ingestions", "home-status"], ["home-pending", "home-tonight"]])
+    const order = ["home-status", "home-open", "home-tonight", "home-calendar", "home-ingestions", "home-pending"]
+    assert.deepEqual(homeRows(order), [["home-status", "home-calendar"], ["home-open", "home-ingestions"], ["home-tonight", "home-pending"]])
+    assert.notDeepEqual(checkHomeRow("/", "1280px", home(grid()), order), [])
+    assert.deepEqual(homeSpans(), ["home-calendar", "home-open"])
+    assert.deepEqual(homeSpans(order), [])
+  })
+
+  it("requires the spanning sections across both columns, below the rows and in order", () => {
+    assert.deepEqual(checkHomeRow("/", "1280px", home(swap(grid(), "home-open", { right: 629 }))), ["home: home-open does not span both columns"])
+    assert.deepEqual(checkHomeRow("/", "1280px", home(swap(grid(), "home-open", { top: 600 }))), ["home: home-open is not below the rows"])
+    assert.deepEqual(checkHomeRow("/", "1280px", home(grid().filter((c) => c.id !== "home-open"))), ["home: home-open is missing"])
   })
 
   it("requires Home's cards to be one surface with centred empty states, tables that end with their rows, one header height and each row's titles on one line", () => {
@@ -49,6 +65,30 @@ describe("census route budgets", () => {
     assert.deepEqual(checkHomeCards("/", "1280px", home(swap(grid(), "home-tonight", { titleTop: 307.5 }))), ["home: titles of home-pending, home-tonight differ by 76.5px"])
     assert.deepEqual(checkHomeCards("/", "1280px at 125% zoom", home([])), [])
     assert.deepEqual(checkHomeCards("/projects", "1280px", home([])), [])
+  })
+
+  it("requires Target detail's row pairs side by side with tops and bottoms on one line, and no stretched table background", () => {
+    const target = () => [
+      card("tonight"),
+      card("identity", { left: 650 }),
+      card("windows", { top: 375, bottom: 637 }),
+      card("library", { top: 375, left: 650, bottom: 637 }),
+      card("goals", { top: 653, bottom: 900 }),
+      card("projects", { top: 653, left: 650, bottom: 900 }),
+    ]
+    const at = (cards) => ({ ...passing(), cards })
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(target())), [])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "library", { bottom: 638 }))), [])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "library", { bottom: 500 }))), ["target: row windows | library bottoms differ by 137px"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "projects", { top: 600 }))), ["target: row goals | projects tops differ by 53px"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "identity", { left: 21 }))), ["target: tonight | identity are not side by side"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { tableGaps: [40] }))), ["target: goals table background runs 40px past its rows"])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 1.5, dy: 0 }] }))), [])
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 103, dy: 0 }] }))), ["target: goals empty state is 103px off centre across and 0px down"])
+    assert.equal(checkTargetRows("/targets/t-m31", "1280px", at(swap(target(), "goals", { emptyCenters: [{ dx: 0, dy: 9 }] }))).length, 1)
+    assert.equal(checkTargetRows("/targets/t-m31", "1280px", at([])).length, 3)
+    assert.deepEqual(checkTargetRows("/targets/t-m31", "1280px at 125% zoom", at([])), [])
+    assert.deepEqual(checkTargetRows("/", "1280px", at([])), [])
   })
 
   it("requires every data column to sort, and only data columns", () => {

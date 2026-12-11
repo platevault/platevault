@@ -104,10 +104,10 @@ pub const SCAN_PROGRESS_EVENT: &str = "library_scan_progress";
 /// Optional IPv4 loopback address for the development bridge.
 #[cfg(feature = "dev-tools")]
 pub const BRIDGE_BIND_ENV: &str = "PV_MCP_BRIDGE_BIND";
-/// Optional base port for the development bridge, so a second shell (or a
-/// legacy shell on the plugin's default 9223) does not take the same range.
+/// Port for the development bridge: unset, `auto` or an exact port; see
+/// [`crate::mcp_bridge_endpoint::requested_port`].
 #[cfg(feature = "dev-tools")]
-pub const BRIDGE_PORT_ENV: &str = "PV_MCP_BRIDGE_PORT";
+pub const BRIDGE_PORT_ENV: &str = crate::mcp_bridge_endpoint::PORT_ENV;
 
 /// The library-shell IPC command list, spliced into `$mac![…]`.
 ///
@@ -155,6 +155,7 @@ macro_rules! library_commands {
             ipc::library_location_footprints,
             ipc::library_unread_scopes,
             ipc::activity_list_operations,
+            ipc::activity_running_operations,
             ipc::activity_record,
             ipc::library_new_captures,
             // Shell data directory and Windows Developer Mode settings.
@@ -193,6 +194,7 @@ macro_rules! library_commands {
             crate::commands::project_inputs::project_add_sessions,
             crate::commands::project_inputs::project_remove_sessions,
             crate::commands::project_inputs::project_move_sessions,
+            crate::commands::project_inputs::project_discard_change,
             crate::commands::project_inputs::project_create_group,
             crate::commands::project_inputs::project_split_group,
             crate::commands::project_inputs::project_rename_group,
@@ -211,6 +213,7 @@ macro_rules! library_commands {
             crate::commands::project_output::project_output_list,
             crate::commands::project_output::project_output_rescan,
             crate::commands::project_output::project_output_set_details,
+            crate::commands::project_output::project_processing_masters_list,
             crate::commands::project_output::project_dismiss_processing_master,
             crate::commands::project_output::project_restore_processing_master,
             // wrap up (065 PRJ-FR-14/25/30, 071)
@@ -279,6 +282,13 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_hide_master,
             crate::commands::session_calibration::calibration_better_matches,
             crate::commands::session_calibration::calibration_restore_master,
+            // calibration process (J36 P-CAL3, PRJ-FR-17 §3)
+            crate::commands::calibration_process::calibration_processes,
+            crate::commands::calibration_process::calibration_open_work,
+            crate::commands::calibration_process::calibration_stack,
+            crate::commands::calibration_process::calibration_detect_now,
+            crate::commands::calibration_process::calibration_cancel_stack,
+            crate::commands::calibration_process::calibration_retry,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
@@ -322,15 +332,30 @@ macro_rules! library_commands {
             crate::commands::rigs::library_list_cameras,
             crate::commands::rigs::library_save_camera,
             crate::commands::rigs::library_delete_camera,
+            crate::commands::rigs::library_list_rig_versions,
+            crate::commands::rigs::library_add_rig_version,
+            crate::commands::rigs::library_list_telescopes,
+            crate::commands::rigs::library_save_telescope,
+            crate::commands::rigs::library_delete_telescope,
+            crate::commands::rigs::library_list_reducers,
+            crate::commands::rigs::library_save_reducer,
+            crate::commands::rigs::library_delete_reducer,
+            crate::commands::rigs::library_list_filters,
+            crate::commands::rigs::library_normalize_filter_values,
+            crate::commands::rigs::library_save_filter,
+            crate::commands::rigs::library_delete_filter,
             crate::commands::observing_plans::planning_list_sites,
             crate::commands::observing_plans::planning_save_site,
             crate::commands::observing_plans::planning_set_default_site,
+            crate::commands::observing_plans::planning_remove_site,
             crate::commands::observing_plans::planning_home_criteria,
             crate::commands::observing_plans::planning_save_home_criteria,
             crate::commands::observing_plans::planning_reminder_lead_time,
             crate::commands::observing_plans::planning_save_reminder_lead_time,
             crate::commands::observing_plans::planning_compute_windows,
+            crate::commands::observing_plans::planning_plan,
             crate::commands::observing_plans::planning_set_planned,
+            crate::commands::observing_plans::planning_delete_plan,
             crate::commands::observing_plans::planning_review_reminders,
             crate::commands::observing_plans::planning_enable_reminders,
             crate::commands::observing_plans::planning_disable_reminders,
@@ -379,6 +404,7 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_browse_folder,
             crate::commands::library_dialogs::library_pick_folder,
             crate::commands::library_dialogs::library_pick_file,
+            crate::commands::library_dialogs::library_pick_file_in,
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
@@ -503,6 +529,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // J36 P-CAL3: resume calibration processes a stop left and watch each
+    // stacking output folder while the app runs.
+    tauri::async_runtime::spawn(crate::commands::calibration_process::watch(Arc::clone(&library)));
     // OUTPUT (RES-FR-01): follow every open Project's `Output/` and
     // `Processing/` while the app runs; its first pass finishes interrupted
     // Copy to Output. It spawns on the runtime, so it starts inside it; Rescan
@@ -619,10 +648,13 @@ fn shell_builder() -> Result<tauri::Builder<tauri::Wry>, String> {
     // The stored appearance, handed to each webview before its page loads.
     let builder = builder.plugin(crate::commands::appearance::FirstFrame::new());
     #[cfg(feature = "dev-tools")]
-    let builder = builder.plugin(dev_bridge(
-        std::env::var(BRIDGE_BIND_ENV).ok().as_deref(),
-        std::env::var(BRIDGE_PORT_ENV).ok().as_deref(),
-    )?);
+    let builder = {
+        let [bridge, endpoint] = dev_bridge(
+            std::env::var(BRIDGE_BIND_ENV).ok().as_deref(),
+            std::env::var(BRIDGE_PORT_ENV).ok().as_deref(),
+        )?;
+        builder.plugin(bridge).plugin(endpoint)
+    };
     // The WebDriver server the tauri-webdriver proxy drives. It binds loopback
     // (`TAURI_WEBDRIVER_PORT`, default 4445) and needs no capability grant.
     #[cfg(feature = "e2e")]
@@ -928,42 +960,27 @@ fn provider_config() -> Result<Option<SimbadConfig>, String> {
 }
 
 /// The unauthenticated MCP bridge reaches every command handler, so it binds
-/// loopback whatever the environment says. [`BRIDGE_PORT_ENV`] moves its base
-/// port; unset keeps the plugin's default.
+/// loopback whatever the environment says. [`BRIDGE_PORT_ENV`] picks its port
+/// (see [`crate::mcp_bridge_endpoint::requested_port`]). The second plugin
+/// proves which port this process serves before it reports it, and exits
+/// nonzero when none does.
 #[cfg(feature = "dev-tools")]
 fn dev_bridge(
     requested_bind: Option<&str>,
     requested_port: Option<&str>,
-) -> Result<tauri::plugin::TauriPlugin<tauri::Wry>, String> {
+) -> Result<[tauri::plugin::TauriPlugin<tauri::Wry>; 2], String> {
     let bind = loopback_bind(requested_bind)?;
+    let port = crate::mcp_bridge_endpoint::requested_port(requested_port, bind)?;
     let mut config = tauri_plugin_mcp_bridge::Config::new(&bind.to_string());
-    if let Some(port) = bridge_base_port(requested_port)? {
-        config.base_port = port;
-    }
-    tracing::info!(%bind, base_port = config.base_port, "MCP bridge starting (library shell, loopback only)");
-    Ok(tauri_plugin_mcp_bridge::init_with_config(config))
-}
-
-/// The plugin tries 100 ports from its base, so the base leaves room for them
-/// below 65535, and stays out of the privileged range.
-#[cfg(feature = "dev-tools")]
-const BRIDGE_PORTS: std::ops::RangeInclusive<u16> = 1024..=65435;
-
-/// Unset or blank keeps the plugin's default base port; anything else must
-/// be a port number in [`BRIDGE_PORTS`].
-#[cfg(feature = "dev-tools")]
-fn bridge_base_port(requested: Option<&str>) -> Result<Option<u16>, String> {
-    let Some(raw) = requested.map(str::trim).filter(|raw| !raw.is_empty()) else {
-        return Ok(None);
-    };
-    match raw.parse::<u16>() {
-        Ok(port) if BRIDGE_PORTS.contains(&port) => Ok(Some(port)),
-        _ => Err(format!(
-            "{BRIDGE_PORT_ENV}={raw:?} is not a port from {} to {}",
-            BRIDGE_PORTS.start(),
-            BRIDGE_PORTS.end()
-        )),
-    }
+    config.base_port = port.base();
+    tracing::info!(%bind, ?port, "MCP bridge starting (library shell, loopback only)");
+    Ok([
+        tauri_plugin_mcp_bridge::init_with_config(config),
+        crate::mcp_bridge_endpoint::plugin(
+            crate::mcp_bridge_endpoint::Addresses { local: bind, remote: None },
+            port,
+        ),
+    ])
 }
 
 /// Unset or blank means `127.0.0.1`; anything else must be an IPv4 loopback
@@ -987,7 +1004,7 @@ fn loopback_bind(requested: Option<&str>) -> Result<Ipv4Addr, String> {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use super::{bridge_base_port, loopback_bind};
+    use super::loopback_bind;
 
     /// Only IPv4 loopback literals pass. Unspecified, private, IPv6 (including
     /// `::1` and v4-mapped loopback), hostnames and socket addresses are refused.
@@ -1007,22 +1024,6 @@ mod tests {
             "127.000.000.001",
         ] {
             assert!(loopback_bind(Some(refused)).is_err(), "{refused} must be refused");
-        }
-    }
-
-    /// Unset or blank keeps the default; a port with room for the plugin's
-    /// 100-port scan passes; privileged, too-high and non-numeric values stop
-    /// start-up rather than fall back.
-    #[test]
-    fn bridge_base_port_is_a_usable_unprivileged_port() {
-        for unset in [None, Some(""), Some("  ")] {
-            assert_eq!(bridge_base_port(unset), Ok(None), "{unset:?}");
-        }
-        assert_eq!(bridge_base_port(Some(" 9323 ")), Ok(Some(9323)));
-        assert_eq!(bridge_base_port(Some("1024")), Ok(Some(1024)));
-        assert_eq!(bridge_base_port(Some("65435")), Ok(Some(65435)));
-        for refused in ["1023", "65436", "70000", "-1", "port", "9323x"] {
-            assert!(bridge_base_port(Some(refused)).is_err(), "{refused} must be refused");
         }
     }
 }
@@ -1077,6 +1078,7 @@ mod registry {
         for exposed in [
             "library_reveal",
             "project_dismiss_processing_master",
+            "project_processing_masters_list",
             "project_restore_processing_master",
         ] {
             assert!(registered.contains(exposed), "the library client lacks {exposed}");

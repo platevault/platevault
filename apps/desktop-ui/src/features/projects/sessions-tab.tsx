@@ -20,8 +20,8 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
-import { useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
+import { Fragment, useState } from "react"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -38,7 +38,7 @@ import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { inputsQuery, isLocked, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
@@ -107,7 +107,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
       </>
     )
   }
-  const ctx: SectionContext = { m, header, desired, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
+  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
     groupsSection(ctx, inputs),
@@ -170,6 +170,8 @@ interface SectionContext {
   m: Messages
   header: ProjectHeader
   desired: ProjectDesired_Serialize
+  /** Each held copy and whether it still stands for a frame (LIB-FR-18). */
+  heldFrames: readonly HeldFrame[]
   locked: boolean
   record: ProjectRecord
   rigName: (rigId: string) => string
@@ -242,6 +244,8 @@ interface HeldRow {
   label: string
   captures: ProjectCapture_Serialize[]
   count: FrameCount
+  /** The session's held copies that went to the OS Trash; never part of the live counts. */
+  trashed: HeldFrame[]
   /** Each light's decision, in `captures` order. */
   decisions: FrameDecision[]
 }
@@ -250,7 +254,9 @@ function heldRows(ctx: SectionContext): HeldRow[] {
   return ctx.desired.sessions.map((member) => {
     const captures = ctx.desired.captures.filter((c) => c.sessionId === member.sessionId)
     const live = ctx.liveQuality(member.sessionId)
-    return { member, label: ctx.sessionName(member.sessionId), captures, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
+    const assets = new Set(captures.flatMap((c) => c.copies.map((copy) => copy.assetId)))
+    const trashed = ctx.heldFrames.filter((h) => h.state === "trashed" && assets.has(h.assetId))
+    return { member, label: ctx.sessionName(member.sessionId), captures, trashed, count: frameCount(captures, live), decisions: captures.map((c) => frameDecision(c, live?.(c))) }
   })
 }
 
@@ -282,6 +288,12 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
               <small>{m.project_unusable_excluded({ count: formatCount(r.count.unusableExcluded) })}</small>
             </>
           ) : null}
+          {r.trashed.map((h) => (
+            <Fragment key={h.assetId}>
+              <br />
+              <small data-asset-id={h.assetId}>{m.status_trashed()}</small>
+            </Fragment>
+          ))}
         </>
       ),
       sortValue: (r) => r.count.included,
@@ -392,13 +404,14 @@ function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
 
 function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[], subjectName: (id: string) => string): DetailSection {
   const { m } = ctx
+  const missing = missingInputs(m, ctx.header)
   const ready = suggestions.filter((s) => s.blockers.length === 0)
   const addLabel = m.project_add_suggested({ count: ready.length })
   const add: Action = {
     id: "add-suggested",
     label: addLabel,
     icon: Plus,
-    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : undefined,
+    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : missing ? { action: m.actions_blocked({ action: addLabel }), reason: missing, blockers: [] } : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : undefined,
     run: () => ctx.writes.addSessions(ready),
   }
   const columns: Column<ProjectSuggestion>[] = [
@@ -414,7 +427,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
         id: "add",
         label,
         icon: Plus,
-        unavailable: ctx.locked ? lockedReason(ctx, label) : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : undefined,
+        unavailable: ctx.locked ? lockedReason(ctx, label) : missing ? { action: m.actions_blocked({ action: label }), reason: missing, blockers: [] } : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : undefined,
         run: () => ctx.writes.addSessions([s]),
       },
     ]

@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Planning records (spec 072): saved sites, the default site, Planned marks,
+//! Planning records (spec 072): saved sites, the default site, night plans,
 //! reminder subscriptions and delivery identities, as Tier 1 decisions on the
 //! catalog's single serialized writer. Every write is one `BEGIN IMMEDIATE`
 //! transaction that checks its expected revisions and every referenced record,
@@ -11,11 +11,13 @@
 
 use platevault_model::{
     validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues, PlanningSettings,
-    PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime, ReminderSubscription,
-    Revision, SiteInput, SiteSaved, SubscriptionState, TargetPlan, WindowKey,
-    DEFAULT_REMINDER_LEAD_MINUTES,
+    LibraryError, MoonAvoidance, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues,
+    PlanRecord, PlanningSettings, PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime,
+    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState,
+    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
 };
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -28,6 +30,7 @@ use super::{
     conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, plan_criteria,
     revision, to_json, Catalog, Result, MAX_PAGE,
 };
+use crate::workflow_settings::read_workflow_settings;
 
 /// The identity a Conflict on the planning settings names.
 pub const PLANNING_SETTINGS_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0001);
@@ -62,6 +65,29 @@ pub struct DeliveryClaim {
     pub window_end_utc: OffsetDateTime,
     pub night: Date,
     pub due_at: OffsetDateTime,
+}
+
+/// The stored site, criteria and plan inputs of Home's calendar, read in one
+/// snapshot: the default site and Home's criteria, then, when both are set,
+/// the Moon avoidance and the Targets in each night's plan over the range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarInputs {
+    /// The default site's row; none when no default is set.
+    pub site: Option<ObservingSite>,
+    pub criteria: HomeCriteria,
+    /// Read only with a default site and criteria, which computing a night
+    /// needs; none otherwise, so an unreadable setting cannot hide which of
+    /// the two is missing.
+    pub planning: Option<CalendarPlanning>,
+}
+
+/// What the calendar's nights are computed with beyond the site and criteria.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarPlanning {
+    pub moon_avoidance: MoonAvoidance,
+    /// The Targets in each night's plan, in schedule order; nights with an
+    /// empty plan are left out.
+    pub planned: BTreeMap<Date, Vec<Uuid>>,
 }
 
 /// What the notification adapter answered for a claimed identity.
@@ -174,16 +200,51 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_sites(&self) -> Result<PlanningSites> {
         let mut conn = self.reader().await?;
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{SITE_SQL} ORDER BY name, id")))
-            .fetch_all(&mut *conn)
-            .await?;
-        let sites = rows.iter().map(site_row).collect::<Result<Vec<_>>>()?;
-        let settings = load_settings(&mut conn).await?;
-        Ok(PlanningSites {
-            sites,
-            default_site_id: settings.default_site_id,
-            settings_revision: settings.revision,
-        })
+        read_sites(&mut conn, || async {}).await
+    }
+
+    /// The default site's row, read with the default from one snapshot; none
+    /// when no default is set.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn default_site(&self) -> Result<Option<ObservingSite>> {
+        let mut conn = self.reader().await?;
+        let mut tx = conn.begin().await?;
+        let site = load_default_site(&mut tx).await?;
+        tx.commit().await?;
+        Ok(site)
+    }
+
+    /// The default site's row and Home's criteria from one snapshot, so a
+    /// site switch and a criteria save committed while it reads cannot pair
+    /// one commit's site with another's criteria.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog or recorded criteria
+    /// that are not valid.
+    pub async fn home_basis(&self) -> Result<(Option<ObservingSite>, HomeCriteria)> {
+        let mut conn = self.reader().await?;
+        let mut tx = conn.begin().await?;
+        let site = load_default_site(&mut tx).await?;
+        let criteria = load_home_criteria(&mut tx).await?;
+        tx.commit().await?;
+        Ok((site, criteria))
+    }
+
+    /// Home's calendar inputs from `first` to `last`, inclusive, from one
+    /// snapshot, so a default site switch and a plan change committed while
+    /// it reads cannot pair one commit's site with another's Targets.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read, or for recorded
+    /// criteria, a night or a Target id that is corrupt.
+    pub async fn calendar_inputs(&self, first: Date, last: Date) -> Result<CalendarInputs> {
+        let mut conn = self.reader().await?;
+        let mut tx = conn.begin().await?;
+        let inputs = calendar_inputs_in(&mut tx, first, last, || async {}).await?;
+        tx.commit().await?;
+        Ok(inputs)
     }
 
     /// # Errors
@@ -237,8 +298,97 @@ impl Catalog {
         Ok(saved)
     }
 
+    /// Remove a site at its expected revision and the settings revision read
+    /// with it (J15 S5c/S5d, spec 044 FR-013). Removing the default site makes
+    /// the first remaining site by name the default (J15 journey: "removing
+    /// the default site makes the first remaining site by name the default"),
+    /// or leaves no default when none remains, and then moves subscriptions as
+    /// [`Self::set_default_site`] does. Removing another site keeps the
+    /// settings as they are.
+    ///
+    /// shortcut: a site a reminder subscription or delivery names is refused
+    /// rather than cascading, because deliveries are kept history; revisit
+    /// when the spec says what removal does to them.
+    ///
+    /// `expected_next_default` is the successor the caller confirmed when the
+    /// default is removed; adding or renaming another site can change it
+    /// without changing either revision, so a different successor refuses as
+    /// a settings conflict. It is ignored when another site is removed.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown site; `Conflict` for a stale site or settings
+    /// revision or a successor other than `expected_next_default`;
+    /// `InvalidInput` naming `site` when reminders name it. Nothing is written
+    /// on failure.
+    pub async fn remove_site(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        expected_settings: Revision,
+        expected_next_default: Option<Uuid>,
+    ) -> Result<SiteRemoved> {
+        let removed = write_txn!(self, |conn| {
+            let site = load_site(conn, id).await?;
+            if site.revision != expected {
+                return Err(conflict(id, site.revision));
+            }
+            let settings = load_settings(conn).await?;
+            if settings.revision != expected_settings {
+                return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+            }
+            let referenced: i64 = sqlx::query_scalar(
+                "SELECT (SELECT count(*) FROM reminder_subscriptions WHERE site_id = ?1) + \
+                 (SELECT count(*) FROM reminder_deliveries WHERE site_id = ?1)",
+            )
+            .bind(id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+            if referenced > 0 {
+                return Err(LibraryError::invalid_field(
+                    "site",
+                    format!("site {id} is named by {referenced} reminder records"),
+                ));
+            }
+            let at = now()?;
+            let was_default = settings.default_site_id == Some(id);
+            let (settings, needs_reconfirmation) = if was_default {
+                let next_default: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM observing_sites WHERE id != ?1 ORDER BY name, id LIMIT 1",
+                )
+                .bind(id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+                let next_default = next_default.as_deref().map(parse_uuid).transpose()?;
+                if next_default != expected_next_default {
+                    return Err(conflict(PLANNING_SETTINGS_ID, settings.revision));
+                }
+                let next = settings.revision + 1;
+                sqlx::query(
+                    "UPDATE planning_settings SET default_site_id = ?1, revision = ?2, \
+                     updated_at = ?3 WHERE id = 1",
+                )
+                .bind(next_default.map(|site| site.to_string()))
+                .bind(db_revision(next)?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                let scope = next_default.map_or(Reconfirm::All, Reconfirm::OffSite);
+                let moved = reconfirm(conn, scope, &at).await?;
+                (PlanningSettings { default_site_id: next_default, revision: next }, moved)
+            } else {
+                (settings, Vec::new())
+            };
+            sqlx::query("DELETE FROM observing_sites WHERE id = ?1")
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            SiteRemoved { site_id: id, settings, needs_reconfirmation }
+        });
+        Ok(removed)
+    }
+
     /// Home's criteria: the library planning criteria at their revision
-    /// (contract `plan-criteria-ipc.md` v4.1), as the flat [`PlanCriteria`]
+    /// (contract `plan-criteria-ipc.md` v3), as the flat [`PlanCriteria`]
     /// Home still computes under. Home's flat Moon criterion is not stored:
     /// the library's per-band Moon curves replace it, so it reads
     /// [`MoonCriterion::None`].
@@ -248,11 +398,7 @@ impl Catalog {
     /// row that is missing or not valid.
     pub async fn home_criteria(&self) -> Result<HomeCriteria> {
         let mut conn = self.reader().await?;
-        let library = plan_criteria::read_library(&mut conn).await?;
-        Ok(HomeCriteria {
-            criteria: Some(home_view(&library.criteria)),
-            revision: library.revision,
-        })
+        load_home_criteria(&mut conn).await
     }
 
     /// Home's criteria for the criteria dialog, which repairs them: as
@@ -384,64 +530,87 @@ impl Catalog {
         Ok(saved)
     }
 
-    /// The Planned mark of a saved Target; not Planned at revision 0 when none
-    /// was written.
+    /// A night's plan; empty at revision 0 when none was written.
     ///
     /// # Errors
-    /// `NotFound` for an unknown Target.
-    pub async fn target_plan(&self, target: Uuid) -> Result<TargetPlan> {
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn night_plan(&self, night: Date) -> Result<PlanRecord> {
         let mut conn = self.reader().await?;
-        load_target(&mut conn, target).await?;
-        load_plan(&mut conn, target).await
+        read_night_plan(&mut conn, night, || async {}).await
     }
 
-    /// Every Planned Target's id, in id order.
+    /// Add a saved Target to a night's plan, after its other Targets, or
+    /// remove it, at the expected plan revision. Adding a Target already in
+    /// the plan, or removing one not in it, keeps the order and still moves
+    /// the revision. The Target record and its decision revision stay
+    /// unchanged.
     ///
     /// # Errors
-    /// `PersistenceFailure` when the marks cannot be read.
-    pub async fn planned_target_ids(&self) -> Result<Vec<Uuid>> {
-        let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT target_id FROM target_plans WHERE planned = 1 ORDER BY target_id",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        ids.iter().map(|id| parse_uuid(id)).collect()
-    }
-
-    /// Mark or unmark a saved Target as Planned at the expected mark revision.
-    /// The Target record and its decision revision stay unchanged.
-    ///
-    /// # Errors
-    /// `NotFound` for an unknown Target; `Conflict` naming the Target with the
-    /// current mark revision for a stale one.
-    pub async fn set_target_planned(
+    /// `NotFound` for an unknown Target; `Conflict` naming [`night_plan_id`]
+    /// with the current plan revision for a stale one.
+    pub async fn set_night_planned(
         &self,
         target: Uuid,
+        night: Date,
         planned: bool,
         expected: Revision,
-    ) -> Result<TargetPlan> {
+    ) -> Result<PlanRecord> {
         let plan = write_txn!(self, |conn| {
             load_target(conn, target).await?;
-            let current = load_plan(conn, target).await?.revision;
-            if current != expected {
-                return Err(conflict(target, current));
+            let current = bump_night_plan(conn, night, expected).await?;
+            let key = night_text(night)?;
+            if !planned {
+                sqlx::query("DELETE FROM night_plan_targets WHERE night = ?1 AND target_id = ?2")
+                    .bind(&key)
+                    .bind(target.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+            } else if !current.targets.contains(&target) {
+                sqlx::query(
+                    "INSERT INTO night_plan_targets (night, target_id, position) VALUES (?1, ?2, \
+                     (SELECT COALESCE(MAX(position) + 1, 0) FROM night_plan_targets WHERE night = ?1))",
+                )
+                .bind(&key)
+                .bind(target.to_string())
+                .execute(&mut *conn)
+                .await?;
             }
-            sqlx::query(
-                "INSERT INTO target_plans (target_id, planned, revision, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (target_id) DO UPDATE SET \
-                 planned = excluded.planned, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(target.to_string())
-            .bind(planned)
-            .bind(db_revision(current + 1)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            load_plan(conn, target).await?
+            load_night_plan(conn, night).await?
         });
         Ok(plan)
+    }
+
+    /// Clear a night's plan at the expected plan revision. The plan keeps its
+    /// moved revision, so no revision is reused.
+    ///
+    /// # Errors
+    /// `Conflict` naming [`night_plan_id`] with the current plan revision for
+    /// a stale one.
+    pub async fn delete_night_plan(&self, night: Date, expected: Revision) -> Result<PlanRecord> {
+        let plan = write_txn!(self, |conn| {
+            bump_night_plan(conn, night, expected).await?;
+            sqlx::query("DELETE FROM night_plan_targets WHERE night = ?1")
+                .bind(night_text(night)?)
+                .execute(&mut *conn)
+                .await?;
+            load_night_plan(conn, night).await?
+        });
+        Ok(plan)
+    }
+
+    /// The Targets in each night's plan from `first` to `last`, inclusive,
+    /// in schedule order; nights with an empty plan are left out.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read or a stored night
+    /// or Target id is corrupt.
+    pub async fn planned_targets(
+        &self,
+        first: Date,
+        last: Date,
+    ) -> Result<BTreeMap<Date, Vec<Uuid>>> {
+        let mut conn = self.reader().await?;
+        load_planned_targets(&mut conn, first, last).await
     }
 
     /// Commit an activation as `enabled`, or `blocked` with its reason, only
@@ -763,13 +932,82 @@ async fn reconfirm(conn: &mut SqliteConnection, scope: Reconfirm, at: &str) -> R
     Ok(moved)
 }
 
-async fn load_site(conn: &mut SqliteConnection, id: Uuid) -> Result<ObservingSite> {
+pub async fn load_site(conn: &mut SqliteConnection, id: Uuid) -> Result<ObservingSite> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SITE_SQL} WHERE id = ?1")))
         .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("site {id}")))?;
     site_row(&row)
+}
+
+/// The default site's row; none when no default is set. Call it inside a
+/// read transaction so the default and its row come from one snapshot.
+pub async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<ObservingSite>> {
+    match load_settings(conn).await?.default_site_id {
+        Some(id) => load_site(conn, id).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The Targets in each night's plan from `first` to `last`, in one ordered
+/// SELECT; nights with an empty plan are left out.
+async fn load_planned_targets(
+    conn: &mut SqliteConnection,
+    first: Date,
+    last: Date,
+) -> Result<BTreeMap<Date, Vec<Uuid>>> {
+    let rows = sqlx::query(
+        "SELECT night, target_id FROM night_plan_targets WHERE night BETWEEN ?1 AND ?2 \
+         ORDER BY night, position",
+    )
+    .bind(night_text(first)?)
+    .bind(night_text(last)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut planned: BTreeMap<Date, Vec<Uuid>> = BTreeMap::new();
+    for row in rows {
+        let night = parse_night(&row.try_get::<String, _>("night")?)?;
+        planned
+            .entry(night)
+            .or_default()
+            .push(parse_uuid(&row.try_get::<String, _>("target_id")?)?);
+    }
+    Ok(planned)
+}
+
+/// Home's calendar inputs in the caller's transaction: the default site, its
+/// row and Home's criteria, then, only with both, the Moon avoidance and the
+/// plans' Targets. `between` runs after the default is read; production
+/// passes a no-op.
+///
+/// # Errors
+/// As [`Catalog::calendar_inputs`].
+pub async fn calendar_inputs_in<F, Fut>(
+    conn: &mut SqliteConnection,
+    first: Date,
+    last: Date,
+    between: F,
+) -> Result<CalendarInputs>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let settings = load_settings(conn).await?;
+    between().await;
+    let site = match settings.default_site_id {
+        Some(id) => Some(load_site(conn, id).await?),
+        None => None,
+    };
+    let criteria = load_home_criteria(conn).await?;
+    let planning = if site.is_some() && criteria.criteria.is_some() {
+        let moon_avoidance = read_workflow_settings(conn).await?.0.moon_avoidance;
+        let planned = load_planned_targets(conn, first, last).await?;
+        Some(CalendarPlanning { moon_avoidance, planned })
+    } else {
+        None
+    };
+    Ok(CalendarInputs { site, criteria, planning })
 }
 
 async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
@@ -784,6 +1022,25 @@ async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> 
         default_site_id: default.as_deref().map(parse_uuid).transpose()?,
         revision: revision(row.try_get("revision")?)?,
     })
+}
+
+/// Upgrade a version 31 catalog to version 32, in the schema transaction:
+/// retire the per-Target `target_plans` mark. It names no night, so it is not
+/// carried into any night's plan (D-W151); `planning.sql` then creates
+/// `night_plans` and `night_plan_targets` empty.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be written.
+pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DROP TABLE IF EXISTS target_plans").execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Home's criteria as [`Catalog::home_criteria`] reads them, on `conn`, so a
+/// caller can read them in its own snapshot.
+pub async fn load_home_criteria(conn: &mut SqliteConnection) -> Result<HomeCriteria> {
+    let library = plan_criteria::read_library(conn).await?;
+    Ok(HomeCriteria { criteria: Some(home_view(&library.criteria)), revision: library.revision })
 }
 
 /// The library criteria as Home's flat [`PlanCriteria`]: no flat Moon rule.
@@ -810,21 +1067,115 @@ async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime>
     Ok(ReminderLeadTime { lead_minutes, revision: revision(row.try_get("revision")?)? })
 }
 
-async fn load_plan(conn: &mut SqliteConnection, target: Uuid) -> Result<TargetPlan> {
-    let row =
-        sqlx::query("SELECT planned, revision, updated_at FROM target_plans WHERE target_id = ?1")
-            .bind(target.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
+/// The identity a Conflict on a night's plan names: fixed per night.
+#[must_use]
+pub fn night_plan_id(night: Date) -> Uuid {
+    let day = u128::from(night.to_julian_day().unsigned_abs());
+    Uuid::from_u128(0x7a3c_51e0_0072_5001_8000_0000_0000_0000 | day)
+}
+
+/// Check the plan's revision and move it by one, creating the plan's row on
+/// its first write; returns the plan as it was before.
+async fn bump_night_plan(
+    conn: &mut SqliteConnection,
+    night: Date,
+    expected: Revision,
+) -> Result<PlanRecord> {
+    let current = load_night_plan(conn, night).await?;
+    if current.revision != expected {
+        return Err(conflict(night_plan_id(night), current.revision));
+    }
+    sqlx::query(
+        "INSERT INTO night_plans (night, revision, updated_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (night) DO UPDATE SET revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(night_text(night)?)
+    .bind(db_revision(current.revision + 1)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(current)
+}
+
+async fn load_night_plan(conn: &mut SqliteConnection, night: Date) -> Result<PlanRecord> {
+    let header = load_plan_header(conn, night).await?;
+    load_plan_targets(conn, header).await
+}
+
+// The sites and the default site in one read transaction, so a default set
+// to a site created between the two reads cannot name a site the list lacks.
+// `between` runs after the sites are read; production passes a no-op.
+async fn read_sites<F, Fut>(conn: &mut SqliteConnection, between: F) -> Result<PlanningSites>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{SITE_SQL} ORDER BY name, id")))
+        .fetch_all(&mut *tx)
+        .await?;
+    let sites = rows.iter().map(site_row).collect::<Result<Vec<_>>>()?;
+    between().await;
+    let settings = load_settings(&mut tx).await?;
+    tx.commit().await?;
+    Ok(PlanningSites {
+        sites,
+        default_site_id: settings.default_site_id,
+        settings_revision: settings.revision,
+    })
+}
+
+// A night's plan revision and Targets in one read transaction, so a write
+// that commits between the two reads cannot show a plan that never existed.
+// `between` runs after the revision is read; production passes a no-op.
+async fn read_night_plan<F, Fut>(
+    conn: &mut SqliteConnection,
+    night: Date,
+    between: F,
+) -> Result<PlanRecord>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let header = load_plan_header(&mut tx, night).await?;
+    between().await;
+    let plan = load_plan_targets(&mut tx, header).await?;
+    tx.commit().await?;
+    Ok(plan)
+}
+
+/// A night's plan without its Targets: revision 0 when none was written.
+async fn load_plan_header(conn: &mut SqliteConnection, night: Date) -> Result<PlanRecord> {
+    let row = sqlx::query("SELECT revision, updated_at FROM night_plans WHERE night = ?1")
+        .bind(night_text(night)?)
+        .fetch_optional(&mut *conn)
+        .await?;
     let Some(row) = row else {
-        return Ok(TargetPlan { target_id: target, planned: false, revision: 0, updated_at: None });
+        return Ok(PlanRecord { night, targets: Vec::new(), revision: 0, updated_at: None });
     };
-    Ok(TargetPlan {
-        target_id: target,
-        planned: row.try_get("planned")?,
+    Ok(PlanRecord {
+        night,
+        targets: Vec::new(),
         revision: revision(row.try_get("revision")?)?,
         updated_at: Some(row.try_get("updated_at")?),
     })
+}
+
+/// Fill a written plan's Targets, in schedule order; an unwritten plan has none.
+async fn load_plan_targets(conn: &mut SqliteConnection, plan: PlanRecord) -> Result<PlanRecord> {
+    if plan.revision == 0 {
+        return Ok(plan);
+    }
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT target_id FROM night_plan_targets WHERE night = ?1 ORDER BY position",
+    )
+    .bind(night_text(plan.night)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let targets = ids.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?;
+    Ok(PlanRecord { targets, ..plan })
 }
 
 async fn load_subscription(
@@ -1048,5 +1399,135 @@ mod tests {
         assert_eq!(keys, claimed);
         assert!(deliveries.iter().all(|row| row.window_key != failed));
         assert!(deliveries.iter().all(|row| row.state == DeliveryState::Uncertain));
+    }
+
+    /// A reader racing a clear on the writer's connection sees the plan
+    /// before the clear, revision 1 with its Target, or after it, revision 2
+    /// and empty; never revision 1 and empty, a plan that never existed.
+    #[tokio::test]
+    async fn a_night_plan_reads_its_revision_and_targets_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let night = date!(2026 - 10 - 24);
+        let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
+        let planned = catalog.set_night_planned(target, night, true, 0).await.unwrap();
+        assert_eq!((planned.revision, planned.targets.clone()), (1, vec![target]));
+
+        let mut conn = catalog.reader().await.unwrap();
+        let read = read_night_plan(&mut conn, night, || async {
+            let cleared = catalog.delete_night_plan(night, 1).await.unwrap();
+            assert_eq!((cleared.revision, cleared.targets), (2, Vec::new()));
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(
+            matches!((read.revision, read.targets.as_slice()), (1, [t]) if *t == target)
+                || (read.revision == 2 && read.targets.is_empty()),
+            "read a plan that never existed: {read:?}"
+        );
+        // An empty written plan stays distinct from an absent one.
+        let cleared = catalog.night_plan(night).await.unwrap();
+        assert_eq!((cleared.revision, cleared.targets.len()), (2, 0));
+        assert!(cleared.updated_at.is_some());
+        let absent = catalog.night_plan(date!(2026 - 10 - 25)).await.unwrap();
+        assert_eq!((absent.revision, absent.updated_at), (0, None));
+        catalog.close().await.unwrap();
+    }
+
+    /// Home's calendar reads its site and its plans from one snapshot: a
+    /// default switched from A to B, then T added to a night, both committed
+    /// between the reads, must not show (A, [T]), a pair no commit had.
+    #[tokio::test]
+    async fn the_calendar_reads_its_default_site_and_plans_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let night = date!(2026 - 10 - 24);
+        let a = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
+        let b = catalog.save_site(None, None, &site_input("B".into())).await.unwrap().site;
+        catalog.set_default_site(Some(a.id), 0).await.unwrap();
+        let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
+
+        let mut conn = catalog.reader().await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        let read = calendar_inputs_in(&mut tx, night, night, || async {
+            catalog.set_default_site(Some(b.id), 1).await.unwrap();
+            catalog.set_night_planned(target, night, true, 0).await.unwrap();
+        })
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(conn);
+        let site = read.site.as_ref().map(|site| site.id);
+        let planning = read.planning.expect("a site and criteria read the plans");
+        let targets = planning.planned.get(&night).cloned().unwrap_or_default();
+        assert_ne!((site, targets.clone()), (Some(a.id), vec![target]), "no commit had this pair");
+        assert_eq!((site, targets), (Some(a.id), Vec::new()), "the snapshot before both writes");
+
+        let after = catalog.calendar_inputs(night, night).await.unwrap();
+        assert_eq!(after.site.map(|site| site.id), Some(b.id));
+        assert_eq!(after.planning.unwrap().planned.get(&night), Some(&vec![target]));
+        assert_eq!(catalog.default_site().await.unwrap().map(|site| site.id), Some(b.id));
+        catalog.close().await.unwrap();
+    }
+
+    /// Without a default site the calendar reads neither the workflow
+    /// settings nor the plans: an unreadable settings row cannot hide that
+    /// the site is missing. The library criteria are seeded at creation, so
+    /// a default site is all the plan reads wait for.
+    #[tokio::test]
+    async fn the_calendar_skips_the_plan_reads_without_a_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.sqlite");
+        let catalog = Catalog::open(&path).await.unwrap();
+        let night = date!(2026 - 10 - 24);
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+        let mut raw = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query(
+            "INSERT INTO workflow_settings (id, settings, revision, updated_at) \
+             VALUES (1, 'not json', 1, '2026-10-24T00:00:00Z')",
+        )
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        raw.close().await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
+        assert!(read.site.is_none() && read.planning.is_none());
+        let site = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
+        catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        let error = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap_err();
+        assert_eq!(error.code().as_str(), "persistence_failure", "{error}");
+        drop(conn);
+        catalog.close().await.unwrap();
+    }
+
+    /// The site list and the default site come from one snapshot: a default
+    /// set to a site created between the two reads must not name a site the
+    /// list lacks.
+    #[tokio::test]
+    async fn the_site_list_and_default_site_come_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        catalog.save_site(None, None, &site_input("Backyard".into())).await.unwrap();
+
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_sites(&mut conn, || async {
+            let site =
+                catalog.save_site(None, None, &site_input("Field".into())).await.unwrap().site;
+            catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(
+            listed.default_site_id.is_none_or(|id| listed.sites.iter().any(|site| site.id == id)),
+            "the default names a site the list lacks: {listed:?}"
+        );
+        assert_eq!(
+            (listed.sites.len(), listed.default_site_id, listed.settings_revision),
+            (1, None, 0)
+        );
+        catalog.close().await.unwrap();
     }
 }

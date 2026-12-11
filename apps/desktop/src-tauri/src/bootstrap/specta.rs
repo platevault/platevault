@@ -123,6 +123,10 @@ use crate::commands::roots::{
     scan_start, sources_set_active, sources_set_organization_state,
 };
 use crate::commands::search::search_global;
+use crate::commands::sessions::groups::{
+    mosaic_edge_list, mosaic_object_evidence_list, mosaic_panel_list, mosaic_query,
+    panel_group_list, panel_group_membership_list, panel_group_query,
+};
 use crate::commands::sessions::{
     sessions_calendar, sessions_get, sessions_list, sessions_merge, sessions_split,
 };
@@ -242,6 +246,14 @@ macro_rules! app_commands {
             sessions_calendar,
             sessions_split,
             sessions_merge,
+            // spec 062 US2 group queries
+            panel_group_query,
+            panel_group_list,
+            panel_group_membership_list,
+            mosaic_query,
+            mosaic_edge_list,
+            mosaic_panel_list,
+            mosaic_object_evidence_list,
             // calibration (spec 029 stubs)
             calibration_masters_list,
             calibration_masters_get,

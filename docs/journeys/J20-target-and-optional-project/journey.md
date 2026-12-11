@@ -50,7 +50,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 ### S3 — Read the Project page and its suggestions {#S3}
 
 - **Do:** Read the Project page: its header, its sections and its suggestions.
-- **Expect:** The Project page shows the tabs Sessions, Calibrate, View and Output, and Wrap up ▾ in its header. Sessions shows no held sessions and suggests the five Ready RedCat sessions dated 12, 18, 24, 26 and 28 Sep, each with the reason it matches (Target NGC 7000 on rig `RedCat`). Calibrate is a read-only check; View offers the application, input mode and Apply. The Ha goal reads `0h00 in project · 9h15 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 10h`; both are unmet because no sessions have been added.
+- **Expect:** The Project page shows the tabs Sessions, Calibrate, View and Output, and Wrap up… in its Project menu. Sessions shows no held sessions and suggests the five Ready RedCat sessions dated 12, 18, 24, 26 and 28 Sep, each with the reason it matches (Target NGC 7000 on rig `RedCat`). Calibrate is a read-only check; View offers the application, input mode and Apply. The Ha goal reads `0h00 in project · 9h15 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 10h`; both are unmet because no sessions have been added.
 - **Expect (negative):** Suggestions are not added automatically. The 30 Sep session is not suggested because it still needs review, and its 48 frames count in neither number. The other-camera session is not suggested because its rig is not on the Project. The Project's Calibrate step offers no calibration assignment controls.
 - **Trace:** PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31 · PRJ-AC-06, PRJ-AC-09 · CAL-FR-09 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W101, D-W105
 
@@ -94,6 +94,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** On the Project page, remove rig `RedCat` and subject NGC 7000 from the suggestion criteria, then add both back. Remove rig `Esprit` and add it back.
 - **Expect:** Removing `RedCat` and subject NGC 7000 changes which sessions the Project suggests, and adding them back restores the five RedCat suggestions. Removing `Esprit` removes the other-camera session from suggestions; adding it back restores that suggestion. The Project still holds no session. NGC 7000's goals stay hidden while its subject is removed and return when it is added again.
 - **Expect (negative):** Removing a subject or rig adds or removes no session and builds no View.
+- **Expect (empty lists):** Save works with no subject or no rig. While either list is empty, Apply and the suggestion buttons are disabled; their hover names the missing subject or rig. With one of each they are enabled again.
 - **Trace:** PRJ-FR-02, PRJ-FR-03, PRJ-FR-04, PRJ-FR-08, PRJ-FR-31 · PRJ-AC-06 · D-W94, D-W95, D-W96 · astro-plan-rzbzu.1
 
 ## Success criteria
@@ -131,8 +132,11 @@ Adding sessions and the first Apply follow in J21. Done means:
   Start run auto-names the run `NGC 7000 RedCat`, and S8 renames it to `NGC7000-HOO-Siril` with Rename on the run header. G5 and G6 are dissolved.
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 6 (user, 2026-10-10) "Target library facts", "Rename runs and Projects" (apps/prototype/design/ on ui-harness-v5 @ 4f470775); user answers to the PR #1788 journey questions · by: JourneysV5.R6C (intent-gated)
 - **Δ5** 2026-10-15 · S1, S2, S3, S4, S5, S6, S7, S8, S9 · behavior-change
-  The Project holds user-added sessions in groups by rig and framing, with suggestions kept separate. The Project page exposes Sessions, Calibrate, View and Output, with Wrap up ▾ in its header; Apply builds and updates its View from originals. Adding sessions and the first Apply move to J21, so S8 now reads the Project's next step on Home (1 session needs review) instead of adding sessions. 30 Sep still needs review, so the Project suggests five RedCat sessions and OIII reads 6h35 captured. G7 keeps the exposure-mismatch warning open, and G8 to G10 are new.
+  The Project holds user-added sessions in groups by rig and framing, with suggestions kept separate. The Project page exposes Sessions, Calibrate, View and Output, with Wrap up… in its Project menu; Apply builds and updates its View from originals. Adding sessions and the first Apply move to J21, so S8 now reads the Project's next step on Home (1 session needs review) instead of adding sessions. 30 Sep still needs review, so the Project suggests five RedCat sessions and OIII reads 6h35 captured. G7 keeps the exposure-mismatch warning open, and G8 to G10 are new.
   Evidence: D-W78, D-W89, D-W93 to D-W106 (F4 Project model, owner's answers of 2026-10-14) in PR #1804, FR-033 to FR-035, CAL-FR-09, LIB-FR-17, LIB-FR-20, LIB-FR-23, PRJ-FR-01 to PRJ-FR-09, PRJ-FR-11, PRJ-FR-12, PRJ-FR-14, PRJ-FR-17, PRJ-FR-18, PRJ-FR-27, PRJ-FR-31, PRJ-FR-32, VSEL-FR-03, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · by: SpecF4Writer2 (intent-gated)
 - **Δ6** 2026-10-19 · S9, SC6 · behavior-change
   Removing a subject keeps its goals hidden in the Project; adding it back restores them.
   Evidence: owner's answers of 2026-10-19 in astro-plan-rzbzu.1, PRJ-FR-02, PRJ-FR-03 · by: OwnerAnswersDocsFix (intent-gated)
+- **Δ7** 2026-12-10 · S9 · behavior-change
+  A Project may have no subject or rig while it is edited: Save works with empty lists. Apply and suggestions are disabled until it has at least one of each.
+  Evidence: owner's answer of 2026-12-10 in astro-plan-sqs0j, PRJ-FR-02

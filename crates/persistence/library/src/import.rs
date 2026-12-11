@@ -44,6 +44,8 @@ struct StoredDetail {
     target_id: Option<Uuid>,
     role: Option<LocationRole>,
     fallbacks: Vec<NamingFallback>,
+    #[serde(default)]
+    omitted: Vec<String>,
     rig: Option<ImportRig>,
     unknown_filter: Option<UnknownFilter>,
     duplicate: Option<ImportDuplicate>,
@@ -154,7 +156,7 @@ impl Catalog {
     /// `NotFound` for an unknown import.
     pub async fn import_record(&self, id: Uuid) -> Result<ImportRecord> {
         let mut conn = self.reader().await?;
-        load_import(&mut conn, id).await
+        load_import_snapshot(&mut conn, id, || async {}).await
     }
 
     /// The imports in `states`, most recently updated first, read in one
@@ -598,6 +600,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         target_id: item.target_id,
         role: item.role,
         fallbacks: item.fallbacks.clone(),
+        omitted: item.omitted.clone(),
         rig: item.rig.clone(),
         unknown_filter: item.unknown_filter.clone(),
         duplicate: item.duplicate.clone(),
@@ -671,7 +674,39 @@ async fn update_item(
     Ok(())
 }
 
+// One import read in its own read transaction, so a commit between its row
+// and its items cannot pair them. `between` runs after the row is read;
+// production passes a no-op.
+async fn load_import_snapshot<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<ImportRecord>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let record = read_import(&mut snapshot, id, between).await?;
+    snapshot.rollback().await?;
+    Ok(record)
+}
+
+// Reads on the caller's transaction.
 async fn load_import(conn: &mut SqliteConnection, id: Uuid) -> Result<ImportRecord> {
+    read_import(conn, id, || async {}).await
+}
+
+// `between` runs after the operation row is read; production passes a no-op.
+async fn read_import<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<ImportRecord>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let row = sqlx::query(
         "SELECT source_id, source_path, source_identity, mode, state, choices, split_override, \
          revision, created_at, updated_at, settled_at FROM import_operations WHERE id = ?1",
@@ -680,6 +715,7 @@ async fn load_import(conn: &mut SqliteConnection, id: Uuid) -> Result<ImportReco
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| LibraryError::NotFound(format!("import {id}")))?;
+    between().await;
     let rows = sqlx::query(
         "SELECT seq, source_path, sha256, classification, user_type, destination_location_id, \
          destination_path, phase, reason, detail, storage_op_id, storage_seq \
@@ -768,6 +804,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
                 .map(path_from_key)
                 .transpose()?,
             fallbacks: detail.fallbacks,
+            omitted: detail.omitted,
             rig: detail.rig,
             unknown_filter: detail.unknown_filter,
             phase,
@@ -783,4 +820,73 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         storage,
         written: detail.written,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use platevault_model::{
+        FileIdentity, ImportDraft, NativePath, PathSensitivity, VolumeIdentity,
+    };
+
+    use super::*;
+
+    // An import with no items; a second connection then commits a valid item
+    // between the snapshot reader's row read and its items read.
+    #[tokio::test]
+    async fn import_reads_row_and_items_from_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let draft = ImportDraft {
+            source_id: None,
+            source_path: NativePath::from_path(dir.path()),
+            source_identity: FileIdentity {
+                volume: VolumeIdentity {
+                    filesystem: "apfs".into(),
+                    stable_id: Some("test-volume".into()),
+                    file_ids_stable: true,
+                    case: PathSensitivity::Sensitive,
+                    normalization: PathSensitivity::Sensitive,
+                },
+                file_id: Some("1".into()),
+            },
+            items: Vec::new(),
+        };
+        let record = catalog.record_import(&draft).await.unwrap();
+        let id = record.id.to_string();
+        let mut conn = catalog.reader().await.unwrap();
+        let relative = NativePath::from_path(std::path::Path::new("a.fits"));
+        let source = path_key(&NativePath::from_path(&dir.path().join("a.fits")));
+        let detail = serde_json::json!({
+            "relativePath": relative,
+            "sizeBytes": 5,
+            "excluded": false,
+            "fallbacks": [],
+            "landed": false,
+            "indexed": false,
+        })
+        .to_string();
+        let read = load_import_snapshot(&mut conn, record.id, || async {
+            let mut writer = catalog.writer().await.unwrap();
+            sqlx::query(
+                "INSERT INTO import_items (op_id, seq, source_path, phase, detail) \
+                 VALUES (?1, 0, ?2, 'ready', ?3)",
+            )
+            .bind(&id)
+            .bind(&source)
+            .bind(&detail)
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(read.items.is_empty(), "{read:?}");
+        let fresh = catalog.import_record(record.id).await.unwrap();
+        assert_eq!(fresh.items.len(), 1, "the writer committed after the first read");
+        assert_eq!(fresh.items[0].item.relative_path, relative);
+        assert_eq!(fresh.items[0].item.size_bytes, 5);
+        catalog.close().await.unwrap();
+    }
 }

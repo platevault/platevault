@@ -36,7 +36,8 @@ import { StatusBadge } from "@/components/app/status"
 import { fileName, formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
-import { blockText, duplicateText, frameTypeText, itemType, phaseText } from "./words"
+import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
+import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
@@ -151,6 +152,10 @@ function sessionName(m: Messages, s: ImportSession_Serialize): string {
 function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()
   const [selected, setSelected] = useState<string[]>([])
+  const split = useSplitDraft(op)
+  // A preview's sessions are not the import's: no session choice applies to them until the limits are applied.
+  const previewing = split.sessions !== null
+  const choosing = editable && !previewing
   const id = (s: ImportSession_Serialize) => String(s.items[0] ?? s.key)
   const targetText = (s: ImportSession_Serialize) => (s.target ? s.target.designation : m.import_type_unclassified())
   const columns: Column<ImportSession_Serialize>[] = [
@@ -160,7 +165,7 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
     { id: "target", header: m.sessions_column_target(), sortValue: targetText, cell: (s) => (s.targetChosen || s.target ? targetText(s) : s.recommended ? m.import_target_recommended({ name: s.recommended.designation }) : targetText(s)) },
   ]
   const rowActions = (s: ImportSession_Serialize): MenuItem[] => {
-    if (!editable) return []
+    if (!choosing) return []
     const seq = s.items[0]
     if (seq === undefined) return []
     return [
@@ -170,30 +175,41 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
     ]
   }
   return (
-    <DataTable
-      label={m.import_review_sessions()}
-      rows={op.sessions}
-      columns={columns}
-      getRowId={id}
-      rowLabel={(s) => sessionName(m, s)}
-      rowActions={rowActions}
-      scroll="none"
-      selection={editable ? { selected, onChange: setSelected, rowLabel: (s) => sessionName(m, s) } : undefined}
-      batchActions={(ids) => [
-        {
-          id: "merge",
-          label: m.import_merge_framings({ count: ids.length }),
-          unavailable: ids.length < 2 ? { action: m.actions_blocked({ action: m.import_merge_framings({ count: ids.length }) }), reason: m.import_merge_two(), blockers: [] } : undefined,
-          run: async () => {
-            const result = await write(() => library.importMergeSessions(op.id, op.revision, ids.map(Number)))
-            if (result.ok) setSelected([])
-            return result
+    <>
+      <SplitLimitsFields op={op} editable={editable} write={write} split={split} />
+      <DataTable
+        label={m.import_review_sessions()}
+        rows={split.sessions ?? op.sessions}
+        columns={columns}
+        getRowId={id}
+        rowLabel={(s) => sessionName(m, s)}
+        rowActions={rowActions}
+        scroll="none"
+        selection={choosing ? { selected, onChange: setSelected, rowLabel: (s) => sessionName(m, s) } : undefined}
+        batchActions={(ids) => [
+          {
+            id: "merge",
+            label: m.import_merge_framings({ count: ids.length }),
+            unavailable: ids.length < 2 ? { action: m.actions_blocked({ action: m.import_merge_framings({ count: ids.length }) }), reason: m.import_merge_two(), blockers: [] } : undefined,
+            run: async () => {
+              const result = await write(() => library.importMergeSessions(op.id, op.revision, ids.map(Number)))
+              if (result.ok) setSelected([])
+              return result
+            },
           },
-        },
-      ]}
-      empty={m.import_no_lights()}
-    />
+        ]}
+        empty={m.import_no_lights()}
+      />
+    </>
   )
+}
+
+/** A templated destination with the tokens it left out (STO-IMP-FR-07); a
+ * row held for naming no folder still names them. */
+function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined; omitted: string[] | undefined }) {
+  const leftOut = leftOutText(m, omitted)
+  if (!path) return leftOut ?? "–"
+  return leftOut ? `${path} · ${leftOut}` : path
 }
 
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
@@ -202,7 +218,7 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
   const columns: Column<ImportItem>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
     { id: "type", header: m.import_column_type(), sortValue: (i) => frameTypeText(m, itemType(i)), cell: (i) => (i.userType ? m.import_type_typed({ type: frameTypeText(m, i.userType) }) : frameTypeText(m, i.classification)) },
-    { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => i.destinationPath?.display ?? null, cell: (i) => i.destinationPath?.display ?? "–" },
+    { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => i.destinationPath?.display ?? null, cell: (i) => <NamedPath m={m} path={i.destinationPath?.display} omitted={i.omitted} /> },
     { id: "size", header: m.import_column_size(), align: "right", sortValue: (i) => i.sizeBytes, cell: (i) => formatBytes(i.sizeBytes) },
     {
       id: "state",

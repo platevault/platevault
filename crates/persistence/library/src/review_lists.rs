@@ -35,6 +35,9 @@ pub struct ReviewCapture {
     /// The copy's absolute path.
     pub path: NativePath,
     pub session_id: Uuid,
+    /// The session's confirmed Target, `None` when it has none; `{target}`
+    /// names resolve from it, never from OBJECT (D-W129).
+    pub target: Option<String>,
     /// The capture's applicable quality over its copies outside the Trash.
     pub quality: ApplicableQuality,
     pub other_copies: Vec<Uuid>,
@@ -52,6 +55,8 @@ pub struct ReviewBasis {
 pub struct ReviewAsset {
     pub asset: Asset,
     pub path: NativePath,
+    /// The asset's session's confirmed Target, as on [`ReviewCapture`].
+    pub target: Option<String>,
 }
 
 /// An asset with its location root, read together for correction-entry checks.
@@ -285,10 +290,22 @@ impl Catalog {
             )));
         }
         let mut roots = Roots::new();
+        let mut targets = Targets::new();
         let mut by_id = HashMap::with_capacity(assets.len());
         for asset in assets {
             let path = absolute(&mut snapshot, &mut roots, &asset).await?;
-            by_id.insert(asset.id, ReviewAsset { asset, path });
+            let session: Option<String> =
+                sqlx::query_scalar("SELECT session_id FROM assets WHERE id = ?1")
+                    .bind(asset.id.to_string())
+                    .fetch_one(&mut *snapshot)
+                    .await?;
+            let target = match session {
+                Some(session) => {
+                    session_target(&mut snapshot, &mut targets, parse_uuid(&session)?).await?
+                }
+                None => None,
+            };
+            by_id.insert(asset.id, ReviewAsset { asset, path, target });
         }
         snapshot.rollback().await?;
         ids.iter()
@@ -299,6 +316,23 @@ impl Catalog {
 
 /// Location roots by id, each read once.
 pub type Roots = HashMap<Uuid, PathBuf>;
+
+/// Session confirmed Targets by session id, each read once.
+pub type Targets = HashMap<Uuid, Option<String>>;
+
+/// The session's confirmed Target, read once per session.
+pub async fn session_target(
+    conn: &mut SqliteConnection,
+    targets: &mut Targets,
+    session_id: Uuid,
+) -> Result<Option<String>> {
+    if let Some(target) = targets.get(&session_id) {
+        return Ok(target.clone());
+    }
+    let target = crate::project_wrap_up::confirmed_target(conn, session_id).await?;
+    targets.insert(session_id, target.clone());
+    Ok(target)
+}
 
 /// The asset's absolute path below its location's root.
 pub async fn absolute(
@@ -318,10 +352,12 @@ pub async fn absolute(
 async fn candidates_basis(conn: &mut SqliteConnection, project: Uuid) -> Result<ReviewBasis> {
     let read = CandidateCaptures::read(conn, project).await?;
     let mut roots = Roots::new();
+    let mut targets = Targets::new();
     let mut captures = Vec::new();
     for (asset, session_id, quality, present) in read.captures() {
         captures.push(ReviewCapture {
             path: absolute(conn, &mut roots, asset).await?,
+            target: session_target(conn, &mut targets, session_id).await?,
             session_id,
             quality,
             other_copies: present.iter().map(|copy| copy.id).filter(|id| *id != asset.id).collect(),

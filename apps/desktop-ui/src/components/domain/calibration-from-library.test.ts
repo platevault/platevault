@@ -25,7 +25,7 @@ function inputs(): ProjectInputs_Serialize {
       revision: 1,
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: null },
-      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
       sessions: [member(S1), member(S2)],
       captures: [
         { captureKey: "c1", sessionId: S1, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },
@@ -39,6 +39,7 @@ function inputs(): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   } as unknown as ProjectInputs_Serialize
 }
 
@@ -46,7 +47,7 @@ const light = (captureKey: string, display: string): ViewPlanEntry => ({ path: p
 const dark = (display: string): ViewPlanEntry => ({ path: path(display), source: { source: "master", kind: "dark", masterId: "mst", revision: 2 }, placement: { kind: "symlink" }, sizeBytes: 10 }) as unknown as ViewPlanEntry
 
 function preview(entries: ViewPlanEntry[]): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 1, appliedGeneration: null, basisDigest: "d", projectFolder: path("/p/NGC 7000 HOO"), mode: "symlinks", entries, footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
+  return { projectId: P, desiredRevision: 1, appliedGeneration: null, basisDigest: "d", projectFolder: path("/p/NGC 7000 HOO"), mode: "symlinks", entries, footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
 }
 
 const target = { captured: "2026-09-16T21:00:00Z", files: [], evaluation: { verdict: "unknown", criteria: [{ criterion: "optical_train", verdict: "unknown", lightValue: "RedCat", inputValue: null, lightSource: null, inputSource: null }], evidence: [] } }
@@ -181,6 +182,7 @@ describe("mixedDarkVersions", () => {
     { name: "two versions across filters", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
     { name: "two versions across raw-set revisions", lights: [capture(HA), capture(HA2)], pins: [[HA, rawSet(3)], [HA2, rawSet(4)]], mixed: true, versions: 2 },
     { name: "the second light excluded", lights: [capture(HA), capture(HA2, false)], pins: [[HA, master(3)], [HA2, master(4)]], mixed: false, versions: 0 },
+    { name: "different cameras with different versions", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], keys: { [HA2]: 'cam2|Some("300")|None|None|None' }, mixed: false, versions: 0 },
     { name: "a refused layout", lights: [capture(HA), capture(OIII)], pins: [[HA, master(3)], [OIII, master(4)]], mixed: true, versions: 2 },
     { name: "different settings with different versions", lights: [capture(HA), capture(HA2)], pins: [[HA, master(3)], [HA2, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: false, versions: 0 },
     { name: "same settings with two versions on different filters", lights: [capture(HA), capture(HA2), capture(OIII)], pins: [[HA, master(3)], [HA2, master(5)], [OIII, master(4)]], keys: { [HA2]: "cam|Some(\"600\")|None|None|None" }, mixed: true, versions: 2 },

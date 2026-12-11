@@ -139,12 +139,38 @@ struct ActiveRun {
     cancel_token: CancellationToken,
     skip_set: SkipSet,
     retry_queue: RetryQueue,
-    #[allow(dead_code)] // retained for run introspection / diagnostics
+    /// The apply run's id, or [`RECOVERY_RUN_ID`] for boot recovery's entry.
     run_id: String,
     /// The (source ∪ destination ∪ archive) path prefixes this run claims,
     /// compared against pending applies by the FR-017 overlap check
     /// (R-Concur-1).
     path_set: PlanPathSet,
+}
+
+/// The `run_id` of the owner entry boot recovery holds while it recovers a
+/// plan (`reconcile::recover_crashed_plans`). No executor reads that entry's
+/// skip set or retry queue, so Skip and Retry refuse while it is held.
+const RECOVERY_RUN_ID: &str = "boot-recovery";
+
+impl ActiveRun {
+    /// Whether this entry is boot recovery's, not a live executor's.
+    fn is_recovery(&self) -> bool {
+        self.run_id == RECOVERY_RUN_ID
+    }
+}
+
+/// The refusal Skip and Retry return while boot recovery holds the plan: the
+/// same code a resume gets for a held plan. Nothing was written.
+fn recovery_holds_plan(plan_id: &str) -> ContractError {
+    ContractError::new(
+        ErrorCode::PlanInvalidState,
+        format!(
+            "boot recovery is still recovering plan {plan_id}; nothing was changed. \
+             Wait for it to finish, then resume the plan"
+        ),
+        ErrorSeverity::Blocking,
+        true,
+    )
 }
 
 /// RAII guard that removes a plan's [`ActiveRun`] entry from the registry on

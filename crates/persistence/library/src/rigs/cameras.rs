@@ -43,6 +43,14 @@ impl Catalog {
         load_camera(&mut conn, id).await
     }
 
+    /// [`Self::save_cameras_as`] with no submission.
+    ///
+    /// # Errors
+    /// As for [`Self::save_cameras_as`].
+    pub async fn save_cameras(&self, cameras: &[Camera]) -> Result<Vec<Camera>> {
+        self.save_cameras_as(cameras, None).await
+    }
+
     /// Save new and edited cameras in one transaction, all or nothing. Each
     /// camera carries the revision it was read at, and 0 for a new one; the
     /// saved records come back with their next revision, model and alias
@@ -56,14 +64,21 @@ impl Catalog {
     /// `InvalidInput` for no camera, a camera listed twice or a set that
     /// fails validation; `NotFound` for an edit of an unknown camera;
     /// `Conflict` for a stale revision or a new camera whose id is taken.
-    pub async fn save_cameras(&self, cameras: &[Camera]) -> Result<Vec<Camera>> {
+    pub async fn save_cameras_as(
+        &self,
+        cameras: &[Camera],
+        submission: Option<&crate::Submission>,
+    ) -> Result<Vec<Camera>> {
         let edits = normalized(cameras)?;
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             let mut all: BTreeMap<Uuid, Camera> =
                 load_cameras(conn).await?.into_iter().map(|camera| (camera.id, camera)).collect();
             let mut saved = Vec::with_capacity(edits.len());
             for edit in edits {
                 let current = all.get(&edit.id).map(|camera| db_revision(camera.revision));
+                if current.is_none() {
+                    super::refuse_deleted(conn, edit.id).await?;
+                }
                 let expected = (edit.revision > 0).then_some(edit.revision);
                 let next = next_revision(edit.id, current.transpose()?, expected, "camera")?;
                 let camera = Camera { revision: next, ..edit };
