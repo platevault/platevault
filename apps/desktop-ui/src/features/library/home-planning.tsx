@@ -112,24 +112,37 @@ function nextGoodNightNote(m: Messages, next: NextGoodNight_Serialize | null): s
   }
 }
 
+/**
+ * Tonight's darkness and Moon as the library computed them, shown with or
+ * without goals. A computed night (a site zone) with no darkness never
+ * reaches the darkness threshold; an uncomputed night shows neither row.
+ */
+function skyList(m: Messages, tonight: Tonight_Serialize) {
+  const zone = tonight.timeZone
+  if (!zone) return null
+  const items = [
+    { label: m.plan_dark(), value: tonight.darkness ? siteTimeRange(tonight.darkness.startUtc, tonight.darkness.endUtc, zone) : m.calendar_never_dark() },
+    ...(tonight.moon ? [{ label: m.tonight_moon(), value: moonText(m, moonTonight(tonight.moon), zone) }] : []),
+  ]
+  return <KeyValueList className="border-b px-3 py-2" items={items} />
+}
+
 /** Tonight's goals, graded by the library (PLAN-FR-11), and when the next good night is. */
 export function TonightGoals({ tonight, follow, onSetCriteria }: { tonight: Tonight_Serialize; follow: Follow; onSetCriteria?: () => void }) {
   const m = useMessages()
   if (tonight.unavailableReason) return <PlanningUnavailable reason={tonight.unavailableReason} follow={follow} onSetCriteria={onSetCriteria} />
+  const sky = skyList(m, tonight)
   if (tonight.goals.length === 0) {
     // No Project page opens its add-goal dialog from a link yet, so the way in is a new Project, as Open work's.
     const action = <ActionButton action={{ id: "new-project", label: m.newproject_open_ellipsis(), opensDialog: true, run: () => follow({ to: "/projects", search: { new: "open" } }) }} />
-    return <EmptyState icon={FolderPlus} title={m.home_no_unfinished_goals()} action={action} />
+    return (
+      <>
+        {sky}
+        <EmptyState icon={FolderPlus} title={m.home_no_unfinished_goals()} action={action} />
+      </>
+    )
   }
   const note = nextGoodNightNote(m, tonight.nextGoodNight)
-  const zone = tonight.timeZone
-  // Tonight's darkness and Moon, as the library computed them; absent when the night is not computed.
-  const skyItems = zone
-    ? [
-        ...(tonight.darkness ? [{ label: m.plan_dark(), value: siteTimeRange(tonight.darkness.startUtc, tonight.darkness.endUtc, zone) }] : []),
-        ...(tonight.moon ? [{ label: m.tonight_moon(), value: moonText(m, moonTonight(tonight.moon), zone) }] : []),
-      ]
-    : []
   const columns: Column<GoalGrade_Serialize>[] = [
     {
       id: "goal",
@@ -167,7 +180,7 @@ export function TonightGoals({ tonight, follow, onSetCriteria }: { tonight: Toni
     <>
       {/* The note is the Box's top bar: an inline info bar meeting the Box edges, above the table. */}
       {note ? <Notice tone="info" title={note} className="rounded-none border-x-0 border-t-0" /> : null}
-      {skyItems.length > 0 ? <KeyValueList className="border-b px-3 py-2" items={skyItems} /> : null}
+      {sky}
       <BoxTable
         label={m.home_tonight()}
         rows={tonight.goals.slice(0, ROWS)}

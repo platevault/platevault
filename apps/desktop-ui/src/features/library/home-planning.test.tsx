@@ -345,6 +345,29 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(within(t).getByText([phrase, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
   })
 
+  it("keeps tonight's darkness and Moon visible when no goal is unfinished, beside the empty state", async () => {
+    const moon = { illumination: 0.42, phase: "waxing_gibbous" as const, ageDays: 10.2, riseUtc: MOONRISE, setUtc: null }
+    const darkness = { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" }
+    renderHome(tonight({ goals: [], moon, darkness, nextGoodNight: null }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    expect(await within(t).findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
+    expect(within(t).getByRole("button", { name: m.newproject_open_ellipsis() })).toBeInTheDocument()
+    expect(within(t).getByText(siteTimeRange(darkness.startUtc, darkness.endUtc, ZONE))).toBeInTheDocument()
+    const phrase = m.calendar_moon({ illumination: 42, phase: m.tonight_moon_phase_waxing_gibbous() })
+    expect(within(t).getByText([phrase, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
+  })
+
+  it.each([
+    ["with goals", [NGC_HA]],
+    ["without goals", []],
+  ])("says the night never gets dark when the library computed a night with no darkness, %s", async (_name, goals) => {
+    const moon = { illumination: 0.42, phase: "waxing_gibbous" as const, ageDays: 10.2, riseUtc: MOONRISE, setUtc: null }
+    renderHome(tonight({ goals, moon, darkness: null }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    await within(t).findByText(goals.length ? goalName(NGC_HA) : m.home_no_unfinished_goals())
+    expect(within(t).getByText(m.calendar_never_dark())).toBeInTheDocument()
+  })
+
   const notes = () => [m.home_no_goals_suit_next({ date: formatNight("2026-11-03") }), m.home_no_goals_suit_within({ count: 30, n: formatCount(30) }), m.home_no_gradable_goal()]
 
   it.each<[string, NextGoodNight_Serialize, GoalGrade_Serialize[], () => string | null]>([
