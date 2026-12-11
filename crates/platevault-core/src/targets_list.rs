@@ -358,7 +358,7 @@ impl Library {
     }
 
     /// Add or remove a saved Target's ★; a subject of an open Project stays in
-    /// My targets either way. Returns the new state.
+    /// My targets either way. Returns whether this write changed the ★.
     ///
     /// # Errors
     /// `NotFound` for an unsaved Target.

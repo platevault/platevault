@@ -39,7 +39,7 @@ import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { inputsQuery, invalidateProjectReads, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
@@ -143,10 +143,15 @@ interface Writes {
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
   splitGroup: (groupId: string, sessions: string[], name: string | null) => Promise<ActionResult<unknown>>
   renameGroup: (groupId: string, name: string) => Promise<ActionResult<unknown>>
-  /** `atRevision` writes at a revision newer than the page read: an Undo right after the write it reverts. */
-  setPanel: (groupId: string, panel: boolean, atRevision?: number) => Promise<ActionResult<ProjectDesired_Serialize>>
+  /**
+   * `atRevision` writes at a revision newer than the page read: an Undo right after the write it reverts.
+   * `name` sets the group's name in the same write; without one, marking names the panel and unmarking keeps the name.
+   */
+  setPanel: (groupId: string, panel: boolean, atRevision?: number, name?: string) => Promise<ActionResult<ProjectDesired_Serialize>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
   setFrames: (captureKeys: string[], choice: "exclude" | "include" | "follow_library") => Promise<ActionResult<unknown>>
+  /** Re-read every Project read, after a write whose answer did not come back. */
+  reread: () => Promise<void>
 }
 
 function useWrites(projectId: string, revision: number): Writes {
@@ -160,9 +165,10 @@ function useWrites(projectId: string, revision: number): Writes {
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
-    setPanel: (groupId, panel, atRevision) => write(() => library.projectSetGroupPanel(projectId, atRevision ?? revision, groupId, panel, null)),
+    setPanel: (groupId, panel, atRevision, name) => write(() => library.projectSetGroupPanel(projectId, atRevision ?? revision, groupId, panel, name ?? null)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
     setFrames: (captureKeys, choice) => write(() => library.projectSetFrames(projectId, revision, captureKeys, choice)),
+    reread: () => invalidateProjectReads(client),
   }
 }
 
@@ -219,7 +225,9 @@ function groupsSection(ctx: SectionContext, inputs: ProjectInputs_Serialize): De
         ? { id: "unmark-panel", label: m.project_group_unmark_panel(), icon: LayoutGrid, confirm: { title: m.project_group_unmark_title({ name: g.name }), summary: m.project_group_unmark_goals(), confirm: { label: m.project_group_unmark_panel() } }, run: () => ctx.writes.setPanel(g.id, false) }
         : reversible({ id: "mark-panel", label: m.project_group_mark_panel(), icon: LayoutGrid }, () => ctx.writes.setPanel(g.id, true), {
             message: m.project_group_marked_panel({ name: g.name }),
-            run: (desired) => ctx.writes.setPanel(g.id, false, desired.revision),
+            // The original name goes back in the same revision-checked write: marking renamed the group.
+            run: (desired) => ctx.writes.setPanel(g.id, false, desired.revision, g.name),
+            reread: ctx.writes.reread,
           }),
       {
         id: "remove-group",

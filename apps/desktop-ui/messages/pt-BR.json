@@ -7640,6 +7640,7 @@
   "action_failure_session_not_ready": "Uma sessão deste Projeto não está Pronta, então a aplicação aguarda.",
   "action_failure_input_write_risk": "Não há prova de que as entradas são somente leitura, então Links simbólicos foi recusado. Use Cópias.",
   "action_failure_unreachable": "O PlateVault não conseguiu acessar a biblioteca. Tente de novo.",
+  "action_undo_unconfirmed": "O Desfazer não foi confirmado. A página agora mostra o estado atual.",
   "menu_about": "Sobre o PlateVault",
   "menu_edit": "Editar",
   "menu_undo": "Desfazer",

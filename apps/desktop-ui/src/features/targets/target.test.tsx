@@ -159,7 +159,8 @@ describe("Target page", () => {
     "turns Favourite off at once, without a confirm, and Undo turns it back on (063 FR-029)",
     async () => {
       const user = userEvent.setup()
-      const lib = host({ targets_get: detail, targets_set_favourite: (args) => args.favourite as boolean })
+      // `targets_set_favourite` answers whether the ★ changed.
+      const lib = host({ targets_get: detail, targets_set_favourite: () => true })
       renderTarget()
       await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
       expect(screen.queryByRole("alertdialog")).toBeNull()

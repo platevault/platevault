@@ -49,6 +49,18 @@ export interface QuickUndo {
   /** The outcome: "M 31 LRGB restored". */
   message: string
   run: () => RunOutcome
+  /**
+   * False once `run` succeeded when the write changed nothing (another view
+   * made the change first): the notice then shows `message` without Undo, so
+   * Undo never reverts a change this action did not make. Absent: offered.
+   */
+  offered?: () => boolean
+  /**
+   * Re-reads the state the Undo touched. Called when the Undo does not
+   * succeed, before its notice, so the page shows what the library holds,
+   * also when the inverse committed and only its reply was lost.
+   */
+  reread?: () => Promise<void>
 }
 
 /**
