@@ -1726,7 +1726,15 @@ async fn the_sole_current_match_is_the_target_after_a_shrink_or_a_first_add() {
     let prefill = library.catalog().project_prefill(session).await.unwrap();
     assert_eq!(prefill.subjects[0].target_id, m32.id, "the joined Target is M 32");
     assert_eq!(prefill.name, "M 32");
-    assert_eq!(library.catalog().session_filter_counts().await.unwrap().needs_target, 0);
+    assert_eq!(
+        library
+            .catalog()
+            .session_filter_counts(InventoryProbe::default())
+            .await
+            .unwrap()
+            .needs_target,
+        0
+    );
 
     let (_temp, library, session) = scanned_at_m32(false).await;
     let stored = library.catalog().session(session).await.unwrap();
@@ -1867,7 +1875,7 @@ async fn an_ambiguous_pointing_needs_a_target_in_the_filter_and_the_prefill() {
     library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
     let intake = library.catalog().session_admission(session).await.unwrap().intake;
     assert!(!intake.target_confirmed);
-    let counts = library.catalog().session_filter_counts().await.unwrap();
+    let counts = library.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap();
     assert_eq!((counts.needs_target, counts.not_in_any_project), (1, 0));
     let query =
         SessionQuery { filter: Some(SessionFilter::NeedsTarget), ..SessionQuery::default() };

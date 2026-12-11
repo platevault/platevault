@@ -29,9 +29,9 @@ use super::admission::{self, CurrentTargets};
 use super::project_inputs::{self, NewGroup, SessionAdd};
 use super::projects::{commit_revision, insert_project, load_project, require_project};
 use super::{
-    calibration, check_expected_sessions, from_json, from_text, lineage_successors,
-    listed_sessions, load_equipment, load_session_row, load_target, parse_uuid, Catalog, Members,
-    Result, SessionFilter, SourceProbe,
+    calibration, check_expected_sessions, lineage_successors, listed_sessions, load_equipment,
+    load_session_row, load_target, parse_uuid, Catalog, Members, Result, SessionFilter,
+    SourceProbe,
 };
 
 /// Sessions a Project holds (PRJ-FR-19): a session is in no Project until

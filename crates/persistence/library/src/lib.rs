@@ -8816,23 +8816,23 @@ mod tests {
         catalog.close().await.unwrap();
     }
 
+    /// No pin drifted, so no source is read.
+    struct UnusedProbe;
+    impl SourceProbe for UnusedProbe {
+        fn fingerprint(&self, _: &Path) -> Result<ObservationFingerprint> {
+            unreachable!("no pinned source is read")
+        }
+        fn root_identity(&self, _: &Location) -> Result<FileIdentity> {
+            unreachable!("no pinned source is read")
+        }
+    }
+
     /// A filtered Sessions id page judges each listed session on the commit
     /// its listing read: a Target confirmed, or calibration declined, after the
     /// listing must not drop the session from its "Needs a Target" or "Needs
     /// calibration" page.
     #[tokio::test]
     async fn filtered_session_ids_take_one_snapshot_across_a_concurrent_commit() {
-        /// No pin drifted, so no source is read.
-        struct UnusedProbe;
-        impl SourceProbe for UnusedProbe {
-            fn fingerprint(&self, _: &Path) -> Result<ObservationFingerprint> {
-                unreachable!("no pinned source is read")
-            }
-            fn root_identity(&self, _: &Location) -> Result<FileIdentity> {
-                unreachable!("no pinned source is read")
-            }
-        }
-
         let dir = tempfile::tempdir().unwrap();
         let catalog = indexed_catalog(dir.path(), 1).await;
         let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
@@ -8910,8 +8910,12 @@ mod tests {
                 decision_revision: session.decision_revision,
             };
             catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
-            let generation =
-                catalog.session_calibration(session.id).await.unwrap().calibration.generation;
+            let generation = catalog
+                .session_calibration(session.id, UnusedProbe)
+                .await
+                .unwrap()
+                .calibration
+                .generation;
             catalog
                 .decline_calibration(&[(session.id, generation)], platevault_model::InputKind::Dark)
                 .await
