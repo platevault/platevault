@@ -621,7 +621,13 @@ impl ProcessEffects for Effects<'_> {
             Ok(()) => {
                 let mut args = profile.launch_args(&output);
                 args.extend(inputs);
-                let launch = ViewLaunch { profile_id, executable, args, view: folder.clone() };
+                let launch = ViewLaunch {
+                    profile_id,
+                    executable,
+                    args,
+                    view: folder.clone(),
+                    working: folder.clone(),
+                };
                 match self.host.launcher.launch(&launch) {
                     Ok(()) => return Ok(()),
                     Err(error) => LibraryError::SourceUnavailable(format!(

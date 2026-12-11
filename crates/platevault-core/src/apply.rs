@@ -42,6 +42,7 @@
 
 pub(crate) mod files;
 mod plan;
+pub(crate) mod siril;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -69,8 +70,8 @@ use crate::{
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
     ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
-    PreviousItemReview, Profile, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
-    ViewManifest, ViewMode, ViewPlanEntry,
+    PreviousItemReview, Profile, ProfileKind, ReasonCode, Revision, SymlinkCapability,
+    ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -942,9 +943,20 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
                 found = folder_blockers(inputs, &folder, &mut blockers);
-                if inputs.basis.mode == ViewMode::Symlinks {
+                // Siril's sets are symlinks in either View mode (PREP-FR-17,
+                // PREP-AC-08): no copy of the View gives Siril its sets.
+                if inputs.basis.mode == ViewMode::Symlinks || for_siril(inputs) {
                     if let Some(blocker) = symlink_blocker(&parent, (os.symlinks)(&parent)) {
                         blockers.push(blocker);
+                    }
+                }
+                if for_siril(inputs) {
+                    let sets =
+                        plan::siril_sets(&inputs.basis, &inputs.metadata).unwrap_or_default();
+                    if let Some(path) = siril::occupied(&folder, &sets) {
+                        blockers.push(ApplyBlocker::ProjectFolderOccupied {
+                            path: NativePath::from_path(&path),
+                        });
                     }
                 }
                 project = Some(folder);
@@ -1053,6 +1065,12 @@ fn location(parent: &NativePath, name: &str) -> Result<(PathBuf, PathBuf), Apply
     let folder =
         layout::project_folder(&path, name).map_err(|error| unavailable(error.to_string()))?;
     Ok((path, folder))
+}
+
+/// Whether the Project's View opens in Siril, whose working sets Apply
+/// installs in `Processing/Siril/` (PREP-FR-17).
+fn for_siril(inputs: &ApplyInputs) -> bool {
+    inputs.profile.as_ref().is_some_and(|profile| profile.kind == ProfileKind::Siril)
 }
 
 /// The blocker a Symlinks View meets in `parent`, by what the probe found
@@ -2315,12 +2333,14 @@ impl Run<'_> {
                 return Ok(report);
             }
         }
-        let delivered = inputs
+        let applied = inputs
             .installed
             .as_ref()
-            .filter(|manifest| manifest.generation == self.journal.generation)
-            .map(Delivered::of)
-            .unwrap_or_default();
+            .filter(|manifest| manifest.generation == self.journal.generation);
+        if let Some(manifest) = applied.filter(|_| for_siril(&inputs)) {
+            self.install_siril(&inputs, manifest).await?;
+        }
+        let delivered = applied.map(Delivered::of).unwrap_or_default();
         let Some(old) = inputs.previous.clone() else {
             let report = self.report(Some(ApplyOutcome::Applied), foreign, Vec::new(), delivered);
             catalog.settle_apply(&self.journal, &[], true, &report).await?;
@@ -2339,6 +2359,31 @@ impl Run<'_> {
             self.report(Some(ApplyOutcome::Applied), foreign, retired.leftovers, delivered);
         catalog.settle_apply(&self.journal, &report.leftovers, retired.gone, &report).await?;
         Ok(report)
+    }
+}
+
+impl Run<'_> {
+    /// Link Siril's working sets to the installed View (PREP-FR-17,
+    /// PREP-AC-37), only to folders the View holds.
+    async fn install_siril(
+        &self,
+        inputs: &ApplyInputs,
+        manifest: &ViewManifest,
+    ) -> Result<(), LibraryError> {
+        let sets = plan::siril_sets(&inputs.basis, &inputs.metadata)
+            .map_err(|blocker| refusal(&[blocker]))?;
+        let folders: BTreeSet<PathBuf> = manifest
+            .entries
+            .iter()
+            .filter_map(|entry| entry.path.to_path_buf().ok())
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .collect();
+        let project = self.project.clone();
+        blocking(move || {
+            Ok(siril::install(&project, &sets, &folders)
+                .map_err(|(path, error)| LibraryError::from_io(&path, &error)))
+        })
+        .await?
     }
 }
 
@@ -2711,6 +2756,46 @@ mod tests {
         assert_eq!(error.code().as_str(), "links_unsupported");
         assert_eq!(error.response(None, None).scope, Some(parent));
         assert_eq!(check(&inputs(temp.path(), ViewMode::Copies), os).blockers, Vec::new());
+    }
+
+    /// A Siril profile whose input behaviour is unknown.
+    fn siril() -> Profile {
+        Profile { kind: ProfileKind::Siril, ..profile(InputBehavior::Unknown, false) }
+    }
+
+    /// PREP-FR-17, PREP-AC-03/08: Siril's sets are symlinks in either View
+    /// mode, so a Siril Project in Copies mode is refused wherever symlinks
+    /// can't be made, with the same blocker a Symlinks Project meets.
+    #[test]
+    fn a_siril_project_in_copies_mode_needs_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let copies =
+            || ApplyInputs { profile: Some(siril()), ..inputs(temp.path(), ViewMode::Copies) };
+        let off = Os { symlinks: developer_mode_off, ..Os::SYSTEM };
+        assert_eq!(check(&copies(), off).blockers, [ApplyBlocker::SymlinksUnavailable]);
+        let none = Os { symlinks: no_links, ..Os::SYSTEM };
+        assert_eq!(
+            check(&copies(), none).blockers,
+            [ApplyBlocker::LinksUnsupported { path: NativePath::from_path(temp.path()) }]
+        );
+        let able = Os { symlinks: links_available, ..Os::SYSTEM };
+        assert_eq!(check(&copies(), able).blockers, Vec::new());
+    }
+
+    /// A folder in `Processing/Siril/` where a set's link goes refuses
+    /// Apply naming it; Apply never replaces what it didn't make.
+    #[test]
+    fn a_siril_folder_apply_didnt_make_refuses_apply() {
+        let temp = tempfile::tempdir().unwrap();
+        let inputs =
+            ApplyInputs { profile: Some(siril()), ..inputs(temp.path(), ViewMode::Copies) };
+        let siril_root = siril::root(&project_folder(&inputs).unwrap());
+        fs::create_dir_all(siril_root.parent().unwrap()).unwrap();
+        fs::write(&siril_root, b"not a folder").unwrap();
+        let os = Os { symlinks: links_available, ..Os::SYSTEM };
+        assert!(check(&inputs, os).blockers.contains(&ApplyBlocker::ProjectFolderOccupied {
+            path: NativePath::from_path(&siril_root),
+        }));
     }
 
     /// A blocker's wire tag is its refusal's code, so the sheet words the
