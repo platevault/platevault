@@ -57,6 +57,7 @@ mod update;
 mod tests;
 
 pub use channels::{dismiss_drift, reinfer_channels};
+pub(crate) use create::anchor_project_path;
 pub use create::create;
 pub use read::{get, list};
 pub use sources::{add_source, remove_source};

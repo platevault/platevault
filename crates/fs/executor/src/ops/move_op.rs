@@ -44,6 +44,10 @@ pub fn move_file(
     source: &Utf8Path,
     destination: &Utf8Path,
 ) -> Result<(), (PlanItemFailure, MoveResult)> {
+    #[cfg(feature = "test-move-faults")]
+    if let Some(injected) = fault::for_source(source) {
+        return fault::run(source, destination, injected);
+    }
     move_file_with_ops(
         source,
         destination,
@@ -195,6 +199,87 @@ fn move_file_with_ops(
     }
 
     Ok(())
+}
+
+/// Test-only cross-device fault for one source path, reached by tests that
+/// drive a whole plan apply and so cannot call [`move_file_with_ops`].
+///
+/// A [`MoveFaultGuard`] makes every [`move_file`] of its source take the
+/// `EXDEV` copy-then-delete branch with a source delete that fails, then
+/// lets the rollback delete of the copy succeed or fail. Faults are keyed by
+/// source path, so tests running in parallel in one binary keep real moves.
+///
+/// The whole module is behind the default-off `test-move-faults` feature, so a
+/// release binary has no way to fail a real move (constitution §II).
+#[cfg(feature = "test-move-faults")]
+pub mod fault {
+    use std::sync::Mutex;
+
+    use camino::{Utf8Path, Utf8PathBuf};
+
+    use super::{atomic_copy, cross_device_error, move_file_with_ops, MoveResult};
+    use crate::failure::PlanItemFailure;
+
+    /// What the rollback delete of the destination copy does.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Rollback {
+        Succeeds,
+        Fails,
+    }
+
+    static FAULTS: Mutex<Vec<(Utf8PathBuf, Rollback)>> = Mutex::new(Vec::new());
+
+    /// Fault every move of `source` until the guard drops.
+    pub struct MoveFaultGuard {
+        source: Utf8PathBuf,
+    }
+
+    impl MoveFaultGuard {
+        /// # Panics
+        ///
+        /// Panics if another test panicked while holding the fault list.
+        #[must_use]
+        pub fn new(source: &Utf8Path, rollback: Rollback) -> Self {
+            FAULTS.lock().expect("move faults poisoned").push((source.to_owned(), rollback));
+            Self { source: source.to_owned() }
+        }
+    }
+
+    /// Removes the fault on drop, including on panic unwind.
+    impl Drop for MoveFaultGuard {
+        fn drop(&mut self) {
+            if let Ok(mut faults) = FAULTS.lock() {
+                faults.retain(|(s, _)| *s != self.source);
+            }
+        }
+    }
+
+    pub(super) fn for_source(source: &Utf8Path) -> Option<Rollback> {
+        let faults = FAULTS.lock().ok()?;
+        faults.iter().find(|(s, _)| s == source).map(|(_, r)| *r)
+    }
+
+    pub(super) fn run(
+        source: &Utf8Path,
+        destination: &Utf8Path,
+        rollback: Rollback,
+    ) -> Result<(), (PlanItemFailure, MoveResult)> {
+        move_file_with_ops(
+            source,
+            destination,
+            |_, _| Err(std::io::Error::from_raw_os_error(cross_device_error())),
+            atomic_copy,
+            |p| {
+                if p == source {
+                    Err(std::io::Error::other("injected source delete failure"))
+                } else if rollback == Rollback::Fails {
+                    Err(std::io::Error::other("injected rollback delete failure"))
+                } else {
+                    std::fs::remove_file(p)
+                }
+            },
+        )
+    }
 }
 
 #[cfg(target_os = "linux")]
