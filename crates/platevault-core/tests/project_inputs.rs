@@ -252,23 +252,41 @@ async fn a_session_rows_add_and_create_hold_the_session_through_admission() {
     let before = desired(&world).await;
     let oiii = world.admissible(OIII[0]).await;
     world.pin(oiii.id, "flat", &PinState::Unresolved).await;
+    let preview = world.catalog().preview_project_addition(oiii.id, world.project).await.unwrap();
     let error = world
         .library
-        .add_session_to_project(&row(&oiii), world.project, before.revision)
+        .add_session_to_project(
+            &row(&oiii),
+            world.project,
+            before.revision,
+            preview.target_id,
+            preview.adds_subject,
+        )
         .await
         .unwrap_err();
     assert!(refusal(&error).contains("calibration is not settled: choose its flat"), "{error}");
     let mut input = world.catalog().project_prefill(oiii.id).await.unwrap();
     input.name = "NGC 7000 OIII".into();
-    let error = world.library.create_project_from_session(&input, &row(&oiii)).await.unwrap_err();
+    let target = input.subjects[0].target_id;
+    let error =
+        world.library.create_project_from_session(&input, target, &row(&oiii)).await.unwrap_err();
     assert!(refusal(&error).contains("calibration is not settled: choose its flat"), "{error}");
     assert_eq!(desired(&world).await, before, "no refusal wrote anything");
     let projects = world.catalog().list_projects(&ProjectQuery::default()).await.unwrap();
     assert_eq!(projects.len(), 1, "no Project was created");
 
     let ha = world.admissible(HA[0]).await;
-    let added =
-        world.library.add_session_to_project(&row(&ha), world.project, before.revision).await;
+    let preview = world.catalog().preview_project_addition(ha.id, world.project).await.unwrap();
+    let added = world
+        .library
+        .add_session_to_project(
+            &row(&ha),
+            world.project,
+            before.revision,
+            preview.target_id,
+            preview.adds_subject,
+        )
+        .await;
     assert_eq!(added.unwrap().project.revision, before.revision + 1, "one Project revision");
     let after = desired(&world).await;
     let ([member], [group]) = (after.sessions.as_slice(), after.groups.as_slice()) else {
@@ -280,7 +298,9 @@ async fn a_session_rows_add_and_create_hold_the_session_through_admission() {
     let gain = world.admissible(HA_GAIN_0).await;
     let mut input = world.catalog().project_prefill(gain.id).await.unwrap();
     input.name = "NGC 7000 gain 0".into();
-    let project = world.library.create_project_from_session(&input, &row(&gain)).await.unwrap();
+    let target = input.subjects[0].target_id;
+    let project =
+        world.library.create_project_from_session(&input, target, &row(&gain)).await.unwrap();
     assert_eq!(project.revision, 1, "created holding the session");
     let created = world.catalog().project_desired(project.id).await.unwrap();
     let ([member], [group]) = (created.sessions.as_slice(), created.groups.as_slice()) else {

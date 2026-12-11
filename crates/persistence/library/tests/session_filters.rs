@@ -586,6 +586,8 @@ async fn add_to_project_from_a_row_holds_the_session_with_its_target_and_rig() {
             &preview.session,
             project.id,
             preview.project_revision,
+            preview.target_id,
+            preview.adds_subject,
             &groups,
             &adds,
         )
@@ -610,7 +612,15 @@ async fn add_to_project_from_a_row_holds_the_session_with_its_target_and_rig() {
     let desired = catalog.project_desired(project.id).await.unwrap();
     let (groups, adds) = place(&desired.groups, ha, world.redcat.id, None);
     let error = catalog
-        .add_session_to_project(&preview.session, project.id, desired.revision, &groups, &adds)
+        .add_session_to_project(
+            &preview.session,
+            project.id,
+            desired.revision,
+            preview.target_id,
+            false,
+            &groups,
+            &adds,
+        )
         .await
         .unwrap_err();
     assert!(error.to_string().contains("already in project"), "{error}");
@@ -633,7 +643,15 @@ async fn add_to_project_from_a_row_refuses_unsettled_calibration_and_writes_noth
     let (groups, adds) = place(&[], ha, world.redcat.id, None);
     let other = place(&[], world.id(RC_L).await, world.redcat.id, None).1;
     let error = catalog
-        .add_session_to_project(&preview.session, project.id, 1, &groups, &other)
+        .add_session_to_project(
+            &preview.session,
+            project.id,
+            1,
+            preview.target_id,
+            preview.adds_subject,
+            &groups,
+            &other,
+        )
         .await
         .unwrap_err();
     assert_eq!(kind(&error), "invalid_input", "a row adds only its own session: {error}");
@@ -643,6 +661,8 @@ async fn add_to_project_from_a_row_refuses_unsettled_calibration_and_writes_noth
             &preview.session,
             project.id,
             preview.project_revision,
+            preview.target_id,
+            preview.adds_subject,
             &groups,
             &adds,
         )
@@ -667,12 +687,15 @@ async fn create_project_from_a_row_holds_the_session_only_when_settled() {
     let ha = world.id(RC_HA).await;
     admit_leaving(catalog, ha, Quality::Usable, &[InputKind::Flat]).await;
     let prefill = catalog.project_prefill(ha).await.unwrap();
+    let prefill_target = prefill.subjects[0].target_id;
     let session = expected_session(&world.session(RC_HA).await);
     let before = dump(&world.fx.db, &PROJECT_TABLES).await;
     let (groups, adds) = place(&[], ha, world.redcat.id, None);
 
-    let error =
-        catalog.create_project_with_session(&prefill, &session, &groups, &adds).await.unwrap_err();
+    let error = catalog
+        .create_project_with_session(&prefill, prefill_target, &session, &groups, &adds)
+        .await
+        .unwrap_err();
 
     assert_eq!(kind(&error), "invalid_input", "{error}");
     assert!(error.to_string().contains("choose its flat first"), "{error}");
@@ -680,8 +703,10 @@ async fn create_project_from_a_row_holds_the_session_only_when_settled() {
 
     settle(catalog, ha, InputKind::Flat).await;
     let session = expected_session(&world.session(RC_HA).await);
-    let project =
-        catalog.create_project_with_session(&prefill, &session, &groups, &adds).await.unwrap();
+    let project = catalog
+        .create_project_with_session(&prefill, prefill_target, &session, &groups, &adds)
+        .await
+        .unwrap();
 
     assert_eq!(project.revision, 1, "created with the session in one revision");
     assert_eq!(project.name, "NGC 7000");
@@ -694,42 +719,44 @@ async fn create_project_from_a_row_holds_the_session_only_when_settled() {
     world.catalog.close().await.unwrap();
 }
 
-/// D-W124, review probe: Create Project re-reads the session's current Target
-/// in its write. A Ready, settled session prefilled as M 81 by pointing alone
-/// moves to NGC 7000 when M 81 moves off the pointing and NGC 7000 gains a
-/// footprint that holds it. Admission still passes (NGC 7000 is the one
-/// match) and `ExpectedSession` is unchanged, but the original prefill is
-/// refused as stale and no Project is saved.
-#[tokio::test]
-async fn create_project_refuses_a_prefill_the_current_target_no_longer_matches() {
-    let world = world().await;
+/// `target` with a 30′×20′ ICRS footprint, which associates by pointing alone.
+fn with_footprint(target: &TargetRecord) -> platevault_model::TargetCandidate {
+    let mut candidate = target.candidate.clone();
+    if let Some(coordinates) = candidate.coordinates.as_mut() {
+        coordinates.frame = "icrs".into();
+    }
+    candidate.angular_size = Some(platevault_model::AngularSize {
+        major_arcmin: 30.0,
+        minor_arcmin: Some(20.0),
+        pa_deg: None,
+    });
+    candidate
+}
+
+/// The `RC_OIII` session, Ready and settled, on M 81 by pointing alone.
+async fn on_m81_by_pointing(world: &World) -> Uuid {
     let catalog = &world.catalog;
-    let footprint = |target: &TargetRecord| {
-        let mut candidate = target.candidate.clone();
-        if let Some(coordinates) = candidate.coordinates.as_mut() {
-            coordinates.frame = "icrs".into();
-        }
-        candidate.angular_size = Some(platevault_model::AngularSize {
-            major_arcmin: 30.0,
-            minor_arcmin: Some(20.0),
-            pa_deg: None,
-        });
-        candidate
-    };
-    catalog.save_target(&footprint(&world.m81), Some(world.m81.decision_revision)).await.unwrap();
+    catalog
+        .save_target(&with_footprint(&world.m81), Some(world.m81.decision_revision))
+        .await
+        .unwrap();
     let oiii = world.id(RC_OIII).await;
     admit(catalog, oiii, Quality::Usable).await;
     let intake = catalog.session_admission(oiii).await.unwrap().intake;
     assert_eq!(intake.readiness(), SessionReadiness::Ready, "{intake:?}");
-    let prefill = catalog.project_prefill(oiii).await.unwrap();
-    assert_eq!(prefill.subjects[0].target_id, world.m81.candidate.id);
-    let session = expected_session(&world.session(RC_OIII).await);
-    let (groups, adds) = place(&[], oiii, world.redcat.id, None);
+    oiii
+}
 
+/// Move the session's Target from M 81 to NGC 7000 by footprint edits alone:
+/// NGC 7000 gains a footprint that holds the pointing and M 81 moves off it.
+/// The session stays Ready and its revisions do not change.
+async fn move_to_ngc7000(world: &World, oiii: Uuid) {
+    let catalog = &world.catalog;
+    let before = expected_session(&world.session(RC_OIII).await);
     let ngc = &world.ngc7000;
-    catalog.save_target(&footprint(ngc), Some(ngc.decision_revision)).await.unwrap();
+    catalog.save_target(&with_footprint(ngc), Some(ngc.decision_revision)).await.unwrap();
     let m81 = catalog.target(world.m81.candidate.id).await.unwrap();
-    let mut moved = footprint(&m81);
+    let mut moved = with_footprint(&m81);
     if let Some(coordinates) = moved.coordinates.as_mut() {
         coordinates.ra_deg = 148.9;
         coordinates.dec_deg = 69.07;
@@ -740,19 +767,108 @@ async fn create_project_refuses_a_prefill_the_current_target_no_longer_matches()
     let now = expected_session(&world.session(RC_OIII).await);
     assert_eq!(
         (now.grouping_revision, now.decision_revision),
-        (session.grouping_revision, session.decision_revision),
+        (before.grouping_revision, before.decision_revision),
         "no session change"
     );
-    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
-    let error =
-        catalog.create_project_with_session(&prefill, &session, &groups, &adds).await.unwrap_err();
+}
 
-    assert_eq!(kind(&error), "conflict", "{error}");
+/// The refusal a write gives when the session now resolves to NGC 7000.
+fn assert_stale(world: &World, error: &LibraryError, oiii: Uuid) {
+    assert_eq!(kind(error), "conflict", "{error}");
     assert!(
         matches!(error, LibraryError::StalePrefill { session_id, current: Some(now) }
-            if session_id == oiii && now == ngc.candidate.id),
+            if *session_id == oiii && *now == world.ngc7000.candidate.id),
         "{error:?}"
     );
+}
+
+/// D-W124, review probe: Create Project re-reads the session's current Target
+/// in its write. A Ready, settled session prefilled as M 81 by pointing alone
+/// moves to NGC 7000 by footprint edits. Admission still passes (NGC 7000 is
+/// the one match) and `ExpectedSession` is unchanged, but the original
+/// prefill is refused as stale and no Project is saved.
+#[tokio::test]
+async fn create_project_refuses_a_prefill_the_current_target_no_longer_matches() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let oiii = on_m81_by_pointing(&world).await;
+    let prefill = catalog.project_prefill(oiii).await.unwrap();
+    let prefill_target = prefill.subjects[0].target_id;
+    assert_eq!(prefill_target, world.m81.candidate.id);
+    let session = expected_session(&world.session(RC_OIII).await);
+    let (groups, adds) = place(&[], oiii, world.redcat.id, None);
+
+    move_to_ngc7000(&world, oiii).await;
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+    let error = catalog
+        .create_project_with_session(&prefill, prefill_target, &session, &groups, &adds)
+        .await
+        .unwrap_err();
+
+    assert_stale(&world, &error, oiii);
     assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "no Project is saved");
+    world.catalog.close().await.unwrap();
+}
+
+/// D-W124, review-6 probe 2: Create Project carries the prefill's Target apart
+/// from the editable subjects. An M 81 prefill edited to add NGC 7000 as a
+/// second subject is still refused once the session moves to NGC 7000: the
+/// Target the prefill resolved changed, though a submitted subject matches.
+#[tokio::test]
+async fn create_project_refuses_an_edited_prefill_whose_resolved_target_changed() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let oiii = on_m81_by_pointing(&world).await;
+    let mut prefill = catalog.project_prefill(oiii).await.unwrap();
+    let prefill_target = prefill.subjects[0].target_id;
+    assert_eq!(prefill_target, world.m81.candidate.id);
+    prefill.subjects.push(SubjectInput { target_id: world.ngc7000.candidate.id, name: None });
+    let session = expected_session(&world.session(RC_OIII).await);
+    let (groups, adds) = place(&[], oiii, world.redcat.id, None);
+
+    move_to_ngc7000(&world, oiii).await;
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+    let error = catalog
+        .create_project_with_session(&prefill, prefill_target, &session, &groups, &adds)
+        .await
+        .unwrap_err();
+
+    assert_stale(&world, &error, oiii);
+    assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "no Project is saved");
+    world.catalog.close().await.unwrap();
+}
+
+/// D-W124, review-6 probe 1: Add to Project commits only on the Target the
+/// preview resolved. The Project already holds M 81 and the preview adds no
+/// subject; after footprint edits move the session to NGC 7000, the previewed
+/// add is refused as stale and NGC 7000 is not added as a subject.
+#[tokio::test]
+async fn add_to_project_refuses_a_preview_whose_target_changed() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let project = world.project("M 81", &[&world.m81], &[world.esprit.id]).await;
+    let oiii = on_m81_by_pointing(&world).await;
+    let preview = catalog.preview_project_addition(oiii, project.id).await.unwrap();
+    assert_eq!(preview.target_id, world.m81.candidate.id);
+    assert!(!preview.adds_subject, "M 81 is already a subject");
+    let (groups, adds) = place(&[], oiii, world.redcat.id, None);
+
+    move_to_ngc7000(&world, oiii).await;
+    let before = dump(&world.fx.db, &PROJECT_TABLES).await;
+    let error = catalog
+        .add_session_to_project(
+            &preview.session,
+            project.id,
+            preview.project_revision,
+            preview.target_id,
+            preview.adds_subject,
+            &groups,
+            &adds,
+        )
+        .await
+        .unwrap_err();
+
+    assert_stale(&world, &error, oiii);
+    assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "nothing is written");
     world.catalog.close().await.unwrap();
 }

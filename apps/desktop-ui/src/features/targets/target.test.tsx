@@ -627,7 +627,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(add)
       await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(1))
-      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4 })
+      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4, targetId: "t-m31", addsSubject: false })
     },
     TEST_MS,
   )

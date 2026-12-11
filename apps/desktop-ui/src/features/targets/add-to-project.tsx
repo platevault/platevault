@@ -44,13 +44,17 @@ async function addAll(
   const done: ProjectAdded[] = []
   let revision = additions[0]?.projectRevision ?? 0
   let failed: ActionResult<ProjectAdded[]> | undefined
+  // A Target an earlier addition in this batch made a subject is one already.
+  const subjects = new Set<string>()
   for (const addition of additions) {
-    const result = await library.projectAddSession(addition.session, addition.projectId, revision)
+    const addsSubject = addition.addsSubject && !subjects.has(addition.targetId)
+    const result = await library.projectAddSession(addition.session, addition.projectId, revision, addition.targetId, addsSubject)
     if (!result.ok) {
       failed = result
       break
     }
     done.push(result.data)
+    subjects.add(addition.targetId)
     revision = result.data.project.revision
   }
   const conflict = failed !== undefined && !failed.ok && failed.failure.source === "library" && failed.failure.error.code === "conflict"

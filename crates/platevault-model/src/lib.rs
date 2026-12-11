@@ -1426,8 +1426,9 @@ pub enum EvidenceItem {
 /// shows every frame's pointing inside the Target and no conflict. Qualified
 /// `Coordinates` mean only that the camera field holds the Target's centre,
 /// which never associates; an `OBJECT` alias never assigns either: both are
-/// labels (PRJ-FR-09, VSEL-FR-03). The admission trigger
-/// `project_sessions_admit_ready` restates this rule in SQL.
+/// labels (PRJ-FR-09, VSEL-FR-03). Admission decides this in Rust
+/// (`admission::current_target_association`); the `project_sessions_admit_ready`
+/// trigger does not read the Target association.
 #[must_use]
 pub fn counts_as_confirmed(state: &AssociationState, evidence: &[EvidenceItem]) -> bool {
     match state {

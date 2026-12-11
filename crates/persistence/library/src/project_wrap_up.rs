@@ -1614,6 +1614,8 @@ impl Catalog {
         .fetch_all(&mut *conn)
         .await?;
         let mut assets = Vec::with_capacity(rows.len());
+        // Each session resolves once in this snapshot, not once per frame.
+        let mut targets: BTreeMap<Uuid, Option<String>> = BTreeMap::new();
         for row in &rows {
             let asset = asset_from_row(row)?;
             let session: Option<String> =
@@ -1623,7 +1625,13 @@ impl Catalog {
                     .await?;
             let session_id =
                 parse_uuid(&session.ok_or_else(|| corrupt("archive frame without a session"))?)?;
-            let target = confirmed_target(&mut conn, session_id).await?;
+            let target = if let Some(target) = targets.get(&session_id) {
+                target.clone()
+            } else {
+                let target = confirmed_target(&mut conn, session_id).await?;
+                targets.insert(session_id, target.clone());
+                target
+            };
             assets.push(ArchiveAsset { session_id, asset, target });
         }
         Ok(assets)

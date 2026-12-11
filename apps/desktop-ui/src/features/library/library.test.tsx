@@ -720,7 +720,7 @@ describe("Session intake", () => {
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     await user.click(add())
     await waitFor(() => expect(added).toHaveLength(2))
-    expect(added[1]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, projectId: "p1", expectedRevision: 5 })
+    expect(added[1]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, projectId: "p1", expectedRevision: 5, targetId: "t-ngc7000", addsSubject: true })
   })
 })
 

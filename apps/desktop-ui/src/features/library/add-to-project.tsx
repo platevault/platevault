@@ -46,7 +46,7 @@ export function AddToProjectDialog({ session, sessionName, open, onOpenChange }:
         unavailable,
         run: async () => {
           if (!addition || !project) return
-          const result = await homeWrite(client, () => library.projectAddSession(addition.session, addition.projectId, addition.projectRevision))
+          const result = await homeWrite(client, () => library.projectAddSession(addition.session, addition.projectId, addition.projectRevision, addition.targetId, addition.addsSubject))
           if (result.ok) toast({ message: m.session_added_to_project({ session: sessionName, project: project.name }) })
           return result
         },

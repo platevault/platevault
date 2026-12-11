@@ -104,20 +104,25 @@ impl Catalog {
     /// confirmed Target as the Project's last subject unless it is one and
     /// its confirmed rig as the last rig when the Project lacks it, all in
     /// one Project revision. `groups` and `adds` are core's placement of this
-    /// one session. It commits only on `expected` and `expected_revision`, as
-    /// previewed, and returns what it added.
+    /// one session. It commits only on `expected`, `expected_revision` and the
+    /// previewed Target (`target_id`, and whether it `adds_subject`), and
+    /// returns what it added.
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision or a session whose grouping or
-    /// decisions changed since `expected`; `NotFound` for an unknown session,
-    /// Project or group; `InvalidInput` when the session has no confirmed
-    /// Target, for an add of any other session, and as
-    /// [`Catalog::add_project_sessions`] for every admission blocker.
+    /// decisions changed since `expected`; `StalePrefill` when the session's
+    /// current Target, re-read in this write, is not `target_id` or the write
+    /// would not add the subjects the preview showed; `NotFound` for an
+    /// unknown session, Project or group; `InvalidInput` for an add of any
+    /// other session, and as [`Catalog::add_project_sessions`] for every
+    /// admission blocker.
     pub async fn add_session_to_project(
         &self,
         expected: &ExpectedSession,
         project_id: Uuid,
         expected_revision: Revision,
+        target_id: Uuid,
+        adds_subject: bool,
         groups: &[NewGroup],
         adds: &[SessionAdd],
     ) -> Result<ProjectAdded> {
@@ -125,8 +130,15 @@ impl Catalog {
         let added = write_txn!(self, |conn| {
             let next = project_inputs::begin_edit(conn, project_id, expected_revision).await?;
             check_expected_sessions(conn, std::slice::from_ref(expected)).await?;
+            require_current_target(conn, expected.session_id, target_id).await?;
             let basis = SessionBasis::read(conn, expected.session_id).await?;
             let addition = addition(conn, &basis, project_id).await?;
+            if addition.adds_subject != adds_subject {
+                return Err(LibraryError::StalePrefill {
+                    session_id: expected.session_id,
+                    current: Some(addition.target_id),
+                });
+            }
             project_inputs::add_members(conn, project_id, groups, adds).await?;
             commit_revision(conn, project_id, next).await?;
             ProjectAdded { project: load_project(conn, project_id).await?, addition }
@@ -144,11 +156,12 @@ impl Catalog {
     /// # Errors
     /// As [`Catalog::create_project`], and as
     /// [`Catalog::add_session_to_project`] for the session; `StalePrefill`
-    /// when the session's current Target, re-read in this write, is none or
-    /// not one of `input`'s subjects.
+    /// when the session's current Target, re-read in this write, is not the
+    /// prefill's `target_id` or not one of `input`'s subjects.
     pub async fn create_project_with_session(
         &self,
         input: &ProjectInput,
+        target_id: Uuid,
         expected: &ExpectedSession,
         groups: &[NewGroup],
         adds: &[SessionAdd],
@@ -156,7 +169,13 @@ impl Catalog {
         require_only(expected, adds)?;
         let project = write_txn!(self, |conn| {
             check_expected_sessions(conn, std::slice::from_ref(expected)).await?;
-            require_current_prefill(conn, expected.session_id, input).await?;
+            require_current_target(conn, expected.session_id, target_id).await?;
+            if !input.subjects.iter().any(|subject| subject.target_id == target_id) {
+                return Err(LibraryError::StalePrefill {
+                    session_id: expected.session_id,
+                    current: Some(target_id),
+                });
+            }
             let id = insert_project(conn, input).await?;
             project_inputs::add_members(conn, id, groups, adds).await?;
             load_project(conn, id).await?
@@ -165,18 +184,19 @@ impl Catalog {
     }
 }
 
-/// The session's current Target, re-read in the write's snapshot, must be one
-/// of the submitted subjects: a Target edit since the prefill (D-W124) need not
-/// change the session's revisions, so `ExpectedSession` cannot catch it.
-async fn require_current_prefill(
+/// The session's current Target, re-read in the write's snapshot
+/// ([`current_target_association`]), must be the one the preview or prefill
+/// resolved: a Target edit since then (D-W124) need not change the session's
+/// revisions, so `ExpectedSession` cannot catch it.
+async fn require_current_target(
     conn: &mut SqliteConnection,
     session_id: Uuid,
-    input: &ProjectInput,
+    target_id: Uuid,
 ) -> Result<()> {
     let targets = CurrentTargets::read(conn).await?;
     let current = admission::session_target(conn, session_id, &targets).await?.target();
     match current {
-        Some(target) if input.subjects.iter().any(|subject| subject.target_id == target) => Ok(()),
+        Some(target) if target == target_id => Ok(()),
         current => Err(LibraryError::StalePrefill { session_id, current }),
     }
 }

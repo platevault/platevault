@@ -237,7 +237,9 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
           run: async () => {
             const input = await library.projectPrefillFromSession(w.sessionId)
             if (!input.ok) return input
-            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), input.data))
+            // The prefill's one subject is the Target it resolved; the write refuses if that changed.
+            const targetId = input.data.subjects[0]?.targetId ?? ""
+            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), input.data, targetId))
             if (created.ok) follow(projectLink(created.data.id))
             return created
           },
