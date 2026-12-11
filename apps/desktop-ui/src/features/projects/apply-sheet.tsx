@@ -3,7 +3,8 @@
  * `project_apply_preview` read, held as the reviewed basis while the sheet
  * is open. It lists, in order: what blocks Apply (each with where it is
  * resolved), the facts (input mode, Project folder, entries, footprint), the
- * pending changes it applies, what `View (previous)/` still holds, the copies
+ * pending changes it applies, the corrected values it writes to patched
+ * copies, what `View (previous)/` still holds, the copies
  * a tool changed, the files PlateVault didn't place (ticked ones move into
  * the new View), and the new View as a folder tree.
  *
@@ -16,7 +17,7 @@
 import { hashKey, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { useEffect, useReducer, useRef, useState } from "react"
-import type { ApplyPreview_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyPreview_Serialize, CorrectedValue_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { data, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -33,7 +34,7 @@ import { failureMessage } from "@/components/app/run-result"
 import { type ViewFolderNode, ViewFolderTree } from "@/components/domain/view-folder-tree"
 import { failureOf } from "@/api/ipc"
 import type { ProjectPageProps } from "@/app/shell-contract"
-import { formatBytes, formatCount } from "@/lib/format"
+import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
@@ -319,6 +320,7 @@ function SheetBody({
       <KeyValueList
         items={[
           { label: m.project_view_mode(), value: modeText(m, preview.mode) },
+          ...((preview.corrected ?? []).length > 0 ? [{ label: m.apply_sheet_delivery(), value: m.apply_sheet_delivery_patched() }] : []),
           { label: m.view_project_folder(), value: preview.projectFolder ? pathText(preview.projectFolder) : m.apply_refused_no_folder(), mono: preview.projectFolder !== null },
           { label: m.dialog_changes(), value: changeCount },
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
@@ -327,6 +329,7 @@ function SheetBody({
         ]}
       />
       <ChangesSection review={changes} first={first} plan={preview} onRefresh={onRefresh} />
+      <CorrectedSection values={preview.corrected ?? []} />
       {preview.changedCopies.length > 0 ? (
         <Section title={m.view_changed_copies()}>
           <BoxTable label={m.view_changed_copies()} rows={[...preview.changedCopies]} columns={[{ id: "file", header: m.dialog_col_file(), cell: pathText, sortValue: pathText, rowHeader: true, truncate: true }]} getRowId={pathText} />
@@ -389,6 +392,55 @@ function ChangesSection({ review, first, plan, onRefresh }: { review: ChangeRevi
     <Section title={m.dialog_changes()}>
       {relayout ? <Notice tone="warning" title={m.project_apply_readd_view()} /> : null}
       <BoxTable label={m.dialog_changes()} rows={shown} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
+    </Section>
+  )
+}
+
+/** A corrected capture field by its library name; an unknown one shows as the library names it. */
+function fieldText(m: Messages, field: string): string {
+  const label: Record<string, () => string> = {
+    object: m.run_field_target,
+    telescope: m.session_telescope,
+    camera: m.session_camera,
+    focalLengthMm: m.run_field_focal_length,
+    filter: m.run_field_filter,
+    exposureSeconds: m.run_field_exposure,
+    gain: m.session_field_gain,
+    offset: m.session_field_offset,
+    setTemperatureC: m.domain_token_set_temp,
+    equipment: m.run_field_equipment,
+    imageType: m.session_frame_type,
+    binningX: m.apply_field_binning_x,
+    binningY: m.apply_field_binning_y,
+  }
+  return label[field]?.() ?? field
+}
+
+/**
+ * The corrected values this Apply writes (J23 S10, PREP-FR-03): each held
+ * session's corrected field, with the value its header holds and the
+ * corrected value. The library works the list out the way Apply's report
+ * does, so the two agree. The sheet offers no per-value choice: Apply only
+ * delivers corrections already recorded.
+ */
+function CorrectedSection({ values }: { values: readonly CorrectedValue_Serialize[] }) {
+  const m = useMessages()
+  const sessions = useSessionSummaries(values.flatMap((v) => v.sessionId ?? []))
+  const title = m.apply_sheet_corrected({ count: values.length, n: formatCount(values.length) })
+  const session = (v: CorrectedValue_Serialize) => {
+    if (v.sessionId && sessions.has(v.sessionId)) return labelOf(m, sessions, v.sessionId)
+    return v.night ? formatNight(v.night) : "–"
+  }
+  const rows = values.map((v, i) => ({ id: String(i), session: session(v), field: fieldText(m, v.field), header: v.header ?? "–", corrected: v.corrected ?? "–" }))
+  const columns: Column<(typeof rows)[number]>[] = [
+    { id: "session", header: m.review_col_session(), cell: (r) => r.session, sortValue: (r) => r.session, truncate: true },
+    { id: "field", header: m.view_col_field(), cell: (r) => r.field, sortValue: (r) => r.field, rowHeader: true },
+    { id: "header", header: m.view_col_recorded(), cell: (r) => r.header, sortValue: (r) => r.header, truncate: true },
+    { id: "corrected", header: m.view_col_corrected(), cell: (r) => r.corrected, sortValue: (r) => r.corrected, truncate: true },
+  ]
+  return (
+    <Section id="apply-corrected" title={title}>
+      <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => `${r.session} · ${r.field}`} empty={m.apply_sheet_corrected_none()} />
     </Section>
   )
 }

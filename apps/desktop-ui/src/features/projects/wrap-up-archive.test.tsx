@@ -104,13 +104,10 @@ function renderAt(url: string) {
   return { history }
 }
 
-const archiveButton = () => within(screen.getByRole("dialog", { name: m.wrapup_archive_title() })).getByRole("button", { name: m.wrapup_archive_title() })
-/** Opens Archive from the Wrap up menu. */
+const archiveButton = () => within(screen.getByRole("dialog", { name: m.wrapup_action() })).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+/** Opens Wrap up…, which resumes at Finish with Archive picked. */
 async function openArchive() {
-  const user = userEvent.setup()
-  await openWrapUp(user)
-  await user.click(await screen.findByRole("menuitem", { name: `${m.wrapup_archive_title()}…` }))
-  return screen.findByRole("dialog", { name: m.wrapup_archive_title() })
+  return openWrapUp(userEvent.setup())
 }
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 

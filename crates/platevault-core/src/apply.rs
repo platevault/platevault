@@ -65,11 +65,12 @@ use crate::library::{blocking, Library};
 use crate::patched_copy::{self, HeaderPatch};
 use crate::{
     require_subjects_and_rigs, ApplyBlocker, ApplyFailure, ApplyJournal, ApplyOutcome, ApplyPhase,
-    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, EntryEvidence,
-    EntryPlacement, ErrorResponse, ExpectedTree, FileIdentity, ForeignFile, ForeignItem,
-    ForeignItemFailure, ForeignItemState, InputKind, ItemReason, LibraryError, ManifestEntry,
-    NativePath, PinHealth, PreviousItem, PreviousItemReview, Profile, ReasonCode, Revision,
-    SymlinkCapability, ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
+    ApplyPreview, ApplyProgress, ApplyReport, ApplyRequest, ApplyStatus, ApplyStop, CorrectedField,
+    CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
+    FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
+    ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
+    PreviousItemReview, Profile, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
+    ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -802,6 +803,14 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         changed_copies,
         leftovers: inputs.leftovers.clone(),
         dark_keys: plan::dark_keys(&inputs.metadata),
+        corrected: corrected_values(
+            &inputs.basis,
+            checked
+                .plan
+                .iter()
+                .flat_map(|plan| &plan.entries)
+                .filter_map(|entry| Some((entry.source, entry.patch.as_ref()?.changes.as_slice()))),
+        ),
         blockers: checked.blockers,
     }
 }
@@ -1370,42 +1379,27 @@ fn recover_folders(
 /// What an installed View delivers: its isolated patched copies
 /// (PREP-FR-03), "N corrected values written to patched copies", and its
 /// footprint as the build placed it (PREP-FR-04).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Delivered {
-    /// One per held session and corrected field.
+    /// One per held session, field and distinct value (J23 S10).
     corrected_values: u64,
+    corrected: Vec<CorrectedValue>,
     patched_copies: u64,
     footprint: ViewFootprint,
 }
 
 impl Delivered {
     fn of(manifest: &ViewManifest) -> Self {
-        let session_of: BTreeMap<Uuid, Uuid> = manifest
-            .basis
-            .groups
-            .iter()
-            .flat_map(|group| &group.sessions)
-            .flat_map(|session| {
-                session.captures.iter().map(|capture| (capture.capture_key, session.session_id))
-            })
-            .collect();
         let patched: Vec<&ManifestEntry> =
             manifest.entries.iter().filter(|entry| !entry.header_patch.is_empty()).collect();
-        let values: BTreeSet<(Option<Uuid>, &str)> = patched
-            .iter()
-            .flat_map(|entry| {
-                let session = match entry.source {
-                    crate::EntrySource::Light { capture_key, .. } => {
-                        session_of.get(&capture_key).copied()
-                    }
-                    _ => None,
-                };
-                entry.header_patch.iter().map(move |change| (session, change.field.as_str()))
-            })
-            .collect();
+        let corrected = corrected_values(
+            &manifest.basis,
+            patched.iter().map(|entry| (entry.source, entry.header_patch.as_slice())),
+        );
         let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         Self {
-            corrected_values: count(values.len()),
+            corrected_values: count(corrected.len()),
+            corrected,
             patched_copies: count(patched.len()),
             footprint: ViewFootprint::of(
                 manifest
@@ -1415,6 +1409,70 @@ impl Delivered {
             ),
         }
     }
+}
+
+/// Each corrected value the patched copies of `entries` carry (PREP-FR-03,
+/// J23 S10), one per held session, field and distinct header and corrected
+/// value, in night, session and field order: two frames of one session
+/// corrected to different values list both. The sheet lists them from the
+/// plan before Apply and the report from the installed manifest, both
+/// through here, so the two never disagree.
+fn corrected_values<'a>(
+    basis: &crate::ProjectBasis,
+    entries: impl IntoIterator<Item = (EntrySource, &'a [CorrectedField])>,
+) -> Vec<CorrectedValue> {
+    let session_of: BTreeMap<Uuid, (Uuid, Option<time::Date>)> = basis
+        .groups
+        .iter()
+        .flat_map(|group| &group.sessions)
+        .flat_map(|session| {
+            session
+                .captures
+                .iter()
+                .map(|capture| (capture.capture_key, (session.session_id, session.night)))
+        })
+        .collect();
+    let mut values = BTreeSet::new();
+    for (source, changes) in entries {
+        let session = match source {
+            EntrySource::Light { capture_key, .. } => session_of.get(&capture_key).copied(),
+            _ => None,
+        };
+        let (session_id, night) = (session.map(|s| s.0), session.and_then(|s| s.1));
+        for (field, header, corrected) in listed(changes) {
+            values.insert((night, session_id, field, header, corrected));
+        }
+    }
+    values
+        .into_iter()
+        .map(|(night, session_id, field, header, corrected)| CorrectedValue {
+            session_id,
+            night,
+            field,
+            header,
+            corrected,
+        })
+        .collect()
+}
+
+/// The capture fields one rig choice at intake sets (J19 S10).
+const RIG_FIELDS: [&str; 3] = ["telescope", "camera", "focalLengthMm"];
+
+/// One frame's patch as the sheet lists it, as (field, header, corrected):
+/// its rig fields as one `equipment` value, the telescope's, else the
+/// camera's, else the focal length's (J23 S10); every other field as is.
+/// The patch itself still writes each rig field.
+fn listed(changes: &[CorrectedField]) -> Vec<(String, Option<String>, Option<String>)> {
+    let rig = RIG_FIELDS
+        .iter()
+        .find_map(|field| changes.iter().find(|change| change.field == *field))
+        .map(|change| ("equipment".to_owned(), change.header.clone(), change.catalog.clone()));
+    changes
+        .iter()
+        .filter(|change| !RIG_FIELDS.contains(&change.field.as_str()))
+        .map(|change| (change.field.clone(), change.header.clone(), change.catalog.clone()))
+        .chain(rig)
+        .collect()
 }
 
 /// An Apply whose reservation committed, claimed by this process, with
@@ -1535,6 +1593,7 @@ impl Run<'_> {
             leftovers,
             kept_missing: self.kept_missing.clone(),
             corrected_values: delivered.corrected_values,
+            corrected: delivered.corrected,
             patched_copies: delivered.patched_copies,
             footprint: delivered.footprint,
             stop: self.journal.stop,
@@ -2638,5 +2697,43 @@ mod tests {
             refusal(&[ApplyBlocker::NoProcessingLocation]),
             LibraryError::InvalidInput(_)
         ));
+    }
+
+    /// J23 S10: a frame's rig fields list as one Equipment value; any other
+    /// field lists as is.
+    #[test]
+    fn a_frame_lists_its_rig_fields_as_one_equipment_value() {
+        let change = |field: &str, header: Option<&str>, catalog: &str| CorrectedField {
+            field: field.into(),
+            keywords: Vec::new(),
+            header: header.map(Into::into),
+            catalog: Some(catalog.into()),
+        };
+        let row = |field: &str, header: Option<&str>, corrected: &str| {
+            (field.to_owned(), header.map(Into::into), Some(corrected.to_owned()))
+        };
+        let cases = [
+            (vec![change("object", None, "NGC 7000")], vec![row("object", None, "NGC 7000")]),
+            (
+                vec![
+                    change("telescope", None, "RedCat 51"),
+                    change("camera", None, "ZWO ASI2600MM Pro"),
+                    change("focalLengthMm", None, "250.0"),
+                ],
+                vec![row("equipment", None, "RedCat 51")],
+            ),
+            (
+                vec![
+                    change("camera", Some("ASI"), "ZWO ASI2600MM Pro"),
+                    change("filter", None, "Ha"),
+                ],
+                vec![row("filter", None, "Ha"), row("equipment", Some("ASI"), "ZWO ASI2600MM Pro")],
+            ),
+            (vec![change("focalLengthMm", None, "250.0")], vec![row("equipment", None, "250.0")]),
+            (Vec::new(), Vec::new()),
+        ];
+        for (changes, expected) in cases {
+            assert_eq!(listed(&changes), expected, "{changes:#?}");
+        }
     }
 }

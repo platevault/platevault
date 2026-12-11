@@ -79,7 +79,7 @@ async fn seed_multi_item_approved_plan(
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review")
         .await
         .expect("update to ready_for_review");
-    plans_repo::set_approved(pool, plan_id, "2026-07-09T00:00:00Z", "tok-test-fixed")
+    support::set_approved(pool, plan_id, "2026-07-09T00:00:00Z", "tok-test-fixed")
         .await
         .expect("set_approved");
 
@@ -191,7 +191,7 @@ async fn apply_pauses_on_stale_item_cas_mismatch() {
     // Snapshot a size that does NOT match the real file (approval-time size
     // was wrong / the file changed after approval) — forces a CAS mismatch.
     let real_size = i64::try_from(std::fs::metadata(src).expect("stat src").len()).unwrap();
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
         None,
@@ -356,7 +356,7 @@ async fn apply_counts_refused_item_as_failed_not_silently_applied() {
     plans_repo::update_plan_state(db.pool(), &plan_id, "ready_for_review")
         .await
         .expect("update to ready_for_review");
-    plans_repo::set_approved(db.pool(), &plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
+    support::set_approved(db.pool(), &plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
         .await
         .expect("set_approved");
 

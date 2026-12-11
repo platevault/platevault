@@ -137,7 +137,7 @@ The user organizes the seven in-scope Veil sessions in Project `Veil Mosaic HOO`
 - **Trace:** RES-FR-01, RES-FR-06, RES-FR-08 · D-W93, D-W98
 
 ### S15 — Trash rejected frames through Wrap up {#S15}
-- **Do:** From Wrap up ▾, remove the View in Clean up, then select the two rejected frames in Move to Trash. Choose Close and confirm, so nothing is archived.
+- **Do:** From Wrap up… in the Project menu, remove the View in Clean up and proceed, then select the two rejected frames in Move to Trash and proceed. In Finish, choose Close without archive and press Close project, so nothing is archived.
 - **Expect:** Only the Project's library-Unusable frames are offered for the OS Trash, through Wrap up. The two selected captures move to the OS Trash after custody re-verification. The Project closes and `Output/` is kept.
 - **Expect (negative):** Clean up does not trash originals. No file in `Output/` is removed, and nothing is permanently deleted.
 - **Trace:** PRJ-FR-14 to PRJ-FR-16, STO-FR-01, STO-FR-14, STO-FR-15, RES-FR-06 · D-W43, D-W97

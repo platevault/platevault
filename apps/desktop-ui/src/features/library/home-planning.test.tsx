@@ -35,7 +35,7 @@ const TONIGHT = "2026-10-29"
 const NIGHTS_FROM_THURSDAY: Record<Locale, number> = { "en-GB": 32, "pt-BR": 31 }
 /** The library's refusal when a read fails. */
 const PERSISTENCE = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
-const SITE = { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null }
+const SITE = { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 }
 const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 30 }
 
 const WINDOW: ObservingWindow_Serialize = {
@@ -116,6 +116,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
     darkSeconds: 38_100,
     suitedGoals: [NGC_HA, M31_L],
     moonRuledOutGoals: [IC_OIII],
+    plannedTargets: [],
   },
   {
     night: "2026-10-30",
@@ -124,6 +125,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
     darkSeconds: 0,
     suitedGoals: [],
     moonRuledOutGoals: [],
+    plannedTargets: [],
   },
 ]
 

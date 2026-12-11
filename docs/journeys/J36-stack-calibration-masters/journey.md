@@ -18,13 +18,15 @@ hands the raw frames to a stacking application, and PlateVault watches the
 application's output folder. It detects the master, imports it into structured
 calibration storage and registers it with the file it came from, recording no
 inputs (D-W93). It then
-moves the raw frames to the OS Trash unless the user keeps them. Masters
+leaves the raw frames in place, pending the user's review, or Kept when the
+user keeps them; moving reviewed raws to the OS Trash is deferred to
+astro-plan-1dhpb P2 (confirmed raw retirement). Masters
 stacked elsewhere are picked as files, checked in a match preview and imported
 into storage. The user reads the master library, opens a master's details, and
 hides and restores one.
 Light sessions are later matched to these masters at ingestion (J23). Done means:
 - Each of the four raw sessions has a registered master in its structured storage folder, and three masters stacked elsewhere are imported, so the library holds 7 masters.
-- Every raw frame either went to the OS Trash after its master registered, or stayed in place because the user kept it.
+- Every raw frame stayed at its original path: pending review once its master registered, or Kept because the user kept it. (Moving reviewed raws to the OS Trash, and the steps and criteria below that expect it, are deferred to the P2 bead "1dhpb P2: confirmed raw retirement".)
 - Every refusal and failure named its reason, and each failed process resumed from the step where it stopped.
 - No file is permanently deleted, and the sources of the imported masters are unchanged.
 

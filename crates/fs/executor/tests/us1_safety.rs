@@ -66,6 +66,18 @@ impl ExecutorCallbacks for RecordingCallbacks {
     }
 }
 
+/// Approval-time snapshot of the source as it is on disk now. The executor
+/// refuses an item without one (astro_plan-h1bjk).
+fn fresh_snapshot(source: Option<&Utf8Path>, root: Option<&Utf8Path>) -> CasSnapshot {
+    let abs = match (source, root) {
+        (Some(s), Some(r)) if s.is_relative() => r.join(s),
+        (Some(s), _) => s.to_path_buf(),
+        (None, _) => return CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+    };
+    fs_executor::ops::cas_check::snapshot_from_metadata(&abs)
+        .unwrap_or(CasSnapshot { approved_mtime: None, approved_size_bytes: None })
+}
+
 fn make_item(
     id: &str,
     action: ExecutorItemAction,
@@ -75,6 +87,8 @@ fn make_item(
 ) -> ExecutorItem {
     let requires_destructive_confirm =
         matches!(action, ExecutorItemAction::Delete | ExecutorItemAction::Trash { .. });
+    let source_path_snap = source_path.clone();
+    let library_root_snap = library_root.clone();
     ExecutorItem {
         id: id.to_owned(),
         plan_id: "plan-1".to_owned(),
@@ -83,7 +97,7 @@ fn make_item(
         destination_path,
         library_root,
         destination_root: None, // falls back to library_root (same-root tests)
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(source_path_snap.as_deref(), library_root_snap.as_deref()),
         is_protected: false,
         requires_destructive_confirm,
         destructive_confirmed: false,
@@ -296,7 +310,7 @@ async fn t010_destructive_unconfirmed_blocked_independent_of_protection() {
         destination_path: None,
         library_root: None, // use path as-is
         destination_root: None,
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(Some(&file), None),
         is_protected: false,                // not protected
         requires_destructive_confirm: true, // derived from Delete action
         destructive_confirmed: false,       // not yet confirmed
@@ -349,7 +363,7 @@ async fn t010_destructive_confirmed_delete_proceeds() {
         destination_path: None,
         library_root: None,
         destination_root: None,
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(Some(&file), None),
         is_protected: false,
         requires_destructive_confirm: true,
         destructive_confirmed: true, // confirmed
@@ -394,7 +408,7 @@ async fn t010_trash_requires_destructive_confirm() {
         destination_path: None,
         library_root: None,
         destination_root: None,
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(Some(&file), None),
         is_protected: false,
         requires_destructive_confirm: true,
         destructive_confirmed: false, // not confirmed
@@ -833,7 +847,7 @@ async fn t014_trash_via_executor_with_archive_fallback() {
         destination_path: None,
         library_root: None,
         destination_root: None,
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(Some(&file), None),
         is_protected: false,
         requires_destructive_confirm: true,
         destructive_confirmed: true, // confirmed
@@ -897,11 +911,11 @@ async fn t765_cross_root_move_lands_under_destination_root() {
         id: "cross-root-move".to_owned(),
         plan_id: "plan-1".to_owned(),
         action: ExecutorItemAction::Move,
-        source_path: Some(rel_src),
+        source_path: Some(rel_src.clone()),
         destination_path: Some(rel_dst.clone()),
         library_root: Some(source_root.clone()),
         destination_root: Some(dest_root.clone()),
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(Some(&rel_src), Some(&source_root)),
         is_protected: false,
         requires_destructive_confirm: false,
         destructive_confirmed: false,

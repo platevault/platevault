@@ -377,7 +377,7 @@
       "owner": "071-storage-custody",
       "journeyStep": "J28/S1, J28/S1a, J28/S2, J28/S3, J28/S4, J28/S5, J28/S6, J28/S7, J28/S7a, J28/S8, J28/S9, J28/S9a, J28/S9b, J28/S9c, J28/S10, J28/S11, J28/S11a, J28/S12, J28/S13, J34/S5, J34/S11",
       "spec": "071-storage-custody STO-FR-06, STO-FR-07, STO-FR-08, STO-FR-11, STO-FR-13, STO-AC-05, STO-AC-07, STO-AC-10, STO-AC-14, STO-AC-17, STO-AC-27, STO-AC-29; 065-project-goals PRJ-FR-14, PRJ-FR-25; 066-view-selection VSEL-FR-09; 064-library-inventory LIB-FR-17; D06, D19, D-W97, D-W100, D-W111, D-W120",
-      "action": "From the Project's Wrap up Archive step, plan a verified archive transfer, meet an impostor destination, approve, interrupt and retry, change a source before retirement, repair a blocked reference, resolve the drift, and unplug the archive later. From Sessions, try to select a session an open Project holds and archive a session in no Project.",
+      "action": "From Archive on the Finish step of the Project's Wrap up dialog, plan a verified archive transfer, meet an impostor destination, approve, interrupt and retry, change a source before retirement, repair a blocked reference, resolve the drift, and unplug the archive later. From Sessions, try to select a session an open Project holds and archive a session in no Project.",
       "expect": "The review lays out destinations by naming templates and keeps a session held by another open Project; a Closed or Archived Project keeps none. Per-item journaled phases show, and a source is retired only after destination and references verify while it still matches its snapshot. The Project becomes Archived only when the Archive transfer succeeds; archived inputs read Offline if disconnected. Archive also repoints the symlinks of a Closed or Archived Project's kept View to the moved originals and records it, leaving that Project unchanged. Sessions › Archive… follows the same rule: a session an open Project holds can't be selected, and a session in no Project goes through the same reviewed transfer.",
       "negative": "No source is retired on failure, uncertainty or drift, and drift retains both versions. Retry does not infer from filename presence, and offline inputs are refused rather than omitted. No Reopen or archived-session restore action exists."
     },
@@ -495,7 +495,7 @@
       "journeyStep": "J20/S3, J20/S7, J20/S8, J20/S9, J14/S6, J29/S12, J34/S1",
       "spec": "065-project-goals PRJ-FR-02, PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31, PRJ-FR-32, PRJ-FR-25; 072-observing-plans PLAN-FR-09, PLAN-FR-10; D-W89, D-W94, D-W95, D-W96, D-W97",
       "action": "Open the Project page, review its subjects, rigs, goals, sessions, suggestions, steps and planning, and open the Planner.",
-      "expect": "The page shows Project-level sessions and groups, suggestions, goals, the Sessions, Calibrate, View and Output steps, and Wrap up ▾ in the header. Planning lists windows for the Project's subjects, and Open in Planner opens Targets with the Project context. A rig or subject removal changes suggestions only; held sessions remain until the user removes them.",
+      "expect": "The page shows Project-level sessions and groups, suggestions, goals, the Sessions, Calibrate, View and Output steps, and the Project menu with Wrap up… in the header. Planning lists windows for the Project's subjects, and Open in Planner opens Targets with the Project context. A rig or subject removal changes suggestions only; held sessions remain until the user removes them.",
       "negative": "The page has no run list, stage rail or Project Trash list. Editing a rig or subject does not silently remove a held session or alter its View."
     },
     {
@@ -517,12 +517,12 @@
       "negative": "The duplicate has no Duplicated from note or link to the original, and duplicating a Closed or Archived Project does not reopen or edit it."
     },
     {
-      "flowStep": "Project Wrap up ▾: Close, Clean up, Move to Trash, Archive (D-W80, D-W97, D-W174)",
+      "flowStep": "Project Wrap up… dialog: Clean up, Move to Trash, Finish (D-W80, D-W97, D-W180)",
       "owner": "065-project-goals",
       "journeyStep": "J34/S1, J34/S2, J34/S3, J34/S3a, J34/S3b, J34/S4, J34/S5, J34/S6, J34/S7, J34/S8, J34/S9, J34/S9a, J34/S10, J34/S11, J34/S11a, J34/S12, J34/S12a, J28/S1",
       "spec": "065-project-goals PRJ-FR-14, PRJ-FR-15, PRJ-FR-16, PRJ-FR-32, PRJ-FR-25, PRJ-AC-15, PRJ-AC-16, PRJ-AC-17, PRJ-AC-21, PRJ-AC-27, PRJ-AC-28, PRJ-AC-30; 064-library-inventory LIB-FR-18; 071-storage-custody STO-FR-13, STO-FR-14, STO-FR-15, STO-FR-16; 070-results-reuse RES-FR-06; D19, D-W80, D-W97, D-W98",
-      "action": "After all Project changes are applied or discarded, open Wrap up ▾ in the Project header and confirm Clean up, Move to Trash and Archive in order, each in its own dialog; inspect refused custody items and the Closed or Archived Project menu.",
-      "expect": "Wrap up ▾ lists Close, Clean up, Move to Trash and Archive; the library runs Clean up → Trash → Archive in order, each dialog has one confirm, and Archive's confirm closes the Project. Close closes it with no archive. Clean up offers the View and View (previous)/ entries; Trash offers rejected frames, Processing/ files and duplicate copies; Archive transfers selected sessions. Close keeps Output/ and locks the Project; a Closed or Archived Project offers Duplicate, not Reopen.",
+      "action": "After all Project changes are applied or discarded, choose Wrap up… in the Project menu and Proceed through Clean up, Move to Trash and Finish in order in its one dialog; inspect refused custody items and the Closed or Archived Project menu.",
+      "expect": "Wrap up… opens one dialog with the steps Clean up, Move to Trash and Finish, one Proceed each, and Back reopens the step before; it resumes at the first step not recorded. Finish offers Archive, whose Archive and close closes the Project, or Close without archive, whose Close project closes it with no archive and moves no file. Clean up offers the View and View (previous)/ entries; Trash offers rejected frames, Processing/ files and duplicate copies; Archive transfers selected sessions. Close keeps Output/ and locks the Project; a Closed or Archived Project offers Duplicate, not Reopen.",
       "negative": "No file moves before approval, nothing is permanently deleted, and no file in `Output/`, adopted master or kept duplicate copy is trashed. Close requires no Result and does not infer external success."
     },
     {
@@ -703,7 +703,7 @@
       "spec": "069-application-handoff PREP-FR-09, PREP-FR-16, PREP-FR-19; 071-storage-custody STO-FR-01, STO-FR-04, STO-FR-05, STO-FR-10; 065-project-goals PRJ-FR-14, PRJ-FR-25; D19, D-W97, D-W99, D-W100",
       "action": "Close the Project through Wrap up and review Clean up on one Copies Project and one Symlinks Project.",
       "expect": "Clean up identifies only the View entries PlateVault placed and View (previous)/ contents. The Copies Project's View-removal option starts ticked; the Symlinks Project's starts unticked. Each entry records its identity and custody evidence.",
-      "negative": "No original source, Output/ file or unrelated Processing/ file is listed or removed. Close is unavailable until Wrap up reaches Archive and no Project can be reopened."
+      "negative": "No original source, Output/ file or unrelated Processing/ file is listed or removed. Finish is unreachable until Wrap up records Move to Trash, and no Project can be reopened."
     },
     {
       "flowStep": "Apply custody: removing the old View from `View (previous)/` after Apply's swap",
@@ -755,7 +755,7 @@
       "owner": "071-storage-custody",
       "journeyStep": "J28/S6, J28/S7",
       "spec": "071-storage-custody STO-FR-08, STO-FR-11, STO-FR-13, STO-AC-05; 065-project-goals PRJ-FR-14, PRJ-FR-25; D06, D09, D19, D-W97",
-      "action": "Unplug the archive volume while the Project's Wrap up Archive transfer is running, reconnect it and Retry.",
+      "action": "Unplug the archive volume while the Archive transfer from the Project's Wrap up Finish step is running, reconnect it and Retry.",
       "expect": "The transfer shows destination-verified, source-retained, reference-updated and pending work per item. Retry revalidates volume and item identities and resumes the recorded work.",
       "negative": "No item with an unverified destination or reference has its source retired, and a partially written file is not treated as verified because its name exists. The Project does not close before Archive succeeds."
     },

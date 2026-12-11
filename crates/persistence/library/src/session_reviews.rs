@@ -45,6 +45,7 @@ impl Catalog {
         let view = CaptureView::read(&mut snapshot, &[session_id], &assets).await?;
         let mut captures = Vec::new();
         let mut roots = Roots::new();
+        let target = crate::project_wrap_up::confirmed_target(&mut snapshot, session_id).await?;
         for (key, present) in view.group(&assets) {
             let asset = reviewed_copy(&view.copies_of(&key)).ok_or_else(|| {
                 LibraryError::PersistenceFailure(format!("live capture {key} has no copies"))
@@ -52,6 +53,7 @@ impl Catalog {
             captures.push(ReviewCapture {
                 path: absolute(&mut snapshot, &mut roots, asset).await?,
                 session_id,
+                target: target.clone(),
                 quality: view.quality(&key),
                 other_copies: present
                     .iter()

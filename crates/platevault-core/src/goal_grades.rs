@@ -30,17 +30,18 @@
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
+use persistence_library::ReadSnapshot;
 use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
-use crate::library::Library;
 use crate::planning::{self, NightContext};
-use crate::rig::rig_bands;
+use crate::project_progress::progress_method;
+use crate::rig::{rig_bands, rig_in};
 use crate::tonight::better;
 use crate::{
     Band, BandGrade, GoalProgress, GoalShortfall, LibraryError, MoonAvoidance, MoonCriterion,
-    ObservingSite, ObservingWindow, PlanCriteria, Project, ProjectQuery, Rig, TargetRecord,
+    ObservingSite, ObservingWindow, PlanCriteria, Project, Rig, TargetRecord,
     WindowUnavailableReason,
 };
 
@@ -180,67 +181,70 @@ impl UnfinishedGoal {
     }
 }
 
-impl Library {
-    /// Every open Project with its goal progress, in Project name order.
-    pub(crate) async fn open_project_goals(
-        &self,
-    ) -> Result<Vec<(Project, Vec<GoalProgress>)>, LibraryError> {
-        let mut projects = Vec::new();
-        for summary in self.catalog().list_projects(&ProjectQuery::default()).await? {
-            let project = self.catalog().project(summary.id).await?;
-            let goals = self.project_progress(summary.id).await?.goals;
-            projects.push((project, goals));
-        }
-        Ok(projects)
+/// Every open Project with its goal progress, in Project name order, read
+/// in `snapshot`.
+pub(crate) async fn open_project_goals(
+    snapshot: &mut ReadSnapshot,
+) -> Result<Vec<(Project, Vec<GoalProgress>)>, LibraryError> {
+    let method = progress_method();
+    let mut projects = Vec::new();
+    // Every open Project, not one page: a goal past the first page still
+    // counts.
+    for id in snapshot.open_project_ids(None).await? {
+        let project = snapshot.project(id).await?;
+        let goals = snapshot.project_progress_basis(id, &method).await?.goals;
+        projects.push((project, goals));
     }
+    Ok(projects)
+}
 
-    /// The unfinished integration or frame-count goals of `projects`, each
-    /// open Project with its goal progress, in Project, then goal order.
-    pub(crate) async fn unfinished_goals(
-        &self,
-        projects: &[(&Project, &[GoalProgress])],
-    ) -> Result<Vec<UnfinishedGoal>, LibraryError> {
-        let mut rigs: BTreeMap<Uuid, Rig> = BTreeMap::new();
-        let mut targets: BTreeMap<Uuid, TargetRecord> = BTreeMap::new();
-        let mut goals = Vec::new();
-        for (project, project_progress) in projects {
-            for id in &project.rig_ids {
-                if let Entry::Vacant(entry) = rigs.entry(*id) {
-                    entry.insert(self.rig(*id).await?);
-                }
-            }
-            let project_rigs: Vec<&Rig> = project.rig_ids.iter().map(|id| &rigs[id]).collect();
-            for progress in *project_progress {
-                if GoalShortfall::of(progress).is_none() {
-                    continue;
-                }
-                let Some(subject) =
-                    project.subjects.iter().find(|subject| subject.id == progress.goal.subject_id)
-                else {
-                    continue;
-                };
-                let target = if let Some(target) = targets.get(&subject.target_id) {
-                    target.clone()
-                } else {
-                    let target = self.catalog().target(subject.target_id).await?;
-                    targets.insert(subject.target_id, target.clone());
-                    target
-                };
-                let channel = progress.goal.goal.channel().map(str::to_owned);
-                goals.push(UnfinishedGoal {
-                    project_id: project.id,
-                    project_name: project.name.clone(),
-                    goal_id: progress.goal.id,
-                    subject_id: subject.id,
-                    group_id: progress.goal.group_id,
-                    target,
-                    bands: captured_bands(channel.as_deref(), &project_rigs),
-                    channel,
-                });
+/// The unfinished integration or frame-count goals of `projects`, each open
+/// Project with its goal progress, in Project, then goal order, with their
+/// rigs and Targets read in `snapshot`.
+pub(crate) async fn unfinished_goals(
+    snapshot: &mut ReadSnapshot,
+    projects: &[(&Project, &[GoalProgress])],
+) -> Result<Vec<UnfinishedGoal>, LibraryError> {
+    let mut rigs: BTreeMap<Uuid, Rig> = BTreeMap::new();
+    let mut targets: BTreeMap<Uuid, TargetRecord> = BTreeMap::new();
+    let mut goals = Vec::new();
+    for (project, project_progress) in projects {
+        for id in &project.rig_ids {
+            if let Entry::Vacant(entry) = rigs.entry(*id) {
+                entry.insert(rig_in(snapshot, *id).await?);
             }
         }
-        Ok(goals)
+        let project_rigs: Vec<&Rig> = project.rig_ids.iter().map(|id| &rigs[id]).collect();
+        for progress in *project_progress {
+            if GoalShortfall::of(progress).is_none() {
+                continue;
+            }
+            let Some(subject) =
+                project.subjects.iter().find(|subject| subject.id == progress.goal.subject_id)
+            else {
+                continue;
+            };
+            let target = if let Some(target) = targets.get(&subject.target_id) {
+                target.clone()
+            } else {
+                let target = snapshot.target(subject.target_id).await?;
+                targets.insert(subject.target_id, target.clone());
+                target
+            };
+            let channel = progress.goal.goal.channel().map(str::to_owned);
+            goals.push(UnfinishedGoal {
+                project_id: project.id,
+                project_name: project.name.clone(),
+                goal_id: progress.goal.id,
+                subject_id: subject.id,
+                group_id: progress.goal.group_id,
+                target,
+                bands: captured_bands(channel.as_deref(), &project_rigs),
+                channel,
+            });
+        }
     }
+    Ok(goals)
 }
 
 /// The bands a channel captures on `rigs`, by [`rig_bands`]: a FILTER value

@@ -6306,6 +6306,8 @@
   "equipment_rotator_yes": "Yes",
   "equipment_rotator_no": "No",
   "naming_folder_templates": "Folder templates",
+  "naming_left_out_tokens": "Left out: {tokens}",
+  "naming_sample_no_folder": "No folder for this sample",
   "naming_no_changes": "No changes",
   "naming_keyword_group": "Group",
   "store_label_naming_omit": "Omitted naming tokens",
@@ -7582,6 +7584,27 @@
       }
     }
   ],
+  "apply_sheet_corrected": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} corrected value",
+        "countPlural=*": "{n} corrected values"
+      }
+    }
+  ],
+  "apply_sheet_corrected_none": "No corrected values",
+  "apply_sheet_delivery": "Delivery",
+  "apply_sheet_delivery_patched": "Isolated patched copies",
+  "apply_field_binning_x": "Binning X",
+  "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Recorded",
   "wrapup_archive_resumes": "The archive stopped before it finished: PlateVault resumes it at the next start",
   "wrapup_kept_in_place": [
@@ -7954,5 +7977,11 @@
   "targets_filter_criteria": "Planning criteria",
   "targets_filter_search_label": "Filter by name or catalogue ID",
   "targets_filter_search_placeholder": "Name or catalogue ID",
-  "targets_filter_lookup": "Search online"
+  "targets_filter_lookup": "Search online",
+  "projects_wrap_up_finish": "Finish",
+  "projects_wrap_up_back": "Back",
+  "projects_wrap_up_close_without_archive": "Close without archive",
+  "projects_wrap_up_archive_and_close": "Archive and close",
+  "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
 }

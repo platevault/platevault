@@ -46,7 +46,7 @@ mod retry;
 #[cfg(test)]
 mod tests;
 
-pub use approve::approve_plan;
+pub use approve::{approve_plan, compute_item_snapshots};
 pub use archive::{permanently_delete_archive, send_archive_to_trash};
 pub use auto_apply::{
     auto_apply_mkdir_only_plan, plan_qualifies_for_mkdir_auto_apply, AUTO_APPLY_MKDIR_ACTOR,

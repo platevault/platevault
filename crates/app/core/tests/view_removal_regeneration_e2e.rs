@@ -162,7 +162,7 @@ async fn generate_and_apply_view(
     };
     let gen_resp = generate_source_view(db.pool(), &req).await.expect("generate_source_view");
 
-    plans_repo::set_approved(
+    support::set_approved(
         db.pool(),
         &gen_resp.plan_id,
         "2026-01-01T00:00:00Z",
@@ -209,7 +209,7 @@ async fn remove_view_e2e_archives_links_and_marks_view_removed() {
 
     let remove_resp =
         remove_prepared_view(db.pool(), &view_id).await.expect("remove_prepared_view");
-    plans_repo::set_approved(db.pool(), &remove_resp.plan_id, "2026-01-01T00:00:00Z", "tok-remove")
+    support::set_approved(db.pool(), &remove_resp.plan_id, "2026-01-01T00:00:00Z", "tok-remove")
         .await
         .expect("set_approved");
     app_core::plan_apply::apply_plan(db.pool(), &bus, &remove_resp.plan_id, "tok-remove", None)
@@ -258,14 +258,9 @@ async fn regenerate_view_e2e_recreates_links_and_marks_view_current() {
 
     let remove_resp =
         remove_prepared_view(db.pool(), &view_id).await.expect("remove_prepared_view");
-    plans_repo::set_approved(
-        db.pool(),
-        &remove_resp.plan_id,
-        "2026-01-01T00:00:00Z",
-        "tok-remove2",
-    )
-    .await
-    .expect("set_approved");
+    support::set_approved(db.pool(), &remove_resp.plan_id, "2026-01-01T00:00:00Z", "tok-remove2")
+        .await
+        .expect("set_approved");
     app_core::plan_apply::apply_plan(db.pool(), &bus, &remove_resp.plan_id, "tok-remove2", None)
         .await
         .expect("apply_plan should start");
@@ -276,7 +271,7 @@ async fn regenerate_view_e2e_recreates_links_and_marks_view_current() {
         regenerate_prepared_view(db.pool(), &view_id).await.expect("regenerate_prepared_view");
     assert_eq!(regen_resp.unresolved_item_count, 0, "the source frame is still resolvable");
 
-    plans_repo::set_approved(db.pool(), &regen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-regen")
+    support::set_approved(db.pool(), &regen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-regen")
         .await
         .expect("set_approved");
     app_core::plan_apply::apply_plan(db.pool(), &bus, &regen_resp.plan_id, "tok-regen", None)

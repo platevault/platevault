@@ -29,9 +29,9 @@ use crate::ObservingSite;
 use crate::{
     AdmissionBlocker, ApplyJournal, ApplyOutcome, GoalProgress, GoalShortfall, HomeAction,
     HomeProject, ImportState, LibraryError, NextAction, PreviousItemReview, Project, ProjectQuery,
-    ProjectRow, ProjectSuggestion, ProjectWait, ProjectWork, ReadyToAdd, ReviewContext,
-    ReviewFilter, RunState, RunningWork, ScanState, SessionAction, SessionFilterCounts,
-    StorageOperationState, TargetStatus, UnmetGoal, UnreviewedSession,
+    ProjectRow, ProjectSuggestion, ProjectSummary, ProjectWait, ProjectWork, ReadyToAdd,
+    ReviewContext, ReviewFilter, RunState, RunningWork, ScanState, SessionAction,
+    SessionFilterCounts, StorageOperationState, TargetStatus, UnmetGoal, UnreviewedSession,
 };
 
 /// Home (PRJ-FR-17, root FR-020): the top line, then its six sections in
@@ -119,10 +119,7 @@ impl Library {
     /// leave the shared bindings alone; add one when the UI must tell them apart.
     async fn criteria_unreadable_tonight(&self) -> Result<Tonight, LibraryError> {
         let catalog = self.catalog();
-        let site = match catalog.list_sites().await?.default_site_id {
-            Some(id) => Some(catalog.site(id).await?),
-            None => None,
-        };
+        let site = catalog.default_site().await?;
         let reason = if site.is_some() {
             HomePlanningUnavailable::NoCriteria
         } else {
@@ -154,6 +151,20 @@ impl Library {
         &self,
         tonight: &TonightQuery,
     ) -> Result<HomeDashboard, LibraryError> {
+        self.home_dashboard_between(tonight, || async {}).await
+    }
+
+    // `between` runs after the Projects are read and before Tonight;
+    // production passes a no-op.
+    async fn home_dashboard_between<F, Fut>(
+        &self,
+        tonight: &TonightQuery,
+        between: F,
+    ) -> Result<HomeDashboard, LibraryError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let catalog = self.catalog();
         let top_line = catalog.session_filter_counts().await?;
         let needs_target =
@@ -165,16 +176,17 @@ impl Library {
             )
             .await?;
         let mut open = Vec::new();
-        for summary in catalog.list_projects(&ProjectQuery::default()).await? {
+        for summary in self.every_open_project().await? {
             let reads = self.project_reads(summary.id).await?;
             open.push((summary, reads));
         }
-        let goals: Vec<(&Project, &[GoalProgress])> =
-            open.iter().map(|(_, reads)| (&reads.project, reads.goals.as_slice())).collect();
+        between().await;
+        // Tonight reads its own goals, names and badges in one snapshot, so
+        // a rename after the Projects above cannot give it two names.
         let tonight = if catalog.home_criteria_corrupt().await? {
             self.criteria_unreadable_tonight().await?
         } else {
-            self.tonight_of(tonight, &goals).await?
+            self.tonight(tonight).await?
         };
         let mut projects = Vec::new();
         let mut unreviewed = Vec::new();
@@ -243,6 +255,16 @@ impl Library {
                 }),
             })
             .collect())
+    }
+
+    // Every open Project, every page in one read transaction, released
+    // before any Project's details are read: a rename committed between two
+    // pages cannot move a Project past the reader.
+    async fn every_open_project(&self) -> Result<Vec<ProjectSummary>, LibraryError> {
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let all = snapshot.open_project_summaries().await?;
+        snapshot.release().await?;
+        Ok(all)
     }
 
     async fn home_sessions(
@@ -468,4 +490,112 @@ fn unmet_goals(reads: &ProjectReads) -> Vec<((String, Uuid), UnmetGoal)> {
             Some(((subject.designation.clone(), subject.target_id), goal))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use time::macros::date;
+    use uuid::Uuid;
+
+    use crate::library::Library;
+    use crate::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
+    use crate::tonight::TonightQuery;
+    use crate::{
+        AssociationState, ColorKind, Darkness, Equipment, GoalInput, GoalSpec, MoonCriterion,
+        PlanCriteria, ProjectInput, Provenance, SiteInput, SkyCoordinates, SubjectInput,
+    };
+
+    /// Home's Tonight takes its goals' Project names and its windows' Project
+    /// badges from one snapshot: a rename from Old to New committed after
+    /// Home read its Projects shows New in both, never Old beside New.
+    #[tokio::test]
+    async fn homes_tonight_names_a_renamed_project_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+        let catalog = library.catalog();
+        let site = SiteInput {
+            name: "Backyard".into(),
+            latitude_deg: 52.09,
+            longitude_deg: 5.12,
+            elevation_m: None,
+            time_zone: "Europe/Amsterdam".into(),
+            obstruction_floor_deg: None,
+        };
+        let site = catalog.save_site(None, None, &site).await.unwrap().site;
+        catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        let criteria = PlanCriteria {
+            min_altitude_deg: 30.0,
+            darkness: Darkness::Astronomical,
+            moon: MoonCriterion::None,
+            min_duration_minutes: 30,
+        };
+        catalog
+            .save_home_criteria(catalog.home_criteria().await.unwrap().revision, &criteria)
+            .await
+            .unwrap();
+        let candidate = user_target(&UserTargetInput {
+            designation: "Subject".into(),
+            aliases: Vec::new(),
+            common_name: None,
+            object_type: ObjectType::EmissionNebula,
+            coordinates: Some(SkyCoordinates {
+                ra_deg: 314.7,
+                dec_deg: 44.5,
+                frame: ICRS_FRAME.into(),
+            }),
+        })
+        .unwrap();
+        catalog.save_target(&candidate, None).await.unwrap();
+        let subject = candidate.id;
+        let rig = Equipment {
+            id: Uuid::new_v4(),
+            name: "Esprit 100 + OSC".into(),
+            camera: None,
+            telescope: None,
+            focal_length_mm: None,
+            pixel_size_um: None,
+            sensor_width_px: None,
+            sensor_height_px: None,
+            color_kind: Some(ColorKind::Osc),
+            decision_revision: 0,
+            state: AssociationState::Confirmed,
+            provenance: Provenance::User,
+        };
+        let rig = catalog.save_equipment(&rig, None).await.unwrap().id;
+        let input = ProjectInput {
+            name: "Old".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: subject, name: None }],
+            rig_ids: vec![rig],
+            goals: vec![GoalInput {
+                target_id: subject,
+                group_id: None,
+                goal: GoalSpec::Integration {
+                    channel: None,
+                    goal_seconds: 36_000,
+                    quality_bars: Vec::new(),
+                },
+            }],
+        };
+        let project = catalog.create_project(&input).await.unwrap();
+        let query = TonightQuery { night: Some(date!(2026 - 11 - 09)) };
+
+        let home = library
+            .home_dashboard_between(&query, || async {
+                catalog.update_project(project.id, project.revision, "New", None).await.unwrap();
+            })
+            .await
+            .unwrap();
+        let tonight = &home.tonight;
+        let goals: Vec<&str> =
+            tonight.goals.iter().map(|grade| grade.project_name.as_str()).collect();
+        let badges: Vec<&str> = tonight
+            .windows
+            .iter()
+            .filter(|window| window.target_id == subject)
+            .flat_map(|window| window.projects.iter().map(|badge| badge.name.as_str()))
+            .collect();
+        assert!(!goals.is_empty() && !badges.is_empty(), "a goal and a window: {tonight:?}");
+        assert_eq!((goals, badges), (vec!["New"], vec!["New"]), "one name for one Project");
+    }
 }

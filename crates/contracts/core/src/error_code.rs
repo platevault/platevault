@@ -511,6 +511,45 @@ pub enum ErrorCode {
     #[serde(rename = "onboarding.invalid_state")]
     OnboardingInvalidState,
 
+    // ── Session heterogeneity groups (spec 062) ──────────────────────────────
+    /// A panel group ID is unknown
+    /// (062 contracts/sessions-groups-proposals.md `panel_group.not_found`).
+    #[serde(rename = "panel_group.not_found")]
+    PanelGroupNotFound,
+    /// A panel revision ID is unknown for the group
+    /// (062 contracts/sessions-groups-proposals.md `panel_group.revision_not_found`).
+    #[serde(rename = "panel_group.revision_not_found")]
+    PanelGroupRevisionNotFound,
+    /// A mosaic ID is unknown
+    /// (062 contracts/sessions-groups-proposals.md `mosaic.not_found`).
+    #[serde(rename = "mosaic.not_found")]
+    MosaicNotFound,
+    /// A mosaic revision ID is unknown for the mosaic
+    /// (062 contracts/sessions-groups-proposals.md `mosaic.revision_not_found`).
+    #[serde(rename = "mosaic.revision_not_found")]
+    MosaicRevisionNotFound,
+    /// A cursor does not match the query or cannot be decoded
+    /// (062 contracts/README.md `pagination.cursor_invalid`).
+    #[serde(rename = "pagination.cursor_invalid")]
+    PaginationCursorInvalid,
+    /// A cursor's read watermark can no longer be rebuilt
+    /// (062 contracts/sessions-groups-proposals.md `pagination.snapshot_unavailable`).
+    #[serde(rename = "pagination.snapshot_unavailable")]
+    PaginationSnapshotUnavailable,
+    /// A single list item cannot fit the 4 MiB response budget
+    /// (062 contracts/README.md `validation.payload_too_large`).
+    #[serde(rename = "validation.payload_too_large")]
+    ValidationPayloadTooLarge,
+
+    /// A request argument is missing, malformed or out of range
+    /// (062 contracts/README.md `validation.request_invalid`).
+    #[serde(rename = "validation.request_invalid")]
+    ValidationRequestInvalid,
+    /// A protected resource is nonexistent or not authorized, with no detail
+    /// (062 contracts/README.md `resource.unavailable`).
+    #[serde(rename = "resource.unavailable")]
+    ResourceUnavailable,
+
     // ── Generic fallback ─────────────────────────────────────────────────────
     /// Used when a legacy `String` error is wrapped into `ContractError`.
     #[serde(rename = "internal.error")]
@@ -541,6 +580,21 @@ mod tests {
         assert_eq!(wire(ErrorCode::TransitionRefused), r#""transition.refused""#);
         assert_eq!(wire(ErrorCode::AliasDuplicate), r#""alias.duplicate""#);
         assert_eq!(wire(ErrorCode::TargetNotFound), r#""target.not_found""#);
+        assert_eq!(wire(ErrorCode::PanelGroupNotFound), r#""panel_group.not_found""#);
+        assert_eq!(
+            wire(ErrorCode::PanelGroupRevisionNotFound),
+            r#""panel_group.revision_not_found""#
+        );
+        assert_eq!(wire(ErrorCode::MosaicNotFound), r#""mosaic.not_found""#);
+        assert_eq!(wire(ErrorCode::MosaicRevisionNotFound), r#""mosaic.revision_not_found""#);
+        assert_eq!(wire(ErrorCode::PaginationCursorInvalid), r#""pagination.cursor_invalid""#);
+        assert_eq!(
+            wire(ErrorCode::PaginationSnapshotUnavailable),
+            r#""pagination.snapshot_unavailable""#
+        );
+        assert_eq!(wire(ErrorCode::ValidationPayloadTooLarge), r#""validation.payload_too_large""#);
+        assert_eq!(wire(ErrorCode::ValidationRequestInvalid), r#""validation.request_invalid""#);
+        assert_eq!(wire(ErrorCode::ResourceUnavailable), r#""resource.unavailable""#);
         assert_eq!(wire(ErrorCode::LaunchFailed), r#""launch.failed""#);
         assert_eq!(wire(ErrorCode::ProjectNotFound), r#""project.not_found""#);
         assert_eq!(wire(ErrorCode::ViewNotFound), r#""view.not_found""#);
