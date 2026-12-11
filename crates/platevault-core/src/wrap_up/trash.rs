@@ -169,7 +169,7 @@ impl Library {
             for token in offer.approved() {
                 let (hash, tag) = split_token(token);
                 let Some(planned) = current.remove(hash) else {
-                    refused.push(refusal(group, plan.processing.as_deref(), tag));
+                    refused.extend(refusal(group, plan.processing.as_deref(), tag, current.values()));
                     continue;
                 };
                 // A copy the rejected-frames row moves isn't moved again.
@@ -674,24 +674,48 @@ fn reached_as_itself(project: &Path, relative: &Path) -> bool {
 
 /// What a digest token names beside its hash: the reviewed item's id and
 /// its paths, relative to `Processing/` for a `Processing/` file, else
-/// every library copy the row moves.
+/// every library copy the row moves, with each path's [`copy_hash`] at
+/// review (in the same order) so a refusal names the copy that changed.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TokenTag {
     id: Option<Uuid>,
     paths: Vec<NativePath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    copies: Vec<String>,
 }
 
-/// The refusal of one approved item that no longer matches its review,
-/// named by the id and path its token carries. Classified by stat: gone
-/// when nothing sits at a reviewed path, changed when the file is there
-/// but no longer matches (or is no longer eligible, such as protected
-/// bytes).
-fn refusal(group: TrashGroup, processing: Option<&Path>, tag: Option<TokenTag>) -> TrashRefusal {
-    let absent = |path: &Path| fs::symlink_metadata(path).is_err();
+/// The hash of what `row` plans for the copy at `path`: its asset, source
+/// evidence and kept copies. `None` when the row moves nothing at `path`.
+fn copy_hash(row: &Planned, path: &NativePath) -> Option<String> {
+    let drafts: Vec<_> = row
+        .items
+        .iter()
+        .filter(|item| &item.draft.source.path == path)
+        .map(|item| (item.asset_id, &item.draft.source, &item.draft.relied_on))
+        .collect();
+    if drafts.is_empty() {
+        return None;
+    }
+    sha256_json(&drafts).ok()
+}
+
+/// The refusals of one approved item that no longer matches its review,
+/// named by the id and paths its token carries. Each reviewed path is
+/// classified by stat: gone only when nothing sits there, unreachable when
+/// the stat fails any other way (such as a folder that can't be searched),
+/// changed when the copy is there but `current` plans it differently from
+/// its review. When no single copy explains the change (the token carries
+/// no per-copy hashes, or the row changed as a whole), the first path is
+/// named as changed.
+fn refusal<'a>(
+    group: TrashGroup,
+    processing: Option<&Path>,
+    tag: Option<TokenTag>,
+    current: impl IntoIterator<Item = &'a Planned>,
+) -> Vec<TrashRefusal> {
     let id = tag.as_ref().and_then(|tag| tag.id);
-    let paths: Vec<PathBuf> = tag
-        .map(|tag| tag.paths)
-        .unwrap_or_default()
+    let (paths, copies) = tag.map(|tag| (tag.paths, tag.copies)).unwrap_or_default();
+    let paths: Vec<PathBuf> = paths
         .iter()
         .filter_map(|path| match (group, processing) {
             (TrashGroup::ProcessingFiles, Some(root)) => {
@@ -700,22 +724,59 @@ fn refusal(group: TrashGroup, processing: Option<&Path>, tag: Option<TokenTag>) 
             _ => path.to_path_buf().ok(),
         })
         .collect();
-    let (path, code, detail) = match paths.iter().find(|path| absent(path)) {
-        Some(gone) => (gone.clone(), ReasonCode::SourceUnavailable, "gone since its review"),
-        None => match paths.first() {
-            Some(first) => (first.clone(), ReasonCode::SourceDrift, "changed since its review"),
-            None => (
-                processing.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
-                ReasonCode::SourceDrift,
-                "changed or gone since its review",
-            ),
-        },
-    };
-    TrashRefusal {
+    let named: Vec<NativePath> = paths.iter().map(|path| NativePath::from_path(path)).collect();
+    // The same item as planned now: by id, else by a path it moves.
+    let now = current.into_iter().find(|row| match id {
+        Some(id) => row.candidate.id == Some(id),
+        None => row.candidate.files.iter().any(|file| named.contains(file)),
+    });
+    let refused = |path: &Path, code, detail: String| TrashRefusal {
         id,
-        path: NativePath::from_path(&path),
-        reason: ItemReason::new(code, detail.to_string()),
+        path: NativePath::from_path(path),
+        reason: ItemReason::new(code, detail),
+    };
+    let mut out = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => out.push(refused(
+                path,
+                ReasonCode::SourceUnavailable,
+                "gone since its review".to_string(),
+            )),
+            Err(error) => {
+                tracing::warn!(?path, kind = ?error.kind(), "trash: an approved item can't be reached since review");
+                out.push(refused(
+                    path,
+                    ReasonCode::SourceUnavailable,
+                    format!("unreachable since its review ({:?})", error.kind()),
+                ));
+            }
+            Ok(_) => {
+                let Some(reviewed) = copies.get(index) else { continue };
+                let planned = now.and_then(|row| copy_hash(row, &named[index]));
+                if planned.as_ref() != Some(reviewed) {
+                    out.push(refused(
+                        path,
+                        ReasonCode::SourceDrift,
+                        "changed since its review".to_string(),
+                    ));
+                }
+            }
+        }
     }
+    if out.is_empty() {
+        out.push(match paths.first() {
+            Some(first) => {
+                refused(first, ReasonCode::SourceDrift, "changed since its review".to_string())
+            }
+            None => refused(
+                &processing.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
+                ReasonCode::SourceDrift,
+                "changed or gone since its review".to_string(),
+            ),
+        });
+    }
+    out
 }
 
 /// A digest token: its item hash and what it names ([`TokenTag`]); `None`
@@ -758,7 +819,14 @@ fn review(plan: &Plan, trash: &dyn OsTrash) -> Result<TrashReview, LibraryError>
                     .collect(),
                 _ => row.candidate.files.clone(),
             };
-            let tag = TokenTag { id: row.candidate.id, paths };
+            let copies = match group {
+                TrashGroup::ProcessingFiles => row.candidate.files.first().into_iter().collect(),
+                _ => row.candidate.files.iter().collect::<Vec<_>>(),
+            }
+            .into_iter()
+            .map(|file| copy_hash(row, file).unwrap_or_default())
+            .collect();
+            let tag = TokenTag { id: row.candidate.id, paths, copies };
             offer.hashes.push(token(&row_hash(group, row)?, &tag)?);
             if let Some((path, reason)) = unsupported(row, trash) {
                 refused.push(TrashRefusal { id: row.candidate.id, path, reason });

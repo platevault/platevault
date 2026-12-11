@@ -1029,3 +1029,114 @@ async fn a_damaged_offer_mask_is_refused_before_anything_moves() {
     let again = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
     assert_eq!(again.digest, review.digest, "nothing was recorded or moved");
 }
+
+/// STO-FR-15: a rejected frame kept in two locations, of which only the
+/// second copy's recorded identity changed since review, is refused naming
+/// that copy, not the first, and nothing moves.
+#[tokio::test]
+async fn a_rejected_frame_refusal_names_the_copy_that_changed() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let (location, root) = second_location(&world, &[OIII[0]]).await;
+    world.hold(HA[0]).await;
+    world.hold(OIII[0]).await;
+    world.apply().await;
+    for light in [HA[0], OIII[0]] {
+        let session = world.session_of(&world.captures, light).await;
+        world.mark(&session, Quality::Unusable).await;
+    }
+    world.apply().await;
+    past_clean_up(&world).await;
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let rejected = group(&review, TrashGroup::RejectedFrames);
+    let frame = rejected
+        .items
+        .iter()
+        .find(|item| item.files.contains(&NativePath::from_path(&root.join(OIII[0]))))
+        .unwrap_or_else(|| panic!("no two-copy frame: {rejected:#?}"));
+    assert_eq!(frame.files.len(), 2, "{frame:#?}");
+    let frame_id = frame.id;
+    // The copy the refusal lists second, whichever location that is.
+    let second = frame.files[1].to_path_buf().unwrap();
+    let at = if second.starts_with(&root) { &location } else { &world.captures };
+    let changed = world.asset_at(at, OIII[0]).await;
+    world
+        .sql(
+            "UPDATE assets SET fingerprint = json_set(fingerprint, '$.identity.fileId', \
+             'refreshed') WHERE id = ?1",
+            &[&changed.id.to_string()],
+        )
+        .await;
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::RejectedFrames],
+    };
+    let error = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap_err();
+
+    let response = error.response(None, None);
+    let named: Vec<(Option<Uuid>, NativePath, ReasonCode)> = response
+        .refused
+        .iter()
+        .map(|item| (item.id, item.path.clone(), item.reason.code))
+        .collect();
+    assert_eq!(
+        named,
+        [(frame_id, NativePath::from_path(&second), ReasonCode::SourceDrift)],
+        "{response:#?}"
+    );
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+}
+
+/// STO-FR-15: an approved `Processing/` file whose folder can no longer be
+/// searched (`-rw`) is still there: it is refused as unreachable, never as
+/// gone, and nothing moves.
+#[cfg(unix)] // A folder that can't be searched needs Unix permissions.
+#[tokio::test]
+async fn an_approved_file_behind_an_unsearchable_folder_is_not_gone() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// Restores the folder's mode however the test ends.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let output = write(&world, "Processing/WBPP/registered/r_001.xisf", b"registered frame");
+    let bin = bin(&world);
+    let review = world.library.trash_review(world.project, bin.dyn_trash()).await.unwrap();
+    assert_eq!(group(&review, TrashGroup::ProcessingFiles).items.len(), 1, "{review:#?}");
+
+    let folder = output.parent().unwrap().to_path_buf();
+    let _restore = Restore(folder.clone());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o600)).unwrap();
+    // Root crosses any folder whatever its mode: the probe needs a real denial.
+    if fs::symlink_metadata(&output).is_ok() {
+        return;
+    }
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::ProcessingFiles],
+    };
+    let result = world.library.wrap_up_trash(&request, bin.dyn_trash()).await;
+
+    let response = match result {
+        Ok(report) => panic!("an unreachable file moved: {report:#?}"),
+        Err(error) => error.response(None, None),
+    };
+    assert_eq!(response.refused.len(), 1, "{response:#?}");
+    let refusal = &response.refused[0];
+    assert_eq!(refusal.path, NativePath::from_path(&output), "{response:#?}");
+    assert!(!refusal.reason.detail.contains("gone"), "{response:#?}");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(output.exists());
+    assert_eq!(bin.moved(), Vec::<PathBuf>::new());
+}
