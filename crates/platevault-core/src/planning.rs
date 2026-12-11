@@ -167,7 +167,12 @@ pub fn compute_windows_under(
             ))
         }
     };
-    let sky = Sky { position, location: location(site)?, criteria: query.criteria };
+    let sky = Sky {
+        position,
+        location: location(site)?,
+        criteria: query.criteria,
+        floor_deg: site.obstruction_floor_deg,
+    };
     let mut nights = Vec::new();
     let mut limits = Vec::new();
     let mut night = query.first_night;
@@ -238,7 +243,12 @@ pub fn night_spans(
             target.candidate.id
         ))
     })?;
-    let sky = Sky { position, location: location(site)?, criteria: *criteria };
+    let sky = Sky {
+        position,
+        location: location(site)?,
+        criteria: *criteria,
+        floor_deg: site.obstruction_floor_deg,
+    };
     sky.night(&zone(&site.time_zone)?, night)
 }
 
@@ -636,7 +646,12 @@ fn planned(
         Ok(position) => position,
         Err(reason) => return Ok(Err(reason)),
     };
-    let sky = Sky { position, location: context.location, criteria: context.criteria };
+    let sky = Sky {
+        position,
+        location: context.location,
+        criteria: context.criteria,
+        floor_deg: site.obstruction_floor_deg,
+    };
     let spans = sky.spans(context);
     let plan = plan_night(&sky, &context.zone, target, site, &spans)?;
     Ok(Ok((sky, spans, plan)))
@@ -686,9 +701,18 @@ struct Sky {
     position: Equatorial,
     location: Location,
     criteria: PlanCriteria,
+    /// The site's obstruction floor: no usable minute is below it, whatever
+    /// the criteria's minimum altitude (FR-044).
+    floor_deg: f64,
 }
 
 impl Sky {
+    /// The altitude a usable minute must reach: the criteria's minimum or
+    /// the site's obstruction floor, whichever is higher.
+    fn usable_altitude_deg(&self) -> f64 {
+        self.criteria.min_altitude_deg.max(self.floor_deg)
+    }
+
     fn night(&self, zone: &TimeZone, night: Date) -> Result<NightSpans, LibraryError> {
         Ok(self.spans(&NightContext::of(zone.clone(), self.location, self.criteria, night)?))
     }
@@ -697,7 +721,7 @@ impl Sky {
     /// of `context`, which shares this Sky's site and criteria.
     fn spans(&self, context: &NightContext) -> NightSpans {
         let bounds = context.bounds;
-        let threshold = Angle::from_degrees(self.criteria.min_altitude_deg);
+        let threshold = Angle::from_degrees(self.usable_altitude_deg());
         let above = merge(context.probes.iter().map(|near| {
             crossing_span(
                 altitude_crossings(self.position, threshold, *near, &self.location),
@@ -754,7 +778,7 @@ impl Sky {
     /// Whether one instant meets every criterion under the same primitives.
     fn meets(&self, at: OffsetDateTime) -> bool {
         let altitude = alt_az(self.position, at, &self.location).altitude.degrees();
-        if altitude < self.criteria.min_altitude_deg {
+        if altitude < self.usable_altitude_deg() {
             return false;
         }
         let sun = alt_az(sun_position(at), at, &self.location).altitude.degrees();
