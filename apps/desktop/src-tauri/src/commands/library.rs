@@ -196,7 +196,11 @@ pub async fn library_list_sessions(
         offset,
         limit,
     };
-    library.catalog().list_sessions(&query).await.map_err(fail(location_id))
+    library
+        .catalog()
+        .list_sessions_hashed(&query, InventoryProbe::default())
+        .await
+        .map_err(fail(location_id))
 }
 
 /// The Sessions "Trashed" filter's frames, newest trash first: each kept record

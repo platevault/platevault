@@ -156,10 +156,24 @@ impl Catalog {
     /// bytes returned as a new file leaves the queue and its count without
     /// its details being read (LIB-AC-33).
     pub(crate) async fn hash_queued_drift<P: SourceProbe>(&self, probe: P) -> Result<()> {
+        self.hash_listed_drift(false, None, probe).await
+    }
+
+    /// [`Self::hash_queued_drift`] over the Sessions scope `include_superseded`
+    /// and `location_id` choose, so the Needs calibration rows of that scope
+    /// read the same digests as the queue and its count (LIB-AC-33).
+    pub(crate) async fn hash_listed_drift<P: SourceProbe>(
+        &self,
+        include_superseded: bool,
+        location_id: Option<Uuid>,
+        probe: P,
+    ) -> Result<()> {
         let queued: Vec<Uuid> = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
-            let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;
+            let listed =
+                listed_sessions(&mut snapshot, include_superseded, location_id, Members::Live)
+                    .await?;
             let queue = calibration_queue(&mut snapshot, &listed).await?;
             snapshot.rollback().await?;
             queue.into_iter().map(|row| row.session_id).collect()

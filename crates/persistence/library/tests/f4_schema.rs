@@ -27,7 +27,7 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, InputQuery};
+use persistence_library::{Catalog, InputQuery, SessionFilter, SessionQuery};
 use platevault_model::{
     counts_as_confirmed, AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState,
     EvidenceItem, ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
@@ -483,13 +483,17 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
     }
 }
 
-/// LIB-AC-33, LIB-FR-17: a session waits in Needs calibration, in the queue
-/// and its count, while its pinned flat is changed or missing, with the pin
-/// kept, and leaves both once the recorded bytes return and a re-index sees
-/// them.
+/// LIB-AC-33, LIB-FR-17: a session waits in Needs calibration, in the queue,
+/// its rows and its count, while its pinned flat is changed or missing, with
+/// the pin kept, and leaves all three once the recorded bytes return and a
+/// re-index sees them.
 #[tokio::test]
 async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
-    for drift in [PinHealth::Changed, PinHealth::Missing] {
+    // Which read loads first after the restore: each must resolve the pin
+    // itself, without another read warming the digest.
+    for (drift, lead) in
+        [(PinHealth::Changed, "queue"), (PinHealth::Missing, "count"), (PinHealth::Changed, "rows")]
+    {
         let mut f4 = F4::new().await;
         f4.admissible().await;
         let session: Uuid = f4.session.parse().unwrap();
@@ -544,15 +548,31 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
         };
         let count =
             || async { catalog.session_filter_counts(DiskProbe).await.unwrap().needs_calibration };
-        let (listed, counted) = if drift == PinHealth::Changed {
-            let listed = in_queue().await;
-            (listed, count().await)
-        } else {
-            let counted = count().await;
-            (in_queue().await, counted)
+        let in_rows = || async {
+            let query = SessionQuery {
+                filter: Some(SessionFilter::NeedsCalibration),
+                ..Default::default()
+            };
+            let rows = catalog.list_sessions_hashed(&query, DiskProbe).await.unwrap();
+            rows.iter().any(|row| row.session.id == session)
         };
-        assert!(!listed, "{drift:?}: the session leaves the queue");
-        assert_eq!(counted, settled_count, "{drift:?}: and its count");
+        let (listed, counted, rowed) = match lead {
+            "queue" => {
+                let listed = in_queue().await;
+                (listed, count().await, in_rows().await)
+            }
+            "count" => {
+                let counted = count().await;
+                (in_queue().await, counted, in_rows().await)
+            }
+            _ => {
+                let rowed = in_rows().await;
+                (in_queue().await, count().await, rowed)
+            }
+        };
+        assert!(!rowed, "{drift:?}, {lead} first: the session leaves the rows");
+        assert!(!listed, "{drift:?}, {lead} first: the session leaves the queue");
+        assert_eq!(counted, settled_count, "{drift:?}, {lead} first: and its count");
         let status = catalog.session_calibration(session, DiskProbe).await.unwrap();
         assert_eq!(
             status.calibration.flat, pinned_before,

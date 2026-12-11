@@ -1413,6 +1413,26 @@ impl Catalog {
         read_session_page(&mut conn, query, || async {}).await
     }
 
+    /// [`Self::list_sessions`] for the Sessions page. Under
+    /// [`SessionFilter::NeedsCalibration`] the drifted pins of the sessions
+    /// that filter would list in `query`'s scope are hashed first, as for the
+    /// queue and its count, so the rows and the count agree whichever loads
+    /// first (LIB-AC-33). Other filters read no calibration and hash nothing.
+    /// `probe` revalidates the live root around each read.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn list_sessions_hashed<P: SourceProbe>(
+        &self,
+        query: &SessionQuery,
+        probe: P,
+    ) -> Result<Vec<SessionSummary>> {
+        if query.filter == Some(SessionFilter::NeedsCalibration) {
+            self.hash_listed_drift(query.include_superseded, query.location_id, probe).await?;
+        }
+        self.list_sessions(query).await
+    }
+
     /// The ids of the sessions [`Self::list_sessions`] returns for `query`, in
     /// the same order, without reading their frames.
     ///
