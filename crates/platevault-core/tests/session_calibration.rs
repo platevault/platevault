@@ -870,6 +870,9 @@ async fn clearing_a_quality_mark_never_counts_against_the_pin() {
 const MASTER_SOURCE: &str = "stacks/master_flat_Ha.fits";
 const MASTER_DESTINATION: &str = "masters/MasterFlat_Ha.fits";
 
+// Master adoption is refused off unix (`persistence_library` `require_supported`), so the
+// adoption helper and its test exist on unix only.
+#[cfg(unix)]
 /// Adopt a stacked Ha master flat of 2026-10-02 from a Results location into
 /// Calibration and index its copy there: a night from the lights of 1 and 3
 /// Oct, two nights from the raw flats of 1 Oct. Returns the master's id.
@@ -939,6 +942,7 @@ fn library_counts(view: &IssueView) -> Vec<(IssueKind, u64)> {
         .collect()
 }
 
+#[cfg(unix)]
 /// Every issue row but Needs calibration, which a restore is allowed to change.
 fn issues_but_calibration(view: &IssueView) -> Vec<&Issue> {
     view.issues.iter().filter(|issue| issue.kind != IssueKind::NeedsCalibration).collect()
@@ -949,6 +953,7 @@ fn issues_but_calibration(view: &IssueView) -> Vec<&Issue> {
 /// session pinned to the raw flats keeps its pin, gets the master as a better
 /// match, and enters neither Needs calibration nor any issue count. Hiding the
 /// master again takes the hint away.
+#[cfg(unix)]
 #[tokio::test]
 async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned() {
     const WAITING: [&str; 2] = ["2026-10-03/Ha_001.fits", "2026-10-03/Ha_002.fits"];
