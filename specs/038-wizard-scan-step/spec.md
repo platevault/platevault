@@ -1,5 +1,7 @@
 # Feature Specification: First-run wizard scan step
 
+> **Status: Superseded** by spec 063 D-W172 and D-W33, with spec 064 LIB-FR-01 (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md and specs/064-library-inventory/spec.md.
+
 **Feature Branch**: `038-wizard-scan-step`
 
 **Created**: 2026-06-19
