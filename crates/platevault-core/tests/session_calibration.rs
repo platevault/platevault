@@ -930,6 +930,20 @@ async fn adopt_flat_master(world: &World) -> Uuid {
     master
 }
 
+/// Every library-owned issue as its kind and count, in the order listed.
+fn library_counts(view: &IssueView) -> Vec<(IssueKind, u64)> {
+    view.issues
+        .iter()
+        .filter(|issue| matches!(issue.owner, IssueOwner::Library))
+        .map(|issue| (issue.kind, issue.count))
+        .collect()
+}
+
+/// Every issue row but Needs calibration, which a restore is allowed to change.
+fn issues_but_calibration(view: &IssueView) -> Vec<&Issue> {
+    view.issues.iter().filter(|issue| issue.kind != IssueKind::NeedsCalibration).collect()
+}
+
 /// LIB-AC-42, CAL-FR-16/19/25 (astro_plan-sydyp): Hide and Restore of a flat
 /// master. Restore matches the session that waits for a flat at once. The
 /// session pinned to the raw flats keeps its pin, gets the master as a better
@@ -983,6 +997,12 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
     assert_eq!(world.library.better_matches().await.unwrap(), [], "a hidden master is not offered");
     assert_eq!(world.status().await.calibration.flat, pin, "P keeps its pin");
 
+    let hidden = world.library.issues().await.unwrap();
+    assert_eq!(
+        library_counts(&hidden),
+        [(IssueKind::NeedsTarget, 2), (IssueKind::NeedsCalibration, 1)],
+        "hidden: only the waiting session is Needs calibration, no NotInProject"
+    );
     world.library.restore_master(master).await.unwrap();
 
     let matched = waiting_flat().await;
@@ -1002,18 +1022,25 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
         ),
         "F2 is the better match for P: {better:#?}"
     );
+    let restored = world.library.issues().await.unwrap();
+    assert_eq!(
+        issues_but_calibration(&restored),
+        issues_but_calibration(&hidden),
+        "a restore changes no library count and no other issue row"
+    );
+    assert_eq!(
+        library_counts(&restored),
+        [(IssueKind::NeedsTarget, 2)],
+        "restore clears the waiting count and adds no library count"
+    );
     assert_eq!(world.catalog().needs_calibration().await.unwrap(), [], "P is not waiting");
     assert_eq!(world.catalog().session_filter_counts().await.unwrap().needs_calibration, 0);
-    let issues = world.library.issues().await.unwrap();
     assert!(
-        issues
+        restored
             .issues
             .iter()
-            .all(|issue| !matches!(issue.kind, IssueKind::NeedsCalibration | IssueKind::PinDrift))
-            && issues.issues.iter().all(|issue| {
-                !matches!(issue.owner, IssueOwner::Session { id } if id == pinned_light)
-            }),
-        "a better match is no issue: {issues:#?}"
+            .all(|issue| !matches!(issue.owner, IssueOwner::Session { id } if id == pinned_light)),
+        "a better match is no issue on P: {restored:#?}"
     );
 
     assert_eq!(
@@ -1023,4 +1050,9 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
     );
     assert_eq!(world.library.better_matches().await.unwrap(), [], "the hint for P is gone");
     assert_eq!(world.status().await.calibration.flat, pin, "P still keeps its pin");
+    assert_eq!(
+        world.library.issues().await.unwrap(),
+        hidden,
+        "hiding again restores the issue view exactly as it was while hidden"
+    );
 }
