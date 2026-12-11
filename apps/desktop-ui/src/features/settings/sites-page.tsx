@@ -138,11 +138,14 @@ export function SitesPage() {
     <SettingsPage title={m.settings_sites()}>
       <Read query={sites} label={m.site_list()}>
         {(data) => (
-          <ListSection
-            title={m.site_list()}
-            add={{ id: "add-site", label: m.tonight_add_site(), icon: Plus, opensDialog: true, run: () => setEditing("new") }}
-            table={{ label: m.site_list(), rows: data.sites, columns: siteColumns(m, data.defaultSiteId), getRowId: (s) => s.id, rowLabel: (s) => s.name, rowActions: rowActions(data), empty: m.site_none() }}
-          />
+          <>
+            <ListSection
+              title={m.site_list()}
+              add={{ id: "add-site", label: m.tonight_add_site(), icon: Plus, opensDialog: true, run: () => setEditing("new") }}
+              table={{ label: m.site_list(), rows: data.sites, columns: siteColumns(m, data.defaultSiteId), getRowId: (s) => s.id, rowLabel: (s) => s.name, rowActions: rowActions(data), empty: m.site_none() }}
+            />
+            {data.sites.length > 0 && data.defaultSiteId === null ? <p>{m.site_no_default()}</p> : null}
+          </>
         )}
       </Read>
       <Section

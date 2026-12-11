@@ -78,6 +78,23 @@ function defaultRow(): string | undefined {
 
 describe("Settings › Observing sites", () => {
   it(
+    "says there is no default site when sites exist and none is the default, and drops the notice once one is (J15 S5a)",
+    async () => {
+      serve([site("z", "Test Zeta")], null)
+      const user = renderAt("/settings/sites")
+      expect(await screen.findByText(m.site_no_default())).toBeInTheDocument()
+      expect(defaultRow()).toBeUndefined()
+      const row = screen.getByRole("rowheader", { name: "Test Zeta" }).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Test Zeta/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_make_default()}`) }))
+      await user.click(await screen.findByRole("button", { name: m.settings_make_default() }))
+      await waitFor(() => expect(defaultRow()).toBe("Test Zeta"))
+      expect(screen.queryByText(m.site_no_default())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "removes the default site after its confirmation and makes the first remaining site by name the default (J15 S5c, S5d)",
     async () => {
       const host = serve([site("a", "Test Alpha"), site("mu", "Test Mu"), site("z", "Test Zeta")], "z")
