@@ -36,6 +36,10 @@ impl ViewLauncher for Launcher {
     }
 }
 
+/// The Register hooks are process-wide: tests that set them run one at a time.
+#[cfg(feature = "test-pacing")]
+static REGISTER_HOOKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Fixture {
     world: apply_support::World,
     launcher: Arc<Launcher>,
@@ -1105,6 +1109,7 @@ async fn register_reuses_only_its_own_receipt() {
 #[tokio::test]
 async fn a_master_replaced_while_register_waits_for_the_writer_is_refused() {
     use platevault_core::calibration_process::pacing;
+    let _serial = REGISTER_HOOKS.lock().await;
     let fx = fixture().await;
     let id = fx.stack().await.id;
     fx.write_master().await;
@@ -1209,6 +1214,7 @@ async fn a_denied_first_lookup_writes_no_receipt() {
 #[tokio::test]
 async fn register_holds_the_stored_master_open_through_its_commit() {
     use platevault_core::calibration_process::pacing;
+    let _serial = REGISTER_HOOKS.lock().await;
     let fx = fixture().await;
     let id = fx.stack().await.id;
     fx.write_master().await;
@@ -1283,4 +1289,231 @@ async fn a_watch_store_error_is_reported_and_the_next_pass_runs_on() {
     fx.library().calibration_watch(&fx.host, false).await.unwrap();
     let after = fx.library().catalog().calibration_process(id).await.unwrap();
     assert_eq!(after.status(), ProcessStatus::Done, "{:?}", after.failure());
+}
+
+/// Review 11, blocker 1: Detect now that saves Detect Done and then fails to
+/// save Import Running leaves the process for the next ordinary watch pass,
+/// which runs it on without a restart. Run with `--features test-pacing`.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn detect_now_with_a_failed_save_is_repaired_by_the_next_pass() {
+    use platevault_core::calibration_process::pacing;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    pacing::set_refuse_save(
+        id,
+        Some(Box::new(|process: &CalibrationProcess| {
+            process.steps.import.state == StepState::Running
+        })),
+    );
+    let detected = fx.library().calibration_detect_now(id, &fx.host).await;
+    pacing::set_refuse_save(id, None);
+    assert!(detected.is_err(), "the store error is returned");
+    let stranded = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(stranded.steps.detect.state, StepState::Done);
+    assert_eq!(stranded.steps.import.state, StepState::Todo);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.status(), ProcessStatus::Done, "{:?}", after.steps);
+}
+
+/// Review 11, blocker 1: the same for Retry. Run with `--features test-pacing`.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn retry_with_a_failed_save_is_repaired_by_the_next_pass() {
+    use platevault_core::calibration_process::pacing;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    let failed = fx.library().calibration_detect_now(id, &fx.host).await.unwrap();
+    assert_eq!(failed.failure().map(|f| f.step), Some(ProcessStep::Detect));
+    fx.write_master().await;
+    pacing::set_refuse_save(
+        id,
+        Some(Box::new(|process: &CalibrationProcess| {
+            process.steps.import.state == StepState::Running
+        })),
+    );
+    let retried = fx.library().calibration_retry(id, &fx.host).await;
+    pacing::set_refuse_save(id, None);
+    assert!(retried.is_err(), "the store error is returned");
+    let stranded = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(stranded.steps.detect.state, StepState::Done);
+    assert_eq!(stranded.steps.import.state, StepState::Todo);
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(after.status(), ProcessStatus::Done, "{:?}", after.steps);
+}
+
+/// Review 11, blocker 2: a one-shot store failure saving the staged
+/// fingerprint fails the watch pass; Import is not recorded as failed, and
+/// the saved state is the last committed one. Run with `--features test-pacing`.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn a_failed_receipt_save_is_an_error_not_an_import_failure() {
+    use platevault_core::calibration_process::pacing;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let once = Arc::new(AtomicBool::new(false));
+    let fired = once.clone();
+    pacing::set_refuse_save(
+        id,
+        Some(Box::new(move |process: &CalibrationProcess| {
+            process.import_staged.is_some()
+                && process.steps.import.state == StepState::Running
+                && !fired.swap(true, Ordering::SeqCst)
+        })),
+    );
+    let watched = fx.library().calibration_watch(&fx.host, false).await;
+    pacing::set_refuse_save(id, None);
+    assert!(once.load(Ordering::SeqCst), "the staged save was reached");
+    assert!(watched.is_err(), "the store error fails the pass");
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert!(after.failure().is_none(), "no step reads Failed: {:?}", after.steps);
+    assert!(after.import_staged.is_none(), "the unsaved receipt is not on record");
+}
+
+/// Review 11, blocker 4: a Register whose caller is cancelled once its last
+/// check passed still holds the stored master open through its COMMIT. Run
+/// with `--features test-pacing`.
+#[cfg(all(feature = "test-pacing", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_register_holds_the_master_open_through_its_commit() {
+    use platevault_core::calibration_process::pacing;
+    let _serial = REGISTER_HOOKS.lock().await;
+    let fx = fixture().await;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    let abort: Arc<Mutex<Option<tokio::task::AbortHandle>>> = Arc::default();
+    let (aborter, check_root) = (abort.clone(), root.clone());
+    pacing::set_before_register_writer(Some(Box::new(move |path: &Path| {
+        if !path.starts_with(&check_root) {
+            return;
+        }
+        for _ in 0..500 {
+            if let Some(handle) = aborter.lock().unwrap().take() {
+                handle.abort();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })));
+    let open_at_commit = Arc::new(Mutex::new(None));
+    let seen = open_at_commit.clone();
+    pacing::set_after_register_commit(Some(Box::new(move |path: &Path| {
+        if !path.starts_with(&root) {
+            return;
+        }
+        let real = fs::canonicalize(path).unwrap();
+        let open = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .any(|target| target == real);
+        *seen.lock().unwrap() = Some(open);
+    })));
+    let (library, host) = (Arc::clone(fx.library()), fx.host.clone());
+    let caller = tokio::spawn(async move { library.calibration_watch(&host, false).await });
+    *abort.lock().unwrap() = Some(caller.abort_handle());
+    assert!(caller.await.unwrap_err().is_cancelled(), "the caller was cancelled");
+    for _ in 0..500 {
+        if open_at_commit.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    pacing::set_before_register_writer(None);
+    pacing::set_after_register_commit(None);
+    assert_eq!(*open_at_commit.lock().unwrap(), Some(true), "the COMMIT ran with the handle open");
+    let _ = id;
+}
+
+/// Review 11, blocker 5: an output folder Detect cannot read is an error,
+/// never Tool output not found.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_denied_output_folder_needs_attention_not_not_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fixture().await;
+    let process = fx.stack().await;
+    let folder = process.output_folder.unwrap().to_path_buf().unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&folder).is_ok() {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let detected = fx.library().calibration_detect_now(process.id, &fx.host).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = detected.expect_err("an unreadable folder is an error");
+    assert!(error.to_string().contains("needs attention"), "{error}");
+    let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
+    assert!(after.failure().is_none(), "not Tool output not found: {:?}", after.steps);
+    assert_eq!(after.steps.detect.state, StepState::Running);
+}
+
+/// Review 11, blocker 5: a readable master beside an unreadable candidate is
+/// not taken as the only master.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_candidate_beside_a_master_needs_attention() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fixture().await;
+    let process = fx.stack().await;
+    fx.write_master().await;
+    let folder = process.output_folder.unwrap().to_path_buf().unwrap();
+    let other = folder.join("master_dark_300s_b.fits");
+    settled_fits(&other, &DARK_MASTER);
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&other).is_ok() {
+        return;
+    }
+    let watched = fx.library().calibration_watch(&fx.host, false).await;
+    let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(watched.is_err(), "the unreadable candidate is reported");
+    assert!(after.master_id.is_none(), "nothing registered: {:?}", after.steps);
+    assert_eq!(after.steps.detect.state, StepState::Running);
+}
+
+struct Refusing;
+
+impl ViewLauncher for Refusing {
+    fn launch(&self, _: &ViewLaunch) -> Result<(), String> {
+        Err("not installed".into())
+    }
+}
+
+/// Review 11, blocker 6: a refused launch of a write-prone application
+/// removes the working copies and attempt folder it made, on each attempt.
+#[tokio::test]
+async fn a_refused_launch_removes_its_working_copies() {
+    let fx = fixture().await;
+    let program = fx.world.temp.path().join("other");
+    fs::write(&program, b"").unwrap();
+    let profile = fx
+        .world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Other".into(),
+            kind: ProfileKind::Siril,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence::default(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let host = ProcessHost { launcher: Arc::new(Refusing) as Arc<dyn ViewLauncher> };
+    let id = fx.dark_process().await.id;
+    for _ in 0..2 {
+        let output = NativePath::from_path(&fx.output);
+        let refused = fx.library().calibration_stack(id, profile, output, &host).await;
+        let error = refused.expect_err("the launch was refused");
+        assert!(!error.to_string().contains("needs attention"), "{error}");
+    }
+    let left: Vec<_> = fs::read_dir(&fx.output).unwrap().collect();
+    assert!(left.is_empty(), "no attempt folder or copy is left: {left:?}");
+    assert!(fx.raws_untouched(), "the raws are unchanged");
 }

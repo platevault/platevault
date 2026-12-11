@@ -41,6 +41,22 @@ impl StepError {
     }
 }
 
+/// Why Import or Register stopped: the step failed on its files or checks,
+/// or the catalog store failed. A store failure is never recorded as the
+/// step's failure: it returns up the call chain, the last saved state stands,
+/// and the next watch pass repairs it (review 11, blocker 2).
+#[derive(Debug)]
+pub enum StepFailure {
+    Step(StepError),
+    Store(LibraryError),
+}
+
+impl From<StepError> for StepFailure {
+    fn from(error: StepError) -> Self {
+        Self::Step(error)
+    }
+}
+
 /// The file and catalog work of each step.
 #[allow(async_fn_in_trait)]
 pub trait ProcessEffects {
@@ -59,9 +75,15 @@ pub trait ProcessEffects {
     ) -> Result<Option<DetectedMaster>, LibraryError>;
     /// Store the detected master; returns where it is stored, and records
     /// the stored bytes and identity on the process.
-    async fn import(&self, process: &mut CalibrationProcess) -> Result<NativePath, StepError>;
+    ///
+    /// # Errors
+    /// The step's failure, or a store failure.
+    async fn import(&self, process: &mut CalibrationProcess) -> Result<NativePath, StepFailure>;
     /// Register the stored master; returns the master's id.
-    async fn register(&self, process: &CalibrationProcess) -> Result<Uuid, StepError>;
+    ///
+    /// # Errors
+    /// The step's failure, or a store failure.
+    async fn register(&self, process: &CalibrationProcess) -> Result<Uuid, StepFailure>;
 }
 
 /// Durable saves: each call commits the process and bumps its revision.
@@ -289,7 +311,9 @@ pub async fn advance<E: ProcessEffects, S: ProcessStore>(
         let ok = outcome.is_ok();
         *process.steps.get_mut(step) = match outcome {
             Ok(()) => done(now),
-            Err(error) => failed(error),
+            Err(StepFailure::Step(error)) => failed(error),
+            // Nothing more is saved: the store's last committed state stands.
+            Err(StepFailure::Store(error)) => return Err(error),
         };
         store.save(process).await?;
         if !ok {

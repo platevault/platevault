@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use platevault_core::calibration_process::{
     advance, cancel, detect, recover, retry, stack, ProcessEffects, ProcessStore, StepError,
+    StepFailure,
 };
 use platevault_core::{
     CalibrationProcess, DetectedMaster, InputKind, LibraryError, NativePath, ProcessReason,
@@ -24,6 +25,8 @@ struct Fake {
     written: Cell<bool>,
     /// Import finds its storage path taken.
     name_taken: Cell<bool>,
+    /// Import's own catalog save fails.
+    store_fails: Cell<bool>,
     refuse_launch: Cell<bool>,
     launches: Cell<u32>,
     /// The revision of the process each launch was handed.
@@ -54,14 +57,17 @@ impl ProcessEffects for Fake {
             fingerprint: None,
         }))
     }
-    async fn import(&self, _: &mut CalibrationProcess) -> Result<NativePath, StepError> {
+    async fn import(&self, _: &mut CalibrationProcess) -> Result<NativePath, StepFailure> {
         self.calls.borrow_mut().push("import".into());
         if self.name_taken.get() {
-            return Err(StepError::new(ProcessReason::NameTaken, "taken"));
+            return Err(StepError::new(ProcessReason::NameTaken, "taken").into());
+        }
+        if self.store_fails.get() {
+            return Err(StepFailure::Store(LibraryError::PersistenceFailure("busy".into())));
         }
         Ok(NativePath::from_path("/cal/MasterDark_2026-09-20.xisf".as_ref()))
     }
-    async fn register(&self, _: &CalibrationProcess) -> Result<Uuid, StepError> {
+    async fn register(&self, _: &CalibrationProcess) -> Result<Uuid, StepFailure> {
         self.calls.borrow_mut().push("register".into());
         Ok(Uuid::nil())
     }
@@ -103,6 +109,28 @@ async fn a_new_process_awaits_stack_with_every_step_to_do() {
     assert_eq!(p.current(), Some(ProcessStep::Stack));
     assert_eq!(states(&p), vec![StepState::Todo; 5]);
     assert_eq!(p.open_work(vec![]).expect("open").steps_done, 0);
+}
+
+/// Review 11, blocker 2: a store failure inside Import is returned, never
+/// recorded as Import failing; the last saved state (Import Running) stands
+/// and the next pass repairs it.
+#[tokio::test]
+async fn a_store_failure_in_import_is_an_error_not_a_failed_step() {
+    let (fx, store, mut p) = (Fake::default(), Store::default(), process());
+    stack(&mut p, &fx, &store, Uuid::new_v4(), out(), Vec::new(), BTreeMap::new(), T1)
+        .await
+        .expect("stack");
+    fx.written.set(true);
+    fx.store_fails.set(true);
+    let saves = store.saves.get();
+    assert!(detect(&mut p, &fx, &store, false, false, T2).await.is_err(), "the error returns");
+    assert!(p.failure().is_none(), "no step reads Failed: {:?}", p.steps);
+    assert_eq!(p.steps.import.state, StepState::Running);
+    assert_eq!(store.saves.get(), saves + 2, "Detect Done, Import Running; nothing after");
+    fx.store_fails.set(false);
+    assert!(recover(&mut p), "the next pass takes the abandoned Import");
+    advance(&mut p, &fx, &store, false, T2).await.expect("advance");
+    assert_eq!(p.status(), ProcessStatus::Done, "{:?}", p.steps);
 }
 
 #[tokio::test]
