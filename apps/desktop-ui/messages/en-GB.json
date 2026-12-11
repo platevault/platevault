@@ -840,6 +840,8 @@
   "sessions_trashed_operation": "Trashing operation",
   "sessions_trashed_label": "Trashed frames",
   "sessions_trashed_count": "Trashed frames: {count}",
+  "sessions_trashed_search": "Search trashed frames",
+  "sessions_trashed_search_placeholder": "File path",
   "sessions_no_project": "No Project",
   "sessions_light_count": [
     {

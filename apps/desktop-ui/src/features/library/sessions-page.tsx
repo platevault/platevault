@@ -164,7 +164,7 @@ export function SessionsPage() {
           loading: trashed.isPending,
           error: trashed.error ? { message: readError(m, trashed.error), onRetry: () => void trashed.refetch() } : undefined,
           toolbar: {
-            search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
+            search: { label: m.sessions_trashed_search(), placeholder: m.sessions_trashed_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
             facets: { items: facets, onChange: (patch) => setParams({ filter: "filter" in patch && typeof patch.filter === "string" ? patch.filter : "" }) },
             matchCount: trashedRows.length,
           },

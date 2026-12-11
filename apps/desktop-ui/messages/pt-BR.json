@@ -892,6 +892,8 @@
   "sessions_trashed_operation": "Operação que moveu",
   "sessions_trashed_label": "Frames na Lixeira",
   "sessions_trashed_count": "Frames na Lixeira: {count}",
+  "sessions_trashed_search": "Buscar frames na Lixeira",
+  "sessions_trashed_search_placeholder": "Caminho do arquivo",
   "sessions_no_project": "Sem Projeto",
   "sessions_light_count": [
     {
