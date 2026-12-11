@@ -16,5 +16,5 @@ The Observing Site step of first-run setup and the observing-site form can show 
 During installation
 If Microsoft Edge WebView2 is missing, this installer downloads Microsoft's WebView2 installer and runs it. PlateVault's own code does not contact Microsoft.
 
-The full privacy statement, with links to the privacy policies of GitHub, CDS and OpenStreetMap:
-https://github.com/platevault/platevault/blob/main/docs/manual/11-privacy.md
+The full privacy statement:
+https://github.com/platevault/platevault/blob/main/docs/manual/22-privacy.md

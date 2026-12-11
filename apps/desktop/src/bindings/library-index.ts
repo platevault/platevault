@@ -7191,7 +7191,7 @@ export type NightPlan_Serialize = {
 };
 
 /**  Why a night has no window. */
-export type NoWindowReason = "never_dark" | "target_never_above" | "moon_excluded" | "shorter_than_minimum" | "no_overlap";
+export type NoWindowReason = "never_dark" | "target_never_above" | "moon_excluded" | "shorter_than_minimum" | "no_overlap" | "below_minimum_altitude";
 
 /**  The strings [`serialize`] writes for NaN and the infinities. */
 export type NonFinite = "NaN" | "Infinity" | "-Infinity";
