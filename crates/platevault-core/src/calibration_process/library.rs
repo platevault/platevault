@@ -693,14 +693,17 @@ impl ProcessEffects for Effects<'_> {
             .map_err(step(ProcessReason::ImportFailed))?;
         let staged = process.import_staged.clone();
         let installed = process.import_installed.clone();
+        let copying = process.import_copy.clone();
         let (resume_root, resume_target) = (root.clone(), target.clone());
+        let (resume_staging, resume_staged) = (staging.clone(), staged.clone());
         let resumed = blocking(move || {
-            Ok(resume_install(
+            Ok(resume_journaled(
                 &resume_root,
                 &resume_target,
-                staging.as_deref(),
-                staged.as_ref(),
+                resume_staging.as_deref(),
+                resume_staged.as_ref(),
                 installed.as_ref(),
+                copying.as_ref(),
                 sync_install,
             ))
         })
@@ -708,6 +711,13 @@ impl ProcessEffects for Effects<'_> {
         .map_err(step(ProcessReason::ImportFailed))??;
         let staged = match resumed {
             Resume::Installed(sha256, fingerprint) => {
+                drop_stage(staging.as_deref(), staged.as_ref());
+                return Ok(Self::installed(process, sha256, fingerprint, &stored));
+            }
+            Resume::Copy(staging, staged, claimed) => {
+                let (sha256, fingerprint) =
+                    self.copy_guarded(process, root, target, &staging, &staged, claimed).await?;
+                drop_stage(Some(&staging), Some(&staged));
                 return Ok(Self::installed(process, sha256, fingerprint, &stored));
             }
             Resume::Install(staging, staged) => (staging, staged),
@@ -749,7 +759,9 @@ impl ProcessEffects for Effects<'_> {
                 staged
             }
         };
+        let (stage_path, stage_fp) = (staged.0.clone(), staged.1.clone());
         let (sha256, fingerprint) = self.place_guarded(process, root, target, staged).await?;
+        drop_stage(Some(&stage_path), Some(&stage_fp));
         Ok(Self::installed(process, sha256, fingerprint, &stored))
     }
 
@@ -996,6 +1008,7 @@ impl Effects<'_> {
         staged: (PathBuf, crate::ObservationFingerprint),
     ) -> Result<(String, crate::ObservationFingerprint), StepFailure> {
         let (place_root, place_target) = (root.clone(), target.clone());
+        let (stage_path, stage_fp) = (staged.0.clone(), staged.1.clone());
         let (placed, saved) = self
             .library
             .catalog_shared()
@@ -1009,6 +1022,66 @@ impl Effects<'_> {
             .map_err(StepFailure::Store)?;
         *process = saved;
         placed?;
+        if process.import_installed.is_none() {
+            // The volume could only copy: the claim is journaled, now fill it.
+            let claimed = process
+                .import_copy
+                .clone()
+                .ok_or_else(|| import_error("the install was not journaled"))?;
+            return self.copy_guarded(process, root, target, &stage_path, &stage_fp, claimed).await;
+        }
+        let installed = process
+            .import_installed
+            .clone()
+            .ok_or_else(|| import_error("the install was not journaled"))?;
+        Ok(blocking(move || Ok(finish_install(&root, &target, &installed)))
+            .await
+            .map_err(step(ProcessReason::ImportFailed))??)
+    }
+
+    /// Fill a journaled copy claim from the stage ([`complete_copy`]), then
+    /// journal the install with the catalog writer held, only while the
+    /// stored process still names that claim (astro_plan-z7hm8), and check
+    /// it as any install. A stop anywhere before that commit resumes the
+    /// copy into the same claimed file.
+    async fn copy_guarded(
+        &self,
+        process: &mut CalibrationProcess,
+        root: CalibrationRoot,
+        target: PathBuf,
+        staging: &Path,
+        staged: &crate::ObservationFingerprint,
+        claimed: crate::ObservationFingerprint,
+    ) -> Result<(String, crate::ObservationFingerprint), StepFailure> {
+        let (copy_root, copy_target, copy_staging, copy_staged, copy_claim) =
+            (root.clone(), target.clone(), staging.to_path_buf(), staged.clone(), claimed.clone());
+        let installed = blocking(move || {
+            Ok(complete_copy(&copy_root, &copy_staging, &copy_staged, &copy_target, &copy_claim))
+        })
+        .await
+        .map_err(step(ProcessReason::ImportFailed))??;
+        let planned = NativePath::from_path(&target);
+        let (recorded, saved) = self
+            .library
+            .catalog_shared()
+            .calibration_process_guarded(process.clone(), move |current| {
+                let ours = current.import_target.as_ref() == Some(&planned)
+                    && current.import_copy.as_ref() == Some(&claimed)
+                    && current.import_installed.is_none();
+                if !ours {
+                    return (
+                        Err(import_error("the journal no longer names this copy; it stays")),
+                        None,
+                    );
+                }
+                let mut next = current.clone();
+                next.import_installed = Some(installed);
+                (Ok(()), Some(next))
+            })
+            .await
+            .map_err(StepFailure::Store)?;
+        *process = saved;
+        recorded?;
         let installed = process
             .import_installed
             .clone()
@@ -1586,6 +1659,7 @@ fn restage(process: &mut CalibrationProcess, staging: &Path) -> bool {
     process.import_staging = Some(NativePath::from_path(staging));
     process.import_staged = None;
     process.import_installed = None;
+    process.import_copy = None;
     process.stored = None;
     process.stored_sha256 = None;
     process.stored_fingerprint = None;
@@ -1601,6 +1675,10 @@ enum Resume {
     Install(PathBuf, crate::ObservationFingerprint),
     /// Nothing of this process's is there: stage a new copy.
     Stage,
+    /// The target is the file a copied install claimed and journaled
+    /// (astro_plan-z7hm8), and the journaled stage is intact: copy the stage
+    /// into that file again (stage, its fingerprint, the claimed file).
+    Copy(PathBuf, crate::ObservationFingerprint, crate::ObservationFingerprint),
 }
 
 /// `path` is the very object `staged` journaled: same volume and file ID
@@ -1612,6 +1690,14 @@ fn same_object(path: &Path, staged: &crate::ObservationFingerprint) -> bool {
         && now.size_bytes == staged.size_bytes
         && staged.content_sha256.is_some()
         && sha256_of(path) == staged.content_sha256
+}
+
+/// `path` is the object `claimed` names by volume and stable file ID; its
+/// size and bytes may differ (a copy into it was cut short).
+fn same_identity(path: &Path, claimed: &crate::ObservationFingerprint) -> bool {
+    InventoryProbe::default()
+        .fingerprint(path)
+        .is_ok_and(|now| now.identity.file_id.is_some() && now.identity == claimed.identity)
 }
 
 fn import_error(error: impl std::fmt::Display) -> StepError {
@@ -1645,6 +1731,7 @@ fn sync_install(file: &Path) -> Result<(), StepError> {
 /// the target is `NameTaken` and left alone. A file at the journaled staging
 /// name that is not the journaled stage, including one whose identity was
 /// never journaled, refuses: no second copy is made beside it.
+#[cfg(test)]
 fn resume_install(
     root: &CalibrationRoot,
     target: &Path,
@@ -1653,11 +1740,44 @@ fn resume_install(
     installed: Option<&crate::ObservationFingerprint>,
     sync: fn(&Path) -> Result<(), StepError>,
 ) -> Result<Resume, StepError> {
+    resume_journaled(root, target, staging, staged, installed, None, sync)
+}
+
+/// [`resume_install`] with the journaled claim of a copied install
+/// (`copying`, astro_plan-z7hm8): a target that is that very file, by volume
+/// and stable file ID, resumes the copy into it while the journaled stage is
+/// intact, and needs attention when the stage is not. A file with the same
+/// bytes under another identity is `NameTaken`, as without a claim.
+fn resume_journaled(
+    root: &CalibrationRoot,
+    target: &Path,
+    staging: Option<&Path>,
+    staged: Option<&crate::ObservationFingerprint>,
+    installed: Option<&crate::ObservationFingerprint>,
+    copying: Option<&crate::ObservationFingerprint>,
+    sync: fn(&Path) -> Result<(), StepError>,
+) -> Result<Resume, StepError> {
     if present(target)? {
         let owned = installed.or(staged);
         let ours = owned.is_some_and(|owned| {
             require_contained(&root.path, target).is_ok() && same_object(target, owned)
         });
+        let claimed = installed.is_none()
+            && copying.is_some_and(|copying| {
+                require_contained(&root.path, target).is_ok() && same_identity(target, copying)
+            });
+        if let (true, Some(copying)) = (claimed && !ours, copying) {
+            return match (staging, staged) {
+                (Some(staging), Some(staged)) if same_object(staging, staged) => {
+                    Ok(Resume::Copy(staging.to_path_buf(), staged.clone(), copying.clone()))
+                }
+                _ => Err(import_error(format!(
+                    "{} is this attempt's unfinished copy, but its stage is not the journaled \
+                     one; both stay and the attempt needs attention",
+                    target.display()
+                ))),
+            };
+        }
         let Some(owned) = owned.filter(|_| ours) else {
             return Err(StepError::new(
                 ProcessReason::NameTaken,
@@ -2005,14 +2125,61 @@ impl InstallFolder {
         to: &std::ffi::OsStr,
     ) -> std::io::Result<()> {
         self.verify().map_err(|error| std::io::Error::other(error.detail))?;
+        #[cfg(test)]
+        let lacks = tests::volume_lacks();
+        #[cfg(not(test))]
+        let lacks = 0_u8;
+        let unsupported = || {
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this volume has neither a no-replace rename nor hard links",
+            )
+        };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use rustix::fs::{renameat_with, RenameFlags};
-            // A volume without a no-replace rename refuses: no fallback by name.
-            renameat_with(&self.handle, from, &self.handle, to, RenameFlags::NOREPLACE)?;
+            use rustix::fs::{linkat, renameat_with, unlinkat, AtFlags, RenameFlags};
+            use rustix::io::Errno;
+            let renamed = if lacks >= 1 {
+                Err(Errno::INVAL)
+            } else {
+                renameat_with(&self.handle, from, &self.handle, to, RenameFlags::NOREPLACE)
+            };
+            match renamed {
+                Ok(()) => return Ok(()),
+                // macOS has both ENOTSUP and EOPNOTSUPP; Linux one value.
+                Err(errno)
+                    if [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS]
+                        .contains(&errno) => {}
+                Err(error) => return Err(error.into()),
+            }
+            // A hard link refuses a taken name atomically and keeps the
+            // stage's identity, so the journal still names the install
+            // (astro_plan-z7hm8). A volume without links either answers
+            // Unsupported and the caller copies under a journaled claim.
+            let linked = if lacks >= 2 {
+                Err(Errno::PERM)
+            } else {
+                linkat(&self.handle, from, &self.handle, to, AtFlags::empty())
+            };
+            match linked {
+                Ok(()) => {}
+                Err(errno)
+                    if [Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS, Errno::PERM]
+                        .contains(&errno) =>
+                {
+                    return Err(unsupported());
+                }
+                Err(error) => return Err(error.into()),
+            }
+            // The stage's second name only; the install keeps the object. A
+            // failure leaves that name, which a resumed Import removes.
+            let _ = unlinkat(&self.handle, from, AtFlags::empty());
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
+            if lacks >= 2 {
+                return Err(unsupported());
+            }
             let (path, _) = self.chain.last().expect("the root is always there");
             crate::custody::transfer::rename_keeping_identity(&path.join(from), &path.join(to))?;
         }
@@ -2108,8 +2275,8 @@ fn place_with(
     }
     // A rename keeps the staged identity, which the journal recorded before
     // the move: a stop before the catalog commits still finds this object at
-    // the target as its own (review 7, blocker 2). A volume that could only
-    // publish a copy, with an identity known only after it appears, refuses.
+    // the target as its own (review 7, blocker 2). A volume that can only
+    // copy claims the target and journals that file first ([`claim_copy`]).
     match opened.rename_noreplace(from, to) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -2117,6 +2284,9 @@ fn place_with(
                 ProcessReason::NameTaken,
                 format!("{} holds another file", target.display()),
             ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+            return claim_copy(root, &opened, to, target, staging, staged, current);
         }
         Err(error) => return Err(import_error(error)),
     }
@@ -2141,6 +2311,128 @@ fn place_with(
         ..now
     });
     Ok(next)
+}
+
+/// Claim `target` for a copied install on a volume with neither a no-replace
+/// rename nor hard links (astro_plan-z7hm8): create it new in the opened
+/// install folder, which refuses a taken name, and journal that file's
+/// identity before any byte is copied. The claim counts only on the
+/// registered volume with a stable file ID read back through the created
+/// file's own handle; otherwise the empty claim stays and the attempt needs
+/// attention. shortcut: a stop between the create and the commit of this
+/// journal leaves an empty file no journal names, which a retry refuses as
+/// `NameTaken`; upgrade if a volume offers an atomic create-and-identify.
+fn claim_copy(
+    root: &CalibrationRoot,
+    opened: &InstallFolder,
+    name: &std::ffi::OsStr,
+    target: &Path,
+    staging: &Path,
+    staged: &crate::ObservationFingerprint,
+    current: &CalibrationProcess,
+) -> Result<CalibrationProcess, StepError> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(staging).map_err(import_error)?.permissions().mode()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let mode = {
+        let _ = staging;
+        0
+    };
+    let file = match opened.create_new(name, mode) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(StepError::new(
+                ProcessReason::NameTaken,
+                format!("{} holds another file", target.display()),
+            ));
+        }
+        Err(error) => return Err(import_error(error)),
+    };
+    opened.verify()?;
+    let now = InventoryProbe::default().fingerprint(target).map_err(import_error)?;
+    let provable = now.identity.file_id.is_some()
+        && now.identity.volume == root.location.identity.volume
+        && handle_names(&file, target);
+    if !provable {
+        return Err(import_error(format!(
+            "{} cannot be proved the file this install created; it stays and the attempt \
+             needs attention",
+            target.display()
+        )));
+    }
+    let mut next = current.clone();
+    next.import_copy = Some(crate::ObservationFingerprint {
+        content_sha256: staged.content_sha256.clone(),
+        ..now
+    });
+    Ok(next)
+}
+
+/// Fill the claimed file `target` (journaled as `claimed`) from the journaled
+/// stage, through handles proven to be both, and flush it with its folder
+/// (astro_plan-z7hm8). The claimed file is this process's own, so a resumed
+/// copy starts it again from empty. Returns the install's fingerprint with
+/// its digest, which must be the stage's; the stage stays until that
+/// install is journaled. A target or stage that is not the journaled object
+/// refuses and is left as it is.
+fn complete_copy(
+    root: &CalibrationRoot,
+    staging: &Path,
+    staged: &crate::ObservationFingerprint,
+    target: &Path,
+    claimed: &crate::ObservationFingerprint,
+) -> Result<crate::ObservationFingerprint, StepError> {
+    use std::io::Seek;
+    let folder = target.parent().ok_or_else(|| import_error("no folder"))?;
+    let opened = InstallFolder::open(root, folder, None)?;
+    require_contained(&root.path, target).map_err(import_error)?;
+    let not_claimed =
+        || import_error(format!("{} is not the file this install claimed", target.display()));
+    if !same_identity(target, claimed) {
+        return Err(not_claimed());
+    }
+    let mut into =
+        fs::OpenOptions::new().read(true).write(true).open(target).map_err(import_error)?;
+    if !handle_names(&into, target) || !same_identity(target, claimed) {
+        return Err(not_claimed());
+    }
+    let mut from = fs::File::open(staging).map_err(import_error)?;
+    if !handle_names(&from, staging) || !same_object(staging, staged) {
+        return Err(import_error(format!(
+            "{} is not the staged master any more; it stays",
+            staging.display()
+        )));
+    }
+    into.set_len(0).map_err(import_error)?;
+    into.seek(std::io::SeekFrom::Start(0)).map_err(import_error)?;
+    std::io::copy(&mut from, &mut into).map_err(import_error)?;
+    fs_pathsafe::sync::sync(&into).map_err(import_error)?;
+    let sha256 = sha256_of_file(&into).map_err(import_error)?;
+    if staged.content_sha256.as_deref() != Some(sha256.as_str()) {
+        return Err(import_error(format!("{} does not hold the master's bytes", target.display())));
+    }
+    opened.verify()?;
+    opened.sync()?;
+    let now = InventoryProbe::default().fingerprint(target).map_err(import_error)?;
+    if now.identity != claimed.identity || !handle_names(&into, target) {
+        return Err(not_claimed());
+    }
+    Ok(crate::ObservationFingerprint { content_sha256: Some(sha256), ..now })
+}
+
+/// Remove the journaled stage's name once the install is journaled and
+/// verified, only while it is the journaled stage: the copy path leaves it
+/// behind, a link's failed unlink too. Best effort: a stage that stays is
+/// left alone and costs only its space.
+fn drop_stage(staging: Option<&Path>, staged: Option<&crate::ObservationFingerprint>) {
+    if let (Some(staging), Some(staged)) = (staging, staged) {
+        if same_object(staging, staged) {
+            let _ = fs::remove_file(staging);
+        }
+    }
 }
 
 /// The placed install's last checks, on the journaled object itself: below
@@ -3151,5 +3443,169 @@ mod tests {
         );
         assert_eq!(process.stored_fingerprint, None);
         assert!(!restage(&mut process, &new), "nothing more to clear");
+    }
+
+    thread_local! {
+        /// What this thread's install volume lacks: 1 a no-replace rename,
+        /// 2 hard links too (astro_plan-z7hm8).
+        static LACKS: Cell<u8> = const { Cell::new(0) };
+    }
+
+    pub(super) fn volume_lacks() -> u8 {
+        LACKS.get()
+    }
+
+    /// A volume that lacks the no-replace rename for the scope of `run`.
+    fn lacking<T>(level: u8, run: impl FnOnce() -> T) -> T {
+        LACKS.set(level);
+        let out = run();
+        LACKS.set(0);
+        out
+    }
+
+    /// astro_plan-z7hm8: without a no-replace rename, a hard link publishes
+    /// the stage under its own identity, so the install is the stage.
+    #[test]
+    fn a_volume_without_noreplace_rename_links_the_stage() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let placed = lacking(1, || {
+            place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+        })
+        .unwrap();
+        let installed = placed.import_installed.expect("the linked install is journaled");
+        assert_eq!(installed.identity, staged.identity, "the link keeps the stage's identity");
+        assert_eq!(placed.import_copy, None);
+        assert!(!staging.exists(), "only the stage's own name is removed");
+        assert_eq!(fs::read(&target).unwrap(), b"master bytes");
+    }
+
+    /// astro_plan-z7hm8: without a no-replace rename or hard links, the
+    /// placement claims the target and journals that file before a byte is
+    /// copied; a stop before the receipt commits (before or after the copy)
+    /// resumes the copy into that file, and the install is it.
+    #[test]
+    fn a_copied_install_resumes_after_a_stop_before_its_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let claimed = lacking(2, || {
+            place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+        })
+        .unwrap();
+        assert_eq!(claimed.import_installed, None, "no install before its bytes are there");
+        let copying = claimed.import_copy.expect("the claimed copy is journaled");
+        assert_eq!(
+            copying.identity,
+            InventoryProbe::default().fingerprint(&target).unwrap().identity,
+            "the journal names the file at the target"
+        );
+        assert!(staging.exists(), "the stage stays until the install commits");
+        // Stop before the copy, then again after it: each resume copies into
+        // the claimed file and nothing else.
+        for _ in 0..2 {
+            let resumed = resume_journaled(
+                &root,
+                &target,
+                Some(&staging),
+                Some(&staged),
+                None,
+                Some(&copying),
+                sync_install,
+            )
+            .unwrap();
+            let Resume::Copy(stage_path, stage_fp, claim) = resumed else {
+                panic!("the claimed copy resumes")
+            };
+            let installed = complete_copy(&root, &stage_path, &stage_fp, &target, &claim).unwrap();
+            assert_eq!(installed.identity, copying.identity);
+            assert_eq!(installed.content_sha256, staged.content_sha256);
+            assert_eq!(fs::read(&target).unwrap(), b"master bytes");
+        }
+        let installed = complete_copy(&root, &staging, &staged, &target, &copying).unwrap();
+        let resumed = resume_journaled(
+            &root,
+            &target,
+            Some(&staging),
+            Some(&staged),
+            Some(&installed),
+            Some(&copying),
+            sync_install,
+        )
+        .unwrap();
+        assert!(matches!(resumed, Resume::Installed(..)));
+    }
+
+    /// astro_plan-z7hm8: a file with the master's bytes that replaced the
+    /// claimed copy is not this install, journaled claim or not.
+    #[test]
+    fn a_copied_install_never_takes_a_lookalike() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let claimed = lacking(2, || {
+            place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+        })
+        .unwrap();
+        let copying = claimed.import_copy.unwrap();
+        let held = fs::File::open(&target).unwrap(); // so the inode is not reused
+        fs::rename(&target, temp.path().join("aside.fits")).unwrap();
+        fs::write(&target, b"master bytes").unwrap();
+        for claim in [None, Some(&copying)] {
+            let error = resume_journaled(
+                &root,
+                &target,
+                Some(&staging),
+                Some(&staged),
+                None,
+                claim,
+                sync_install,
+            )
+            .err()
+            .expect("a lookalike is not the claimed copy");
+            assert_eq!(error.reason, ProcessReason::NameTaken, "{}", error.detail);
+        }
+        assert!(complete_copy(&root, &staging, &staged, &target, &copying).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"master bytes", "the lookalike is untouched");
+        drop(held);
+    }
+
+    /// astro_plan-z7hm8: a claimed copy whose stage changed is not filled
+    /// from it; the attempt needs attention and both files stay.
+    #[test]
+    fn a_claimed_copy_with_a_changed_stage_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let claimed = lacking(2, || {
+            place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+        })
+        .unwrap();
+        let copying = claimed.import_copy.unwrap();
+        fs::remove_file(&staging).unwrap();
+        fs::write(&staging, b"other bytes!").unwrap();
+        let error = resume_journaled(
+            &root,
+            &target,
+            Some(&staging),
+            Some(&staged),
+            None,
+            Some(&copying),
+            sync_install,
+        )
+        .err()
+        .expect("a changed stage is not copied");
+        assert_eq!(error.reason, ProcessReason::ImportFailed, "{}", error.detail);
+        assert_eq!(fs::read(&staging).unwrap(), b"other bytes!");
+        assert_eq!(fs::read(&target).unwrap(), b"", "the claimed file is not filled");
     }
 }

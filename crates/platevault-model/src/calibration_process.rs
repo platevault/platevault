@@ -246,6 +246,13 @@ pub struct CalibrationProcess {
     /// one with the same bytes.
     #[serde(default)]
     pub import_installed: Option<ObservationFingerprint>,
+    /// The file a copied install created at `import_target`, on a volume
+    /// with stable file IDs but neither a no-replace rename nor hard links
+    /// (astro_plan-z7hm8): journaled in the transaction that claimed the
+    /// name, before any byte is copied, so a stop before `import_installed`
+    /// commits resumes the copy into this object and no other.
+    #[serde(default)]
+    pub import_copy: Option<ObservationFingerprint>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -368,6 +375,7 @@ impl CalibrationProcess {
             import_staging: None,
             import_staged: None,
             import_installed: None,
+            import_copy: None,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }
