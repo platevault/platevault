@@ -2858,6 +2858,15 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
   }
 
   it(
+    "titles the duplicate editor \"Duplicate {name}\"",
+    async () => {
+      const dialog = await duplicate(TWO_HA)
+      expect(dialog).toHaveAccessibleName(m.common_duplicate_title({ name: TWO_HA.name }))
+    },
+    TEST_MS,
+  )
+
+  it(
     "duplicating the OSC template shows its no-filter goal with its FWHM field",
     async () => {
       const dialog = await duplicate(OSC)
