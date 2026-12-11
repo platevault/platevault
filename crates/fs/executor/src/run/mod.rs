@@ -47,9 +47,6 @@ mod tests;
 
 pub use loop_::execute_plan;
 
-/// Pause reason when [`ExecutorCallbacks::on_item_start`] could not commit the
-/// item's start claim. The item did not run.
-pub const CLAIM_FAILED_REASON: &str = "plan_apply.claim_failed";
 /// Test-only forward-pass item gate. Absent unless the `test-pacing` feature is
 /// on.
 #[cfg(feature = "test-pacing")]
@@ -158,23 +155,46 @@ pub enum ApplyOutcome {
     Paused { reason: String, counts: TerminalCounts },
 }
 
+/// Pause reason when [`ExecutorCallbacks::on_item_start`] could not journal
+/// an item; the item was not run.
+pub const ITEM_START_UNSAVED: &str = "persist.item_start_failed";
+
+/// What [`ExecutorCallbacks::on_item_start`] journaled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemStart {
+    /// The item is journaled `applying`; it may touch the disk.
+    Started,
+    /// A Skip committed before the journal; the item must not run.
+    Skipped,
+    /// The claim limit is reached even after a flush: the item must not run
+    /// and the run pauses with [`CLAIM_WINDOW_FULL`].
+    WindowFull,
+}
+
+/// Pause reason when [`ExecutorCallbacks::on_item_start`] found every claim
+/// slot taken by outcomes that could not be saved; the item was not run.
+pub const CLAIM_WINDOW_FULL: &str = "persist.claim_window_full";
+
 /// Callbacks injected by the use case layer for persistence + audit.
 ///
 /// Each method is async and returns a `Result<(), String>` where the `String`
 /// is an error description. The executor does NOT retry on callback failures —
 /// it logs them at `tracing::error!` level and continues.
 pub trait ExecutorCallbacks: Send + Sync {
-    /// Called once before the executor touches the filesystem for an item on
-    /// the forward pass.
+    /// Called when an item transitions to `applying`, before any gate or
+    /// filesystem step touches it.
     ///
-    /// Returns `true` when a committed `applying` row covers the item (the
-    /// durable start claim, astro_plan-x21gg I2). On `false` the executor does
-    /// not run the item: it pauses the run with [`CLAIM_FAILED_REASON`], so no
-    /// item reaches the filesystem without a durable record that it may have.
+    /// The caller journals the item here. `Ok(ItemStart::Started)` means the
+    /// journal committed and the item may run. `Ok(ItemStart::Skipped)` means a
+    /// Skip committed first: the executor records the skip and does not run the
+    /// item. An `Err` means that write did not commit: the executor does not
+    /// run the item, leaves it `pending` and pauses the run with
+    /// [`ITEM_START_UNSAVED`], so no item reaches the disk without a durable
+    /// record that it may have.
     fn on_item_start(
         &self,
         item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>;
 
     /// Called when an item resolves (succeeded, failed, skipped, stale).
     fn on_item_progress(

@@ -23,8 +23,9 @@ impl ExecutorCallbacks for FakeCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-        Box::pin(async { true })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -472,8 +473,9 @@ impl ExecutorCallbacks for RetryOnFailureCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-        Box::pin(async { true })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -571,8 +573,9 @@ impl ExecutorCallbacks for CancelDuringRetryDrainCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-        Box::pin(async { true })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -748,8 +751,9 @@ impl ExecutorCallbacks for ChainedRetryCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-        Box::pin(async { true })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -896,107 +900,8 @@ async fn a_retry_accepted_but_not_executed_before_a_cancel_becomes_an_orphan() {
     assert!(!retry.push("late"), "a halted run's queue is closed");
 }
 
-// ── Durable start claim (astro_plan-x21gg PR-B, I2) ───────────────────────
+// ── Skip races the start (astro_plan-x21gg) ──────────────────────────────
 
-/// Records, at each `on_item_start`, whether the item's source was still in
-/// place, and answers the claim with `claim`.
-struct ClaimCallbacks {
-    claim: bool,
-    source: Utf8PathBuf,
-    source_present_at_start: Arc<Mutex<Vec<bool>>>,
-    events: Arc<Mutex<Vec<ItemProgressEvent>>>,
-}
-
-impl ExecutorCallbacks for ClaimCallbacks {
-    fn on_item_start(
-        &self,
-        _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-        Box::pin(async move {
-            self.source_present_at_start.lock().await.push(self.source.exists());
-            self.claim
-        })
-    }
-
-    fn on_item_progress(
-        &self,
-        event: ItemProgressEvent,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        let events = self.events.clone();
-        Box::pin(async move {
-            events.lock().await.push(event);
-        })
-    }
-}
-
-fn claim_callbacks(claim: bool, source: &Utf8Path) -> ClaimCallbacks {
-    ClaimCallbacks {
-        claim,
-        source: source.to_path_buf(),
-        source_present_at_start: Arc::default(),
-        events: Arc::default(),
-    }
-}
-
-/// The claim is committed before the first mutation: `on_item_start` runs
-/// while the source is still in place. A regression guard only: main already
-/// awaited this callback before mutating, so this passes there too. What the
-/// claim adds, that a refused claim runs nothing, is shown by
-/// `an_uncommitted_claim_runs_nothing_and_pauses`.
-#[tokio::test]
-async fn claim_commits_before_first_mutation() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = utf8(dir.path());
-    let src = root.join("file.fits");
-    let dst = root.join("dest.fits");
-    std::fs::write(&src, b"data").unwrap();
-    let callbacks = claim_callbacks(true, &src);
-
-    let outcome = execute_plan(
-        vec![make_move_item("item-1", &src, &dst)],
-        &callbacks,
-        &CancellationToken::new(),
-        &SkipSet::new(),
-        &RetryQueue::new(),
-    )
-    .await;
-
-    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
-    assert_eq!(*callbacks.source_present_at_start.lock().await, vec![true]);
-    assert!(dst.exists() && !src.exists());
-}
-
-/// A claim that was not committed stops the item before the filesystem: the
-/// source stays, no outcome is reported, and the run pauses.
-#[tokio::test]
-async fn an_uncommitted_claim_runs_nothing_and_pauses() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = utf8(dir.path());
-    let src = root.join("file.fits");
-    let dst = root.join("dest.fits");
-    std::fs::write(&src, b"data").unwrap();
-    let callbacks = claim_callbacks(false, &src);
-
-    let outcome = execute_plan(
-        vec![make_move_item("item-1", &src, &dst), make_move_item("item-2", &dst, &src)],
-        &callbacks,
-        &CancellationToken::new(),
-        &SkipSet::new(),
-        &RetryQueue::new(),
-    )
-    .await;
-
-    match outcome {
-        ApplyOutcome::Paused { reason, .. } => assert_eq!(reason, CLAIM_FAILED_REASON),
-        other => panic!("expected Paused, got {other:?}"),
-    }
-    assert!(src.exists() && !dst.exists(), "the unclaimed item never ran");
-    assert!(callbacks.events.lock().await.is_empty(), "no outcome for an item that never ran");
-    assert_eq!(callbacks.source_present_at_start.lock().await.len(), 1, "the run stopped");
-}
-
-/// Once the executor starts an item, a skip is refused; before that it is
-/// reserved and the executor consumes it.
 #[test]
 fn a_skip_races_the_start_atomically() {
     use super::SkipReservation::{Closed, Reserved, Started};
@@ -1040,4 +945,61 @@ fn a_retry_rearms_the_skip_until_the_retry_starts() {
     set.rearm("a");
     assert!(!set.take_or_start("a"), "a later retry starts");
     assert_eq!(set.try_skip("a"), Started, "after the retry starts, skip refuses");
+}
+
+/// Callbacks whose item-start journal write always fails.
+#[derive(Default)]
+struct UnsavedStartCallbacks {
+    events: Arc<Mutex<Vec<ItemProgressEvent>>>,
+}
+
+impl ExecutorCallbacks for UnsavedStartCallbacks {
+    fn on_item_start(
+        &self,
+        _item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Err("injected journal failure".to_owned()) })
+    }
+
+    fn on_item_progress(
+        &self,
+        event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        let events = self.events.clone();
+        Box::pin(async move {
+            events.lock().await.push(event);
+        })
+    }
+}
+
+/// An item whose start is not journaled never reaches the disk: the run
+/// pauses before the move, and no outcome is reported for it.
+#[tokio::test]
+async fn an_unsaved_item_start_pauses_before_the_item_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let src = root.join("file.fits");
+    let dst = root.join("dest.fits");
+    std::fs::write(&src, b"data").unwrap();
+
+    let callbacks = UnsavedStartCallbacks::default();
+    let outcome = execute_plan(
+        vec![make_move_item("item-1", &src, &dst)],
+        &callbacks,
+        &CancellationToken::new(),
+        &SkipSet::new(),
+        &RetryQueue::new(),
+    )
+    .await;
+
+    match outcome {
+        ApplyOutcome::Paused { reason, counts } => {
+            assert_eq!(reason, ITEM_START_UNSAVED);
+            assert_eq!((counts.succeeded, counts.failed), (0, 0));
+        }
+        other => panic!("expected Paused, got {other:?}"),
+    }
+    assert!(callbacks.events.lock().await.is_empty(), "no outcome for an item that did not run");
+    assert!(src.exists() && !dst.exists(), "the move must not run");
 }

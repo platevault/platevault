@@ -783,6 +783,10 @@ pub async fn retry_plan_item(
         ));
     }
 
+    // The failure this caller observed: the Retry below is a compare-and-set
+    // on it, so two Retry calls for one failure queue one attempt (B4).
+    let observed = apply_repo::latest_item_event(pool, plan_id, item_id).await.map_err(db_err)?;
+
     // Require a live ActiveRun for this plan BEFORE mutating any DB state
     // (see doc comment above). This does not fully eliminate the race (the
     // run could still finish between this check and the DB write below),
@@ -790,11 +794,11 @@ pub async fn retry_plan_item(
     // already reached a terminal state.
     // Boot recovery's entry is no executor: refuse while it holds the plan,
     // before the write below clears the item's failure reason (x21gg).
-    let owner_is_recovery = active_runs().get(plan_id).map(|run| run.is_recovery());
-    if owner_is_recovery == Some(true) {
+    let owner = active_runs().get(plan_id).map(|run| (run.is_recovery(), run.run_id.clone()));
+    if matches!(owner, Some((true, _))) {
         return Err(recovery_holds_plan(plan_id));
     }
-    if owner_is_recovery.is_none() {
+    let Some((_, run_id)) = owner else {
         return Err(ContractError::new(
             ErrorCode::RunNotFound,
             format!(
@@ -804,19 +808,25 @@ pub async fn retry_plan_item(
             ErrorSeverity::Blocking,
             false,
         ));
-    }
+    };
 
     #[cfg(test)]
     super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::RetryRead).await;
 
-    // Transition item back to applying in DB (failed → applying), as a
-    // compare-and-set: only the caller whose UPDATE moved the row may enqueue
-    // the attempt. Another Retry that read `failed` too gets a refusal here,
-    // so it never enqueues a second run of the item (astro_plan-x21gg R1).
-    if !apply_repo::item_retry_applying(pool, item_id, plan_id).await.map_err(db_err)? {
+    // Record the Retry as a compare-and-set on the observed failure: only the
+    // caller whose write lands may enqueue the attempt. The row stays
+    // `failed`; the executor claims it when it runs the retry, under the same
+    // claim limit as every item (astro_plan-x21gg B4, B5).
+    let at = domain_core::ids::Timestamp::now_iso();
+    if !apply_repo::queue_retry(pool, &run_id, plan_id, item_id, observed.as_deref(), &at)
+        .await
+        .map_err(db_err)?
+    {
         return Err(ContractError::new(
             ErrorCode::PlanInvalidState,
-            format!("item {item_id} is no longer failed; another retry already took it"),
+            format!(
+                "item {item_id} is no longer the failure you saw; another retry already took it"
+            ),
             ErrorSeverity::Blocking,
             false,
         ));
@@ -839,8 +849,8 @@ pub async fn retry_plan_item(
     // cancellation they asked for. That is a Tier-1 custody failure under
     // constitution II -- an approved action recorded terminal that never ran.
     //
-    // The DB flip is rolled back first so the item stays `failed` -- retryable,
-    // and honest about not having run -- rather than stranded `applying`.
+    // The row is still `failed`; the queued retry is closed so it stays
+    // retryable and honest about not having run.
     let enqueued = {
         let registry = active_runs();
         // A new attempt: the item may be skipped again until the executor
@@ -854,19 +864,8 @@ pub async fn retry_plan_item(
     };
 
     if !enqueued {
-        // Best-effort restore. If this fails the item is left `applying` and
-        // the completion sweep will cancel it -- the pre-existing behaviour --
-        // so log loudly and still return the error: the caller must not be
-        // told a retry was accepted when it was not.
-        if let Err(e) = apply_repo::item_retry_rollback_to_failed(pool, item_id, plan_id).await {
-            tracing::error!(
-                error = %e,
-                plan_id,
-                item_id,
-                "retry lost the race with run completion AND could not restore the item to \
-                 'failed'; it will be swept to 'cancelled' and must be retried at plan level"
-            );
-        }
+        // Close the queued retry, so the item's failure can be retried again.
+        super::apply::restore_unexecuted_retry(pool, plan_id, &run_id, item_id).await;
         return Err(ContractError::new(
             ErrorCode::RunNotFound,
             format!(
@@ -880,6 +879,8 @@ pub async fn retry_plan_item(
         ));
     }
 
+    // `applying` names the accepted attempt; the row reads it once the
+    // executor claims the retry.
     Ok(PlanItemRetryResponse { item_id: item_id.to_owned(), new_state: "applying".to_owned() })
 }
 

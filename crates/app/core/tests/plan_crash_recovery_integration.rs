@@ -607,10 +607,16 @@ async fn open_file_db(path: &Path) -> persistence_core::Database {
 
 /// Run `apply_plan` on its own runtime until `finished` moves are done on disk
 /// and the executor parks at the next item, then drop the runtime without a
-/// flush: what a crash leaves. Returns the item ids.
-fn apply_then_crash(db_path: &Path, dir: &Path, plan: &str, moves: usize) -> Vec<String> {
+/// flush: what a crash leaves. Returns the item ids and the gate, which
+/// stays installed until the caller drops it.
+fn apply_then_crash(
+    db_path: &Path,
+    dir: &Path,
+    plan: &str,
+    moves: usize,
+) -> (Vec<String>, fs_executor::run::pacing::ItemGate) {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let ids = rt.block_on(async {
+    let (ids, gate) = rt.block_on(async {
         let db = open_file_db(db_path).await;
         let bus = audit::bus::EventBus::with_pool(db.pool().clone());
         let root = register_root(db.pool(), dir).await;
@@ -638,11 +644,10 @@ fn apply_then_crash(db_path: &Path, dir: &Path, plan: &str, moves: usize) -> Vec
         }
         // The crash: the gate stays installed, so the executor stays parked
         // until the runtime drops it, with its buffered outcomes unflushed.
-        std::mem::forget(gate);
-        ids
+        (ids, gate)
     });
     rt.shutdown_background();
-    ids
+    (ids, gate)
 }
 
 /// Crash after the move ran but before its outcome flushed. The start claim
@@ -653,7 +658,7 @@ fn item_in_flight_at_crash_is_interrupted_not_pending() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("crash.db");
     let plan = Uuid::new_v4().to_string();
-    let ids = apply_then_crash(&db_path, dir.path(), &plan, 1);
+    let (ids, _gate) = apply_then_crash(&db_path, dir.path(), &plan, 1);
 
     tokio::runtime::Runtime::new().expect("runtime").block_on(async {
         let db = open_file_db(&db_path).await;
@@ -673,7 +678,7 @@ fn finished_but_unflushed_items_are_interrupted_not_rerun() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("crash.db");
     let plan = Uuid::new_v4().to_string();
-    let ids = apply_then_crash(&db_path, dir.path(), &plan, 5);
+    let (ids, gate) = apply_then_crash(&db_path, dir.path(), &plan, 5);
 
     tokio::runtime::Runtime::new().expect("runtime").block_on(async {
         let db = open_file_db(&db_path).await;
@@ -695,6 +700,9 @@ fn finished_but_unflushed_items_are_interrupted_not_rerun() {
                 .count()
         };
         let before = item_events(events(db.pool(), &plan).await);
+        // Item 5 never started, so it reads `pending` and resume runs it:
+        // lift the crashed run's gate first.
+        drop(gate);
         app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
         support::wait_plan_terminal(db.pool(), &plan).await;
 

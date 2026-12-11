@@ -269,8 +269,8 @@ pub(super) async fn cumulative_counts(
 /// any surface that offers the retry again (astro-plan-ts1z window c).
 pub(super) const RETRY_NOT_EXECUTED_REASON: &str = "retry.not_executed";
 
-/// Put every retry this run accepted but never executed back to `failed`, and
-/// append an audit event naming why.
+/// Close every retry this run accepted but never executed, with an event
+/// naming why; the rows already read `failed`.
 ///
 /// `execute_plan` closes the retry queue before returning, so this set is
 /// final: no further push can land. Restoring here — before the terminal
@@ -283,35 +283,43 @@ pub(super) async fn restore_unexecuted_retries(
     retry_queue: &RetryQueue,
 ) {
     for item_id in retry_queue.take_orphaned() {
-        match apply_repo::item_retry_rollback_to_failed(pool, &item_id, plan_id).await {
-            Ok(()) => {
-                let _ = apply_repo::append_event(
-                    pool,
-                    &new_id(),
-                    run_id,
-                    plan_id,
-                    Some(&item_id),
-                    "applying",
-                    "failed",
-                    &Timestamp::now_iso(),
-                    Some(&apply_repo::EventFailure {
-                        code: RETRY_NOT_EXECUTED_REASON,
-                        message: "the run stopped before this retry was executed; \
-                                  the item was not retried and remains retryable",
-                        recoverable: true,
-                    }),
-                    None,
-                )
-                .await;
-            }
-            Err(e) => {
-                tracing::error!(
-                    error = %e, plan_id, item_id,
-                    "could not restore an unexecuted retry to 'failed'; it will be swept to \
-                     'cancelled' and must be retried at plan level"
-                );
-            }
-        }
+        restore_unexecuted_retry(pool, plan_id, run_id, &item_id).await;
+    }
+}
+
+/// Close a queued retry that never ran. The row is still `failed` (the
+/// executor claims a retry only when it runs it), so only its event trail
+/// changes: a new `failed` event ends the `retry_queued` one, and is the
+/// failure a later Retry observes (astro_plan-x21gg B4).
+pub(super) async fn restore_unexecuted_retry(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
+    item_id: &str,
+) {
+    if let Err(e) = apply_repo::append_event(
+        pool,
+        &new_id(),
+        run_id,
+        plan_id,
+        Some(item_id),
+        "retry_queued",
+        "failed",
+        &Timestamp::now_iso(),
+        Some(&apply_repo::EventFailure {
+            code: RETRY_NOT_EXECUTED_REASON,
+            message: "the run stopped before this retry was executed; \
+                      the item was not retried and remains retryable",
+            recoverable: true,
+        }),
+        None,
+    )
+    .await
+    {
+        tracing::error!(
+            error = %e, plan_id, item_id,
+            "could not close an unexecuted retry; Retry stays refused until a new failure"
+        );
     }
 }
 
@@ -363,78 +371,97 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
         // R3). Before the flush, so the in-tx check sees it.
         skip_set.close();
 
-        // Mandatory flush: drain any items buffered in the last partial window
-        // before the outcome branches below read cumulative plan counters.
-        callbacks.flush().await;
-
-        // Give back start claims the executor never used (a pause or cancel
-        // stopped it first), so they read `pending`, not maybe-started
-        // (astro_plan-x21gg PR-B). After the flush, so started items already
-        // hold their outcome. A failed release decides how a pause is written
-        // (B6).
-        let claims_released = callbacks.release_unstarted_claims().await;
-
-        // Restore any retry accepted by this run but never executed (the
-        // executor halted on cancel or pause before draining it). Runs BEFORE
-        // the terminal handlers so their `cancel_orphaned_applying_items`
-        // sweep finds nothing to convert: the item reads `failed` — the
-        // truth, and retryable — instead of `cancelled`, which is
-        // indistinguishable from a cancellation the user asked for
-        // (astro-plan-ts1z, constitution II).
-        restore_unexecuted_retries(&pool, &plan_id, &run_id, &retry_queue).await;
-
-        // Compute terminal state and persist via per-outcome handlers.
-        match outcome {
-            ApplyOutcome::Completed(counts) => {
-                super::terminal::handle_completed(
-                    &pool,
-                    &bus,
-                    &plan_id,
-                    &run_id,
-                    &plan_origin,
-                    plan_project_id.as_deref(),
-                    op_emitter.as_ref(),
-                    counts,
-                    run_guard,
-                )
-                .await;
-            }
-            ApplyOutcome::Cancelled(counts) => {
-                super::terminal::handle_cancelled(
-                    &pool,
-                    &bus,
-                    &plan_id,
-                    &run_id,
-                    op_emitter.as_ref(),
-                    counts,
-                    run_guard,
-                )
-                .await;
-            }
-            ApplyOutcome::Paused { .. } if !claims_released => {
-                super::terminal::handle_paused_with_unreleased_claims(
-                    &pool,
-                    &bus,
-                    &plan_id,
-                    &run_id,
-                    op_emitter.as_ref(),
-                    run_guard,
-                )
-                .await;
-            }
-            ApplyOutcome::Paused { reason, counts } => {
-                super::terminal::handle_paused(
-                    &pool,
-                    &bus,
-                    &plan_id,
-                    &run_id,
-                    &reason,
-                    op_emitter.as_ref(),
-                    counts,
-                    run_guard,
-                )
-                .await;
-            }
-        }
+        finish_run(
+            &callbacks,
+            outcome,
+            &retry_queue,
+            &plan_origin,
+            plan_project_id.as_deref(),
+            run_guard,
+        )
+        .await;
     });
+}
+
+/// Persist one executor segment's outcome: the final flush, restoring
+/// unexecuted retries, then the terminal handler for the outcome.
+pub(super) async fn finish_run(
+    callbacks: &PlanApplyCallbacks,
+    outcome: ApplyOutcome,
+    retry_queue: &RetryQueue,
+    plan_origin: &str,
+    plan_project_id: Option<&str>,
+    run_guard: ActiveRunGuard,
+) {
+    let pool = &callbacks.pool;
+    let bus = &callbacks.bus;
+    let plan_id = callbacks.plan_id.as_str();
+    let run_id = callbacks.run_id.as_str();
+    let op_emitter = callbacks.op_emitter.as_ref();
+
+    // Mandatory flush: drain any items buffered in the last partial window
+    // before the outcome branches below read cumulative plan counters.
+    let flushed = callbacks.flush().await;
+
+    // Restore any retry accepted by this run but never executed (the
+    // executor halted on cancel or pause before draining it). Runs BEFORE
+    // the terminal handlers so their `cancel_orphaned_applying_items`
+    // sweep finds nothing to convert: the item reads `failed` — the
+    // truth, and retryable — instead of `cancelled`, which is
+    // indistinguishable from a cancellation the user asked for
+    // (astro-plan-ts1z, constitution II).
+    restore_unexecuted_retries(pool, plan_id, run_id, retry_queue).await;
+
+    // GF-15: a flush that failed twice left the saved counters short of
+    // what the executor did. Finalizing from them could publish `applied`
+    // and run clean-run finalizers over a failed item. Leave the plan
+    // `applying` so boot recovery claims it, and surface the failure.
+    if let Err(diverged) = flushed {
+        let intended = match &outcome {
+            ApplyOutcome::Completed(_) => "completed",
+            ApplyOutcome::Cancelled(_) => "cancelled",
+            ApplyOutcome::Paused { .. } => "paused",
+        };
+        drop(run_guard);
+        super::terminal::report_unwritten_state(
+            plan_id,
+            run_id,
+            intended,
+            None,
+            &diverged.to_string(),
+            op_emitter,
+            &Timestamp::now_iso(),
+        );
+        return;
+    }
+
+    // Compute terminal state and persist via per-outcome handlers.
+    match outcome {
+        ApplyOutcome::Completed(counts) => {
+            super::terminal::handle_completed(
+                pool,
+                bus,
+                plan_id,
+                run_id,
+                plan_origin,
+                plan_project_id,
+                op_emitter,
+                counts,
+                run_guard,
+            )
+            .await;
+        }
+        ApplyOutcome::Cancelled(counts) => {
+            super::terminal::handle_cancelled(
+                pool, bus, plan_id, run_id, op_emitter, counts, run_guard,
+            )
+            .await;
+        }
+        ApplyOutcome::Paused { reason, counts } => {
+            super::terminal::handle_paused(
+                pool, bus, plan_id, run_id, &reason, op_emitter, counts, run_guard,
+            )
+            .await;
+        }
+    }
 }
