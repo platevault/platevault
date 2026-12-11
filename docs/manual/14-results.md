@@ -17,7 +17,7 @@ The Output step lists the files in a project's `Output/` folder: the images you 
 | File | The path inside `Output/`, such as `final/NGC7000_HOO.tif` |
 | Kind and channel | The kind of result and its channel, such as Linear integration · Ha |
 | Mosaic panel | The panel group the file belongs to |
-| Status | Settled, or The file is still being written while your tool saves it |
+| Status | Settled, The file is still being written while your tool saves it, or Unreadable |
 | Origin | Saved by a tool, or Copied and verified for a file you copied with Copy to Output |
 | Size | The file size |
 
@@ -54,7 +54,7 @@ A file your tool saves into `Output/` appears in the table without a rescan. Kee
 
 1. On the **Output** step, select **Copy to Output…**.
 2. Next to **File to copy**, select **Choose…** and pick the file, such as a stacked image in `Processing/`.
-3. In **Name in Output**, keep the file name or type a new one. To put the copy in a subfolder, start the name with the folder, such as `final/masterLight_SII.xisf`. The line under the box shows the full path, such as `Output/masterLight_SII.xisf`.
+3. In **Name in Output**, keep the file name or type a new one. To put the copy in a subfolder, start the name with the folder, such as `final/masterLight_SII.xisf`. The line under the box shows the full path, such as `Output/final/masterLight_SII.xisf`.
 4. Select **Copy to Output**.
 
 PlateVault checks the copy against the original before it lists it. The original stays where it was. If `Output/` already has a file with that name, PlateVault copies nothing: type another name.
@@ -65,4 +65,4 @@ PlateVault checks the copy against the original before it lists it. The original
 2. Save the assembled mosaic in `Output/` itself.
 3. On the **Output** step, read the **Mosaic panel** column: each panel file shows its panel group, such as **Panel 1**.
 
-PlateVault takes the panel from the folder only, not from the file name or header. A mosaic without an assembled image is not incomplete.
+PlateVault takes the panel from the folder only, not from the file name or header.

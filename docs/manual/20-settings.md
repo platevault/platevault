@@ -2,7 +2,7 @@
 
 Settings holds the choices that apply across PlateVault, from the theme to your goal templates.
 
-Open **Settings** at the bottom of the source list. The G , keys also open it. Each change applies at once.
+Open **Settings** at the bottom of the source list. The G , keys also open it.
 
 ## Change the theme
 
@@ -115,9 +115,9 @@ A project copies a template's goals when you apply it. Later changes to the temp
 
 1. Open **Settings** > **About**.
 2. Read **Version** under **This build**.
-3. Read **Stored in** under **Data**. That folder holds the PlateVault catalog.
+3. Read **Stored in** under **Data**. That folder holds the PlateVault catalogue.
 
-## Other settings
+## Find the other settings
 
 | Section | Page |
 |---|---|

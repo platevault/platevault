@@ -20,15 +20,14 @@ The new settings reach the `View/` folder at the next Apply.
 1. On the **View** step, select **Apply…**.
 2. Under **The new View**, read the folder tree and the link or copy count of each folder.
 
-The tree follows these rules:
+The tree depends on the project. Examples:
 
-- Each night has a `NIGHT_<date>/` folder, such as `NIGHT_2026-10-12/`.
-- Lights sit in `Lights/<filter>_<exposure>/`, such as `Lights/Ha_300s/`.
-- Flats sit in `Flats/<filter>/`, in the night folder of the lights they calibrate.
-- Darks and bias sit in `Darks/` and `Bias/`.
-- A project with two or more groups gets a `GROUP_<name>/` folder per group, with the night folders inside.
-- A project with two or more cameras keeps `Darks/` and `Bias/` inside each group.
-- A second flat set for the same night gets its own night folder, such as `NIGHT_2026-10-14-2/`.
+- A night folder, such as `NIGHT_2026-10-12/`.
+- A light folder, such as `Lights/Ha_300s/`, and a flat folder, such as `Flats/Ha/`, inside the night folder.
+- `Darks/` and `Bias/` folders.
+- A group folder per group when the project has two or more groups, such as `GROUP_<name>/`. A mosaic panel uses `PANEL_<name>/`. The project's group keywords can change both words.
+- A second night folder for a second flat set, such as `NIGHT_2026-10-14-2/`.
+- Light and flat folder names that also carry gain or offset, when the frames differ in them.
 
 ## Build the View
 
@@ -47,7 +46,7 @@ The **Apply** section shows **Applying the View**, then **View applied**. Select
 ## Open the View in your application
 
 1. On the **View** step, open **More** in **View settings**.
-2. Select **Open in** and your application's name, such as **Open in PixInsight**.
+2. Select **Open in** followed by your application's name, such as **Open in PixInsight**.
 
 PlateVault starts the application with its launch arguments, with `{view}` set to the project's `View/` folder.
 
@@ -58,7 +57,7 @@ To see the folder in your file manager, select **Reveal View** in the same menu.
 ## Deal with a file in use or a failed Apply
 
 1. If the **Apply** section shows **Waiting since … for a tool to release a file in …**, close that file in your application.
-2. To stop the build, select **Cancel**. The section shows **Apply cancelled** and the old View stays.
+2. To stop the build, select **Cancel**. If the build stops in time, the section shows **Apply cancelled** and the old View stays. If the installation is under way, Apply finishes with the new View. Wait for the result before you use either View.
 3. If the section shows **Apply failed**, read the reason and the files under **Files the build names**.
 4. Fix the cause and select **Close**.
 5. Select **Apply…** again.
@@ -67,7 +66,7 @@ To see the folder in your file manager, select **Reveal View** in the same menu.
 On Windows, the Apply sheet can show **Windows Developer Mode is off**. To go on, do one of these:
 
 - Select **Open Windows settings** and turn Developer Mode on.
-- Select **Use copies**.
+- When the notice offers it, select **Use copies**.
 
 ## Sort out View (previous)
 

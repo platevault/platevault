@@ -10,7 +10,7 @@ Wrap up clears out a finished project's working files, archives its sessions and
 
 The **Wrap up** dialog opens at the first step you have not done yet: **Clean up**, **Move to Trash** or **Finish**. The strip at the top marks each step done or skipped.
 
-If the project has changes that are not applied, PlateVault blocks **Proceed** and names how many. Select **Apply or discard changes** to go to the **View** step. After you apply or discard them, open **Wrap up…** again.
+If the dialog names changes that are not applied, select **Apply or discard changes** to go to the **View** step. After you apply or discard them, open **Wrap up…** again.
 
 ## Clean up the View
 
@@ -30,7 +30,7 @@ To skip this step, untick every entry and select **Proceed**.
 3. Under **Changes**, check the files in each group.
 4. Select **Proceed**.
 
-Each group moves to the Trash whole or not at all. The message reads **Moved … files to the Trash · … stayed**. The project page lists the files that stayed, with the reason.
+The message reads **Moved … files to the Trash · … stayed**. A group can move in part: the project page lists the files that stayed, with the reason. Check which files moved.
 
 A master in **Processing** stays. Add it to the calibration library first.
 
@@ -70,7 +70,7 @@ Reopening a step also clears every step after it.
 1. While the archive runs, the project page shows **Closing the Project and archiving its sessions** with a file count.
 2. To halt it, select **Stop archiving**.
 
-The project reads **Closing**. PlateVault resumes the archive when it next starts. When the archive ends, the page shows **Archive finished**, or **The archive stopped before it finished** with each file's state.
+The project reads **Closing**. When the archive ends, the page shows **Archive finished**. If it stops early, the page shows **The archive stopped before it finished: PlateVault resumes it at the next start**, with each file's state.
 
 ## Set the default archive
 
