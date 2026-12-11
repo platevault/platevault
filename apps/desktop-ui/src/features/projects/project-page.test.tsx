@@ -48,10 +48,11 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
+  return { projectId: P, desiredRevision: 4, appliedGeneration: null, basisDigest: "digest-a", projectFolder: path("/p/Cygnus HOO"), mode: "symlinks", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [], ...over }
 }
 
 function report(over: Partial<ApplyReport_Serialize> = {}): ApplyReport_Serialize {
@@ -1036,6 +1037,20 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     await run([...many(3, included, 0), ...many(2, unusable, 10), ...many(4, user, 20)])
     expect(await screen.findByText("3 / 9")).toBeInTheDocument()
     expect(screen.getByText(m.project_unusable_excluded({ count: "2" }))).toBeInTheDocument()
+  })
+})
+
+describe("Held frames of a frozen Project (LIB-FR-18)", { timeout: TEST_MS }, () => {
+  const copy = (assetId: string) => ({ captureKey: `k-${assetId}`, sessionId: S1, copies: [{ assetId }], inclusion: { state: "included" as const, basis: "usable" as const }, qualityWhenAdded: "usable" as const })
+  it.each(["closed", "archived"] as const)("marks the trashed copy of a %s Project Trashed and leaves its live sibling plain", async (lifecycle) => {
+    const inputs = { ...INPUTS, desired: { ...INPUTS.desired, lifecycle, captures: [copy("live-a"), copy("gone-a")] }, heldFrames: [{ captureKey: "k-live-a", assetId: "live-a", state: "resolved" as const }, { captureKey: "k-gone-a", assetId: "gone-a", state: "trashed" as const }] }
+    host({ project_list: () => [summary(lifecycle)], project_inputs: () => inputs })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const marks = await screen.findAllByText(m.status_trashed())
+    expect(marks).toHaveLength(1)
+    expect(marks[0]).toHaveAttribute("data-asset-id", "gone-a")
+    expect(document.querySelector("[data-asset-id='live-a']")).toBeNull()
   })
 })
 
