@@ -43,7 +43,7 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import type { IssueView } from "@/api/ipc"
+import { type IssueView, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { CommandPalette, useAppActions } from "./command-palette"
@@ -276,7 +276,36 @@ function FirstRunGuard({ children }: { children: ReactNode }) {
   return setup.isError ? children : <Navigate to="/setup" replace />
 }
 
+/**
+ * The startup update check (J17 S1; astro_plan-iqxyc): once setup is
+ * finished, ask the host for it with the stored "Check for updates
+ * automatically" and "Include release candidates" preferences. The host runs
+ * it at most once per process and only while the first is on; it never
+ * downloads. Asked once per window load; a refused or failed ask is logged.
+ */
+let startupCheckAsked = false
+
+function useStartupUpdateCheck(): void {
+  const setup = useQuery(libraryQuery("librarySetupState"))
+  const preferences = useQuery(libraryQuery("libraryPreferences"))
+  const finished = setup.data === "finished"
+  const stored = preferences.data?.preferences
+  useEffect(() => {
+    if (!finished || !stored || startupCheckAsked) return
+    startupCheckAsked = true
+    void library.libraryUpdateCheckOnStartup(stored.automaticUpdateChecks, stored.releaseCandidates).then((result) => {
+      if (!result.ok) console.warn("PlateVault: the startup update check was not run", result.failure)
+    })
+  }, [finished, stored])
+}
+
+/** For tests: let the next window load ask for the startup check again. */
+export function resetStartupUpdateCheckForTests(): void {
+  startupCheckAsked = false
+}
+
 export function AppShell() {
+  useStartupUpdateCheck()
   return (
     <AppWindow>
       <FirstRunGuard>
