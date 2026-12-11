@@ -46,7 +46,7 @@ The **Apply** section shows **Applying the View**, then **View applied**. Select
 ## Open the View in your application
 
 1. On the **View** step, open **More** in **View settings**.
-2. Select **Open in** followed by your application's name, such as **Open in PixInsight**.
+2. Select the item named for your application. For PixInsight, select **Open in PixInsight**.
 
 PlateVault starts the application with its launch arguments, with `{view}` set to the project's `View/` folder.
 

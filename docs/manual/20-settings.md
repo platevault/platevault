@@ -123,6 +123,6 @@ A project copies a template's goals when you apply it. Later changes to the temp
 |---|---|
 | **Locations** | [Manage folders and drives](19-folders-and-drives.md) |
 | **Equipment** | [Describe your equipment](18-equipment.md) |
-| **Matching** | [Match calibration masters](09-calibration-library.md) |
+| **Matching** | [Manage calibration masters](09-calibration-library.md) |
 | **Naming** | [Import captures](05-importing.md) |
 | **Applications** | [Build the View and open it in your app](13-view-and-apply.md) |

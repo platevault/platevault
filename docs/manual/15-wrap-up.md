@@ -32,7 +32,7 @@ To skip this step, untick every entry and select **Proceed**.
 
 The message reads **Moved … files to the Trash · … stayed**. A group can move in part: the project page lists the files that stayed, with the reason. Check which files moved.
 
-A master in **Processing** stays. Add it to the calibration library first.
+A master PlateVault offered for the calibration library stays until you add it there. The step says the master **stays protected**. After you add it, its file in **Processing** can move to Trash, and its row reads **Keeps** with the library copy.
 
 To skip this step, untick every group and select **Proceed**.
 
