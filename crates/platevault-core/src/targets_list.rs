@@ -26,8 +26,9 @@ use crate::planning::{self, NightContext, TargetNight};
 use crate::rig::rig_in;
 use crate::targets::TargetQuery;
 use crate::{
-    AngularSize, Band, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue, DarknessWindow,
-    FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError, MoonAvoidance,
+    AngularSize, Band, BandSeparation, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue,
+    DarknessWindow, FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError,
+    MoonAvoidance,
     MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow,
     PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision,
     RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord,
@@ -143,6 +144,7 @@ impl Library {
                 stored_criteria: Some(stored_criteria),
                 rigs,
                 bands: strip,
+                band_separations: Vec::new(),
             });
         }
         let marks = self.catalog().my_target_marks().await?;
@@ -155,6 +157,7 @@ impl Library {
         let curves: Vec<(Band, MoonAvoidanceCurve)> =
             strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
         let night = query.night;
+        let planned_curves = curves.clone();
         let (sky, computed) = blocking(move || {
             let (site, criteria) = match planning {
                 Ok(planning) => planning,
@@ -165,7 +168,7 @@ impl Library {
                 }
             };
             let (context, sky) = night_plan(&site, night, criteria)?;
-            let nights = nights_of(&context, &records, &site, &curves)?;
+            let nights = nights_of(&context, &records, &site, &planned_curves)?;
             let rows: Vec<Computed> = records.into_iter().zip(nights).collect();
             Ok((Some(sky), rows))
         })
@@ -202,6 +205,7 @@ impl Library {
             Some((basis, moon, darkness)) => (Some(basis), Some(moon), darkness),
             None => (None, None, None),
         };
+        let band_separations = band_separations(moon.as_ref(), &curves);
         Ok(TargetsPage {
             basis,
             moon,
@@ -213,6 +217,7 @@ impl Library {
             stored_criteria: Some(stored_criteria),
             rigs,
             bands: strip,
+            band_separations,
         })
     }
 
@@ -610,6 +615,23 @@ fn nights_of(
 }
 
 /// The basis, the Moon and the darkness window a page carries once.
+/// The separation each strip band's curve asks at the night's Moon age; empty
+/// while the night is unplanned.
+fn band_separations(
+    moon: Option<&NightMoon>,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Vec<BandSeparation> {
+    moon.map_or_else(Vec::new, |moon| {
+        curves
+            .iter()
+            .map(|(band, curve)| BandSeparation {
+                band: *band,
+                required_separation_deg: curve.min_separation_deg(moon.age_days),
+            })
+            .collect()
+    })
+}
+
 type Sky = (TargetsBasis, NightMoon, Option<DarknessWindow>);
 
 /// The planning night (the request's, else tonight at the site), its
