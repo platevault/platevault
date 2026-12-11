@@ -3385,6 +3385,13 @@ export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
  */
 export type BandGrade = "good" | "marginal" | "poor";
 
+/**  The least Moon separation a band's curve asks on the planned night. */
+export type BandSeparation = {
+	band: Band,
+	/**  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon. */
+	requiredSeparationDeg: number | null,
+};
+
 /**
  *  One band of the Filters strip graded for the night under its
  *  Moon-avoidance curve (PLAN-TGT-FR-06), by the rule Home's Tonight grades
@@ -7147,6 +7154,11 @@ export type NightMoon_Deserialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -7161,6 +7173,11 @@ export type NightMoon_Serialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -10573,6 +10590,11 @@ export type TargetsPage_Deserialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**
@@ -10606,6 +10628,11 @@ export type TargetsPage_Serialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**  The built-ins, then the saved presets by name. */

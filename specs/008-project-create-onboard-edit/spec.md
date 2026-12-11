@@ -1,5 +1,7 @@
 # Feature Specification: Project Create, Onboard, And Edit
 
+> **Status: Superseded** by spec 065 PRJ-FR-01/PRJ-FR-31 and spec 063 D-W94, D-W95, D-W33, D-W97 (2026-12-11). See specs/065-project-goals/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **See Spec 032**: UI implementation of this feature must follow
 > [Spec 032 — Design V4](../032-design-v4-implementation/spec.md), the current UI
 > truth, for layout, navigation, and component patterns. Spec 030 (UI Audit &
