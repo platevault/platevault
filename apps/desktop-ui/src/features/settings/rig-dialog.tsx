@@ -18,11 +18,11 @@
  * before any other write; if the draft changed meanwhile, that Save ends as a
  * conflict, and the next one saves the change over the versions read again.
  * A version refused for good after this dialog saved an edited rig puts back
- * only what this dialog changed on it, so Cancel never leaves the rig and its
- * versions apart and never undoes another editor's pick saved since. If that
- * undo fails, a notice says the rig is saved without its version, and Cancel
- * tries the undo again: the dialog closes only once it lands (or Save adds
- * the version).
+ * only what this dialog changed on it (rig-ownership.ts): the undo reads the
+ * rig again and writes over it as read, so a field another editor saved since
+ * stays as they saved it, and a notice names it. If that undo fails, a notice
+ * says the rig is saved without its version; Cancel tries the undo once more
+ * and closes either way, with a notice when the rig is still left so.
  * After a lost rig reply, a pick saved by another editor since is kept, and
  * the version records the picks that lost write sent, unless changed since.
  *
@@ -33,15 +33,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
 import { type ActionResult, type ColorKind, type Equipment, type EquipmentInput, library, type Rig, type RigVersion_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { Notice } from "@/components/app/feedback"
+import { Notice, toast } from "@/components/app/feedback"
 import { NumberField, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
-import { formatNight } from "@/lib/format"
+import { formatList, formatNight } from "@/lib/format"
 import { rigVersionsQuery } from "./equipment-queries"
 import { type RecordAt, sameValue } from "./equipment-sections"
 import { conflictOf, useHeldSave } from "./held-save"
 import { DeletedElsewhere } from "./parts"
 import { mayHaveCommitted, settingsWrite } from "./queries"
+import { afterRead, afterWrite, type Owned, undoOf } from "./rig-ownership"
 import { type Components, currentVersion, isDate, opticsOf, sameOptics, today } from "./rig-history"
 
 type ColorChoice = ColorKind | "unknown"
@@ -112,7 +113,7 @@ function recordInput(e: Equipment): EquipmentInput {
 
 /** The fields of a saved rig an undo can put back. */
 const RECORD_FIELDS = ["name", "camera", "telescope", "focalLengthMm", "pixelSizeUm", "sensorWidthPx", "sensorHeightPx", "colorKind"] as const satisfies readonly (keyof Equipment)[]
-type Own = Partial<{ [F in (typeof RECORD_FIELDS)[number]]: Equipment[F] }>
+type RecordField = (typeof RECORD_FIELDS)[number]
 
 /** A saved rig's camera and telescope: its version's record while that record still has the rig's name, else the record with that name. */
 function picksNamed(saved: Rig, version: RigVersion_Serialize | undefined, components: Components): { cameraId: Pick; telescopeId: Pick } {
@@ -171,13 +172,17 @@ export function RigDialog({
   const sentDraft = useRef<RigDraft | null>(null)
   // The draft of a rig write whose reply was lost: the version that write owes records its picks, not ones merged in since.
   const lostSent = useRef<RigDraft | null>(null)
-  // What this dialog's own writes changed on the rig, each field as it was before: an undo puts back only these, so a pick
-  // another editor saved since stays. `over` is the record the held write was built over, `wrote` the rig as last written here.
-  const own = useRef<Own>({})
+  // What this dialog's own writes changed on the rig, per field (rig-ownership.ts); every write and read updates it.
+  // `over` is the record the held write was built over; `yielded` the fields another editor saved since this dialog did.
+  const own = useRef<Owned<Equipment>>({})
+  const yielded = useRef(new Set<RecordField>())
   const over = useRef<Equipment | null>(null)
-  const wrote = useRef<Equipment | null>(null)
   const base = useRef<Equipment | null>(rig?.equipment ?? null)
-  // The undo of a rig whose version was refused failed: the rig stays saved without that version, and Cancel tries the undo again.
+  // The fields an undo left as another editor saved them.
+  const [keptFields, setKeptFields] = useState<RecordField[]>([])
+  // The same fields from the last undo, for Cancel's notice once the dialog is gone.
+  const keptNow = useRef<RecordField[]>([])
+  // The undo of a rig whose version was refused failed: the rig stays saved without that version, and Cancel tries the undo once more.
   const [rigAhead, setRigAhead] = useState(false)
   const ahead = useRef(false)
   const markAhead = (next: boolean) => {
@@ -277,17 +282,18 @@ export function RigDialog({
             // The picks as saved come from the rig's versions as read now, not as the dialog opened on them.
             const versionsNow = await library.libraryListRigVersions(saved.equipment.id)
             if (!versionsNow.ok) return versionsNow
-            // This dialog's write landed: each field it changed is ours to put back, until another editor's write changes it.
-            if (reply) {
-              noteOwn(over.current, reply)
-              wrote.current = reply
+            // This dialog's write landed: each field it changed is ours to put back. Every read, after a conflict too,
+            // lets go of a field saved since as another value. A write counts once, though a failed read reads it again.
+            if (reply && over.current) {
+              track(afterWrite(own.current, RECORD_FIELDS, over.current, reply))
+              over.current = null
             }
+            track(afterRead(own.current, RECORD_FIELDS, saved.equipment))
             base.current = saved.equipment
             // Once the rig is saved, the version it awaits is not: while no other write landed since, the picks read as sent.
             // After another editor's write they read as that rig names them; after a conflict, as saved.
             const sent = sentDraft.current
             const ours = reply !== null && reply.decisionRevision === saved.equipment.decisionRevision
-            if (reply && !ours) for (const field of RECORD_FIELDS) if (field in own.current && saved.equipment[field] !== reply[field]) delete own.current[field]
             const picks = addsVersion && ours && sent ? { cameraId: sent.cameraId, telescopeId: sent.telescopeId, reducerId: sent.reducerId } : reply && !ours ? picksNamed(saved, currentVersion(versionsNow.data), components) : {}
             return { ok: true, data: { draft: { ...draftOf(saved, currentVersion(versionsNow.data), components), ...picks, createId: null, validFrom: values.validFrom }, at: { id: saved.equipment.id, revision: saved.equipment.decisionRevision } } }
           },
@@ -328,55 +334,83 @@ export function RigDialog({
     return added
   }
 
-  /** Records the fields a write of this dialog changed from the record it went over, each as it was before this dialog first changed it. */
-  function noteOwn(from: Equipment | null, to: Equipment) {
-    if (!from) return
-    for (const field of RECORD_FIELDS) if (!(field in own.current) && from[field] !== to[field]) Object.assign(own.current, { [field]: from[field] })
+  /** Takes the ownership a write or read left, and remembers each field another editor took. */
+  function track(next: { owned: Owned<Equipment>; yielded: RecordField[] }) {
+    own.current = next.owned
+    for (const field of next.yielded) yielded.current.add(field)
   }
 
   /** The rig and its version are saved together: nothing of this dialog's is left to put back. */
   function settleOwn() {
     own.current = {}
-    wrote.current = null
+    yielded.current.clear()
     markAhead(false)
   }
 
   /**
-   * After a version refused for good, puts back the fields this dialog changed on an edited rig, over the revision it last
-   * wrote, so the rig and its versions never part and a pick another editor saved since stays. A new rig stays, with no
-   * version. A failed undo keeps the rig saved and says so. True once nothing of this dialog's is left unversioned.
+   * After a version refused for good, puts back the fields this dialog changed on an edited rig and still holds, over the
+   * rig as read now, so the rig and its versions never part and a field another editor saved since stays. A new rig stays,
+   * with no version. A failed read or write keeps the rig saved and says so. True once nothing of this dialog's is left unversioned.
    */
   async function undoRig(): Promise<boolean> {
     const saved = pending.current?.rigSaved
-    const last = wrote.current
-    if (!saved || !last || rig === null) return true
-    if (Object.keys(own.current).length === 0) {
+    keptNow.current = []
+    if (!saved || rig === null) return true
+    const done = (equipment: Equipment | null) => {
       pending.current = pending.current ? { ...pending.current, rigSaved: null } : null
+      keptNow.current = RECORD_FIELDS.filter((field) => yielded.current.has(field))
+      setKeptFields(keptNow.current)
       settleOwn()
+      if (equipment) {
+        base.current = equipment
+        save.reset({ draft: draftOf({ ...rig, equipment }, current, components), at: { id: equipment.id, revision: equipment.decisionRevision } })
+      }
       return true
     }
-    const undo = await settingsWrite(client, () => library.librarySaveEquipment(recordInput({ ...last, ...own.current }), saved.revision, crypto.randomUUID()))
+    if (Object.keys(own.current).length === 0) return done(null)
+    const read = await library.libraryListRigFilters()
+    const now = read.ok ? read.data.find((r) => r.equipment.id === saved.id)?.equipment : undefined
+    // A rig deleted since has nothing to put back.
+    if (read.ok && !now) return done(null)
+    if (!now) {
+      markAhead(true)
+      return false
+    }
+    track(afterRead(own.current, RECORD_FIELDS, now))
+    if (Object.keys(own.current).length === 0) return done(now)
+    const undo = await settingsWrite(client, () => library.librarySaveEquipment(recordInput(undoOf(own.current, RECORD_FIELDS, now)), now.decisionRevision, crypto.randomUUID()))
     if (!undo.ok) {
       markAhead(true)
       return false
     }
-    pending.current = pending.current ? { ...pending.current, rigSaved: null } : null
-    base.current = undo.data
-    settleOwn()
-    save.reset({ draft: draftOf({ ...rig, equipment: undo.data }, current, components), at: { id: undo.data.id, revision: undo.data.decisionRevision } })
-    return true
+    return done(undo.data)
   }
 
-  /** Cancel while the rig is saved without its version tries the undo again; the dialog closes only once it lands. */
+  /** Cancel while the rig is saved without its version tries the undo once more, then closes; a notice says what is left. */
   function changeOpen(next: boolean) {
     if (next || !ahead.current) return onOpenChange(next)
     if (repairing.current) return
     repairing.current = true
-    void undoRig().then((done) => {
+    const name = base.current?.name ?? values.name.trim()
+    void undoRig().then((undone) => {
       repairing.current = false
-      if (done) onOpenChange(false)
+      onOpenChange(false)
+      if (!undone) toast({ message: m.equipment_rig_closed_without_version({ name }) })
+      else if (keptNow.current.length > 0) toast({ message: keptMessage(keptNow.current) })
     })
   }
+
+  const fieldLabel: Record<RecordField, string> = {
+    name: m.equipment_rig_name(),
+    camera: m.equipment_camera(),
+    telescope: m.equipment_telescope(),
+    focalLengthMm: m.equipment_native_focal_length(),
+    pixelSizeUm: m.equipment_pixel_size(),
+    sensorWidthPx: m.equipment_sensor_width(),
+    sensorHeightPx: m.equipment_sensor_height(),
+    colorKind: m.equipment_camera_kind(),
+  }
+  const keptMessage = (fields: readonly RecordField[]) => m.equipment_rig_kept_other_edits({ fields: formatList(fields.map((field) => fieldLabel[field])) })
 
   return (
     <FormDialog
@@ -387,6 +421,7 @@ export function RigDialog({
     >
       {gone && rig ? <DeletedElsewhere name={rig.equipment.name} /> : null}
       {rigAhead ? <Notice tone="warning" title={m.equipment_rig_saved_without_version()} /> : null}
+      {keptFields.length > 0 ? <Notice tone="info" title={keptMessage(keptFields)} /> : null}
       {savedFrom ? <Notice tone="info" title={m.equipment_version_saved_from({ night: formatNight(savedFrom, true) })} /> : null}
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
       <SelectField<Pick> label={m.equipment_camera()} value={values.cameraId} options={cameraOptions} onChange={(cameraId) => set({ cameraId })} />

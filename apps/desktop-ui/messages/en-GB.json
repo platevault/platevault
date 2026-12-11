@@ -6358,6 +6358,8 @@
   "equipment_version_from_help": "After {night}",
   "equipment_version_saved_from": "A version from {night} is saved. Its date stays as it is.",
   "equipment_rig_saved_without_version": "The rig is saved, but its version is not. Save to add the version, or Cancel to put the rig back.",
+  "equipment_rig_kept_other_edits": "Another editor changed {fields} since this dialog saved it, so it stays as they saved it. This dialog's other changes are put back.",
+  "equipment_rig_closed_without_version": "{name} is saved without its new version. Edit it and Save to add the version.",
   "equipment_version_since": "Version since",
   "equipment_version_current": "{night} · current",
   "equipment_versions_of": "Versions of {name}",
