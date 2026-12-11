@@ -5432,6 +5432,8 @@
   "location_col_used": "Used",
   "location_col_free": "Free",
   "location_col_footprint": "Footprint",
+  "location_footprint_not_read": "Not read",
+  "location_footprint_read_failed": "Couldn't read frame counts and footprints.",
   "location_free_of": "{free} of {capacity}",
   "location_offline_count": [
     {
