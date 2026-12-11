@@ -43,7 +43,8 @@ pub struct LevelSample {
     pub max: f64,
     /// Valid samples pooled.
     pub samples: usize,
-    /// The stored type's maximum after scaling; `None` for float data.
+    /// The largest scaled physical value the stored type holds; `None` for
+    /// float data.
     pub full_scale: Option<f64>,
 }
 

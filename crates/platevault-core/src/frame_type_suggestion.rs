@@ -189,10 +189,10 @@ pub fn suggest(measured: Measured) -> Suggestion {
         median_fraction,
         measured,
     };
-    // Measured range, not BITPIX: float data or integers scaled by BSCALE
-    // into [0, 1] are both normalized (research 078 §4.3).
-    let container_fits_unit = level.full_scale.is_none_or(|full| full <= NORMALIZED_MAX);
-    if container_fits_unit && level.min >= NORMALIZED_MIN && level.max <= NORMALIZED_MAX {
+    // The measured range alone, never BITPIX or the container's range: float
+    // data and integers scaled by BSCALE into [0, 1] are both normalized
+    // (research 078 §4.3).
+    if level.min >= NORMALIZED_MIN && level.max <= NORMALIZED_MAX {
         return build(
             Verdict::MasterOrProcessed,
             Confidence::Medium,
@@ -429,6 +429,23 @@ mod tests {
         assert_eq!(suggestion.candidates().len(), 4);
         assert!(!suggestion.preselect());
         assert!(suggestion.median_fraction.is_none());
+    }
+
+    #[test]
+    fn unit_range_data_in_a_wider_integer_container_is_normalized() {
+        // I16 with BSCALE 1/1024: full scale about 32, values 0.5.
+        let suggestion = suggest(Measured {
+            level: LevelSample {
+                median: 0.5,
+                min: 0.5,
+                max: 0.5,
+                samples: 4096,
+                full_scale: Some(32.0),
+            },
+            exposure_s: Some(1.0),
+            camera_min_exposure_s: None,
+        });
+        assert_eq!(suggestion.verdict, Verdict::MasterOrProcessed);
     }
 
     #[test]
