@@ -479,7 +479,9 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
     fn on_item_start(
         &self,
         item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<fs_executor::ItemStart, String>> + Send + '_>,
+    > {
         // Journal before the disk (GF-15): a committed `pending -> applying`
         // write comes first, so an item whose outcome flush is later lost is
         // left `applying`. Boot recovery marks it interrupted and resume does
@@ -491,9 +493,18 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
             if FlushFaults::take(&self.faults.item_starts) {
                 return Err("injected item start failure".to_owned());
             }
-            apply_repo::item_start_applying(&self.pool, &self.plan_id, &item_id)
+            match apply_repo::item_start_applying(&self.pool, &self.plan_id, &item_id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?
+            {
+                apply_repo::ItemStart::Started => Ok(fs_executor::ItemStart::Started),
+                // A Skip committed first: the executor records it, no disk work.
+                apply_repo::ItemStart::Skipped => Ok(fs_executor::ItemStart::Skipped),
+                // Any other missed write: do not run the item; pause.
+                apply_repo::ItemStart::Missed(state) => {
+                    Err(format!("item start not journaled: row reads '{state}', not 'pending'"))
+                }
+            }
         })
     }
 

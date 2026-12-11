@@ -391,14 +391,33 @@ enum ItemOutcome {
     Pause(String),
 }
 
-/// Journal the item's start. `false` when that write failed: the item must
-/// not run.
-async fn journal_start<C: ExecutorCallbacks>(item: &ExecutorItem, callbacks: &C) -> bool {
+/// Journal the item's start. `None` lets the item run; `Some` is what the
+/// caller returns instead of running it. A Skip that committed first is
+/// recorded here, once, with no disk work; a write that did not commit pauses.
+async fn journal_start<C: ExecutorCallbacks>(
+    item: &ExecutorItem,
+    callbacks: &C,
+    counts: &mut TerminalCounts,
+) -> Option<ItemOutcome> {
     match callbacks.on_item_start(&item.id).await {
-        Ok(()) => true,
+        Ok(super::ItemStart::Started) => None,
+        Ok(super::ItemStart::Skipped) => {
+            tracing::debug!(item_id = %item.id, "skip committed before start; item not run");
+            callbacks
+                .on_item_progress(ItemProgressEvent::terminal(
+                    item.id.clone(),
+                    "pending",
+                    "skipped",
+                    None,
+                    None,
+                ))
+                .await;
+            counts.skipped += 1;
+            Some(ItemOutcome::Continue)
+        }
         Err(error) => {
             tracing::error!(item_id = %item.id, %error, "item start not saved; item not run, pausing");
-            false
+            Some(ItemOutcome::Pause(super::ITEM_START_UNSAVED.to_owned()))
         }
     }
 }
@@ -447,8 +466,10 @@ async fn process_single_item<C: ExecutorCallbacks>(
     }
 
     // Notify start.
-    if emit_start && !journal_start(item, callbacks).await {
-        return ItemOutcome::Pause(super::ITEM_START_UNSAVED.to_owned());
+    if emit_start {
+        if let Some(outcome) = journal_start(item, callbacks, counts).await {
+            return outcome;
+        }
     }
 
     let resolved_paths = match resolve_item_paths(item) {

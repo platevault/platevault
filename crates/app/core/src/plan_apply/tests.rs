@@ -2934,72 +2934,81 @@ async fn skip_and_retry_are_refused_while_recovery_holds_the_plan() {
     assert_eq!((failed_count, skipped, pending_count), (2, 0, 1), "recount from the rows");
 }
 
-/// A Skip that lands after the executor's Skip check but before it journals
-/// the item start must not leave a finished item reading `skipped`. The start
-/// journal leaves the skipped row as it is, the success flush wins, and the
-/// item's one event records that the skip came too late. The counters agree
-/// with the row. A Skip after the start journal finds the row `applying`.
+/// A Skip that commits after the executor's in-memory Skip check but before
+/// its start journal must win: the item never touches the disk. A trigger
+/// forces that order on the real apply path: when the start journal tries
+/// `pending -> applying`, it first commits the Skip's `skipped` row and drops
+/// the journal's write. The source stays, no destination appears, the row
+/// reads `skipped`, the item has one skip event, and the counters agree.
 #[tokio::test]
-async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
+async fn a_skip_committed_before_the_start_journal_keeps_the_item_off_the_disk() {
     let (db, bus) = setup().await;
-    let plan_id = "p-late-skip";
-    let run_id = "run-late-skip";
-    let item_id = "p-late-skip-item-0";
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let prefix = dir.path().join(&plan_id);
+    insert_approved_plan_with_items_at(&db, &plan_id, prefix.to_str().unwrap(), 1).await;
+    let item_id = format!("{plan_id}-item-0");
+    let src = prefix.join("raw/file-0.fits");
+    let dst = prefix.join("archive/file-0.fits");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, b"source").unwrap();
+    stamp_snapshots(&db, &plan_id).await;
+    sqlx::query(
+        "CREATE TRIGGER skip_wins_the_start BEFORE UPDATE OF item_state ON plan_items \
+         WHEN OLD.item_state = 'pending' AND NEW.item_state = 'applying' \
+         BEGIN \
+           UPDATE plan_items SET item_state = 'skipped' WHERE id = NEW.id; \
+           SELECT RAISE(IGNORE); \
+         END",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    apply_plan(db.pool(), &bus, &plan_id, "test-token", None).await.unwrap();
+    wait_until_not_applying(&db, &plan_id).await;
+
+    assert_eq!(std::fs::read(&src).unwrap(), b"source", "the source is untouched");
+    assert!(!dst.exists(), "no destination was written");
+    assert_eq!(item_state_and_reason(&db, &item_id).await, ("skipped".to_owned(), None));
+    assert_eq!(
+        item_events(&db, &item_id).await,
+        vec![("pending".to_owned(), "skipped".to_owned())],
+        "one event: the skip"
+    );
+    assert_eq!(plan_counters(&db, &plan_id).await, (0, 0, 1, 0));
+}
+
+/// A start journal that moves no row for any reason but a committed Skip is
+/// an error, so the executor does not run the item and pauses.
+#[tokio::test]
+async fn a_start_journal_that_moves_no_row_is_an_error() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-start-missed";
     insert_approved_plan_with_items(&db, plan_id, 1).await;
-    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 1, 1)
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, "run-missed", "test-token", 1, 1)
         .await
         .unwrap();
-    register_fake_active_run(plan_id);
     let callbacks = PlanApplyCallbacks::new(
         db.pool().clone(),
         bus,
         plan_id.to_owned(),
-        run_id.to_owned(),
+        "run-missed".to_owned(),
         None,
     );
-    // The test owns the flush boundary: no auto-flush before the late Skip.
-    callbacks.hold_auto_flush();
-
-    // The executor passed its Skip check; the late Skip still finds the row
-    // `pending` and persists `skipped`. Then the executor journals the start
-    // and finishes the move; the success is buffered, not yet flushed.
-    skip_plan_item(db.pool(), plan_id, item_id).await.expect("the late skip is accepted");
-    callbacks.on_item_start(item_id).await.expect("the start journal commits");
-    callbacks
-        .on_item_progress(ItemProgressEvent {
-            item_id: item_id.to_owned(),
-            prior_state: "pending".to_owned(),
-            new_state: "succeeded".to_owned(),
-            at: Timestamp::now_iso(),
-            failure: None,
-            rollback_attempted: false,
-            rollback_outcome: RollbackOutcome::NotApplicable,
-            rollback_message: None,
-            audit_reason: None,
-        })
-        .await;
-    assert_eq!(callbacks.buffered_len(), 1, "the success is still buffered");
-    callbacks.flush().await.expect("the flush commits");
-    active_runs().remove(plan_id);
-
-    assert_eq!(item_state_and_reason(&db, item_id).await.0, "succeeded");
-    let events: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT prior_state, new_state, failure_code FROM plan_apply_events WHERE item_id = ?",
-    )
-    .bind(item_id)
-    .fetch_all(db.pool())
-    .await
-    .unwrap();
+    let item_id = format!("{plan_id}-item-0");
+    sqlx::query("UPDATE plan_items SET item_state = 'cancelled' WHERE id = ?")
+        .bind(&item_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = callbacks.on_item_start(&item_id).await.expect_err("no row moved");
+    assert!(err.contains("cancelled"), "{err}");
     assert_eq!(
-        events,
-        vec![(
-            "skipped".to_owned(),
-            "succeeded".to_owned(),
-            Some(apply_repo::SKIP_TOO_LATE_CODE.to_owned())
-        )],
-        "one event, saying the skip came too late"
+        callbacks.on_item_start("no-such-item").await.expect_err("no row"),
+        "item start not journaled: row reads 'missing', not 'pending'"
     );
-    assert_eq!(plan_counters(&db, plan_id).await, (1, 0, 0, 0));
+    assert_eq!(item_state_and_reason(&db, &item_id).await.0, "cancelled");
 }
 
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────

@@ -359,22 +359,53 @@ pub async fn resume_run(pool: &SqlitePool, plan_id: &str, run_id: &str) -> DbRes
 /// unchanged: the outcome flush moves them, and recovery counts `applying` as
 /// pending.
 ///
-/// A row that is no longer `pending` (a late skip) is left as it is.
+/// A row that is no longer `pending` is not touched. When a late Skip has
+/// already marked it `skipped` the answer is [`ItemStart::Skipped`]: the item
+/// must not run. Any other zero-row result is [`ItemStart::Missed`].
 ///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::Database`] on connection failure; the
 /// caller must then not run the item.
-pub async fn item_start_applying(pool: &SqlitePool, plan_id: &str, item_id: &str) -> DbResult<()> {
-    sqlx::query(
+pub async fn item_start_applying(
+    pool: &SqlitePool,
+    plan_id: &str,
+    item_id: &str,
+) -> DbResult<ItemStart> {
+    let changed = sqlx::query(
         "UPDATE plan_items SET item_state = 'applying' \
          WHERE id = ? AND plan_id = ? AND item_state = 'pending'",
     )
     .bind(item_id)
     .bind(plan_id)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    if changed == 1 {
+        return Ok(ItemStart::Started);
+    }
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT item_state FROM plan_items WHERE id = ? AND plan_id = ?")
+            .bind(item_id)
+            .bind(plan_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(match state.as_deref() {
+        Some("skipped") => ItemStart::Skipped,
+        other => ItemStart::Missed(other.unwrap_or("missing").to_owned()),
+    })
+}
+
+/// Result of [`item_start_applying`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemStart {
+    /// The row moved `pending -> applying`; the item may touch the disk.
+    Started,
+    /// A Skip committed first: the row reads `skipped`; the item must not run.
+    Skipped,
+    /// No row moved for another reason (the state found, or `missing`); the
+    /// item must not run and the run should pause.
+    Missed(String),
 }
 
 /// Transition a failed item back to `applying` (per-item retry within a run).

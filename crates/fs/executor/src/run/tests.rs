@@ -23,8 +23,9 @@ impl ExecutorCallbacks for FakeCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(async { Ok(()) })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -472,8 +473,9 @@ impl ExecutorCallbacks for RetryOnFailureCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(async { Ok(()) })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -571,8 +573,9 @@ impl ExecutorCallbacks for CancelDuringRetryDrainCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(async { Ok(()) })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -748,8 +751,9 @@ impl ExecutorCallbacks for ChainedRetryCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(async { Ok(()) })
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -906,7 +910,8 @@ impl ExecutorCallbacks for UnsavedStartCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
         Box::pin(async { Err("injected journal failure".to_owned()) })
     }
 
