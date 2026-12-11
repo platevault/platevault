@@ -1025,8 +1025,11 @@ fn issues_but_calibration(view: &IssueView) -> Vec<&Issue> {
 /// master again takes the hint away.
 #[cfg(unix)]
 #[tokio::test]
+// The probe-threaded catalog calls (#2199) push this past 100 lines; one narrative test.
+#[allow(clippy::too_many_lines)]
 async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned() {
     const WAITING: [&str; 2] = ["2026-10-03/Ha_001.fits", "2026-10-03/Ha_002.fits"];
+    let probe = InventoryProbe::default();
 
     let world = world(false).await;
     world.ingest(true, &calibration()).await;
@@ -1064,7 +1067,7 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
     let waiting_flat = || async {
         world
             .catalog()
-            .session_calibration(waiting.id, InventoryProbe::default())
+            .session_calibration(waiting.id, probe.clone())
             .await
             .unwrap()
             .calibration
@@ -1115,19 +1118,11 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
         "restore clears the waiting count and adds no library count"
     );
     assert_eq!(
-        world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap(),
+        world.catalog().needs_calibration(probe.clone()).await.unwrap(),
         [],
         "P is not waiting"
     );
-    assert_eq!(
-        world
-            .catalog()
-            .session_filter_counts(InventoryProbe::default())
-            .await
-            .unwrap()
-            .needs_calibration,
-        0
-    );
+    assert_eq!(world.catalog().session_filter_counts(probe).await.unwrap().needs_calibration, 0);
     assert!(
         restored
             .issues
