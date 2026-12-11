@@ -998,7 +998,13 @@ async fn set_overrides_writes_all_columns_and_resets_stale() {
     .unwrap();
 
     // First manually mark stale so we can verify it is reset.
-    mark_override_stale(pool, "item-overrides-1", "folder/file.fits").await.unwrap();
+    mark_override_stale_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-overrides-1",
+        "folder/file.fits",
+    )
+    .await
+    .unwrap();
 
     // Apply full overrides — now actually writes non-type values to
     // inbox_file_overrides and frame-type to the evidence row.
@@ -1058,7 +1064,13 @@ async fn mark_override_stale_sets_flag() {
     let rows_before = list_evidence(pool, "item-stale-1").await.unwrap();
     assert_eq!(rows_before[0].override_stale, 0);
 
-    mark_override_stale(pool, "item-stale-1", "folder/stale.fits").await.unwrap();
+    mark_override_stale_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-stale-1",
+        "folder/stale.fits",
+    )
+    .await
+    .unwrap();
 
     let rows_after = list_evidence(pool, "item-stale-1").await.unwrap();
     assert_eq!(rows_after[0].override_stale, 1, "override_stale must be 1 after mark");
@@ -1123,7 +1135,13 @@ async fn mark_file_override_stale_sets_flag_for_path_only() {
     assert_eq!(a_temp.file_mtime.as_deref(), Some("2025-10-10T22:00:00Z"));
     assert_eq!(a_temp.override_stale, 0);
 
-    mark_file_override_stale(pool, "sg-fovr-1", "folder/a.fits").await.unwrap();
+    mark_file_override_stale_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "sg-fovr-1",
+        "folder/a.fits",
+    )
+    .await
+    .unwrap();
 
     let after = list_file_overrides_for_group(pool, "sg-fovr-1").await.unwrap();
     for o in after.iter().filter(|o| o.relative_file_path == "folder/a.fits") {
@@ -1168,13 +1186,19 @@ async fn rekey_file_overrides_moves_a_files_overrides_and_keeps_existing_ones() 
     ] {
         set_file_override(pool, group, path, key, value, identity.0, identity.1).await.unwrap();
     }
-    mark_file_override_stale(pool, "sg-rekey", "a/b.fits").await.unwrap();
+    mark_file_override_stale_conn(pool.acquire().await.unwrap().as_mut(), "sg-rekey", "a/b.fits")
+        .await
+        .unwrap();
 
+    let mut paths: Vec<String> = list_file_overrides_for_group(pool, "sg-rekey")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| o.relative_file_path)
+        .collect();
+    paths.dedup();
+    assert_eq!(paths, ["a/b.fits", "a\\b.fits", "x.fits"]);
     let mut conn = pool.acquire().await.unwrap();
-    assert_eq!(
-        list_file_override_paths_conn(&mut conn, "sg-rekey").await.unwrap(),
-        ["a/b.fits", "a\\b.fits", "x.fits"]
-    );
     rekey_file_overrides_conn(&mut conn, "sg-rekey", "a/b.fits", "a\\b.fits").await.unwrap();
     drop(conn);
 
@@ -1281,7 +1305,13 @@ async fn get_file_metadata_returns_row_after_upsert() {
     insert_inbox_item(pool, &sample_item("item-getmeta-1")).await.unwrap();
 
     // Before upsert: None.
-    let before = get_file_metadata(pool, "item-getmeta-1", "folder/light.fits").await.unwrap();
+    let before = get_file_metadata_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-getmeta-1",
+        "folder/light.fits",
+    )
+    .await
+    .unwrap();
     assert!(before.is_none());
 
     // Upsert metadata.
@@ -1301,8 +1331,14 @@ async fn get_file_metadata_returns_row_after_upsert() {
     .unwrap();
 
     // After upsert: row present.
-    let after =
-        get_file_metadata(pool, "item-getmeta-1", "folder/light.fits").await.unwrap().unwrap();
+    let after = get_file_metadata_conn(
+        pool.acquire().await.unwrap().as_mut(),
+        "item-getmeta-1",
+        "folder/light.fits",
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(after.filter.as_deref(), Some("Ha"));
     assert_eq!(after.exposure_s, Some(300.0));
     assert_eq!(after.file_size_bytes, Some(4_194_304));

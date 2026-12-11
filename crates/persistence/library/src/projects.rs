@@ -765,6 +765,121 @@ fn template_from_row(row: &SqliteRow) -> Result<GoalTemplate> {
     })
 }
 
+/// [`Catalog::list_projects`] in the caller's transaction.
+///
+/// # Errors
+/// As [`Catalog::list_projects`].
+pub async fn list_projects_in(
+    conn: &mut SqliteConnection,
+    query: &ProjectQuery,
+) -> Result<Vec<ProjectSummary>> {
+    summaries_in(conn, query, || async {}).await
+}
+
+/// Every open Project's summary in name, then id order, page after page in
+/// the caller's transaction, so a rename committed between two pages cannot
+/// move a Project past the reader.
+///
+/// # Errors
+/// As [`Catalog::list_projects`].
+pub async fn open_project_summaries_in(conn: &mut SqliteConnection) -> Result<Vec<ProjectSummary>> {
+    every_open_summary_in(conn, || async {}).await
+}
+
+// `between` runs after each non-empty page; production passes a no-op.
+async fn every_open_summary_in<F, Fut>(
+    conn: &mut SqliteConnection,
+    mut between: F,
+) -> Result<Vec<ProjectSummary>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut all = Vec::new();
+    loop {
+        let offset = u32::try_from(all.len()).unwrap_or(u32::MAX);
+        let query = ProjectQuery { offset, ..ProjectQuery::default() };
+        let page = summaries_in(conn, &query, || async {}).await?;
+        if page.is_empty() {
+            return Ok(all);
+        }
+        all.extend(page);
+        between().await;
+    }
+}
+
+// One page of summaries in the caller's transaction. `between` runs after the
+// page is read; production passes a no-op.
+async fn summaries_in<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &ProjectQuery,
+    between: F,
+) -> Result<Vec<ProjectSummary>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let rows = sqlx::query(
+        "SELECT p.id, p.name, p.lifecycle, p.revision, \
+         (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
+         (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
+         FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
+         WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
+         ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
+    )
+    .bind(query.target_id.map(|id| id.to_string()))
+    .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
+    .bind(i64::from(query.offset))
+    .bind(query.include_closed)
+    .fetch_all(&mut *conn)
+    .await?;
+    between().await;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        let subjects: Vec<String> = sqlx::query_scalar(
+            "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
+             JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        summaries.push(ProjectSummary {
+            id,
+            name: row.try_get("name")?,
+            lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
+            revision: revision(row.try_get("revision")?)?,
+            subjects,
+            rig_count: count(row, "rigs")?,
+            goal_count: count(row, "goals")?,
+        });
+    }
+    Ok(summaries)
+}
+
+/// Every Project id in name, then id order, unpaged: open ones only unless
+/// `include_closed`, and only those with `target_id` as a subject when given.
+/// For internal readers that must see every Project, not one page.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+pub async fn project_ids_in(
+    conn: &mut SqliteConnection,
+    target_id: Option<Uuid>,
+    include_closed: bool,
+) -> Result<Vec<Uuid>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT p.id FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM \
+         project_subjects s WHERE s.project_id = p.id AND s.target_id = ?1)) \
+         AND (?2 OR p.lifecycle = 'open') ORDER BY p.name, p.id",
+    )
+    .bind(target_id.map(|id| id.to_string()))
+    .bind(include_closed)
+    .fetch_all(&mut *conn)
+    .await?;
+    ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
 pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Project> {
     let row = sqlx::query(
         "SELECT name, notes, lifecycle, closed_at, revision, created_at, updated_at FROM projects \
@@ -1608,42 +1723,7 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let mut snapshot = conn.begin().await?;
-    let conn = &mut *snapshot;
-    let rows = sqlx::query(
-        "SELECT p.id, p.name, p.lifecycle, p.revision, \
-         (SELECT count(*) FROM project_rigs r WHERE r.project_id = p.id) AS rigs, \
-         (SELECT count(*) FROM project_goals g WHERE g.project_id = p.id) AS goals \
-         FROM projects p WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM project_subjects s \
-         WHERE s.project_id = p.id AND s.target_id = ?1)) AND (?4 OR p.lifecycle = 'open') \
-         ORDER BY p.name, p.id LIMIT ?2 OFFSET ?3",
-    )
-    .bind(query.target_id.map(|id| id.to_string()))
-    .bind(i64::from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) }))
-    .bind(i64::from(query.offset))
-    .bind(query.include_closed)
-    .fetch_all(&mut *conn)
-    .await?;
-    between().await;
-    let mut summaries = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
-        let subjects: Vec<String> = sqlx::query_scalar(
-            "SELECT coalesce(s.name, t.designation) FROM project_subjects s \
-             JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
-        )
-        .bind(id.to_string())
-        .fetch_all(&mut *conn)
-        .await?;
-        summaries.push(ProjectSummary {
-            id,
-            name: row.try_get("name")?,
-            lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
-            revision: revision(row.try_get("revision")?)?,
-            subjects,
-            rig_count: count(row, "rigs")?,
-            goal_count: count(row, "goals")?,
-        });
-    }
+    let summaries = summaries_in(&mut snapshot, query, between).await?;
     snapshot.rollback().await?;
     Ok(summaries)
 }
@@ -1757,6 +1837,54 @@ mod tests {
         assert_eq!(summaries[0].subjects, vec!["NGC 7000".to_owned()], "{summaries:?}");
         drop(conn);
         assert_ne!(catalog.project(project.id).await.unwrap().revision, project.revision);
+        catalog.close().await.unwrap();
+    }
+
+    /// 1,001 open Projects with one tied name span two pages. A rename that
+    /// moves the first-read Project past the page boundary, committed between
+    /// the pages, loses no Project: every page reads one transaction.
+    #[tokio::test]
+    async fn open_project_summaries_keep_every_project_across_a_rename_between_pages() {
+        use sqlx::Connection as _;
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let target = catalog.save_target(&target(), None).await.unwrap();
+        let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+        let mut created = Vec::new();
+        for _ in 0..1_001 {
+            let input = ProjectInput {
+                name: "P".into(),
+                notes: None,
+                subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+                rig_ids: vec![rig.id],
+                goals: Vec::new(),
+            };
+            created.push(catalog.create_project(&input).await.unwrap());
+        }
+        created.sort_by_key(|project| project.id);
+        let first = created[0].clone();
+        let mut conn = catalog.reader().await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        let mut renamed = false;
+        let listed = super::every_open_summary_in(&mut tx, || {
+            let rename = !renamed;
+            renamed = true;
+            let catalog = &catalog;
+            let first = &first;
+            async move {
+                if rename {
+                    catalog.update_project(first.id, first.revision, "Z", None).await.unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        drop(conn);
+        assert!(renamed, "the rename ran between the pages");
+        let ids: Vec<Uuid> = listed.iter().map(|summary| summary.id).collect();
+        let want: Vec<Uuid> = created.iter().map(|project| project.id).collect();
+        assert_eq!(ids, want, "every open Project once, in the snapshot's order");
         catalog.close().await.unwrap();
     }
 

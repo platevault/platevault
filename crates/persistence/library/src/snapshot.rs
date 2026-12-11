@@ -1,0 +1,189 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! One read transaction that several reads share. A view built from many
+//! catalog reads (Home's calendar and Tonight, a Project's planning) opens a
+//! [`ReadSnapshot`], copies out every row it needs and releases it before it
+//! computes anything, so a write committed while it reads cannot pair one
+//! commit's rows with another's.
+
+use platevault_model::{
+    Equipment, HomeCriteria, MeasurementMethod, MyTargetMarks, ObservingSite, Project,
+    ProjectDesired, ProjectQuery, ProjectSummary, Revision, RigFilters, TargetRecord,
+    WorkflowSettings,
+};
+use sqlx::{Sqlite, Transaction};
+use time::Date;
+use uuid::Uuid;
+
+use crate::planning::{
+    calendar_inputs_in, load_default_site, load_home_criteria, load_site, CalendarInputs,
+};
+use crate::project_inputs::read_desired;
+use crate::projects::{
+    list_projects_in, load_project, open_project_summaries_in, progress_basis, project_ids_in,
+    ProgressBasis,
+};
+use crate::rigs::load_rig_filters;
+use crate::targets_list::my_target_marks_in;
+use crate::workflow_settings::read_workflow_settings;
+use crate::{load_equipment, load_target, Catalog, Result};
+
+/// A read transaction on one reader connection. Every read sees the same
+/// committed state. Release it with [`ReadSnapshot::release`] once the rows
+/// are copied out; dropping it also ends the transaction.
+pub struct ReadSnapshot {
+    tx: Transaction<'static, Sqlite>,
+}
+
+impl Catalog {
+    /// Open a [`ReadSnapshot`].
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when no reader connection can start a transaction.
+    pub async fn read_snapshot(&self) -> Result<ReadSnapshot> {
+        Ok(ReadSnapshot { tx: self.readers.begin().await? })
+    }
+}
+
+impl ReadSnapshot {
+    /// End the transaction. It wrote nothing, so this changes nothing.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the rollback fails.
+    pub async fn release(self) -> Result<()> {
+        self.tx.rollback().await?;
+        Ok(())
+    }
+
+    /// As [`Catalog::calendar_inputs`].
+    ///
+    /// # Errors
+    /// As [`Catalog::calendar_inputs`].
+    pub async fn calendar_inputs(&mut self, first: Date, last: Date) -> Result<CalendarInputs> {
+        calendar_inputs_in(&mut self.tx, first, last, || async {}).await
+    }
+
+    /// As [`Catalog::home_basis`].
+    ///
+    /// # Errors
+    /// As [`Catalog::home_basis`].
+    pub async fn home_basis(&mut self) -> Result<(Option<ObservingSite>, HomeCriteria)> {
+        let site = load_default_site(&mut self.tx).await?;
+        let criteria = load_home_criteria(&mut self.tx).await?;
+        Ok((site, criteria))
+    }
+
+    /// As [`Catalog::default_site`].
+    ///
+    /// # Errors
+    /// As [`Catalog::default_site`].
+    pub async fn default_site(&mut self) -> Result<Option<ObservingSite>> {
+        load_default_site(&mut self.tx).await
+    }
+
+    /// As [`Catalog::site`].
+    ///
+    /// # Errors
+    /// As [`Catalog::site`].
+    pub async fn site(&mut self, id: Uuid) -> Result<ObservingSite> {
+        load_site(&mut self.tx, id).await
+    }
+
+    /// Home's stored criteria, as [`Catalog::home_basis`] reads them.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the recorded criteria cannot be read.
+    pub async fn home_criteria(&mut self) -> Result<HomeCriteria> {
+        load_home_criteria(&mut self.tx).await
+    }
+
+    /// Every open Project's id in name order, with `target_id` as a subject
+    /// when given; unpaged, unlike [`Self::list_projects`].
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn open_project_ids(&mut self, target_id: Option<Uuid>) -> Result<Vec<Uuid>> {
+        project_ids_in(&mut self.tx, target_id, false).await
+    }
+
+    /// Every open Project's summary, every page of [`Self::list_projects`]
+    /// read in this one transaction.
+    ///
+    /// # Errors
+    /// As [`Catalog::list_projects`].
+    pub async fn open_project_summaries(&mut self) -> Result<Vec<ProjectSummary>> {
+        open_project_summaries_in(&mut self.tx).await
+    }
+
+    /// As [`Catalog::list_projects`].
+    ///
+    /// # Errors
+    /// As [`Catalog::list_projects`].
+    pub async fn list_projects(&mut self, query: &ProjectQuery) -> Result<Vec<ProjectSummary>> {
+        list_projects_in(&mut self.tx, query).await
+    }
+
+    /// As [`Catalog::project`].
+    ///
+    /// # Errors
+    /// As [`Catalog::project`].
+    pub async fn project(&mut self, id: Uuid) -> Result<Project> {
+        load_project(&mut self.tx, id).await
+    }
+
+    /// As [`Catalog::project_progress_basis`].
+    ///
+    /// # Errors
+    /// As [`Catalog::project_progress_basis`].
+    pub async fn project_progress_basis(
+        &mut self,
+        id: Uuid,
+        method: &MeasurementMethod,
+    ) -> Result<ProgressBasis> {
+        progress_basis(&mut self.tx, id, method).await
+    }
+
+    /// As [`Catalog::project_desired`].
+    ///
+    /// # Errors
+    /// As [`Catalog::project_desired`].
+    pub async fn project_desired(&mut self, id: Uuid) -> Result<ProjectDesired> {
+        read_desired(&mut self.tx, id).await
+    }
+
+    /// A rig and its filter list, as [`Catalog::equipment`] and
+    /// [`Catalog::rig_filters`] read them.
+    ///
+    /// # Errors
+    /// `NotFound` for unknown equipment.
+    pub async fn rig(&mut self, id: Uuid) -> Result<(Equipment, RigFilters)> {
+        let equipment = load_equipment(&mut self.tx, id).await?;
+        let filters = load_rig_filters(&mut self.tx, id).await?;
+        Ok((equipment, filters))
+    }
+
+    /// As [`Catalog::target`].
+    ///
+    /// # Errors
+    /// As [`Catalog::target`].
+    pub async fn target(&mut self, id: Uuid) -> Result<TargetRecord> {
+        load_target(&mut self.tx, id).await
+    }
+
+    /// As [`Catalog::my_target_marks`].
+    ///
+    /// # Errors
+    /// As [`Catalog::my_target_marks`].
+    pub async fn my_target_marks(&mut self) -> Result<MyTargetMarks> {
+        my_target_marks_in(&mut self.tx).await
+    }
+
+    /// As [`Catalog::workflow_settings`].
+    ///
+    /// # Errors
+    /// As [`Catalog::workflow_settings`].
+    pub async fn workflow_settings(&mut self) -> Result<(WorkflowSettings, Revision)> {
+        read_workflow_settings(&mut self.tx).await
+    }
+}

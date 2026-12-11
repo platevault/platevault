@@ -258,7 +258,7 @@ struct Tally {
     channels: BTreeMap<Option<String>, (f64, u32)>,
 }
 
-async fn my_target_marks_in(conn: &mut SqliteConnection) -> Result<MyTargetMarks> {
+pub async fn my_target_marks_in(conn: &mut SqliteConnection) -> Result<MyTargetMarks> {
     let favourites: Vec<String> =
         sqlx::query_scalar("SELECT target_id FROM target_favourites ORDER BY target_id")
             .fetch_all(&mut *conn)

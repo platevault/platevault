@@ -1173,11 +1173,21 @@ pub(crate) fn build_metadata_bundle(
     norm_table: &metadata_core::ImageTypNormalizationTable,
     cameras: &[contracts_core::equipment::Camera],
 ) -> MetadataBundle {
-    let mut bundle = MetadataBundle::new();
-
     // Extract raw metadata (F0 cached-extract: memoized by path/mtime/size;
     // dispatches by extension internally).
     let raw_meta = cached_extract(abs_path).ok();
+    let _ = norm_table; // used in classify path; not needed here directly
+    build_metadata_bundle_from_meta(raw_meta.as_deref(), frame_type, cameras)
+}
+
+/// [`build_metadata_bundle`] over metadata the caller already read, with no
+/// file I/O. Classify uses it to preview a destination from its own scan.
+pub(crate) fn build_metadata_bundle_from_meta(
+    raw_meta: Option<&metadata_core::RawFileMetadata>,
+    frame_type: &str,
+    cameras: &[contracts_core::equipment::Camera],
+) -> MetadataBundle {
+    let mut bundle = MetadataBundle::new();
 
     // frame_type (authoritative from classification)
     bundle.insert("frame_type".to_owned(), frame_type.to_owned());
@@ -1240,10 +1250,7 @@ pub(crate) fn build_metadata_bundle(
         }
     }
 
-    // Ensure all required v1 tokens that the pattern resolver needs have
-    // fallback-friendly entries (the registry has per-token fallbacks anyway).
-    let _ = norm_table; // used in classify path; not needed here directly
-
+    // All required v1 tokens have per-token fallbacks in the registry.
     bundle
 }
 

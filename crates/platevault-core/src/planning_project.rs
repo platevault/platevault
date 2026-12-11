@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use persistence_library::ReadSnapshot;
 use platevault_pixels::measure;
 use serde::{Deserialize, Serialize};
 use time::Date;
@@ -23,11 +24,12 @@ use uuid::Uuid;
 
 use crate::library::{blocking, Library};
 use crate::planning;
+use crate::targets_list::strip_curves_in;
 use crate::{
     Band, FramingEvidence, GoalProgress, GoalSpec, GoalTally, GroupName, LibraryError,
     MeasurementMethod, Microseconds, MoonAvoidanceCurve, ObservingSite, PlanCriteria,
-    PlanningUnknownReason, Project, ProjectDesired, ProjectGoal, ProjectQuery, ProjectSubject,
-    Revision, RigSelection, SiteBasis, WindowQuery, WindowSet,
+    PlanningUnknownReason, Project, ProjectDesired, ProjectGoal, ProjectSubject, Revision,
+    RigSelection, SiteBasis, TargetRecord, WindowQuery, WindowSet,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -210,22 +212,14 @@ impl Library {
             moon_curves: None,
         };
         probe.validate()?;
-        let site = match query.site_id {
-            Some(id) => Some(self.catalog().site(id).await?),
-            None => match self.catalog().list_sites().await?.default_site_id {
-                Some(id) => Some(self.catalog().site(id).await?),
-                None => None,
-            },
-        };
-        let (project, subjects) = self.project_gaps(query.project_id).await?;
-        let mut targets = Vec::with_capacity(project.subjects.len());
-        for subject in &project.subjects {
-            targets.push(self.catalog().target(subject.target_id).await?);
-        }
+        // Every stored input from one snapshot, released before the windows
+        // are computed.
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let inputs = planning_inputs(&mut snapshot, query).await;
+        snapshot.release().await?;
+        let PlanningInputs { site, project, subjects, targets, curves } = inputs?;
         let windows = match &site {
             Some(site) => {
-                let rigs = RigSelection::Project { project_id: project.id };
-                let curves = self.strip_curves(rigs).await?;
                 let (site, query) = (site.clone(), query.clone());
                 Some(blocking(move || subject_windows(&targets, &site, &query, &curves)).await?)
             }
@@ -266,12 +260,11 @@ impl Library {
         &self,
         target_id: Uuid,
     ) -> Result<Vec<ProjectGaps>, LibraryError> {
-        self.catalog().target(target_id).await?;
-        let query =
-            ProjectQuery { target_id: Some(target_id), include_closed: false, offset: 0, limit: 0 };
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let read = target_gaps_in(&mut snapshot, target_id).await;
+        snapshot.release().await?;
         let mut found = Vec::new();
-        for summary in self.catalog().list_projects(&query).await? {
-            let (project, subjects) = self.project_gaps(summary.id).await?;
+        for (project, subjects) in read? {
             found.extend(
                 subjects.into_iter().filter(|subject| subject.target_id == target_id).map(
                     |subject| ProjectGaps {
@@ -285,14 +278,65 @@ impl Library {
         }
         Ok(found)
     }
+}
 
-    /// Project `id` and each subject's gaps, from its goal progress at the
-    /// Project's revision.
-    async fn project_gaps(&self, id: Uuid) -> Result<(Project, Vec<SubjectGaps>), LibraryError> {
-        let project = self.catalog().project(id).await?;
-        let desired = self.catalog().project_desired(id).await?;
+/// What [`Library::project_planning`] reads, copied out of one snapshot.
+struct PlanningInputs {
+    site: Option<ObservingSite>,
+    project: Project,
+    subjects: Vec<SubjectGaps>,
+    targets: Vec<TargetRecord>,
+    curves: Vec<(Band, MoonAvoidanceCurve)>,
+}
+
+async fn planning_inputs(
+    snapshot: &mut ReadSnapshot,
+    query: &ProjectPlanningQuery,
+) -> Result<PlanningInputs, LibraryError> {
+    let site = match query.site_id {
+        Some(id) => Some(snapshot.site(id).await?),
+        None => snapshot.default_site().await?,
+    };
+    let (project, subjects) = project_gaps(snapshot, query.project_id).await?;
+    let mut targets = Vec::with_capacity(project.subjects.len());
+    for subject in &project.subjects {
+        targets.push(snapshot.target(subject.target_id).await?);
+    }
+    // The curves only compute windows, which need a site.
+    let curves = match site {
+        Some(_) => {
+            strip_curves_in(snapshot, RigSelection::Project { project_id: project.id }).await?
+        }
+        None => Vec::new(),
+    };
+    Ok(PlanningInputs { site, project, subjects, targets, curves })
+}
+
+/// Each open Project with `target_id` as a subject, with its subjects' gaps,
+/// read in `snapshot`.
+async fn target_gaps_in(
+    snapshot: &mut ReadSnapshot,
+    target_id: Uuid,
+) -> Result<Vec<(Project, Vec<SubjectGaps>)>, LibraryError> {
+    snapshot.target(target_id).await?;
+    let mut found = Vec::new();
+    for id in snapshot.open_project_ids(Some(target_id)).await? {
+        found.push(project_gaps(snapshot, id).await?);
+    }
+    Ok(found)
+}
+
+/// Project `id` and each subject's gaps, from its goal progress at the
+/// Project's revision, read in `snapshot`.
+async fn project_gaps(
+    snapshot: &mut ReadSnapshot,
+    id: Uuid,
+) -> Result<(Project, Vec<SubjectGaps>), LibraryError> {
+    {
+        let project = snapshot.project(id).await?;
+        let desired = snapshot.project_desired(id).await?;
         let method = MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version);
-        let basis = self.catalog().project_progress_basis(id, &method).await?;
+        let basis = snapshot.project_progress_basis(id, &method).await?;
         for revision in [desired.revision, basis.revision] {
             if revision != project.revision {
                 return Err(LibraryError::Conflict {
