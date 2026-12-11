@@ -290,6 +290,14 @@ export const commands = {
 	 */
 	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
 	/**
+	 *  The transfers and archive moves running now, newest first: the cheap read
+	 *  the status bar polls, whose cost follows the running work, not the history.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	activityRunningOperations: () => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_running_operations")),
+	/**
 	 *  Record a refusal or failed save the UI saw, so Activity lists it with its
 	 *  identity and retry. Returns the row Activity will list.
 	 * 
@@ -2299,6 +2307,18 @@ export const commands = {
 	 *  answered something other than a local path.
 	 */
 	libraryPickFile: () => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file")),
+	/**
+	 *  Pick a file, the picker opening in the Project's `Processing/` folder,
+	 *  which the library resolves from the Project's record (a folder that is
+	 *  missing, or a Project with no processing location, leaves the OS's own
+	 *  starting folder). The caller supplies no path.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `SourceUnavailable` when the picker
+	 *  could not run; `InvalidInput` when it answered something other than a local
+	 *  path.
+	 */
+	libraryPickFileIn: (projectId: string) => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file_in", { projectId })),
 	/**
 	 *  Show `path` in the file manager with it selected (`target`) or, on Linux
 	 *  when that fails, its folder opened (`directory_only`). The same reveal as
@@ -4345,6 +4365,14 @@ export type CorrectionPreview_Serialize = {
 	createdAt: string,
 };
 
+/**
+ *  How corrected header values reach an application (PREP-FR-03). Apply
+ *  plans isolated patched copies for every profile: a Configuration proof
+ *  only says the application can load the View, not that it takes corrected
+ *  values from its settings.
+ */
+export type CorrectionRoute = "patched_copies";
+
 /**  Coverage is split by session, location and availability, not just session. */
 export type CoverageContribution = {
 	sessionId: string,
@@ -5437,10 +5465,15 @@ export type HeldFrameState =
 /**  The copy is live: not Retired and not Trashed. */
 "resolved" | 
 /**
- *  The copy is history only (its location retired, or it was Trashed). The
- *  Project keeps holding it by name; no decision transfers to a new copy.
+ *  The copy is history only (its location retired). The Project keeps
+ *  holding it by name; no decision transfers to a new copy.
  */
-"unresolved";
+"unresolved" | 
+/**
+ *  The frame went to the OS Trash. The Project still lists it, marked
+ *  "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
+ */
+"trashed";
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
@@ -8071,6 +8104,11 @@ export type Profile = {
 	kind: ProfileKind,
 	executable: NativePathWire | null,
 	args: string[],
+	/**
+	 *  How Apply delivers this profile's corrected values. Read by the
+	 *  Applications page; Apply matches on the same enum.
+	 */
+	correctionRoute: CorrectionRoute,
 	capabilityEvidence: CapabilityEvidence,
 	revision: number,
 	createdAt: string,

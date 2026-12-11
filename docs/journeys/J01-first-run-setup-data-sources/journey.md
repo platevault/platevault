@@ -1,7 +1,7 @@
 ---
 id: J01
 title: Register data source folders and keep them current
-version: 9
+version: 10
 status: draft
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
@@ -22,203 +22,50 @@ produces both a visible answer-back and a durable audit record.
 
 ## Preconditions
 - P1: Empty database (first launch), or the user has chosen **Settings →
-  Advanced → Restart first-run setup** and confirmed (a confirm-gated
-  control; the pane's onboarding controls are separate and non-destructive).
+  Help → Restart setup** and confirmed (a confirm-gated control).
 - P2 (for S9–S14 only): setup has already been completed with at least one
   registered source.
 
 ## Steps
 ### S1 — Open the setup wizard {#S1}
-- **Do:** Launch the app for the first time, or trigger a first-run restart
-  (P1) and confirm.
-- **Expect:** The app opens a 7-step wizard: Language, Source Folders,
-  Processing Tools, Configuration, Observing Site, Confirm, Scan. On a
-  restart, all previously registered folders are pre-filled. The step bar
-  above the wizard content renders each step as a real, focusable button
-  (not an inert div): a completed step is always a free backward jump, and a
-  jump forward is gated on the steps between here and there being valid
-  (Scan is never a plain jump target — entering it is what runs
-  registration).
-- **Expect (negative):** A first-run restart never deletes previously
-  registered folders. Re-confirming an unchanged, pre-filled restart buffer
-  no longer gets stuck on Confirm behind a misleading "batch registration
-  failed" banner — see S6.
-- **Trace:** PR-440 (Observing Site step introduced as part of spec 030's
-  wizard rewrite, making the wizard 6 steps), PR-686 (map picker added to
-  that step); PR #893 fixes #512 (step bar renders real buttons,
-  `apps/desktop/src/ui/WizardShell.tsx`), fixes #704 (restart re-confirm no
-  longer sticks); spec-061 US1 inserted the Language step ahead of
-  everything else, making it 7 steps (see S1a).
+- **Do:** Launch the app for the first time, or run Settings → Help → Restart setup (P1) and confirm.
+- **Expect:** The wizard opens on one `Welcome to PlateVault` page with the sections Language, Captures, Calibration, Results and Scan. There is no step bar and no seven-step flow. On a restart, every registered location is pre-filled.
+- **Expect (negative):** A first-run restart never deletes registered locations.
+- **Trace (current):** `apps/desktop-ui/src/features/settings/setup-pages.tsx:2-8`; `specs/064-library-inventory/spec.md` LIB-FR-01 (role-based locations, no workspace root assumed). Replaces the 7-step wizard, which is out of date (w1 J01 S1).
 
 ### S1a — Choose a language (Step: Language) {#S1a}
-- **Do:** Pick a language card, each labelled with its own native name and a
-  decorative flag (e.g. "🇬🇧 English (UK)", "🇧🇷 Português (Brasil)").
-- **Expect:** This is always the wizard's first step, before any step that
-  explains itself in prose. The base locale starts selected. Picking a
-  different one applies to the wizard's own interface immediately — no
-  reload, no loss of anything entered on a later step already visited in
-  this session (research D2: the choice is a live re-render, not a
-  navigation). Every option is reachable and selectable by keyboard alone,
-  and the currently-selected option is exposed to assistive technology
-  (`aria-pressed`), with the accessible name coming from the native name,
-  never the flag.
-- **Expect:** The choice carries through the rest of setup and into the main
-  app once Finish (S8) completes, and survives a full app restart
-  thereafter — the same durable preference Settings → Appearance's language
-  control (J10) reads and writes.
-- **Expect (negative):** A language picked here is never lost by navigating
-  forward and then back — Back-navigation from any later step, or the
-  step-tab bar, always reaches this step again, and the earlier choice is
-  still selected. A locale a translation key is missing for falls back to
-  the base locale for that string rather than showing a raw key or a blank
-  region.
-- **Trace:** `apps/desktop/src/features/setup/steps/StepLanguage.tsx`;
-  `apps/desktop/src/features/setup/SetupWizard.tsx` (step ordering,
-  `LocaleProvider`); `apps/desktop/src/data/locale.tsx`
-  (`useLocale`/`changeLocale`); `apps/desktop/src/data/locale-meta.ts`
-  (native name + flag, accessible naming). Evidence: spec-061 FR-004,
-  FR-005, US1.
+- **Do:** Choose the interface language from the Language select.
+- **Expect:** The Language field is a combobox, not a card list. Picking a language switches the wizard text at once (for example `Boas-vindas ao PlateVault`), and the wizard stays on `/setup`.
+- **Expect:** The choice persists after Open library and across restarts, and is the same preference Settings → Appearance reads (J10).
+- **Trace (current):** `apps/desktop-ui/src/features/settings/language-field.tsx:2-7`; `specs/064-library-inventory/spec.md` (setup as a single page). Card-based language step is out of date (w1 J01 S1a).
 
 ### S2 — Add source folders (Step: Source Folders) {#S2}
-- **Do:** For each folder category — Light frames, Calibration, Project
-  outputs, Inbox — add zero or more folders via the native OS picker,
-  choosing **organized** or **unorganized** for each (Inbox has no such
-  choice; it is unorganized by definition).
-- **Expect:** Required categories (Light frames, Project outputs) are listed
-  before optional ones (Calibration, Inbox), grouped under explicit
-  "Required"/"Optional" headings. Every category carries a keyboard- and
-  screen-reader-accessible tooltip explaining what it is for, including that
-  Project folders are created later in a guided step. There is no
-  scan-depth (Recursive/Single level) control on a source row — every scan
-  is recursive; the Confirm summary (S6) always reads "Recursive" for scan
-  depth accordingly.
-- **Expect:** Light frames AND Project outputs are required categories — the
-  wizard blocks progress past this step while either is empty; Calibration
-  and Inbox stay optional. At add time, an empty path, a path already
-  registered under the same category, a path already registered under a
-  different category, and a path that is a parent or subfolder of an
-  already-added path (in the working buffer, not yet the backend) are each
-  rejected inline with a distinct, accessible error.
-- **Expect:** A path that doesn't exist, isn't a directory, or isn't
-  readable is accepted into the working buffer at add time (there is no
-  client-side check for these) and is only rejected when actually
-  registered — batched at S6 (Confirm), where a failing entry surfaces as
-  part of a batch-failure message rather than an inline per-row error at add
-  time. A path that overlaps a root already registered from a *previous*
-  session/restart (not visible in this buffer) follows the same deferred
-  path: accepted into the buffer at add time, then rejected at S6
-  registration with a distinct `path.overlaps_existing` reason, never
-  silently allowed to register both.
-- **Expect (negative):** Nothing is registered with the backend at this
-  point — this is a working buffer the user can still edit; no source
-  registration call fires until S6 (Confirm). An exact-duplicate path is
-  never allowed through as a bypassable warning — registering it is always
-  a hard rejection.
-- **Trace:** `apps/desktop/src/features/setup/sources-store.ts`
-  `REQUIRED_KINDS`, `validatePath` (empty/same-kind/cross-kind checks only);
-  `crates/app/core/src/first_run.rs` `check_path`/`check_duplicate`
-  (existence, directory, permission, duplicate checks — backend-only);
-  `check_overlap` (PR #893, fixes #501 — parent/nested-root rejection,
-  exact-duplicate escalated from a bypassable `Warning` to `Blocking`; PR
-  #911 case-folds this comparison on Windows so a case-variant of an
-  already-registered root, e.g. `C:\Foo` vs `c:\foo`, is caught too — Unix
-  stays case-sensitive). PR #908 fixes #496/#497/#502/#714 (required-first
-  ordering, category tooltips, add-time buffer overlap/duplicate
-  validation).
+- **Do:** In the Captures, Calibration and Results sections, add folders with the native picker, one row per folder. Edit each row's display name if needed.
+- **Expect:** Captures is Required; Calibration and Results are Optional and can stay empty. Neither has a "Set up later" action. Each role takes several folders. Each row shows path, role, volume kind (local, removable, network), access state and online state.
+- **Expect:** Adding a folder records only access and indexing intent. It indexes in place and does not copy, rename, move or delete anything (LIB-FR-02). Nothing is registered until Add location in the section's dialog submits; the section's own Add button only opens that dialog.
+- **Expect:** No workspace root is assumed and no organized/unorganized control is shown.
+- **Trace (current):** `specs/064-library-inventory/spec.md` LIB-FR-01, LIB-FR-02, lines 90-91, 105; `apps/desktop-ui/src/features/settings/locations.tsx`. Replaces the four-category setup with a required Light and Project output pair (w1 J01 S2).
 
 ### S3 — Point at a processing tool (Step: Processing Tools) {#S3}
-- **Do:** Select PixInsight/WBPP (or another supported tool), browse to its
-  executable, or skip.
-- **Expect:** The step accepts skip or default with no error and carries the
-  choice (or its absence) into S6's summary. The executable picker offers
-  only executable-typed files (no "All files" filter). A picked path that
-  isn't a plausible executable is rejected inline with an error (a
-  best-effort extension check; a no-extension path is treated as plausibly
-  valid, matching Linux-style binaries); status shows as one of Not
-  detected / Detected / Invalid.
-- **Expect (negative):** An invalid tool-path pick does not itself block
-  Continue at the wizard level — only the in-step status/error changes.
-- **Trace:** `apps/desktop/src/features/setup/steps/StepTools.tsx`. PR #907
-  fixes #511 (reject a non-executable pick, e.g. `.zip`) and #510
-  (consolidated status pill, icon-only redetect control).
+- **Do:** Set up processing tools later in Settings → Applications (Profiles, Add application…).
+- **Expect:** Setup does not include a processing-tool step or an executable picker. Adding a tool is a Settings action after setup.
+- **Trace (current):** `specs/064-library-inventory/spec.md:120`; `apps/desktop-ui/src/routes.tsx:113`. The setup step is out of date (w1 J01 S3).
 
 ### S4 — Configure basic settings (Step: Configuration) {#S4}
-- **Do:** Confirm or adjust basic configuration — including the default
-  source-protection level (protected / normal / unprotected), the app
-  theme, and the display density applied to newly registered sources — or
-  skip.
-- **Expect:** The step accepts skip or default with no error; leaving the
-  protection level untouched keeps it at "protected". The Theme control is
-  live and bound to the same theme runtime Settings → Appearance uses:
-  picking one applies it immediately to the wizard itself. Choosing System
-  (the default) now resolves a dark OS preference to Observatory Cool
-  instead of Observatory (light resolution, Warm Slate, is unchanged). The
-  Density control's choice previews live during setup — the wizard applies
-  its own `density-*` class since it renders outside the main app shell.
-- **Expect (negative — correction, 2026-07-20):** The wizard's Theme
-  control is a plain `<select>` listing all 6 registry themes unfiltered
-  (`system` + Warm Clay, Warm Slate, Observatory, Espresso, Observatory
-  Cool · Light, Observatory Cool), not grouped and not limited to the 4
-  canonical themes — unlike Settings → Appearance (J10/S2), which now
-  offers only the 4 canonical themes grouped by family since PR #1176.
-  This is a real, currently-accurate inconsistency: `StepCatalogs.tsx`
-  maps over the full `THEMES` array rather than the same `enabled`-filtered
-  list `General.tsx` uses, so Warm Clay and Espresso remain pickable here
-  even though they are hidden from Settings.
-- **Expect (negative):** none otherwise scoped for this step (theme/density
-  choices made here are the same durable preference used everywhere else
-  in the app, not a setup-only draft).
-- **Trace:** `apps/desktop/src/features/setup/steps/StepCatalogs.tsx`
-  `DefaultProtectionControl`, `ThemeControl`, `DensityControl`;
-  `apps/desktop/src/features/setup/SetupPage.tsx`. PR #872 fixes #504 (theme
-  control was a disabled single-option stub before this) and #505 (density
-  had no live preview in the wizard before this).
+- **Do:** Set the theme in Settings → Appearance after setup.
+- **Expect:** Setup has no theme, density or default-protection step. Appearance is a separate page. Density is fixed: there is no density setting.
+- **Trace (current):** `specs/064-library-inventory/spec.md:110,120`; `apps/desktop-ui/src/features/settings/` Appearance page. The setup step is out of date (w1 J01 S4).
 
 ### S5 — Register an observing site (Step: Observing Site) {#S5}
-- **Do:** Use the map picker or manual entry to set Name / Latitude /
-  Longitude / Elevation / Timezone.
-- **Expect:** The step can be left entirely blank; Continue is not blocked
-  while Latitude and Longitude are both empty. As soon as coordinates are
-  entered, Name becomes required — Continue blocks on a blank Name the same
-  way it blocks on an out-of-range coordinate, matching the equivalent
-  Settings → Target Planner site editor. Once Name and both coordinates are
-  filled, Continue blocks until Latitude is in [-90, 90], Longitude is in
-  [-180, 180], and Elevation (if given) parses as a number.
-- **Expect (negative):** Valid coordinates are never silently dropped on
-  Finish for lack of a Name — Continue itself refuses to advance instead.
-- **Expect:** Values entered here carry into S6's summary and, on Finish
-  (S8), are saved as both the default and the active observing site with a
-  fixed astronomical-twilight/0°-horizon default (changeable later in
-  Settings → Target Planner, which also exposes twilight and horizon —
-  fields this wizard step does not).
-- **Trace:** PR-440, PR-686;
-  `apps/desktop/src/features/setup/steps/StepSite.tsx`
-  (`siteStepHasSite`, `siteStepError`);
-  `apps/desktop/src/features/setup/SetupWizard.tsx` (`canProceed` for the
-  Site step). PR #903 fixes #516 (Name required once coordinates are
-  entered).
+- **Do:** Add the observing site in Settings → Sites after setup.
+- **Expect:** Setup has no observing-site editor. Settings → Sites holds a table with Coordinates, Elevation and Time zone.
+- **Trace (current):** `apps/desktop-ui/src/routes.tsx:110`; `specs/064-library-inventory/spec.md:120`. The setup step is out of date (w1 J01 S5).
 
 ### S6 — Confirm sources (Step: Confirm) {#S6}
-- **Do:** Review the summary of every category added across S2–S5, then
-  proceed.
-- **Expect:** The summary states, per folder, category, **organized or
-  unorganized** state, and scan depth (always "Recursive" — see S2); it
-  also lists enabled processing tools with their configured path and a
-  "what happens next" note. Proceeding here is what actually registers
-  every source with the backend and starts scanning.
-- **Expect:** If any folder fails to register for a genuine reason (invalid
-  path, overlap, permission), the wizard shows a batch-failure message and
-  does not advance to Scan. A row that "fails" only because it is an
-  exact-path duplicate of an already-registered source (the pre-filled
-  restart case, P1) is not treated as a failure — it is a benign no-op, and
-  the wizard advances to Scan on an otherwise-clean batch instead of
-  blocking on a misleading failure banner.
-- **Expect (negative):** No scan starts before the user leaves this step.
-- **Trace:** `apps/desktop/src/features/setup/steps/StepConfirm.tsx`;
-  `apps/desktop/src/features/setup/SetupWizard.tsx` `handleEnterScan`;
-  `apps/desktop/src/features/setup/sources-store.ts` `flushToDB`
-  (`alreadyRegistered` flag, PR #893 fixes #704). PR #901 fixes #515
-  (organization state was previously omitted from the summary).
+- **Do:** Add each location from its own section's Add dialog.
+- **Expect:** Each role opens its own Add dialog. Add location submits there, and a refused registration stays in the dialog with Retry. Setup has no batch Confirm summary, and Start scan is a separate action.
+- **Expect (negative):** Nothing is registered until a dialog's Add location is pressed.
+- **Trace (current):** `apps/desktop-ui/src/features/settings/locations.tsx:10-12, 441-478`; `specs/064-library-inventory/spec.md:91,120`. The batch Confirm step is out of date (w1 J01 S6).
 
 ### S7 — Scan registered folders (Step: Scan) {#S7}
 - **Do:** Wait for every registered folder to scan.
@@ -263,10 +110,10 @@ produces both a visible answer-back and a durable audit record.
   scanned is now rescanned instead of vanishing).
 
 ### S8 — Finish setup {#S8}
-- **Do:** Click Finish.
-- **Expect:** Setup is marked complete and the app lands on the Inbox. The
-  completion flag persists — fully quitting and relaunching the app goes
-  straight to Inbox, never back to `/setup`.
+- **Do:** Press Open library when the scan ends.
+- **Expect:** The footer offers Open library, which opens Home (`#/`, heading `Home`). Home plans under the seeded library criteria.
+- **Expect:** Setup is marked complete and is not shown again after a relaunch.
+- **Trace (current):** `specs/064-library-inventory/spec.md:116`; `specs/063-clean-rebuild-contract/workflow-decisions.md:259` (removes Set up later). Replaces Finish → Inbox, which is out of date (w1 J01 S8).
 
 ### S9 — Rescan a data source {#S9}
 - **Do:** From Settings → Data Sources, open a source card's "⋯" menu and
@@ -314,19 +161,11 @@ produces both a visible answer-back and a durable audit record.
   having `apply_root_remap` recompute verification itself
   (`compute_remap_verification`) instead of trusting the caller's claim.
 
-### S11 — Disable / re-enable a data source {#S11}
-- **Do:** Click Disable on a source card, confirm; click Enable on the same
-  card to re-enable.
-- **Expect:** The state visibly flips and persists across reload; a disabled
-  source drops out of scan/ingest; each transition writes a durable audit
-  row with before→after state.
-- **Expect (negative):** Disabling requires a confirm step (it stops a
-  source from being scanned/ingested, so it is confirm-gated); re-enabling
-  is restorative and applies immediately with no confirm step; disabling
-  never hides the source's prior history.
-- **Trace:** PR-404; issue-647, spec-030 FR-130-FR-134, PR-826;
-  `apps/desktop/src/features/settings/DataSources.tsx` (disable/enable
-  handlers), `DataSources.disable-delete.test.tsx`.
+### S11 — Check a location's row actions {#S11}
+- **Do:** Open Settings → Locations and open the row actions of an available, registered location.
+- **Expect:** The menu offers Rescan (or Index now), Rename, Remap, Make default when the location can be the default, and Retire after a separator (`apps/desktop-ui/src/features/settings/locations.tsx:357-410`). No Disable or Enable item appears. A retired location shows no row actions (`locations.tsx:359`).
+- **Expect (negative):** No Disable or Enable control appears on any location.
+- **Trace:** `apps/desktop-ui/src/features/settings/locations.tsx:357-410` (`rowActions`); `specs/064-library-inventory/spec.md:104`. Disable/Enable is not on main (w1 review finding 5).
 
 ### S12 — Delete (un-register) a data source {#S12}
 - **Do:** Open a source card's "⋯" menu and choose Delete, whether the
@@ -465,3 +304,13 @@ produces both a visible answer-back and a durable audit record.
   metadata.
   Evidence: PR #1719 (54615f80e), PR #1733 (f91e60fee), PR #1737 (c7f23e22b) ·
   by: journey-scribe (intent-gated)
+
+- **Δ10** 2026-12-11 · S1, S1a, S2, S3, S4, S5, S6, S8, S11 · behavior-change
+  Setup is one `Welcome to PlateVault` page, reopened from Settings → Help →
+  Restart setup and ended with Open library. Calibration and Results can stay
+  empty, with no Set up later. Processing tools, theme, observing site and
+  locations are Settings actions. Density is fixed. There is no Disable or
+  Enable for a location: S11 now lists the row actions main offers (Rescan,
+  Rename, Remap, Make default, Retire; `apps/desktop-ui/src/features/settings/locations.tsx:357-410`).
+  Evidence: specs/064-library-inventory/spec.md LIB-FR-01, LIB-FR-15; D-W173;
+  PR #2154 · by: agent (intent-gated)
