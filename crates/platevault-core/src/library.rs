@@ -696,7 +696,15 @@ impl Library {
         let detail = self.catalog.session(id).await?;
         let frames = detail.assets.iter().map(|asset| asset.effective.clone()).collect::<Vec<_>>();
         let saved = self.saved_targets().await?;
-        let target_assessments = self.targets.candidates_for_frames(&frames, &saved);
+        let confirmed = detail
+            .associations
+            .iter()
+            .find(|association| {
+                association.kind == AssociationKind::Target
+                    && association.state == AssociationState::Confirmed
+            })
+            .and_then(|association| association.subject_id);
+        let target_assessments = self.targets.candidates_for_session(&frames, &saved, confirmed);
         Ok(LibrarySession { detail, target_assessments })
     }
 
