@@ -290,6 +290,14 @@ export const commands = {
 	 */
 	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
 	/**
+	 *  The transfers and archive moves running now, newest first: the cheap read
+	 *  the status bar polls, whose cost follows the running work, not the history.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	activityRunningOperations: () => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_running_operations")),
+	/**
 	 *  Record a refusal or failed save the UI saw, so Activity lists it with its
 	 *  identity and retry. Returns the row Activity will list.
 	 * 
@@ -2300,6 +2308,18 @@ export const commands = {
 	 */
 	libraryPickFile: () => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file")),
 	/**
+	 *  Pick a file, the picker opening in the Project's `Processing/` folder,
+	 *  which the library resolves from the Project's record (a folder that is
+	 *  missing, or a Project with no processing location, leaves the OS's own
+	 *  starting folder). The caller supplies no path.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `SourceUnavailable` when the picker
+	 *  could not run; `InvalidInput` when it answered something other than a local
+	 *  path.
+	 */
+	libraryPickFileIn: (projectId: string) => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file_in", { projectId })),
+	/**
 	 *  Show `path` in the file manager with it selected (`target`) or, on Linux
 	 *  when that fails, its folder opened (`directory_only`). The same reveal as
 	 *  the legacy shell's; the library catalog keeps no legacy audit events.
@@ -3145,6 +3165,23 @@ export type ArchiveDestinationCheck = {
 	writability: Writability,
 };
 
+/**
+ *  Why an archive review offers nothing to archive (J12 S2), checked in this
+ *  order.
+ */
+export type ArchiveEmptyReason = 
+/**  The Project, or the selection, holds no session. */
+{ kind: "no_sessions" } | 
+/**  No reviewed session has a file recorded at a registered location. */
+{ kind: "no_files" } | 
+/**  The destination refuses ([`ArchiveReview::destination_refusal`]). */
+{ kind: "destination_refused" } | 
+/**
+ *  Every session with files stays: `kept` are held by another open
+ *  Project, `held` by their own [`ArchiveSessionOffer::hold`].
+ */
+{ kind: "none_movable"; kept: number; held: number };
+
 /**  One file an archive moves: from its path to the templated one. */
 export type ArchiveFile = {
 	assetId: string,
@@ -3208,6 +3245,12 @@ export type ArchiveReview = {
 	destinationRefusal: ItemReason | null,
 	/**  SHA-256 of the review; archiving refuses one that no longer matches. */
 	digest: string,
+	/**
+	 *  Why no session can be selected, when none can (J12 S2); `None` while
+	 *  at least one can move. Derived from the fields above, so not part of
+	 *  `digest`.
+	 */
+	emptyReason: ArchiveEmptyReason | null,
 };
 
 /**  What the confirmed archive moves. */
@@ -3349,6 +3392,13 @@ export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
  *  when it leaves none.
  */
 export type BandGrade = "good" | "marginal" | "poor";
+
+/**  The least Moon separation a band's curve asks on the planned night. */
+export type BandSeparation = {
+	band: Band,
+	/**  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon. */
+	requiredSeparationDeg: number | null,
+};
 
 /**
  *  One band of the Filters strip graded for the night under its
@@ -4344,6 +4394,14 @@ export type CorrectionPreview_Serialize = {
 	confirmedCorrection: string | null,
 	createdAt: string,
 };
+
+/**
+ *  How corrected header values reach an application (PREP-FR-03). Apply
+ *  plans isolated patched copies for every profile: a Configuration proof
+ *  only says the application can load the View, not that it takes corrected
+ *  values from its settings.
+ */
+export type CorrectionRoute = "patched_copies";
 
 /**  Coverage is split by session, location and availability, not just session. */
 export type CoverageContribution = {
@@ -5421,6 +5479,31 @@ export type GroupName = string;
  *  recomputation never changes a user group.
  */
 export type GroupOrigin = "framing" | "user";
+
+/**  One copy a Project holds and whether it resolves to a live frame. */
+export type HeldFrame = {
+	captureKey: string,
+	assetId: string,
+	state: HeldFrameState,
+};
+
+/**
+ *  Whether a held copy still stands for a frame in the Library. Typed so the
+ *  Project reads it without parsing prose (J28 S13, astro_plan-d3t9w).
+ */
+export type HeldFrameState = 
+/**  The copy is live: not Retired and not Trashed. */
+"resolved" | 
+/**
+ *  The copy is history only (its location retired). The Project keeps
+ *  holding it by name; no decision transfers to a new copy.
+ */
+"unresolved" | 
+/**
+ *  The frame went to the OS Trash. The Project still lists it, marked
+ *  "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
+ */
+"trashed";
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
@@ -6500,6 +6583,16 @@ export type LibrarySession_Serialize = {
 	targetAssessments: TargetAssessment[],
 };
 
+/**  One lifecycle move from a Project's current state. */
+export type LifecycleTransition = {
+	from: ProjectLifecycle,
+	to: ProjectLifecycle,
+	/**  What carries the move out; `None` for a forbidden one. */
+	trigger: TransitionTrigger | null,
+	/**  Why it can't happen now; `None` when it can. */
+	refusal: TransitionRefusal | null,
+};
+
 export type Location = {
 	id: string,
 	name: string,
@@ -7079,6 +7172,11 @@ export type NightMoon_Deserialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -7093,6 +7191,11 @@ export type NightMoon_Serialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -7124,7 +7227,7 @@ export type NightPlan_Serialize = {
 };
 
 /**  Why a night has no window. */
-export type NoWindowReason = "never_dark" | "target_never_above" | "moon_excluded" | "shorter_than_minimum" | "no_overlap";
+export type NoWindowReason = "never_dark" | "target_never_above" | "moon_excluded" | "shorter_than_minimum" | "no_overlap" | "below_minimum_altitude";
 
 /**  The strings [`serialize`] writes for NaN and the infinities. */
 export type NonFinite = "NaN" | "Infinity" | "-Infinity";
@@ -8051,6 +8154,11 @@ export type Profile = {
 	kind: ProfileKind,
 	executable: NativePathWire | null,
 	args: string[],
+	/**
+	 *  How Apply delivers this profile's corrected values. Read by the
+	 *  Applications page; Apply matches on the same enum.
+	 */
+	correctionRoute: CorrectionRoute,
 	capabilityEvidence: CapabilityEvidence,
 	revision: number,
 	createdAt: string,
@@ -8335,6 +8443,8 @@ export type ProjectInputs_Deserialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**
@@ -8350,6 +8460,8 @@ export type ProjectInputs_Serialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**  Where a Project is in its life. */
@@ -10496,6 +10608,11 @@ export type TargetsPage_Deserialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**
@@ -10529,6 +10646,11 @@ export type TargetsPage_Serialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**  The built-ins, then the saved presets by name. */
@@ -10963,6 +11085,35 @@ export type ToolOutput_Serialize = {
 	 */
 	processId?: string | null,
 };
+
+/**
+ *  Why a lifecycle move can't happen now (J12 S1). A `Forbidden` move is
+ *  never offered as a control; every other refusal is shown with its reason.
+ */
+export type TransitionRefusal = 
+/**  Not a move of the lifecycle. */
+{ kind: "forbidden" } | 
+/**  Reopen exists, but [`ClosePolicy::reopen`] is off. */
+{ kind: "reopen_off" } | 
+/**  Wrap up doesn't open: changes are pending or an operation runs. */
+{ kind: "wrap_up_blocked"; blocker: WrapUpBlocker } | 
+/**  Wrap up must record `step` before Archive's Close project…. */
+{ kind: "step_outstanding"; step: WrapUpStep };
+
+/**  What carries out a lifecycle move. */
+export type TransitionTrigger = 
+/**
+ *  Archive's Proceed, Close project…: Open to Closing, or to Closed
+ *  when nothing is archived.
+ */
+"close_project" | 
+/**
+ *  The archive transfer settling: Closing to Archived, or Closed when
+ *  nothing moved. No control offers it.
+ */
+"archive_run" | 
+/**  Reopen of a Closed or Archived Project, off under [`ClosePolicy`]. */
+"reopen";
 
 /**  One item a Trash row moves under its approval. */
 export type TrashCandidate = {
@@ -11449,6 +11600,12 @@ export type WrapUpStatus = {
 	records: WrapUpRecord[],
 	/**  The first step not recorded yet, while Wrap up is open. */
 	current: WrapUpStep | null,
+	/**
+	 *  Every lifecycle move from `lifecycle`, each with what triggers it and
+	 *  why it can't happen now (J12 S1); see
+	 *  [`ProjectLifecycle::transitions`].
+	 */
+	transitions: LifecycleTransition[],
 };
 
 /**  Wrap up's steps, in their fixed order. */

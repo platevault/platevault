@@ -360,6 +360,37 @@ export function usePlanApplyProgress() {
   }, []);
 
   /**
+   * Load a paused run after a restart: no `run()` happened this session, so
+   * `runId` and the pause state exist only in the DB. Reads the existing
+   * `plans.apply.status` snapshot once; anything but `paused` is ignored (the
+   * overlay derives terminal states from `plan.state`). A read failure
+   * rejects so the caller can show it; `isStale` drops a late reply.
+   */
+  const loadPaused = useCallback(
+    async (planId: string, isStale: () => boolean): Promise<void> => {
+      const status = unwrap(await commands.plansApplyStatus(planId));
+      // The overlay closed or moved to another plan while this was in flight.
+      if (isStale()) return;
+      if (status.planState !== 'paused' || status.runId == null) return;
+      const runId = status.runId;
+      setProgress((prev) =>
+        prev.running
+          ? prev
+          : {
+              ...prev,
+              paused: true,
+              pauseReason: status.pauseReason ?? null,
+              runId,
+              applied: status.itemsApplied,
+              failed: status.itemsFailed,
+              total: status.itemsTotal,
+            },
+      );
+    },
+    [],
+  );
+
+  /**
    * Resume a paused run (`plan.resume`, R-Pause-1). Calls the real backend
    * command; the plan's DB state moves `paused -> applying` on success, and
    * (since issue #575's `spawn_executor_run` fix) the executor genuinely
@@ -421,5 +452,5 @@ export function usePlanApplyProgress() {
     }
   }, []);
 
-  return { progress, run, resume, cancel, reset };
+  return { progress, run, resume, loadPaused, cancel, reset };
 }

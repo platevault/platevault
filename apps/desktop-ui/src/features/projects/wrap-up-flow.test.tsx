@@ -24,7 +24,7 @@ const record = (step: WrapUpStep, outcome: "finished" | "skipped" = "finished") 
 
 function statusAt(current: WrapUpStep, outcomes: Partial<Record<WrapUpStep, "finished" | "skipped">> = {}): WrapUpStatus {
   const records = ORDER.slice(0, ORDER.indexOf(current)).map((step) => record(step, outcomes[step] ?? "finished"))
-  return { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records, current }
+  return { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records, current, transitions: [] }
 }
 
 /** Each step's fields name the step; its confirm records it as the library would, Skipped when nothing is ticked. */
@@ -121,6 +121,21 @@ describe("Wrap up flow", () => {
     expect(stepState(d, "clean_up")).toBe("finished")
     expect(stepState(d, "trash")).toBe("skipped")
     expect(within(d).queryByRole("button", { name: m.projects_wrap_up_back() })).toBeTruthy()
+  })
+
+  it("Finish lists how Clean up and Move to Trash ended, for Archive and for Close without archive", async () => {
+    host()
+    const user = userEvent.setup()
+    render(<Harness initial={statusAt("archive", { clean_up: "finished", trash: "skipped" })} />)
+    const d = await dialog()
+    const outcomes = () => {
+      const list = d.querySelector("dl")
+      return [...(list?.querySelectorAll("dt") ?? [])].map((dt) => `${dt.textContent}=${dt.nextElementSibling?.textContent}`)
+    }
+    const expected = [`${m.wrapup_clean_up()}=${m.status_done()}`, `${m.common_move_to_trash()}=${m.status_skipped()}`]
+    expect(outcomes()).toEqual(expected)
+    await user.click(within(d).getByText(m.projects_wrap_up_close_without_archive()))
+    expect(outcomes()).toEqual(expected)
   })
 
   it("Back reopens the step before through the library", async () => {
