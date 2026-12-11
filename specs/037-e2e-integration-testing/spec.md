@@ -327,6 +327,12 @@ to for a given change, and how to run it on their operating system.
   layer is required on Windows and Linux and is **best-effort (non-merge-blocking)
   on macOS** (see FR-013 and the Assumptions). A macOS end-to-end failure therefore
   does not block merge, while a macOS integration failure does.
+  *Amended by research D11 (2026-12-11)*: the full real-stack suite does **not**
+  run on every proposed change. Per change, the integration layer runs on all
+  three OSes and blocks merge. The end-to-end layer runs a three-journey smoke on
+  Linux only, and that smoke blocks merge. Every release candidate runs the full
+  end-to-end suite on Linux and Windows (blocking) and on macOS (best-effort). A
+  release ships only from a candidate whose suite passed.
 - **FR-011**: Per-platform and per-layer results MUST be reported distinctly so a
   platform-specific failure is attributable without re-running.
 - **FR-012**: The fast integration layer MUST run before the slower end-to-end
@@ -381,6 +387,10 @@ to for a given change, and how to run it on their operating system.
 - **SC-002**: The full real-stack suite runs automatically on Windows, Linux, and
   macOS for every proposed change, with zero changes able to merge while a
   required platform's suite is failing.
+  *Amended by research D11 (2026-12-11)*: per change, no change can merge while
+  the integration suite fails on any OS. No change can merge while the Linux
+  end-to-end smoke fails. Per release candidate, no candidate can ship while the
+  full end-to-end suite fails on Linux or Windows.
 - **SC-003**: 100% of implemented top-level feature screens load without error in
   the end-to-end smoke suite on every platform where the end-to-end layer applies.
 - **SC-004**: At least one end-to-end journey proves a UI-to-backend round trip
