@@ -433,6 +433,11 @@ pub struct ImportItemRecord {
     /// while another scanned copy of the bytes is another asset.
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
+    /// The capture key whose raw set this item claimed for the camera Start
+    /// saved on it, before any file operation (LIB-FR-26). Indexing links a
+    /// new raw set of that key to that camera, never by a model match.
+    #[serde(default)]
+    pub claimed_key: Option<String>,
 }
 
 /// The location chosen for a role that has several.

@@ -8684,7 +8684,12 @@ export type ReasonCode =
  *  A library frame, an original source, a file in `Output/` or a master
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
-"protected";
+"protected" | 
+/**
+ *  Import only: the raw set this calibration frame would join is held
+ *  for another camera than the one Start saved for it; nothing moved.
+ */
+"camera_mismatch";
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
