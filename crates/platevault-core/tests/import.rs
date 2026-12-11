@@ -2464,7 +2464,7 @@ async fn a_raw_set_confirmed_elsewhere_during_the_transfer_fails_the_item_and_se
 /// indexing fails: Run returns the error and the import settles instead of
 /// staying Running.
 #[tokio::test]
-async fn an_error_after_start_settles_the_import_with_a_typed_reason() {
+async fn an_error_after_start_settles_the_import_instead_of_running() {
     let fixture = Fixture::new().await;
     let library = &fixture.library;
     let (a, _b) = two_cameras(library).await;
