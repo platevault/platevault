@@ -3088,7 +3088,10 @@ async fn two_overlapping_skips_leave_one_reservation_that_stops_the_item() {
     hold.wait_held().await;
 
     // The second Skip is refused at its reservation, before the hold.
-    let b = skip_plan_item(db.pool(), plan_id, &second).await;
+    let b =
+        tokio::time::timeout(Duration::from_secs(5), skip_plan_item(db.pool(), plan_id, &second))
+            .await
+            .expect("the second Skip must be refused at once, not wait behind the first");
     assert_eq!(
         b.expect_err("the second Skip must not also succeed").code,
         ErrorCode::PlanInvalidState
