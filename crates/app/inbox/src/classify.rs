@@ -99,13 +99,55 @@ pub struct ClassifyRequest {
 /// plus pre-collected file identity (stat done outside any DB transaction).
 struct FileWork {
     fc: FileClassification,
-    file_size_bytes: Option<i64>,
-    file_mtime: Option<String>,
+    /// Read in the same blocking batch as `fc`, so it describes this file.
+    identity: FileIdentity,
+}
+
+/// One file as the blocking scan read it: its content signature and the
+/// size/mtime identity used for override staleness (spec 041 R-4). Every
+/// field is `None` when the file could not be read or stat'd.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    pub signature: Option<[u8; 32]>,
+    pub size_bytes: Option<i64>,
+    pub mtime: Option<String>,
+}
+
+/// Size and RFC 3339 mtime of `path`; `(None, None)` when it cannot be stat'd.
+fn stat_identity(path: &Path) -> (Option<i64>, Option<String>) {
+    match std::fs::metadata(path) {
+        Ok(md) => {
+            let size = i64::try_from(md.len()).ok();
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
+            (size, mtime)
+        }
+        Err(_) => (None, None),
+    }
+}
+
+/// Read `path`'s signature and identity. Blocking: call it off the runtime
+/// thread and outside any DB transaction.
+pub(crate) fn read_file_identity(path: &Path) -> FileIdentity {
+    let (size_bytes, mtime) = stat_identity(path);
+    FileIdentity { signature: super::signature::file_signature(path), size_bytes, mtime }
+}
+
+/// True when every file still has the size/mtime the scan recorded. Blocking.
+fn identities_unchanged(files: &[(PathBuf, FileIdentity)]) -> bool {
+    files.iter().all(|(path, id)| {
+        let (size, mtime) = stat_identity(path);
+        size == id.size_bytes && mtime == id.mtime
+    })
 }
 
 /// Result of the blocking filesystem phase of [`classify`].
 struct FolderScan {
     file_paths: Vec<PathBuf>,
+    /// Every enumerated file with its identity, extracted masters included.
+    identities: Vec<(PathBuf, FileIdentity)>,
     content_signature: String,
     file_work: Vec<FileWork>,
 }
@@ -139,32 +181,25 @@ fn scan_folder_blocking(
         ));
     }
 
-    let sig_refs: Vec<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
-    let content_signature = super::signature::compute_content_signature(&sig_refs);
+    // Read each file's signature and identity once; the folder signature, the
+    // child rows and the staleness checks all use these values.
+    let identities: Vec<(PathBuf, FileIdentity)> =
+        file_paths.iter().map(|p| (p.clone(), read_file_identity(p))).collect();
+    let content_signature = super::signature::folder_signature(
+        identities.iter().filter_map(|(_, id)| id.signature).collect(),
+    );
 
     let norm_table = v1_normalization_table();
     let mut file_work: Vec<FileWork> = Vec::with_capacity(file_paths.len());
-    for abs_path in &file_paths {
+    for (abs_path, identity) in &identities {
         let fc = classify_one_file(abs_path, root_absolute_path, &norm_table);
         // #549/#1286: skip extracted masters when classifying the parent folder.
         if fc.is_master && !is_master_item {
             continue;
         }
-        // File identity for metadata staleness (spec 041 R-4).
-        let (file_size_bytes, file_mtime) = match std::fs::metadata(abs_path) {
-            Ok(md) => {
-                let size = i64::try_from(md.len()).ok();
-                let mtime = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-                (size, mtime)
-            }
-            Err(_) => (None, None),
-        };
-        file_work.push(FileWork { fc, file_size_bytes, file_mtime });
+        file_work.push(FileWork { fc, identity: identity.clone() });
     }
-    Ok(FolderScan { file_paths, content_signature, file_work })
+    Ok(FolderScan { file_paths, identities, content_signature, file_work })
 }
 
 /// Run or retrieve a classification for an inbox item.
@@ -228,7 +263,9 @@ pub async fn classify(
             true,
         )
     })??;
-    let FolderScan { file_paths, content_signature, file_work } = scan;
+    let FolderScan { file_paths, identities, content_signature, file_work } = scan;
+    let identity_by_path: HashMap<&Path, &FileIdentity> =
+        identities.iter().map(|(p, id)| (p.as_path(), id)).collect();
 
     // spec 041 R-4 / T025: before wiping evidence, snapshot per-path override
     // values and detect which files have changed identity (size/mtime). After
@@ -236,7 +273,8 @@ pub async fn classify(
     // re-written for all paths still present in the scan, and the subset whose
     // identity changed is additionally marked override_stale = 1.
     let current = current_files(&file_paths, &req.root_absolute_path);
-    let override_snapshot = snapshot_overrides(pool, &req.inbox_item_id, &current).await;
+    let override_snapshot =
+        snapshot_overrides(pool, &req.inbox_item_id, &current, &identity_by_path).await;
 
     // ── Build batch payloads (owned strings) ─────────────────────────────────
     //
@@ -267,8 +305,8 @@ pub async fn classify(
                 &req.inbox_item_id,
                 w.fc.raw_meta.as_deref(),
                 &w.fc.relative_path,
-                w.file_size_bytes,
-                w.file_mtime.as_deref(),
+                w.identity.size_bytes,
+                w.identity.mtime.as_deref(),
             )
         })
         .collect();
@@ -282,6 +320,36 @@ pub async fn classify(
         .iter()
         .map(|w| (w.fc.relative_path.clone(), w.fc.frame_type, w.fc.raw_meta.clone()))
         .collect();
+
+    // Identity per record, positionally aligned with `file_records` (both come
+    // from `file_work`, so a skipped master never shifts a child's identity).
+    let record_identities: Vec<FileIdentity> =
+        file_work.iter().map(|w| w.identity.clone()).collect();
+
+    // Refuse to write rows built from a scan the folder no longer matches: a
+    // file changed size or mtime since it was read. The stat runs off the
+    // runtime thread just before the first write, never inside a transaction.
+    let recheck = identities.clone();
+    let unchanged =
+        tokio::task::spawn_blocking(move || identities_unchanged(&recheck)).await.map_err(|e| {
+            ContractError::new(
+                ErrorCode::InternalError,
+                format!("classify identity recheck task failed: {e}"),
+                ErrorSeverity::Blocking,
+                true,
+            )
+        })?;
+    if !unchanged {
+        return Err(ContractError::new(
+            ErrorCode::ClassificationStale,
+            format!(
+                "Files changed while classifying item {}; classify it again",
+                req.inbox_item_id
+            ),
+            ErrorSeverity::Blocking,
+            true,
+        ));
+    }
 
     // ── Open a single write transaction for all load-bearing inserts ──────────
     let mut tx =
@@ -413,8 +481,14 @@ pub async fn classify(
     // generic-property counterpart to the `mark_override_stale` snapshot pass
     // above (which only covers the fixed evidence columns).
     if let Some(sg_id) = item.source_group_id.as_deref() {
-        check_generic_override_staleness(pool, sg_id, &group_overrides, &req.root_absolute_path)
-            .await;
+        check_generic_override_staleness(
+            pool,
+            sg_id,
+            &group_overrides,
+            &req.root_absolute_path,
+            &identity_by_path,
+        )
+        .await;
     }
 
     // Folder tallies keyed by FrameType (Copy enum) to avoid one String alloc
@@ -506,7 +580,7 @@ pub async fn classify(
             &item.root_id,
             &item.relative_path,
             &item.lane,
-            &file_paths,
+            &record_identities,
             &file_records,
         )
         .await;
@@ -752,6 +826,7 @@ async fn check_generic_override_staleness(
     source_group_id: &str,
     group_overrides: &[persistence_inbox::repositories::inbox::FileOverrideRow],
     root_absolute_path: &std::path::Path,
+    identity_by_path: &HashMap<&Path, &FileIdentity>,
 ) {
     let mut checked_paths: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for ov in group_overrides {
@@ -763,14 +838,15 @@ async fn check_generic_override_staleness(
         if !checked_paths.insert(ov.relative_file_path.as_str()) {
             continue;
         }
+        // The identity this classify's blocking scan read. A file outside the
+        // scan, or one it could not stat, is left as it is: no fs I/O here.
         let abs = root_absolute_path.join(&ov.relative_file_path);
-        if let Ok(md) = std::fs::metadata(&abs) {
-            let cur_size = i64::try_from(md.len()).ok();
-            let cur_mtime = md
-                .modified()
-                .ok()
-                .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-            if cur_size != Some(stored_size) || cur_mtime.as_deref() != Some(stored_mtime) {
+        if let Some(cur) = identity_by_path.get(abs.as_path()) {
+            let (cur_size, cur_mtime) = (cur.size_bytes, cur.mtime.as_deref());
+            if cur_size.is_none() && cur_mtime.is_none() {
+                continue;
+            }
+            if cur_size != Some(stored_size) || cur_mtime != Some(stored_mtime) {
                 repo::mark_file_override_stale(pool, source_group_id, &ov.relative_file_path)
                     .await
                     .unwrap_or_else(|e| {
@@ -1023,6 +1099,7 @@ async fn snapshot_overrides(
     pool: &SqlitePool,
     inbox_item_id: &str,
     current: &[(String, &Path)],
+    identity_by_path: &HashMap<&Path, &FileIdentity>,
 ) -> Vec<OverrideSnapshot> {
     let mut snapshots = Vec::new();
 
@@ -1052,14 +1129,15 @@ async fn snapshot_overrides(
                 .flatten();
             let Some(prior) = prior else { break 'stale false };
 
-            let Ok(md) = std::fs::metadata(abs) else { break 'stale false };
-            let new_size = i64::try_from(md.len()).ok();
-            let new_mtime = md
-                .modified()
-                .ok()
-                .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
+            // The identity the blocking scan read; a failed stat there is
+            // "not stale", as a failed stat here always was.
+            let Some(cur) = identity_by_path.get(abs) else { break 'stale false };
+            if cur.size_bytes.is_none() && cur.mtime.is_none() {
+                break 'stale false;
+            }
 
-            prior.file_size_bytes != new_size || prior.file_mtime.as_deref() != new_mtime.as_deref()
+            prior.file_size_bytes != cur.size_bytes
+                || prior.file_mtime.as_deref() != cur.mtime.as_deref()
         };
 
         snapshots.push(OverrideSnapshot {
@@ -1368,6 +1446,15 @@ pub(crate) async fn materialize_sub_items(
         Option<std::sync::Arc<metadata_core::RawFileMetadata>>,
     )],
 ) {
+    // Read every file before touching the database, off the runtime thread.
+    let paths = file_paths.to_vec();
+    let Ok(identities) = tokio::task::spawn_blocking(move || {
+        paths.iter().map(|p| read_file_identity(p)).collect::<Vec<_>>()
+    })
+    .await
+    else {
+        return;
+    };
     let Ok(mut conn) = pool.acquire().await else { return };
     materialize_sub_items_tx(
         &mut conn,
@@ -1375,7 +1462,7 @@ pub(crate) async fn materialize_sub_items(
         root_id,
         relative_path,
         lane,
-        file_paths,
+        &identities,
         file_records,
     )
     .await;
@@ -1393,6 +1480,10 @@ struct SubItemSeed {
 
 /// Connection-level variant of [`materialize_sub_items`]: routes all writes
 /// through `conn` (part of the caller's transaction) while reads use `pool`.
+///
+/// `file_identities[i]` is what the caller read for `file_records[i]` before
+/// any transaction opened; this function does no filesystem I/O. A missing
+/// entry is a file with no signature and no size/mtime.
 ///
 /// Used by `classify()` so the sub-item seed writes are included in the same
 /// transaction as the classification and item-state writes.
@@ -1413,7 +1504,7 @@ pub(crate) async fn materialize_sub_items_tx(
     root_id: &str,
     relative_path: &str,
     lane: &str,
-    file_paths: &[PathBuf],
+    file_identities: &[FileIdentity],
     file_records: &[(
         String,
         Option<FrameType>,
@@ -1427,12 +1518,12 @@ pub(crate) async fn materialize_sub_items_tx(
         (
             String,
             bool,
-            Vec<(String, Option<PathBuf>, Option<std::sync::Arc<metadata_core::RawFileMetadata>>)>,
+            Vec<(String, FileIdentity, Option<std::sync::Arc<metadata_core::RawFileMetadata>>)>,
         ),
     > = std::collections::HashMap::new();
 
     for (i, (rel, frame_type_opt, raw_meta_opt)) in file_records.iter().enumerate() {
-        let abs_path = file_paths.get(i).cloned();
+        let identity = file_identities.get(i).cloned().unwrap_or_default();
         let missing = missing_mandatory_for_file(*frame_type_opt, raw_meta_opt.as_deref());
         let needs_review = !missing.is_empty();
         let (group_key, group_label) = if let Some(ft) = *frame_type_opt {
@@ -1449,7 +1540,7 @@ pub(crate) async fn materialize_sub_items_tx(
         let entry =
             groups.entry(group_key).or_insert_with(|| (group_label, needs_review, Vec::new()));
         entry.1 |= needs_review;
-        entry.2.push((rel.clone(), abs_path, raw_meta_opt.clone()));
+        entry.2.push((rel.clone(), identity, raw_meta_opt.clone()));
     }
 
     let child_count = i64::try_from(groups.len()).unwrap_or(i64::MAX);
@@ -1464,7 +1555,7 @@ pub(crate) async fn materialize_sub_items_tx(
     #[allow(clippy::type_complexity)]
     let mut all_files: Vec<(
         String,
-        Option<PathBuf>,
+        FileIdentity,
         Option<std::sync::Arc<metadata_core::RawFileMetadata>>,
     )> = Vec::new();
     // Produce the sub-item seeds in deterministic key order.
@@ -1475,11 +1566,7 @@ pub(crate) async fn materialize_sub_items_tx(
 
     for (group_key, (group_label, is_needs_review, files)) in &sorted_groups {
         let is_needs_review = *is_needs_review;
-        let file_sigs: Vec<[u8; 32]> = files
-            .iter()
-            .filter_map(|(_, abs, _)| abs.as_deref())
-            .filter_map(super::signature::file_signature)
-            .collect();
+        let file_sigs: Vec<[u8; 32]> = files.iter().filter_map(|(_, id, _)| id.signature).collect();
         let sub_sig = folder_signature(file_sigs);
         let frame_type_str: Option<String> = if is_needs_review {
             None
@@ -1590,38 +1677,17 @@ pub(crate) async fn materialize_sub_items_tx(
     });
 
     // ── Step 4: batch-insert metadata across all groups ───────────────────────
-    //
-    // Stat calls happen here, outside any lock contention bottleneck.
-    let meta_storage: Vec<(Option<i64>, Option<String>)> = all_files
-        .iter()
-        .map(|(_, abs_opt, _)| {
-            let abs_for_stat = abs_opt.as_deref().unwrap_or_else(|| Path::new(""));
-            match std::fs::metadata(abs_for_stat) {
-                Ok(md) => {
-                    let size = i64::try_from(md.len()).ok();
-                    let mtime = md
-                        .modified()
-                        .ok()
-                        .and_then(|t| time::OffsetDateTime::from(t).format(&Rfc3339).ok());
-                    (size, mtime)
-                }
-                Err(_) => (None, None),
-            }
-        })
-        .collect();
-
     let meta_batch: Vec<repo::UpsertFileMetadata<'_>> = seeds
         .iter()
         .flat_map(|s| {
             let slice = &all_files[s.files_idx.0..s.files_idx.1];
-            let stat_slice = &meta_storage[s.files_idx.0..s.files_idx.1];
-            slice.iter().zip(stat_slice.iter()).map(|((rel, _, raw_meta_opt), (sz, mt))| {
+            slice.iter().map(|(rel, id, raw_meta_opt)| {
                 build_file_metadata_upsert(
                     s.persisted_id.as_str(),
                     raw_meta_opt.as_deref(),
                     rel.as_str(),
-                    *sz,
-                    mt.as_deref(),
+                    id.size_bytes,
+                    id.mtime.as_deref(),
                 )
             })
         })
@@ -1988,7 +2054,7 @@ mod tests {
         let scan = scan_folder_blocking(tmp.path(), tmp.path(), false).unwrap();
         assert_eq!(scan.file_paths.len(), 2);
         assert_eq!(scan.file_work.len(), 2);
-        assert!(scan.file_work.iter().all(|w| w.file_size_bytes == Some(2880)));
+        assert!(scan.file_work.iter().all(|w| w.identity.size_bytes == Some(2880)));
         assert_ne!(scan.content_signature, "");
 
         let empty = tempfile::tempdir().unwrap();
@@ -3701,6 +3767,116 @@ mod tests {
             expected_oiii_sig,
             "OIII sub-item signature must equal folder_signature(sorted per-file sigs of OIII group)"
         );
+    }
+
+    /// astro_plan-2xe8i review: an extracted master that sorts BEFORE a child
+    /// file is skipped, and the child must keep its OWN signature and size.
+    /// Before the fix `materialize_sub_items_tx` indexed the unfiltered path
+    /// list by record position, so the flat got the master's identity.
+    #[tokio::test]
+    async fn skipped_master_does_not_shift_child_signature_or_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_with_imagetyp(tmp.path(), "a_master_dark.fits", "Master Dark");
+        write_fits_with_filter(tmp.path(), "b_flat.fits", "Flat Frame", "Ha");
+        // Give the two files different sizes.
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(tmp.path().join("b_flat.fits"))
+                .unwrap();
+            f.write_all(&vec![b' '; 2880]).unwrap();
+        }
+        let flat_abs = tmp.path().join("b_flat.fits");
+        let master_abs = tmp.path().join("a_master_dark.fits");
+        let flat_size = i64::try_from(std::fs::metadata(&flat_abs).unwrap().len()).unwrap();
+        let master_size = i64::try_from(std::fs::metadata(&master_abs).unwrap().len()).unwrap();
+        assert_ne!(flat_size, master_size);
+
+        let db = test_db().await;
+        insert_source_group_with_item(&db, "sg-skip-master", "item-skip-master", "root-sm", "")
+            .await;
+        classify(
+            db.pool(),
+            ClassifyRequest {
+                inbox_item_id: "item-skip-master".to_owned(),
+                root_absolute_path: tmp.path().to_owned(),
+                force_rescan: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let sub_items =
+            inbox_repo::list_inbox_sub_items(db.pool(), "sg-skip-master").await.unwrap();
+        assert_eq!(sub_items.len(), 1, "only the flat becomes a child");
+        let child = &sub_items[0];
+
+        let flat_sig = crate::signature::file_signature(&flat_abs).unwrap();
+        assert_eq!(
+            child.content_signature.as_deref(),
+            Some(crate::signature::folder_signature(vec![flat_sig]).as_str()),
+            "the child signature must be the flat's, not the master's"
+        );
+        let meta = inbox_repo::get_file_metadata(db.pool(), &child.id, "b_flat.fits")
+            .await
+            .unwrap()
+            .expect("child metadata row for b_flat.fits");
+        assert_eq!(meta.file_size_bytes, Some(flat_size), "the child size must be the flat's");
+    }
+
+    /// astro_plan-2xe8i review: the child-row writer does no filesystem I/O.
+    /// It stores the identity the caller read before the transaction, even
+    /// when the file is gone by the time the rows are written.
+    #[tokio::test]
+    async fn materialize_sub_items_tx_uses_caller_identity_not_disk() {
+        let db = test_db().await;
+        insert_source_group_with_item(&db, "sg-no-io", "item-no-io", "root-no-io", "").await;
+        let sig = [7u8; 32];
+        let identity = FileIdentity {
+            signature: Some(sig),
+            size_bytes: Some(12_345),
+            mtime: Some("2026-01-01T00:00:00Z".to_owned()),
+        };
+        let records = vec![("gone.fits".to_owned(), Some(FrameType::Dark), None)];
+
+        let mut tx = db.pool().begin().await.unwrap();
+        materialize_sub_items_tx(
+            &mut tx,
+            "sg-no-io",
+            "root-no-io",
+            "",
+            "fits",
+            std::slice::from_ref(&identity),
+            &records,
+        )
+        .await;
+        tx.commit().await.unwrap();
+
+        let sub_items = inbox_repo::list_inbox_sub_items(db.pool(), "sg-no-io").await.unwrap();
+        assert_eq!(sub_items.len(), 1);
+        assert_eq!(
+            sub_items[0].content_signature.as_deref(),
+            Some(crate::signature::folder_signature(vec![sig]).as_str())
+        );
+        let meta = inbox_repo::get_file_metadata(db.pool(), &sub_items[0].id, "gone.fits")
+            .await
+            .unwrap()
+            .expect("child metadata row");
+        assert_eq!(meta.file_size_bytes, Some(12_345));
+        assert_eq!(meta.file_mtime.as_deref(), Some("2026-01-01T00:00:00Z"));
+    }
+
+    /// The pre-write recheck refuses a scan the folder no longer matches.
+    #[test]
+    fn identities_unchanged_detects_a_changed_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fits_with_imagetyp(tmp.path(), "a.fits", "Light Frame");
+        let path = tmp.path().join("a.fits");
+        let files = vec![(path.clone(), read_file_identity(&path))];
+        assert!(identities_unchanged(&files));
+        std::fs::write(&path, b"shorter").unwrap();
+        assert!(!identities_unchanged(&files), "a size change must be detected");
     }
 
     /// T067-3 — Rescan determinism (the key FR-042 property).
