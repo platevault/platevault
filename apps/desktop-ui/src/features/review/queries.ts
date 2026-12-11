@@ -17,10 +17,12 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
+import { nameTemplate } from "./name-presets"
+import { useReviewPrefs } from "./prefs"
 import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, type TileRect, tiledImage, wireStretch } from "./pixels"
 
 /** How often a list with pending thumbnails asks again. */
@@ -102,12 +104,14 @@ export function useMeasurement(sessionId: string) {
   }
 }
 
-export function sessionReviewQuery(sessionId: string) {
-  return libraryQuery("pixSessionReviewList", sessionId, "all", null, null)
+export function sessionReviewQuery(sessionId: string, names: NameTemplate = nameTemplate("file")) {
+  return libraryQuery("pixSessionReviewList", sessionId, "all", null, names)
 }
 
+/** The list, with names read by the remembered Name preset. */
 export function useSessionReview(sessionId: string) {
-  return useQuery(sessionReviewQuery(sessionId))
+  const { namePreset } = useReviewPrefs()
+  return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
 }
 
 /** One thumbnail state per frame; read only while a thumbnail view shows. */
@@ -146,8 +150,9 @@ export interface MarkOutcome {
  */
 export function useReviewWrites(sessionId: string) {
   const client = useQueryClient()
+  const { namePreset } = useReviewPrefs()
   return useMemo(() => {
-    const listKey = sessionReviewQuery(sessionId).queryKey
+    const listKey = sessionReviewQuery(sessionId, nameTemplate(namePreset)).queryKey
     const refresh = () =>
       Promise.all([
         client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) }),
@@ -203,7 +208,7 @@ export function useReviewWrites(sessionId: string) {
         return result
       },
     }
-  }, [client, sessionId])
+  }, [client, sessionId, namePreset])
 }
 
 /**

@@ -222,6 +222,31 @@ describe("Review frame names (STO-IMP-FR-07)", () => {
   })
 })
 
+describe("Review name presets (PIX-FR-16, PIX-AC-17)", () => {
+  it("re-reads the list with the chosen template, renames nothing, remembers it and shows the full path on hover", async () => {
+    const { view } = await renderReview()
+    const user = userEvent.setup()
+    const table = await screen.findByRole("table")
+    const path = (n: number) => `/Volumes/Captures/2026-10-12/${nameOf(n)}`
+    await user.hover(within(table).getByText(nameOf(1)))
+    expect(within(table).getByText(nameOf(1))).toHaveAttribute("title", path(1))
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.review_name_target_filter() }))
+    const template = "{target}_{filter}_{exposure}"
+    await waitFor(() => expect(within(table).getByText(`${template}#1`)).toBeInTheDocument())
+    for (let n = 1; n <= 6; n++) expect(within(table).getByText(`${template}#${n}`)).toBeInTheDocument()
+    await user.hover(within(table).getByText(`${template}#2`))
+    expect(within(table).getByText(`${template}#2`)).toHaveAttribute("title", path(2))
+    expect(host.calls.some((c) => c.command === "pix_session_review_list" && JSON.stringify((c.args as { names: unknown }).names) === JSON.stringify({ kind: "tokens", template }))).toBe(true)
+    expect(host.calls.filter((c) => /rename|mark/.test(c.command))).toEqual([])
+    expect(JSON.parse(localStorage.getItem("platevault.review")!).namePreset).toBe("target_filter")
+    view.unmount()
+    reloadReviewPrefs()
+    mountReview()
+    expect(await screen.findByText(`${template}#1`)).toBeInTheDocument()
+  })
+})
+
 describe("Review filters (D-W14)", () => {
   it("filters to All, Picked, Rejected and Unreviewed with ⌥1 to ⌥4, and the filter reads its choice", async () => {
     await renderReview({ marked: 2 })
