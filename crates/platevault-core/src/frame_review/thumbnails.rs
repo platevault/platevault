@@ -81,7 +81,9 @@ impl ThumbnailWork {
     }
 
     /// The render of `current`'s bytes under `stretch`: `current` itself, or
-    /// one kept in memory from the same bytes and observation.
+    /// one kept in memory from the same bytes and observation. A hit on
+    /// `current` is kept in memory too, so a later render of another stretch
+    /// that replaces the catalog row does not lose it.
     fn rendered(
         &self,
         current: Option<StoredThumbnail>,
@@ -89,6 +91,7 @@ impl ThumbnailWork {
     ) -> Option<StoredThumbnail> {
         let current = current?;
         if current.stretch.shows(stretch) {
+            self.remember(current.clone());
             return Some(current);
         }
         let jobs = self.jobs();

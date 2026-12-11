@@ -406,13 +406,17 @@ async fn thumbnail_stretch_with_a_signed_zero_reads_the_cached_render() {
 }
 
 /// Switching to another stretch and back serves the first render again
-/// without reading the source.
+/// without reading the source, also when the first render came from the
+/// catalog after a reopen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn switching_stretches_back_reads_the_earlier_render_from_the_cache() {
-    let shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let mut shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
     let ids = shelf.assets();
     let linear = Stretch::Linear { black: 0.0, white: 4000.0 };
     let auto = ready(settled(shelf.review(), &ids).await);
+    shelf.reopen().await;
+    let reopened = shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap();
+    assert_eq!(ready(reopened), auto, "Auto is Ready from the catalog after a reopen");
     let stretched = ready(settled_under(shelf.review(), &ids, &linear).await);
 
     #[cfg(unix)]
