@@ -201,6 +201,7 @@ jobs:
             # so a doc beside it cannot hide it. The '!' list is every pattern
             # of the other filters (except `all`), verbatim;
             # scripts/ci/test-decide-lanes.sh fails when the two drift.
+            # Accepted gap: a filename containing a line break matches no filter, so it is not flagged here.
             unclassified:
               - '**'
               - '!justfile'

@@ -60,8 +60,10 @@ check all-but-nothing 'ALL' "$both"
 
 # The `unclassified` '!' list in ci.yml must equal the union of the patterns of
 # every other filter in that step (except `all`), or a newly listed path would
-# count as unknown, or an unlisted one as known.
-filter_patterns() { # print "<filter> <pattern>" for the filter step's filters
+# count as unknown, or an unlisted one as known. The parser reads only
+# single-quoted list entries, so any other line in the block (a double-quoted
+# or bare entry, a flow list) fails the check instead of being skipped.
+filter_patterns() { # print "<filter>\t<pattern>", or "!BAD\t<line>" for unread syntax
   awk '
     /^ *id: filter *$/ { step = 1; next }
     step && /^ *filters: \|/ { match($0, /^ */); ind = RLENGTH; inblock = 1; next }
@@ -71,25 +73,54 @@ filter_patterns() { # print "<filter> <pattern>" for the filter step's filters
       if (RLENGTH <= ind) exit
       if ($0 ~ /^ *#/) next
       if ($0 ~ /^ *[a-z_]+: *$/) { key = $1; sub(/:$/, "", key); next }
-      if ($0 ~ /^ *- '\''.*'\'' *$/) {
+      if ($0 ~ /^ *- '\''[^'\'']*'\'' *$/) {
         p = $0; sub(/^ *- '\''/, "", p); sub(/'\'' *$/, "", p)
-        print key, p
+        print key "\t" p; next
       }
+      print "!BAD\t" $0
     }' "$1"
+}
+drift_check() { # ci.yml path; prints the reason and returns 1 on drift
+  local listed known excluded head_pat bad
+  listed=$(filter_patterns "$1")
+  bad=$(awk -F'\t' '$1 == "!BAD" { print $2 }' <<<"$listed")
+  if [ -n "$bad" ]; then
+    echo "filter lines that are not single-quoted list entries:"; echo "$bad"
+    return 1
+  fi
+  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" { print $2 }' <<<"$listed" | sort -u)
+  excluded=$(awk -F'\t' '$1 == "unclassified" && $2 ~ /^!/ { print substr($2, 2) }' <<<"$listed" | sort -u)
+  head_pat=$(awk -F'\t' '$1 == "unclassified" && $2 !~ /^!/ { print $2 }' <<<"$listed")
+  if [ -n "$known" ] && [ "$known" = "$excluded" ] && [ "$head_pat" = '**' ]; then
+    return 0
+  fi
+  echo "diff (known < > excluded):"
+  diff <(echo "$known") <(echo "$excluded")
+  echo "include patterns: [$head_pat] (want [**])"
+  return 1
+}
+check_drift() { # name ci.yml-path want(pass|fail)
+  local out rc=0
+  out=$(drift_check "$2") || rc=1
+  if { [ "$3" = pass ] && [ $rc = 0 ]; } || { [ "$3" = fail ] && [ $rc = 1 ]; }; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: want $3"; echo "$out"; fail=1
+  fi
 }
 if [ "$mode" != --against-main ]; then
   ci="$here/../../.github/workflows/ci.yml"
-  listed=$(filter_patterns "$ci")
-  known=$(awk '$1 != "all" && $1 != "unclassified" { print $2 }' <<<"$listed" | sort -u)
-  excluded=$(awk '$1 == "unclassified" && $2 ~ /^!/ { print substr($2, 2) }' <<<"$listed" | sort -u)
-  head_pat=$(awk '$1 == "unclassified" && $2 !~ /^!/ { print $2 }' <<<"$listed")
-  if [ -n "$known" ] && [ "$known" = "$excluded" ] && [ "$head_pat" = '**' ]; then
-    echo "ok   unclassified-list-matches-filters"
-  else
-    echo "FAIL unclassified-list-matches-filters: diff (known < > excluded):"
-    diff <(echo "$known") <(echo "$excluded")
-    echo "include patterns: [$head_pat] (want [**])"
-    fail=1
-  fi
+  check_drift unclassified-list-matches-filters "$ci" pass
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  # A double-quoted entry with no matching exclusion: the action reads it, so
+  # the check must not skip it.
+  sed "s|^\(            docs:\)$|\1\n              - \"Dockerfile\"|" "$ci" >"$scratch/dq.yml"
+  grep -q '"Dockerfile"' "$scratch/dq.yml" || { echo "FAIL drift-double-quoted: fixture not built"; fail=1; }
+  check_drift drift-double-quoted-entry-fails "$scratch/dq.yml" fail
+  # A known pattern with its exclusion removed.
+  sed "/^              - '!Cargo.lock'$/d" "$ci" >"$scratch/missing.yml"
+  cmp -s "$ci" "$scratch/missing.yml" && { echo "FAIL drift-missing: fixture not built"; fail=1; }
+  check_drift drift-missing-exclusion-fails "$scratch/missing.yml" fail
 fi
 exit $fail
