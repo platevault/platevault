@@ -177,6 +177,33 @@ describe("Home links open the list Home counted (review of 840110f7)", () => {
     await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => within(r).queryAllByRole("columnheader").length === 0)).toHaveLength(7))
   })
 
+  // Calibration sessions fill page 1 (500) and then page 2 is refused: a failed later page is an error with Retry, never an empty list.
+  const failingSecondPage = (command: string, payload: unknown) => {
+    if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 600 } })
+    if (command === "library_list_sessions") {
+      const { offset, limit, filter } = payload as { offset: number; limit: number; filter: string | null }
+      if (filter !== "needs_calibration") return [summary("a")]
+      if (offset > 0) throw new Error("page 2 refused")
+      return Array.from({ length: limit }, (_, i) => summary(`cal-${i}`))
+    }
+    return undefined
+  }
+
+  it("shows an error with Retry, not No light sessions, when a later calibration page fails on Sessions", async () => {
+    host(failingSecondPage)
+    const { user } = renderHome()
+    await user.click(await screen.findByRole("button", { name: m.home_all({ count: "600" }) }))
+    expect(await screen.findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(screen.queryByText(m.sessions_empty_all())).toBeNull()
+  })
+
+  it("shows an error with Retry on Home Pending work when a later calibration page fails", async () => {
+    host(failingSecondPage)
+    renderHome()
+    const pending = (await screen.findByRole("heading", { name: m.home_pending_work() })).closest("section") as HTMLElement
+    expect(await within(pending).findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+  })
+
   it("sends All jobs to the running list, not to history", async () => {
     host((command) => (command === "home_dashboard" ? dashboard({ runningWork: [1, 2, 3, 4, 5, 6].map(scan) }) : undefined))
     const { router, user } = renderHome()

@@ -97,6 +97,7 @@ export function SessionsPage() {
   const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
   const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, calibration.data ?? []) : null
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
+  const failed = [sessions, ...(pending ? [dashboard, calibration] : [])].find((q) => q.error)
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
 
@@ -167,7 +168,8 @@ export function SessionsPage() {
             }
           : undefined,
         loading: sessions.isPending,
-        error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
+        // A failed page of any paged read (sessions, calibration, dashboard) is an error with Retry, never "No light sessions".
+        error: failed ? { message: readError(m, failed.error), onRetry: () => void failed.refetch() } : undefined,
         toolbar: {
           search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
           facets: {
