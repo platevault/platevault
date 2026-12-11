@@ -391,6 +391,18 @@ enum ItemOutcome {
     Pause(String),
 }
 
+/// Journal the item's start. `false` when that write failed: the item must
+/// not run.
+async fn journal_start<C: ExecutorCallbacks>(item: &ExecutorItem, callbacks: &C) -> bool {
+    match callbacks.on_item_start(&item.id).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!(item_id = %item.id, %error, "item start not saved; item not run, pausing");
+            false
+        }
+    }
+}
+
 /// Run one item through the destructive-confirm gate, path gate, CAS check,
 /// protection check, and (if all pass) the filesystem mutation itself,
 /// emitting progress events and updating `counts` throughout.
@@ -435,8 +447,8 @@ async fn process_single_item<C: ExecutorCallbacks>(
     }
 
     // Notify start.
-    if emit_start {
-        callbacks.on_item_start(&item.id).await;
+    if emit_start && !journal_start(item, callbacks).await {
+        return ItemOutcome::Pause(super::ITEM_START_UNSAVED.to_owned());
     }
 
     let resolved_paths = match resolve_item_paths(item) {

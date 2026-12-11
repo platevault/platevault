@@ -146,6 +146,8 @@ pub(super) struct FlushFaults {
     pub(super) rollback_audit_inserts: std::sync::atomic::AtomicU32,
     /// `plan_item.persist_divergence` marker inserts to fail.
     pub(super) divergence_inserts: std::sync::atomic::AtomicU32,
+    /// Item-start journal writes to fail.
+    pub(super) item_starts: std::sync::atomic::AtomicU32,
 }
 
 #[cfg(test)]
@@ -476,14 +478,23 @@ impl PlanApplyCallbacks {
 impl ExecutorCallbacks for PlanApplyCallbacks {
     fn on_item_start(
         &self,
-        _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        // The per-item 'applying' DB write (item_start_applying) is dropped in
-        // the group-commit design: items flush from pending → terminal in one
-        // batch tx. cancel_orphaned_applying_items is unaffected — it only
-        // targets items flipped to 'applying' by retry_plan_item, which writes
-        // directly via item_retry_applying (not buffered).
-        Box::pin(std::future::ready(()))
+        item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        // Journal before the disk (GF-15): a committed `pending -> applying`
+        // write comes first, so an item whose outcome flush is later lost is
+        // left `applying`. Boot recovery marks it interrupted and resume does
+        // not run it again without an explicit retry. If this write fails the
+        // executor does not run the item.
+        let item_id = item_id.to_owned();
+        Box::pin(async move {
+            #[cfg(test)]
+            if FlushFaults::take(&self.faults.item_starts) {
+                return Err("injected item start failure".to_owned());
+            }
+            apply_repo::item_start_applying(&self.pool, &self.plan_id, &item_id)
+                .await
+                .map_err(|e| e.to_string())
+        })
     }
 
     fn on_item_progress(
