@@ -300,19 +300,41 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
       if (command === "import_sources_list") return []
       if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
       if (command === "library_register_location") return { id: "loc-9" }
+      if (command === "library_start_scan") return { id: "scan-1" }
       return null
     })
     const { user } = renderAt("/import")
-    const section = (await screen.findByRole("heading", { name: m.import_add_library_folder() })).closest("section")!
+    const section = (await screen.findByRole("heading", { name: "Add existing library folder" })).closest("section")!
     expect(screen.queryByText(m.import_copy())).toBeNull()
-    await user.click(within(section).getByRole("button", { name: `${m.import_choose_a_folder()}…` }))
+    await user.click(within(section).getByRole("button", { name: "Choose library folder…" }))
     expect(await within(section).findByDisplayValue("Archive-2025")).toBeInTheDocument()
-    await user.click(within(section).getByRole("button", { name: m.verb_add() }))
+    await user.click(within(section).getByRole("button", { name: "Add and index" }))
     await waitFor(() => expect(calls.some((c) => c.command === "library_register_location")).toBe(true))
     const register = calls.find((c) => c.command === "library_register_location")!
     expect(register.args).toMatchObject({ displayName: "Archive-2025", role: "captures" })
     expect(calls.some((c) => c.command === "import_preview")).toBe(false)
+    await waitFor(() => expect(calls.filter((c) => c.command === "library_start_scan").map((c) => c.args)).toEqual([{ locationId: "loc-9" }]))
     expect(await within(section).findByRole("status")).toHaveTextContent("Archive-2025")
+  })
+
+  it("shows a refused scan start after registering, without offering to register again", async () => {
+    const calls: string[] = []
+    mockIPC((command) => {
+      calls.push(command)
+      if (command === "import_devices_list") return []
+      if (command === "import_sources_list") return []
+      if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
+      if (command === "library_register_location") return { id: "loc-9" }
+      if (command === "library_start_scan") throw PERSISTENCE
+      return null
+    })
+    const { user } = renderAt("/import")
+    const section = (await screen.findByRole("heading", { name: "Add existing library folder" })).closest("section")!
+    await user.click(within(section).getByRole("button", { name: "Choose library folder…" }))
+    await user.click(await within(section).findByRole("button", { name: "Add and index" }))
+    expect(await within(section).findByRole("alert")).toBeInTheDocument()
+    expect(within(section).queryByRole("button", { name: "Add and index" })).toBeNull()
+    expect(calls.filter((c) => c === "library_register_location")).toHaveLength(1)
   })
 
   it("reads a saved source on a pulled card as Offline and blocks Preview, then Online again once it is back (STO-IMP-AC-15)", async () => {

@@ -33,6 +33,7 @@ import { TextField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
 import { formatDate } from "@/lib/format"
+import { failureMessage } from "@/components/app/run-result"
 import { readError } from "./parts"
 import { devicesQuery, sourcesQuery } from "./queries"
 import { deviceKind, deviceNote } from "./words"
@@ -123,7 +124,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
         <ChooseFolder chosen={chosen} onChoose={onChoose} editable={editable} />
       </Section>
       {editable ? (
-        <Section title={m.import_add_library_folder()}>
+        <Section title={m.import_add_existing_library_folder()}>
           <LibraryFolder />
         </Section>
       ) : null}
@@ -196,13 +197,14 @@ function LibraryFolder() {
   const [folder, setFolder] = useState<NativePathWire | null>(null)
   const [name, setName] = useState("")
   const [added, setAdded] = useState<string | null>(null)
+  const [scanFailure, setScanFailure] = useState<string | null>(null)
   return (
     <>
       <ActionBar
         actions={[
           {
             id: "choose-library-folder",
-            label: m.import_choose_a_folder(),
+            label: m.import_choose_library_folder(),
             icon: FolderOpen,
             opensDialog: true,
             run: async () => {
@@ -211,6 +213,7 @@ function LibraryFolder() {
                 setFolder(result.data)
                 setName(folderName(result.data))
                 setAdded(null)
+                setScanFailure(null)
               }
               return result
             },
@@ -228,11 +231,14 @@ function LibraryFolder() {
               <ActionButton
                 action={{
                   id: "add-library-folder",
-                  label: m.verb_add(),
-                  unavailable: name.trim() === "" ? { action: m.actions_blocked({ action: m.verb_add() }), reason: m.import_name_needed(), blockers: [] } : undefined,
+                  label: m.import_add_and_index(),
+                  unavailable: name.trim() === "" ? { action: m.actions_blocked({ action: m.import_add_and_index() }), reason: m.import_name_needed(), blockers: [] } : undefined,
                   run: async () => {
                     const result = await library.libraryRegisterLocation(folder, name.trim(), "captures")
                     if (result.ok) {
+                      // Registration does not index: start the scan on the new location, as Locations' Rescan does.
+                      const scan = await library.libraryStartScan(result.data.id)
+                      setScanFailure(scan.ok ? null : failureMessage(m, scan.failure))
                       await client.invalidateQueries({ queryKey: ["library"] })
                       setAdded(name.trim())
                       setFolder(null)
@@ -247,6 +253,7 @@ function LibraryFolder() {
         </>
       ) : null}
       {added ? <p role="status">{m.store_saved_added({ name: added })}</p> : null}
+      {scanFailure ? <p role="alert">{scanFailure}</p> : null}
     </>
   )
 }
