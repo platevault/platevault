@@ -1,5 +1,7 @@
 # Feature Specification: Adaptive Detail-Panel Dock
 
+> **Status: Partly superseded** by spec 063 FR-041 (FR-011); FR-002, FR-008, FR-014, FR-015 were retired by the spec itself (2026-12-11). See specs/063-clean-rebuild-contract/spec.md.
+
 **Feature Branch**: `054-adaptive-detail-dock` (implemented directly on `main`
 via #1003, #1035, #1060, #1070, #1072 — see [Reconciliation note](#reconciliation-note))
 

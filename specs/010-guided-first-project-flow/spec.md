@@ -1,5 +1,7 @@
 # Feature Specification: Guided First Project Flow
 
+> **Status: Superseded** by spec 056, then spec 063 D-W117, D-W172, D-W173 (2026-12-11). See specs/056-onboarding-redesign/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **UI Revised**: The UI design in this spec was revised by
 > [Spec 030 — UI Audit & Revision](../030-ui-audit-revision/spec.md), which is
 > superseded as of 2026-06-11. UI implementation of this feature must follow

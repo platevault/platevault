@@ -72,10 +72,13 @@ NGC, IC, Caldwell, Sharpless, LBN, LDN, Barnard) from the aliases and that table
 - `--ngc <N>` / `--slice` — small smoke build.
 - `--record <file>` writes the query/response transcript; `--replay <file>` rebuilds byte-identical
   output from it with no network access.
+- `--overrides <file>` (default `assets/seed/seed-overrides.json`) — curated values keyed by SIMBAD
+  oid, each with a cited source, applied after the TAP data so they win over it and survive a
+  rebuild. It holds the angular size of objects SIMBAD records no `galdim` for (NGC 7000, IC 5070).
 
 Every build also writes `assets/seed/seed.manifest.json`: the asset SHA-256 and size, entry and
 Caldwell counts, the ADQL query templates and `LIKE` patterns, and SHA-256 digests of the executed
-queries, the responses and the transcript. `seed_digest_matches_manifest` (platevault-core) checks the
+queries, the responses, the transcript and the overrides file. `seed_digest_matches_manifest` (platevault-core) checks the
 committed asset against it.
 
 Network (SIMBAD CDS) is required only for a live seed build, never for building the app or at runtime.

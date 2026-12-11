@@ -1,5 +1,7 @@
 # Feature Specification: Typography Rework — Crisp, Consistent, Scalable Text
 
+> **Status: Partly superseded** by ADR-0009 ("no bundled text font", 2026-12-11): FR-001's bundled Inter is replaced, and FR-004's italic clause keeps its goal (no synthetic italics) but not its source, the faces bundled by FR-001. FR-005 keeps the system monospace default but loses its permission to bundle JetBrains Mono woff2 as a Windows fallback ("It adds no font files to the app bundle"). The other FRs stand. See docs/adr/0009-production-typeface-system-ui.md.
+
 **Feature Branch**: `055-typography-rework`
 
 **Created**: 2026-07-17

@@ -1,5 +1,7 @@
 # Feature Specification: Calibration master detection
 
+> **Status: Superseded** by spec 063 D-W24 and spec 068 CAL-FR-06/CAL-FR-13 (the detector is reused) (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md and specs/068-calibration-inputs/spec.md.
+
 **Feature Branch**: `040-calibration-masters-detection`
 
 **Created**: 2026-06-19
