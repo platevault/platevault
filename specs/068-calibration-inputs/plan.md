@@ -10,8 +10,8 @@ Path keys: `M` = `crates/platevault-model/src`, `C` = `crates/platevault-core/sr
 
 | Verdict | FR | AC | Total |
 |---|---|---|---|
-| Built | 3 | 8 | 11 |
-| Partial | 15 | 17 | 32 |
+| Built | 3 | 7 | 10 |
+| Partial | 15 | 18 | 33 |
 | Missing | 3 | 4 | 7 |
 
 Withdrawn ids (CAL-FR-10, 11, 12, 18; CAL-AC-11, 13, 22) are not counted.
@@ -34,7 +34,7 @@ Withdrawn ids (CAL-FR-10, 11, 12, 18; CAL-AC-11, 13, 22) are not counted.
 | astro-plan-9vxpf T010 | closed | STO CustodyFacts |
 | astro-plan-l6kxj T011 | closed | workspace verification |
 | astro-plan-fp4c6 T012 | closed | Tauri MCP verification |
-| astro-plan-i5op2 T013 | open | final-frontend acceptance; waits on `astro-plan-ocyuc` (w1), fd7y7, j7uiw, cyqxw and 8ftd1 (see Bead order) |
+| astro-plan-i5op2 T013 | open | final-frontend acceptance: per-night Calibrate diagram, no assignment control, Reassign… on the session (CAL-FR-09); withdrawn readiness, Review matches and missing-calibration checks removed 2026-12-11; waits on `astro-plan-ocyuc` (w1), fd7y7, j7uiw, cyqxw and 8ftd1 (see Bead order) |
 
 The backend landed in PR #1780 (U05 `astro-plan-xxac7`), #1782 (U17 `astro-plan-5pdlo`), #1783 (U22 `astro-plan-jux7q`) and #1851 (matching at ingestion). T001 to T012 predate the F4 model; the verdicts below are traced on current main, not taken from those beads.
 
@@ -48,7 +48,6 @@ The backend landed in PR #1780 (U05 `astro-plan-xxac7`), #1782 (U17 `astro-plan-
 | CAL-FR-19 | `C/calibration.rs:445` hard checks, `:633` rig version; `CT/session_matching.rs` `flats_from_another_rig_version_are_never_offered_and_an_unconfirmed_rig_suggests`; `CT/calibration_rules.rs` `flats_need_the_same_channel_and_a_known_optical_train` |
 | CAL-FR-23 | `M/calibration.rs:96-101` (dark flats are no kind); `CT/calibration_model.rs` `calibration_kinds_are_bias_dark_and_flat`; pins are per session |
 | CAL-AC-07 | `P/calibration/adoption.rs:162` `adopt_master`; `PT/calibration_adoption.rs` `adoption_copies_verifies_and_registers_the_master_with_provenance`, `a_source_changed_after_review_fails_before_install_and_removes_the_temporary_file` |
-| CAL-AC-09 | `P/calibration/adoption.rs:162` `adopt_master` (source re-hash before registration); tests as AC-07, plus the in-module test `P/calibration/adoption.rs:1369` `source_drift_between_copy_and_registration_registers_nothing`. Gap: restoring the source bytes after that failure lets a retry of the same review resume and register the leftover copy (G2) |
 | CAL-AC-24 | `C/calibration.rs:445` `hard_checks`, `:508` `session_offer`; `CT/session_matching.rs` `the_flat_window_counts_nights_either_way_and_is_a_setting` |
 | CAL-AC-25 | `C/calibration.rs:79` `classify`; `CT/calibration_rules.rs` `raw_frames_map_through_the_v1_table_and_a_count_decides_master` ("Dark Flat" → None) |
 | CAL-AC-27 | `UI/components/domain/calibration-from-library.ts:136` `diagramGroups`, `UI/components/domain/calibration-diagram.tsx:94` `CalibrationCell`, `C/apply/plan.rs:400` `per_night_calibration`; tests `calibration-diagram.test.tsx` "marks mixed versions…", `C/apply/plan.rs:817` |
@@ -86,6 +85,7 @@ Backend gaps and test gaps carry a gap id (G1 to G8, below). "UI" means a page i
 | CAL-AC-05 | backend: `PT/calibration_adoption.rs` `adoption_copies_verifies_and_registers_the_master_with_provenance`; `CT/session_matching.rs` `a_master_beats_a_raw_set_and_a_tie_is_only_suggested` | live Calibration listing with origin and provenance | astro-plan-fd7y7 (U1) |
 | CAL-AC-06 | `a_missing_angle_is_unknown_on_a_rotator_rig_and_no_blocker_without_one` | confirm action | astro-plan-fd7y7 |
 | CAL-AC-08 | an occupant with no recorded install is refused | own copy left by a failed review: named as PlateVault's own on a new review, never resumed by a retry of the drift-failed review (G2) | astro_plan-5aeq0 |
+| CAL-AC-09 | `P/calibration/adoption.rs:162` `adopt_master` re-hashes the source before registration; `PT/calibration_adoption.rs` `a_source_changed_after_review_fails_before_install_and_removes_the_temporary_file`, `P/calibration/adoption.rs:1369` `source_drift_between_copy_and_registration_registers_nothing` | a new review after drift (`spec.md:41`): once the source bytes return, a retry of the drift-failed review resumes its installed copy (`P/calibration/adoption.rs:192-201,504-544`) and registers it; the test at `:1369-1403` retries without restoring the bytes (G2) | astro_plan-5aeq0 |
 | CAL-AC-12 | offer once; hide keeps candidate | adopt from Calibration (6ccwa); Output offer UI | astro_plan-6ccwa, astro_plan-j7uiw |
 | CAL-AC-17 | dark/bias age built | flat-exempt test (G7); page | astro_plan-9rh9k, astro-plan-fd7y7 |
 | CAL-AC-18 | hide/restore built | Project-refusal test (G7); page | astro_plan-9rh9k, astro-plan-fd7y7 |
@@ -122,7 +122,7 @@ Every new bead is under the implement step. Schema needs are named, not numbered
 
 **G1 · adopted master drift (astro_plan-ucsc1).** Rehash an adopted master's copy against its adoption digest before listing and matching, even when size and mtime are unchanged. Set `InputState.drifted`, which matching already skips. Restored bytes clear it with no new adoption. Schema need: possibly a last-verified digest and time per adopted master, if the indexed asset row lacks it. IPC: none; `drifted` is already on the wire.
 
-**G2 · own leftover copy at the destination (astro_plan-5aeq0).** Today a retry of the same review resumes: `adopt_master` passes the last recorded installed copy to `Attempt::start` (`P/calibration/adoption.rs:193-200`), which checks identity and digest and returns `Start::Resume`, and `run` then skips copying (`:503-545`). That is right for an interruption or a failed registration write, but not after a source-drift failure: if the source bytes are restored, the same review re-hashes equal and registers the leftover copy. Split the two cases. (1) A retry of a review whose operation failed for source drift is refused; that review is spent, and nothing resumes from its copy. Interruption recovery and the `sqlite_full…` retry keep resuming. (2) A new review that finds PlateVault's own unregistered copy, known by an `adoption_operations` entry and its digest, names it as PlateVault's own (not an unrelated occupant) and offers a reviewed Move to Trash under STO-FR-04/05; adoption then retries with every check. Changing the occupied-path error alone misses the resume branch. Tests: restoring the source bytes after a drift failure does not revive that review and registers nothing; an interrupted adoption still resumes and registers once. Schema: none expected. IPC: a refusal variant plus trash review and confirm for the copy.
+**G2 · own leftover copy at the destination and the stale-review retry (astro_plan-5aeq0; CAL-AC-08, CAL-AC-09).** Today a retry of the same review resumes: `adopt_master` passes the last recorded installed copy to `Attempt::start` (`P/calibration/adoption.rs:193-200`), which checks identity and digest and returns `Start::Resume`, and `run` then skips copying (`:503-545`). That is right for an interruption or a failed registration write, but not after a source-drift failure: if the source bytes are restored, the same review re-hashes equal and registers the leftover copy. Split the two cases. (1) A retry of a review whose operation failed for source drift is refused; that review is spent, and nothing resumes from its copy. Interruption recovery and the `sqlite_full…` retry keep resuming. (2) A new review that finds PlateVault's own unregistered copy, known by an `adoption_operations` entry and its digest, names it as PlateVault's own (not an unrelated occupant) and offers a reviewed Move to Trash under STO-FR-04/05; adoption then retries with every check. Changing the occupied-path error alone misses the resume branch. Tests: restoring the source bytes after a drift failure does not revive that review and registers nothing; an interrupted adoption still resumes and registers once. Schema: none expected. IPC: a refusal variant plus trash review and confirm for the copy.
 
 **G3 · Move to Trash of a whole master (astro_plan-it0ch).** Review names each file with identity and SHA-256, lists pinned sessions, and refuses while any Project uses the master. Review is read-only: it uses `input_use` (`P/calibration/sessions.rs:1583-1620`), not `release_input`, which clears pins and queues rematching. Commit rechecks Project use, re-verifies each file before the move (D19), uses OS Trash only, then removes the master record. On a partial OS Trash failure the master record and every pin to a file not moved stay; only pins to moved files are released, and the remaining files are named. It waits on master versions (astro-plan-1dhpb) and tests a master with several files. Schema: none expected; confirm whether removal needs a tombstone column. IPC: `calibration_trash_master_review`, `calibration_trash_master`.
 
