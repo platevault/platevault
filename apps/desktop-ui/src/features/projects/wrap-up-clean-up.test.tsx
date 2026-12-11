@@ -39,7 +39,7 @@ const INPUTS: ProjectInputs_Serialize = {
   panelOffers: [],
   heldFrames: [],
 }
-const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }
+const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }
 
 const copy = (name: string, over: Partial<CleanUpEntry> = {}): CleanUpEntry => ({
   path: path(`View/Ha/${name}`),
