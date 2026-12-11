@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use super::{
     admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
-    session_filters, session_quality, summarize_rows, Catalog, Members, Result, SessionFilter,
-    SessionSummary, MAX_PAGE,
+    session_filters, session_quality_states, summarize_rows, Catalog, Members, Result,
+    SessionFilter, SessionSummary, MAX_PAGE,
 };
 
 /// A session's confirmed rig, named as it is now (EQB-FR-11).
@@ -329,7 +329,9 @@ async fn status_counts(
     trashed: &[Uuid],
     narrow: &Narrowing<'_>,
 ) -> Result<StatusCounts> {
-    let counted = |ids: Vec<Uuid>| count(&ids, |s| narrow.holds(facts, s));
+    // Live buckets read the live copies' states whichever status is selected.
+    let live_only = Narrowing { trashed: false, ..narrow.clone() };
+    let counted = |ids: Vec<Uuid>| count(&ids, |s| live_only.holds(facts, s));
     let apart = Narrowing { trashed: true, ..narrow.clone() };
     let all = counted(live.to_vec());
     let trashed = count(trashed, |s| apart.holds(facts, s));
@@ -498,8 +500,7 @@ impl Facts {
                 issued.insert(id);
             }
         }
-        let quality_live = session_quality::session_qualities(conn, false).await?;
-        let quality_trashed = session_quality::session_qualities(conn, true).await?;
+        let (quality_live, quality_trashed) = session_quality_states(conn).await?;
         Ok(Self {
             rigs,
             rig_of,

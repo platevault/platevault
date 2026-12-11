@@ -7,22 +7,26 @@
 //! nothing here writes, and a column with no value reads `None` so the
 //! surface can say "Not measured".
 //!
-//! shortcut: a capture with conflicting explicit decisions on its copies is
-//! counted once in each state it holds, and a measurement is taken as
-//! recorded without re-checking the file; both are settled by the 067 review
-//! read when a surface needs the verified figure.
+//! A capture counts under its applicable quality (D16), read the way the
+//! session's members read it, and a measurement counts only while its
+//! recorded fingerprint still matches the copy's bytes.
+//!
+//! shortcut: a capture whose decisions conflict or whose rehash is pending
+//! counts in no state, and the facet reads every session's copies as full
+//! assets; give them states of their own, or a narrower read, when a surface
+//! needs them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use platevault_model::{
-    MeasurementOutcome, MeasurementRecord, MetricId, MetricState, Quality, Units,
+    ApplicableQuality, Asset, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
+    Quality, Units,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
-use sqlx::Row;
 use uuid::Uuid;
 
-use super::{from_json, json_ids, parse_uuid, Result};
+use super::{fingerprint_matches, from_json, json_ids, Result};
 
 /// Logical captures of a session in each recorded quality state. A capture
 /// counts once however many copies it has.
@@ -69,55 +73,63 @@ pub struct SessionMeasurements {
     pub hfr: MeasurementColumn,
 }
 
-fn parse_quality(text: &str) -> Option<Quality> {
-    match text {
-        "unreviewed" => Some(Quality::Unreviewed),
-        "usable" => Some(Quality::Usable),
-        "unusable" => Some(Quality::Unusable),
-        _ => None,
+/// The state a capture's applicable quality counts in: a decision whose bytes
+/// changed no longer counts, so the capture needs review again.
+pub fn counted_state(quality: ApplicableQuality) -> Option<Quality> {
+    match quality {
+        ApplicableQuality::Usable => Some(Quality::Usable),
+        ApplicableQuality::Unusable => Some(Quality::Unusable),
+        ApplicableQuality::Unreviewed | ApplicableQuality::ChangedContent { .. } => {
+            Some(Quality::Unreviewed)
+        }
+        ApplicableQuality::VerificationPending { .. }
+        | ApplicableQuality::Conflicting
+        | ApplicableQuality::ConflictingCopies => None,
     }
 }
 
-/// Captures per recorded quality state over these copies.
-pub async fn quality_counts(
-    conn: &mut SqliteConnection,
-    copies: &BTreeSet<Uuid>,
-) -> Result<QualityCounts> {
-    let rows = sqlx::query(
-        "SELECT quality, COUNT(DISTINCT COALESCE(content_sha256, id)) AS captures \
-         FROM assets WHERE id IN (SELECT value FROM json_each(?1)) GROUP BY quality",
-    )
-    .bind(json_ids(copies)?)
-    .fetch_all(&mut *conn)
-    .await?;
+/// Captures per state over `(capture key, applicable quality)` pairs; a
+/// capture counts once however many of its copies are listed.
+pub fn quality_counts<'a>(
+    captures: impl IntoIterator<Item = (&'a str, ApplicableQuality)>,
+) -> QualityCounts {
+    let mut seen = HashSet::new();
     let mut counts = QualityCounts::default();
-    for row in &rows {
-        let Some(quality) = parse_quality(&row.try_get::<String, _>("quality")?) else {
-            continue;
-        };
-        let captures: i64 = row.try_get("captures")?;
-        *counts.slot(quality) = u64::try_from(captures).unwrap_or(0);
+    for (key, quality) in captures {
+        if seen.insert(key) {
+            if let Some(state) = counted_state(quality) {
+                *counts.slot(state) += 1;
+            }
+        }
     }
-    Ok(counts)
+    counts
 }
 
-/// The measurement columns over these copies' latest measured records.
+/// The measurement columns over these copies' latest measured records that
+/// still match the copy's recorded fingerprint.
 pub async fn session_measurements(
     conn: &mut SqliteConnection,
-    copies: &BTreeSet<Uuid>,
+    copies: &[&Asset],
 ) -> Result<SessionMeasurements> {
+    let by_id: HashMap<Uuid, &Asset> = copies.iter().map(|copy| (copy.id, *copy)).collect();
+    let ids: BTreeSet<Uuid> = by_id.keys().copied().collect();
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT record FROM measurement_records WHERE outcome = 'measured' \
          AND asset_id IN (SELECT value FROM json_each(?1)) ORDER BY measured_at, id",
     )
-    .bind(json_ids(copies)?)
+    .bind(json_ids(&ids)?)
     .fetch_all(&mut *conn)
     .await?;
-    // The newest measured record of each copy wins.
+    // The newest measured record of each copy whose bytes it measured wins.
     let mut latest: HashMap<Uuid, MeasurementRecord> = HashMap::new();
     for text in &rows {
         let record: MeasurementRecord = from_json(text)?;
-        latest.insert(record.asset_id, record);
+        let current = by_id.get(&record.asset_id).is_some_and(|asset| {
+            fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
+        });
+        if current {
+            latest.insert(record.asset_id, record);
+        }
     }
     let mut values: BTreeMap<u8, Vec<(f64, Units)>> = BTreeMap::new();
     for record in latest.values() {
@@ -152,8 +164,10 @@ fn column_of(found: &[(f64, Units)]) -> MeasurementColumn {
             None => by_units.push((*units, vec![*value])),
         }
     }
-    // Values in different units are never mixed: the most common wins.
-    let Some((units, mut list)) = by_units.into_iter().max_by_key(|(_, list)| list.len()) else {
+    // Values in different units are never mixed: the most common wins, and
+    // on a tie the units declared first.
+    by_units.sort_by_key(|(units, list)| (std::cmp::Reverse(list.len()), *units as u8));
+    let Some((units, mut list)) = by_units.into_iter().next() else {
         return MeasurementColumn::default();
     };
     list.sort_by(f64::total_cmp);
@@ -168,28 +182,4 @@ fn column_of(found: &[(f64, Units)]) -> MeasurementColumn {
         units: Some(units),
         frames: u64::try_from(list.len()).unwrap_or(u64::MAX),
     }
-}
-
-/// Each listed session's recorded quality states over its copies that are
-/// not Retired: Trashed copies apart from the rest, so a live listing reads
-/// the live copies and the Trashed listing the Trashed ones.
-pub async fn session_qualities(
-    conn: &mut SqliteConnection,
-    trashed: bool,
-) -> Result<HashMap<Uuid, HashSet<Quality>>> {
-    let rows = sqlx::query(
-        "SELECT DISTINCT session_id, quality FROM assets WHERE session_id IS NOT NULL \
-         AND availability <> 'retired' AND (availability = 'trashed') = ?1",
-    )
-    .bind(trashed)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut found: HashMap<Uuid, HashSet<Quality>> = HashMap::new();
-    for row in &rows {
-        let id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
-        if let Some(quality) = parse_quality(&row.try_get::<String, _>("quality")?) {
-            found.entry(id).or_default().insert(quality);
-        }
-    }
-    Ok(found)
 }
