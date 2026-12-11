@@ -334,6 +334,17 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(within(row(t, goalName(ODD_FRAME))).getByText(`${m.home_not_graded()} · ${m.targets_reason_unsupported_frame()}`)).toBeInTheDocument()
   })
 
+  it("shows tonight's darkness window and Moon above the graded goals", async () => {
+    const moon = { illumination: 0.42, phase: "waxing_gibbous" as const, ageDays: 10.2, riseUtc: MOONRISE, setUtc: null }
+    const darkness = { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" }
+    renderHome(tonight({ moon, darkness }))
+    const t = await region(m.home_tonight_at({ site: "Backyard" }))
+    await within(t).findByText(goalName(NGC_HA))
+    expect(within(t).getByText(siteTimeRange(darkness.startUtc, darkness.endUtc, ZONE))).toBeInTheDocument()
+    const phrase = m.calendar_moon({ illumination: 42, phase: m.tonight_moon_phase_waxing_gibbous() })
+    expect(within(t).getByText([phrase, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
+  })
+
   const notes = () => [m.home_no_goals_suit_next({ date: formatNight("2026-11-03") }), m.home_no_goals_suit_within({ count: 30, n: formatCount(30) }), m.home_no_gradable_goal()]
 
   it.each<[string, NextGoodNight_Serialize, GoalGrade_Serialize[], () => string | null]>([
