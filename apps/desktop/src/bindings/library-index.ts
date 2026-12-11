@@ -3844,8 +3844,11 @@ export type CameraSaveInput_Deserialize = {
 	noDarks: boolean,
 	noBias: boolean,
 	/**
-	 *  Mono or OSC; absent while unknown. An absent field stays out of the
-	 *  request, so a save sent before version 34 replays as the same one.
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 34 replays as the same one, and a clear is a different
+	 *  request from a keep.
 	 */
 	colorKind?: ColorKind | null,
 	pixelSizeUm?: number | null,
@@ -3861,8 +3864,11 @@ export type CameraSaveInput_Serialize = {
 	noDarks: boolean,
 	noBias: boolean,
 	/**
-	 *  Mono or OSC; absent while unknown. An absent field stays out of the
-	 *  request, so a save sent before version 34 replays as the same one.
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 34 replays as the same one, and a clear is a different
+	 *  request from a keep.
 	 */
 	colorKind?: ColorKind | null,
 	pixelSizeUm?: number | null,
