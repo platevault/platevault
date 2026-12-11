@@ -1326,6 +1326,18 @@ fn stale_generic_override_paths(
     stale
 }
 
+/// Where a file's raw frame type came from: its FITS `IMAGETYP` or XISF
+/// keyword, or nowhere when the header carries none.
+fn scanned_source(relative_path: &str, raw_value: Option<&str>) -> EvidenceSource {
+    match raw_value {
+        None => EvidenceSource::None,
+        Some(_) if relative_path.to_ascii_lowercase().ends_with(".xisf") => {
+            EvidenceSource::XisfProperty
+        }
+        Some(_) => EvidenceSource::ImagetypHeader,
+    }
+}
+
 /// Per-file classification outcome, shared by `classify()`'s item-keyed
 /// evidence-persist loop and `classify_source_group` (spec 058 T012), which
 /// has no `inbox_item_id` to persist evidence against and keeps only
@@ -2013,6 +2025,22 @@ async fn read_child_manual_overrides_conn(
     Ok(by_file)
 }
 
+/// The frame type a group key names (`type=light·…` → `light`), if any.
+fn key_frame_type(group_key: &str) -> Option<&str> {
+    group_key
+        .strip_prefix("type=")
+        .and_then(|rest| rest.split('·').next())
+        .filter(|s| !s.is_empty() && *s != "unknown")
+}
+
+impl PlannedGroup {
+    /// The frame type of the group's files, from its key: known even when
+    /// the group needs review, which clears the row's own type.
+    fn file_frame_type(&self) -> Option<&str> {
+        key_frame_type(&self.group_key)
+    }
+}
+
 /// One planned sub-item: its group, review flag, frame type, signature and
 /// files, all computed before any write.
 #[allow(clippy::type_complexity)]
@@ -2111,15 +2139,8 @@ pub(crate) fn plan_sub_items(
             let file_sigs: Vec<[u8; 32]> =
                 files.iter().filter_map(|(_, id, _)| id.signature).collect();
             let sub_sig = folder_signature(file_sigs);
-            let frame_type_str: Option<String> = if is_needs_review {
-                None
-            } else {
-                group_key
-                    .strip_prefix("type=")
-                    .and_then(|rest| rest.split('·').next())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            };
+            let frame_type_str =
+                if is_needs_review { None } else { key_frame_type(&group_key).map(str::to_owned) };
             PlannedGroup {
                 group_key,
                 group_label,
@@ -2244,17 +2265,22 @@ async fn write_child_rows(
         .zip(&ev_ids)
         .flat_map(|(s, ids)| {
             let g = s.group;
-            g.files.iter().zip(ids).map(move |((rel, _, _), id)| repo::InsertEvidence {
-                id: id.as_str(),
-                inbox_item_id: s.persisted_id.as_str(),
-                relative_file_path: rel.as_str(),
-                frame_type: if g.is_needs_review { None } else { g.frame_type_str.as_deref() },
-                evidence_source: EvidenceSource::ImagetypHeader.as_str(),
-                raw_value: None,
-                unclassified: g.is_needs_review,
-                manual_override: None,
-                is_master: false,
-                master_detector: None,
+            // Each file's scanned evidence, whatever the group's review flag:
+            // a review asks for a missing value, not for the frame type.
+            g.files.iter().zip(ids).map(move |((rel, _, raw), id)| {
+                let raw_value = raw.as_ref().and_then(|m| m.image_typ.as_deref());
+                repo::InsertEvidence {
+                    id: id.as_str(),
+                    inbox_item_id: s.persisted_id.as_str(),
+                    relative_file_path: rel.as_str(),
+                    frame_type: g.file_frame_type(),
+                    evidence_source: scanned_source(rel, raw_value).as_str(),
+                    raw_value,
+                    unclassified: g.file_frame_type().is_none(),
+                    manual_override: None,
+                    is_master: false,
+                    master_detector: None,
+                }
             })
         })
         .collect();
@@ -6823,6 +6849,37 @@ mod tests {
             assert!(rows[0].group_key.starts_with("type=bias"), "{}", rows[0].group_key);
             let evidence = inbox_repo::list_evidence(db.pool(), &rows[0].id).await.unwrap();
             assert_eq!(evidence[0].manual_override.as_deref(), Some("bias"), "{evidence:#?}");
+        }
+
+        /// astro_plan-sew65: after a child rescan a light with no FILTER keeps
+        /// its header type and asks for the filter, not the frame type.
+        #[tokio::test]
+        async fn child_rescan_keeps_the_header_type_of_a_review_file() {
+            let db = test_db().await;
+            let sg = "sg-sew65";
+            let tmp = tempfile::tempdir().unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Light Frame",
+                Some("M42"),
+                None,
+                Some(300.0),
+                None,
+            );
+            insert_source_group_with_item(&db, sg, "item-sew65", "root-sew65", "").await;
+            classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
+            let child = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap().remove(0);
+
+            classify(db.pool(), force(&child.id, tmp.path())).await.unwrap();
+
+            let child = inbox_repo::list_inbox_sub_items(db.pool(), sg).await.unwrap().remove(0);
+            let files =
+                crate::metadata::get_inbox_item_metadata(db.pool(), &child.id).await.unwrap();
+            assert_eq!(files[0].image_typ.as_deref(), Some("Light Frame"));
+            assert_eq!(files[0].frame_type_effective.as_deref(), Some("light"));
+            assert!(files[0].missing_mandatory.iter().any(|k| k == "filter"), "{files:#?}");
+            assert!(!files[0].missing_mandatory.iter().any(|k| k == "frameType"), "{files:#?}");
         }
     }
 }
