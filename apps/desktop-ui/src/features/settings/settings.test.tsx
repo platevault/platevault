@@ -67,6 +67,12 @@ const label = (name: string, unit: string) => m.fields_label_unit({ label: name,
 /** An action's accessible name: its label, with the "…" a dialog-opening action adds. */
 const named = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}…?$`)
 
+/** Opens an Add… dialog from the page's Add equipment menu (PLAN-EQ-FR-01). */
+async function addFromMenu(user: ReturnType<typeof userEvent.setup>, item: string) {
+  await user.click(await screen.findByRole("button", { name: m.equipment_add_menu() }))
+  await user.click(await screen.findByRole("menuitem", { name: named(item) }))
+}
+
 async function choose(user: ReturnType<typeof userEvent.setup>, scope: HTMLElement, field: string, option: string) {
   await user.click(within(scope).getByRole("combobox", { name: field }))
   await user.click(await screen.findByRole("option", { name: option }))
@@ -227,16 +233,16 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       // Someone else saved the rig since the page read it.
       const [rig] = host.state.rigs
       if (rig) host.state.rigs = [{ ...rig, equipment: { ...rig.equipment, decisionRevision: 7 } }]
-      const telescope = within(dialog).getByRole("textbox", { name: m.equipment_telescope() })
-      await user.clear(telescope)
-      await user.type(telescope, "Esprit 100")
+      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "RedCat 51 wide")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
       await waitFor(() => expect(host.sent("library_list_rig_filters").length).toBeGreaterThan(1))
-      expect(within(dialog).getByRole("textbox", { name: m.equipment_telescope() })).toHaveValue("Esprit 100")
+      expect(within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })).toHaveValue("RedCat 51 wide")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(host.sent("library_save_equipment").map((args) => args.expectedRevision)).toEqual([4, 7]))
-      expect(host.state.rigs[0]?.equipment.telescope).toBe("Esprit 100")
+      expect(host.state.rigs[0]?.equipment.name).toBe("RedCat 51 wide")
     },
     TEST_MS,
   )
@@ -889,7 +895,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
         kind === "camera"
           ? within(dialog).getByRole("textbox", { name: m.equipment_camera_alias() })
           : kind === "rig"
-            ? within(dialog).getByRole("textbox", { name: m.equipment_telescope() })
+            ? within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
             : within(within(dialog).getByRole("group", { name: m.equipment_filter_numbered({ n: "1" }) })).getByRole("textbox", { name: m.equipment_name() })
       await user.clear(field)
       await user.type(field, "Typed here")
@@ -1812,7 +1818,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       }]))
       expect(host.state.cameras[0]?.alias).toBe("Guide camera")
 
-      await user.click(screen.getByRole("button", { name: named(m.equipment_add_camera()) }))
+      await addFromMenu(user, m.equipment_camera())
       const add = await screen.findByRole("dialog")
       await user.type(within(add).getByRole("textbox", { name: m.equipment_camera() }), "ASI533MC")
       await user.click(within(add).getByRole("button", { name: m.settings_save() }))
@@ -1837,7 +1843,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
         return answer
       })
       const { user } = renderAt("/settings/equipment")
-      await user.click(await screen.findByRole("button", { name: named(m.settings_add_rig()) }))
+      await addFromMenu(user, m.equipment_rig())
       const rig = await screen.findByRole("dialog")
       await user.type(within(rig).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit 100")
       await user.click(within(rig).getByRole("button", { name: m.settings_save() }))
@@ -1851,7 +1857,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       await user.keyboard("{Escape}")
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
 
-      await user.click(screen.getByRole("button", { name: named(m.equipment_add_camera()) }))
+      await addFromMenu(user, m.equipment_camera())
       const camera = await screen.findByRole("dialog")
       await user.type(within(camera).getByRole("textbox", { name: m.equipment_camera() }), "ASI533MC")
       await user.click(within(camera).getByRole("button", { name: m.settings_save() }))

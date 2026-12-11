@@ -6283,6 +6283,23 @@
   "equipment_deleted_elsewhere": "{name} was deleted elsewhere. Your changes stay in this dialog until you close it.",
   "equipment_no_telescopes": "No telescopes",
   "equipment_no_reducers": "No reducers",
+  "equipment_error_date": "A date, YYYY-MM-DD",
+  "equipment_fov_value": "{width} × {height}",
+  "equipment_used_by_rigs": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} rig",
+        "countPlural=*": "{count} rigs"
+      }
+    }
+  ],
   "equipment_pixel_size_short": "Pixel size",
   "equipment_optics": "Optics",
   "equipment_add_reducer": "Add reducer",

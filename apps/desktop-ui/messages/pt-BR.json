@@ -6729,6 +6729,25 @@
   "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas alterações ficam nesta caixa de diálogo até você fechá-la.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
+  "equipment_error_date": "Uma data, AAAA-MM-DD",
+  "equipment_fov_value": "{width} × {height}",
+  "equipment_used_by_rigs": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} setups",
+        "count=*, countPlural=one": "{count} setup",
+        "count=*, countPlural=*": "{count} setups"
+      }
+    }
+  ],
   "equipment_pixel_size_short": "Tamanho do pixel",
   "equipment_optics": "Óptica",
   "equipment_add_reducer": "Adicionar redutor",

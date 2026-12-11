@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
@@ -58,6 +58,16 @@ const RIG: Rig = {
 }
 
 const CAMERA: Camera = { id: "cam-1", model: "ASI2600MM", alias: null, noDarks: false, noBias: false, revision: 3 }
+
+// Settings › Equipment's telescope, reducer and rig-version reads (J15 P2): RedCat 51 and Esprit 100, no reducer, and RedCat 51's one version.
+const TELESCOPES: Telescope[] = [
+  { id: "tel-esprit", name: "Esprit 100", focalLengthMm: 550, revision: 1 },
+  { id: "tel-redcat", name: "William Optics RedCat 51", focalLengthMm: 250, revision: 2 },
+]
+const REDUCERS: Reducer[] = []
+const RIG_VERSIONS: Record<string, RigVersion_Serialize[]> = {
+  "rig-1": [{ id: "ver-1", rigId: "rig-1", validFrom: "2026-09-01", optics: { cameraId: "cam-1", telescopeId: "tel-redcat", focalLengthMm: "250", reducerId: null }, rotator: "absent" }],
+}
 
 const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
@@ -304,6 +314,14 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.rigs
       case "library_list_cameras":
         return state.cameras
+      case "library_list_telescopes":
+        return TELESCOPES
+      case "library_list_reducers":
+        return REDUCERS
+      case "library_list_rig_versions":
+        // As in the library: an unknown rig is not found; a rig saved here without optics has none.
+        if (!state.rigs.some((r) => r.equipment.id === a.rigId)) throw refusal("not_found", "none")
+        return RIG_VERSIONS[a.rigId as string] ?? []
       // Settings › Equipment's unknown FILTER values: none until a test answers its own.
       case "rig_unknown_filters":
       case "rig_hidden_filters":
