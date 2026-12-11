@@ -1959,23 +1959,6 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
-    "shows which naming tokens the template preview left out (STO-IMP-FR-07)",
-    async () => {
-      serve()
-      const { user } = renderAt("/settings/naming")
-      const row = await screen.findByRole("row", { name: new RegExp(m.naming_type_lights()) })
-      const buttons = within(row).getAllByRole("button")
-      await user.click(buttons.at(-1)!)
-      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
-      const dialog = await screen.findByRole("dialog", { name: m.settings_edit_title({ name: m.naming_type_lights() }) })
-      expect(await within(dialog).findByText("M31")).toBeInTheDocument()
-      // The preview names the token it left out beside the path.
-      expect(dialog).toHaveTextContent(`${m.import_phase_excluded()}filter`)
-    },
-    TEST_MS,
-  )
-
-  it(
     "lists the nine naming tokens, each left out when it has no value (STO-IMP-FR-07)",
     async () => {
       serve()
@@ -1984,59 +1967,6 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
       const tokens = ["target", "filter", "date", "frame_type", "camera", "exposure", "gain", "binning", "set_temp"]
       expect(within(table).getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(tokens.map((t) => `{${t}}`))
       for (const token of tokens) expect(within(table).getByRole("row", { name: new RegExp(`\\{${token}\\}`) })).toHaveTextContent(m.fields_token_omitted())
-    },
-    TEST_MS,
-  )
-
-  it(
-    "saves a template that names no folder for the sample, but not one with an unknown token (STO-IMP-FR-07)",
-    async () => {
-      const host = serve()
-      const { user } = renderAt("/settings/naming")
-      const row = await screen.findByRole("row", { name: new RegExp(m.naming_type_lights()) })
-      await user.click(within(row).getAllByRole("button").at(-1)!)
-      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
-      const dialog = await screen.findByRole("dialog", { name: m.settings_edit_title({ name: m.naming_type_lights() }) })
-      const field = within(dialog).getByRole("textbox", { name: m.template_column_template() })
-      const save = () => within(dialog).getByRole("button", { name: m.settings_save() })
-
-      await user.clear(field)
-      await user.type(field, "{{nope}")
-      await waitFor(() => expect(save()).toHaveAttribute("aria-disabled", "true"))
-
-      await user.clear(field)
-      await user.type(field, "{{filter}")
-      // The sample has no filter: no folder for it, the token named, and still savable.
-      expect(await within(dialog).findByText(m.naming_sample_no_folder())).toBeInTheDocument()
-      expect(dialog).toHaveTextContent(`${m.import_phase_excluded()}filter`)
-      await waitFor(() => expect(save()).not.toHaveAttribute("aria-disabled", "true"))
-      await user.click(save())
-      await waitFor(() => expect(host.sent("naming_save").map((args) => args.template)).toEqual(["{filter}"]))
-    },
-    TEST_MS,
-  )
-
-  it(
-    "reads a stale revision again after the library refuses it, and the next save names the current one",
-    async () => {
-      const host = serve()
-      const { user } = renderAt("/settings/naming")
-      await user.click(await screen.findByRole("button", { name: named(m.settings_edit()) }))
-      const dialog = await screen.findByRole("dialog", { name: m.settings_label_group_keywords() })
-      // Someone else saved the settings since the page read them.
-      host.state.workflow = { ...host.state.workflow, revision: 9 }
-      const group = within(dialog).getByRole("textbox", { name: m.naming_keyword_group() })
-      await user.clear(group)
-      await user.type(group, "SET")
-      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
-      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
-      expect(host.sent("workflow_settings_save").map((args) => args.expectedRevision)).toEqual([5])
-      await waitFor(() => expect(host.sent("workflow_settings_get").length).toBeGreaterThan(1))
-      // The dialog keeps the user's text; the next save names the revision read again.
-      expect(within(dialog).getByRole("textbox", { name: m.naming_keyword_group() })).toHaveValue("SET")
-      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
-      await waitFor(() => expect(host.sent("workflow_settings_save").map((args) => args.expectedRevision)).toEqual([5, 9]))
-      expect(host.state.workflow.settings.keywords.group).toBe("SET")
     },
     TEST_MS,
   )

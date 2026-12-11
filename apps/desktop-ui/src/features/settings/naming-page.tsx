@@ -4,27 +4,27 @@
  * (`naming_get`), and the GROUP and PANEL keyword names a new Project's View
  * folders use (the workflow settings' `keywords`).
  *
- * - Edit… previews the unsaved template against the frame type's built-in
- *   sample (`naming_preview`, which stores nothing) and saves it
- *   (`naming_save`); Use default saves the default, which stores no
- *   override. Restore defaults deletes every override.
- * - Group keywords Edit… saves the whole workflow settings document at the
- *   revision read, as Matching does.
+ * - Each frame type is a text field with its live preview beside it
+ *   (`naming_preview` against the built-in sample, which stores nothing);
+ *   Save writes it (`naming_save`); Use default saves the default, which
+ *   stores no override. Restore defaults deletes every override.
+ * - Each keyword (Group, Panel) has its own Edit…, which saves the whole
+ *   workflow settings document at the revision read, as Matching does.
  *
- * A refusal keeps the dialog open with the user's text.
+ * A refusal keeps the user's text.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Pencil } from "lucide-react"
 import { useState } from "react"
 import { library, type NamingFrameType, type NamingTemplate, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
-import { KeyValueList, PathText } from "@/components/app/data"
+import { PathText } from "@/components/app/data"
 import { type TemplateToken, TextField, TokenTable } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { Read, readError } from "./parts"
@@ -60,11 +60,20 @@ function namingTokens(m: Messages): TemplateToken[] {
   return tokens.map(([token, label, example]) => ({ token, label, example, fallback: "" }))
 }
 
-function templateColumns(m: Messages): Column<NamingTemplate>[] {
+type Keyword = "group" | "panel"
+interface KeywordRow {
+  id: Keyword
+  value: string
+}
+
+function keywordText(m: Messages, keyword: Keyword): string {
+  return keyword === "group" ? m.naming_keyword_group() : m.targets_panel()
+}
+
+function keywordColumns(m: Messages): Column<KeywordRow>[] {
   return [
-    { id: "type", header: m.session_frame_type(), rowHeader: true, sortValue: (t) => t.frameType, cell: (t) => frameTypeText(m, t.frameType) },
-    { id: "template", header: m.template_column_template(), truncate: true, sortValue: (t) => t.template, cell: (t) => <PathText path={t.template} truncate /> },
-    { id: "default", header: m.settings_default(), sortValue: (t) => (t.overridden ? 1 : 0), cell: (t) => (t.overridden ? m.settings_default_named({ name: t.defaultTemplate }) : m.settings_default()) },
+    { id: "keyword", header: m.apps_name(), rowHeader: true, sortValue: (k) => k.id, cell: (k) => keywordText(m, k.id) },
+    { id: "value", header: m.settings_matching_col_value(), sortValue: (k) => k.value, cell: (k) => <PathText path={k.value} /> },
   ]
 }
 
@@ -73,19 +82,10 @@ export function NamingPage() {
   const client = useQueryClient()
   const naming = useQuery(namingQuery())
   const workflow = useQuery(workflowQuery())
-  const [editing, setEditing] = useState<NamingTemplate | null>(null)
-  const [keywords, setKeywords] = useState(false)
+  const [keyword, setKeyword] = useState<Keyword | null>(null)
   const overridden = naming.data?.some((t) => t.overridden) ?? false
   const restore = m.settings_restore_defaults()
-  const rowActions = (t: NamingTemplate): MenuItem[] => [
-    { id: "edit-template", label: m.settings_edit(), opensDialog: true, run: () => setEditing(t) },
-    {
-      id: "use-default",
-      label: m.settings_use_default(),
-      unavailable: t.overridden ? undefined : { action: m.settings_use_default(), reason: m.settings_at_defaults(), blockers: [] },
-      run: () => settingsWrite(client, () => library.namingSave(t.frameType, t.defaultTemplate)),
-    },
-  ]
+  const keywordActions = (k: KeywordRow): MenuItem[] => [{ id: `edit-${k.id}`, label: m.settings_edit(), opensDialog: true, run: () => setKeyword(k.id) }]
   return (
     <SettingsPage
       title={m.settings_naming()}
@@ -103,93 +103,128 @@ export function NamingPage() {
     >
       <Read query={naming} label={m.naming_folder_templates()}>
         {(rows) => (
-          <ListSection
-            title={m.naming_folder_templates()}
-            table={{ label: m.naming_folder_templates(), rows, columns: templateColumns(m), getRowId: (t) => t.frameType, rowLabel: (t) => frameTypeText(m, t.frameType), rowActions }}
-          />
+          <SettingsSection title={m.naming_folder_templates()}>
+            {rows.map((t) => (
+              <TemplateRow key={`${t.frameType}\u0000${t.template}`} template={t} />
+            ))}
+          </SettingsSection>
         )}
       </Read>
       <Section title={m.fields_tokens()} level={3}>
         <TokenTable tokens={namingTokens(m)} omitWhenMissing={namingTokens(m).map((t) => t.token)} />
       </Section>
-      <Section
-        title={m.settings_label_group_keywords()}
-        level={3}
-        actions={workflow.data ? <ActionButton action={{ id: "edit-keywords", label: m.settings_edit(), icon: Pencil, opensDialog: true, run: () => setKeywords(true) }} /> : undefined}
-      >
-        <Read query={workflow} label={m.settings_label_group_keywords()}>
-          {(record) => (
-            <KeyValueList
-              items={[
-                { label: m.naming_keyword_group(), value: record.settings.keywords.group, mono: true },
-                { label: m.targets_panel(), value: record.settings.keywords.panel, mono: true },
-              ]}
+      <Read query={workflow} label={m.settings_label_group_keywords()}>
+        {(record) => (
+          <>
+            <ListSection
+              title={m.settings_label_group_keywords()}
+              table={{
+                label: m.settings_label_group_keywords(),
+                rows: [
+                  { id: "group", value: record.settings.keywords.group },
+                  { id: "panel", value: record.settings.keywords.panel },
+                ] satisfies KeywordRow[],
+                columns: keywordColumns(m),
+                getRowId: (k) => k.id,
+                rowLabel: (k) => keywordText(m, k.id),
+                rowActions: keywordActions,
+              }}
             />
-          )}
-        </Read>
-      </Section>
-      {editing ? <TemplateDialog template={editing} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
-      {workflow.data ? <KeywordsDialog record={workflow.data} open={keywords} onOpenChange={setKeywords} /> : null}
+            {keyword ? <KeywordDialog keyword={keyword} record={record} open onOpenChange={(open) => !open && setKeyword(null)} /> : null}
+          </>
+        )}
+      </Read>
     </SettingsPage>
   )
 }
 
-function TemplateDialog({ template, open, onOpenChange }: { template: NamingTemplate; open: boolean; onOpenChange: (open: boolean) => void }) {
+/** One frame type: its template field with the live preview beside it. The
+ * row remounts when the saved template changes, so a save or Use default
+ * resets the field to what is stored. */
+function TemplateRow({ template }: { template: NamingTemplate }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, shown } = useDialogForm(open, () => ({ template: template.template }))
-  const text = values.template.trim()
-  const preview = useQuery({ ...libraryQuery("namingPreview", template.frameType, text, null), enabled: open && text !== "" })
+  const [value, setValue] = useState(template.template)
+  const text = value.trim()
+  const preview = useQuery({ ...libraryQuery("namingPreview", template.frameType, text, null), enabled: text !== "" })
+  const name = frameTypeText(m, template.frameType)
   const label = m.settings_save()
   const errors = { template: text ? (preview.isError ? readError(m, preview.error) : undefined) : m.settings_template_required() }
+  const defaultLabel = m.settings_use_default()
   return (
-    <FormDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={m.settings_edit_title({ name: frameTypeText(m, template.frameType) })}
-      confirm={{ id: "save-template", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => settingsWrite(client, () => library.namingSave(template.frameType, text)) }}
-    >
-      <TextField label={m.template_column_template()} mono value={values.template} onChange={(next) => set({ template: next })} error={shown(errors, "template")} autoFocus />
-      <KeyValueList
-        items={[
-          // An empty path is a valid template that names no folder for this
-          // sample: it can be saved; only an invalid template is an error.
-          { label: m.fields_template_preview(), value: preview.data ? preview.data.relativePath ? <PathText path={preview.data.relativePath} /> : m.naming_sample_no_folder() : "–" },
-          { label: m.import_phase_excluded(), value: preview.data?.omitted.length ? preview.data.omitted.join(", ") : "–" },
-          { label: m.settings_default(), value: <PathText path={template.defaultTemplate} /> },
-        ]}
-      />
-    </FormDialog>
+    <TextField
+        label={name}
+        mono
+        value={value}
+        onChange={setValue}
+        description={
+          <>
+            {template.overridden ? m.settings_default_named({ name: template.defaultTemplate }) : m.settings_default()}
+            {" · "}
+            {/* An empty path is a valid template that names no folder for this
+                sample: it can be saved; only an invalid template is an error. */}
+            {m.fields_template_preview()}: {preview.data ? preview.data.relativePath ? <PathText path={preview.data.relativePath} /> : m.naming_sample_no_folder() : "–"}
+            {" · "}
+            {m.import_phase_excluded()}: {preview.data?.omitted.length ? preview.data.omitted.join(", ") : "–"}
+          </>
+        }
+        error={errors.template}
+        action={
+          <>
+            <ActionButton
+              action={{
+                id: `save-template-${template.frameType}`,
+                label,
+                kind: "primary",
+                unavailable: blockedByErrors(m, label, errors),
+                run: () => settingsWrite(client, () => library.namingSave(template.frameType, text)),
+              }}
+            />
+            <ActionButton
+              action={{
+                id: `use-default-${template.frameType}`,
+                label: defaultLabel,
+                unavailable: template.overridden ? undefined : { action: defaultLabel, reason: m.settings_at_defaults(), blockers: [] },
+                run: () => settingsWrite(client, () => library.namingSave(template.frameType, template.defaultTemplate)),
+              }}
+            />
+          </>
+        }
+    />
   )
 }
 
 const KEYWORD = /^[A-Za-z][A-Za-z0-9-]*$/
 
-function KeywordsDialog({ record, open, onOpenChange }: { record: WorkflowSettingsRecord_Serialize; open: boolean; onOpenChange: (open: boolean) => void }) {
+function KeywordDialog({ keyword, record, open, onOpenChange }: { keyword: Keyword; record: WorkflowSettingsRecord_Serialize; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, shown } = useDialogForm(open, () => ({ group: record.settings.keywords.group, panel: record.settings.keywords.panel }))
+  const other: Keyword = keyword === "group" ? "panel" : "group"
+  const { values, set, shown } = useDialogForm(open, () => ({ name: record.settings.keywords[keyword] }))
   const label = m.settings_save()
-  const check = (name: string) => (KEYWORD.test(name.trim()) ? undefined : m.settings_keyword_invalid({ name: name.trim() || "–" }))
+  const kind = keywordText(m, keyword)
+  const name = values.name.trim()
   const errors = {
-    group: check(values.group),
-    panel: check(values.panel) ?? (values.panel.trim().toLowerCase() === values.group.trim().toLowerCase() ? m.settings_keyword_same({ kind: m.naming_keyword_group(), name: values.panel.trim() }) : undefined),
+    name: KEYWORD.test(name)
+      ? name.toLowerCase() === record.settings.keywords[other].toLowerCase()
+        ? m.settings_keyword_same({ kind: keywordText(m, other), name })
+        : undefined
+      : m.settings_keyword_invalid({ name: name || "–" }),
   }
   return (
     <FormDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={m.settings_label_group_keywords()}
+      title={m.settings_edit_title({ name: kind })}
       confirm={{
         id: "save-keywords",
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, keywords: { group: values.group.trim(), panel: values.panel.trim() } }, record.revision)),
+        run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, keywords: { ...record.settings.keywords, [keyword]: name } }, record.revision)),
       }}
     >
-      <TextField label={m.naming_keyword_group()} mono value={values.group} onChange={(group) => set({ group })} error={shown(errors, "group")} autoFocus />
-      <TextField label={m.targets_panel()} mono value={values.panel} onChange={(panel) => set({ panel })} error={shown(errors, "panel")} />
+      <TextField label={kind} mono value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />
     </FormDialog>
   )
 }
