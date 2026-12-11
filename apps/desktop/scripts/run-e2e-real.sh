@@ -83,7 +83,7 @@ listening_addresses() {
 listener_owners() {
   {
     if command -v ss >/dev/null 2>&1; then
-      ss -ltnp 2>/dev/null | awk -v port=":${e2e_port}" '
+      { ss -ltnp 2>/dev/null || true; } | awk -v port=":${e2e_port}" '
         substr($4, length($4) - length(port) + 1) == port {
           s = $0
           while (match(s, /pid=[0-9]+/)) {
@@ -92,8 +92,10 @@ listener_owners() {
           }
         }'
     fi
+    # lsof exits 1 when nothing matches: that is "no owners", not a failure,
+    # so it must never abort the caller under set -e and pipefail.
     if command -v lsof >/dev/null 2>&1; then
-      lsof -nP -iTCP:"${e2e_port}" -sTCP:LISTEN -Fpn 2>/dev/null |
+      { lsof -nP -iTCP:"${e2e_port}" -sTCP:LISTEN -Fpn 2>/dev/null || true; } |
         awk '/^p/ { pid = substr($0, 2) } /^n/ { print substr($0, 2), pid }'
     fi
   } | normalize_addresses
@@ -125,18 +127,49 @@ preview_ready() {
 }
 
 no_socket_table() {
-  echo "ERROR: cannot read the socket table (need a working 'ss' or 'netstat'), so ownership of :${e2e_port} cannot be proven; not running the suite." >&2
+  echo "ERROR: cannot read the socket table (need a working 'ss' or 'netstat' that lists listeners), so ownership of :${e2e_port} cannot be proven; not running the suite." >&2
   exit 1
 }
 
-# Preflight: any :${e2e_port} listener in either socket table, or one that ss
-# or lsof names, means the port is taken. An unreadable table fails closed.
-# An empty table does not prove the port free; readiness below still requires
-# the preview to appear in a table and own every listener.
-taken="$(listening_addresses)" || no_socket_table
-owners="$(listener_owners)"
-taken="$(printf '%s\n%s\n' "$taken" "$(awk '{ print $1 }' <<<"$owners")" | sed '/^$/d' | sort -u)"
-if [ -n "$taken" ]; then
+# The preflight's one view of the port. Prints exactly one word:
+#   BUSY    - a table that answered lists a :5173 listener (IPv4 or IPv6), or
+#             ss -p / lsof names an owner of one;
+#   FREE    - at least one table gave usable LISTEN rows (any port) and none
+#             is on :5173;
+#   UNKNOWN - no table gave a usable LISTEN row: both failed, or answered with
+#             only a header or nothing (ss does that without its proc table).
+# A table with no rows proves nothing, so it never counts as FREE.
+port_state() {
+  local out usable=0 busy=0
+  if command -v ss >/dev/null 2>&1 && out="$(ss -ltn 2>/dev/null)"; then
+    awk '$1 == "LISTEN" { found = 1 } END { exit !found }' <<<"$out" && usable=1
+    awk -v port="${e2e_port}" '$1 == "LISTEN" && $4 ~ ("[:.]" port "$") { found = 1 } END { exit !found }' <<<"$out" && busy=1
+  fi
+  if command -v netstat >/dev/null 2>&1 && out="$(netstat -an 2>/dev/null)"; then
+    awk '$NF == "LISTEN" { found = 1 } END { exit !found }' <<<"$out" && usable=1
+    awk -v port="${e2e_port}" '$NF == "LISTEN" && $4 ~ ("[:.]" port "$") { found = 1 } END { exit !found }' <<<"$out" && busy=1
+  fi
+  [ -n "$(listener_owners)" ] && busy=1
+  if [ "$busy" = 1 ]; then echo BUSY
+  elif [ "$usable" = 1 ]; then echo FREE
+  else echo UNKNOWN
+  fi
+}
+
+# Preflight: build only on FREE. UNKNOWN is retried a few times (a table can
+# answer empty for a moment), then fails closed. Readiness below keeps its own
+# rule: the preview must appear in a table and own every listener.
+state=UNKNOWN
+for _ in $(seq 1 "${E2E_PORT_STATE_TRIES:-5}"); do
+  state="$(port_state)"
+  [ "$state" = UNKNOWN ] || break
+  sleep 0.2
+done
+[ "$state" = UNKNOWN ] && no_socket_table
+if [ "$state" = BUSY ]; then
+  owners="$(listener_owners)" || owners=""
+  taken="$(listening_addresses)" || taken=""
+  taken="$(printf '%s\n%s\n' "$taken" "$(awk '{ print $1 }' <<<"$owners")" | sed '/^$/d' | sort -u)"
   holder=""
   holder_pid="$(awk 'NF > 1 { print $2; exit }' <<<"$owners")"
   [ -n "${holder_pid:-}" ] && holder="$(readlink "/proc/${holder_pid}/cwd" 2>/dev/null || true)"

@@ -12,27 +12,35 @@ setup() {
   : >"$CALLS"
   mkdir -p "$TEST_ROOT/bin"
 
-  # ss prints the fixture the preview stub wrote, or nothing; SS_MODE=fail
-  # makes it fail as a sandbox that refuses netlink would.
+  # ss prints its fixture; SS_MODE=fail, or no fixture, makes it fail as a
+  # sandbox that refuses netlink would. No stub succeeds without its fixture.
   cat >"$TEST_ROOT/bin/ss" <<'EOF'
 #!/usr/bin/env bash
 [ "${SS_MODE:-}" = fail ] && exit 1
-cat "$TEST_ROOT/ss.out" 2>/dev/null || true
+[ -f "$TEST_ROOT/ss.out" ] || exit 1
+cat "$TEST_ROOT/ss.out"
 EOF
-  # netstat -an prints a macOS-style socket table fixture; NETSTAT_MODE=fail
-  # makes it fail.
+  # netstat -an prints a macOS-style socket table fixture; NETSTAT_MODE=fail,
+  # or no fixture, makes it fail.
   cat >"$TEST_ROOT/bin/netstat" <<'EOF'
 #!/usr/bin/env bash
 [ "${NETSTAT_MODE:-}" = fail ] && exit 1
-cat "$TEST_ROOT/netstat.out" 2>/dev/null || true
+[ -f "$TEST_ROOT/netstat.out" ] || exit 1
+cat "$TEST_ROOT/netstat.out"
 EOF
-  # lsof -F prints the fixture (p<pid> and n<address> lines); the preflight
-  # form succeeds only when the fixture names a listener.
+  # lsof -F prints the fixture (p<pid> and n<address> lines). Like real lsof
+  # it exits 1 when nothing matches: no fixture, or an empty one.
   cat >"$TEST_ROOT/bin/lsof" <<'EOF'
 #!/usr/bin/env bash
-case " $* " in *" -Fpn "*) cat "$TEST_ROOT/lsof.out" 2>/dev/null; exit 0 ;; esac
-[ -s "$TEST_ROOT/lsof.out" ]
+[ -s "$TEST_ROOT/lsof.out" ] || exit 1
+cat "$TEST_ROOT/lsof.out"
 EOF
+  # Default tables: real, non-empty, a listener on another port only. Tests
+  # and preview modes replace them.
+  ss_header="State Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
+  export ss_header
+  printf '%s\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n' "$ss_header" >"$TEST_ROOT/ss.out"
+  printf 'tcp4 0 0 *.22 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
   # pnpm build succeeds; `pnpm exec vite` behaves per PREVIEW_MODE.
   cat >"$TEST_ROOT/bin/pnpm" <<'EOF'
 #!/usr/bin/env bash
@@ -64,12 +72,15 @@ case "${PREVIEW_MODE:-'exit'}" in
   # Ours only on [::1]: the intended 127.0.0.1 listener is missing.
   v6-only) printf '%s users:(("node",pid=%s,fd=21))\n' "$v6" $$ >"$TEST_ROOT/ss.out" ;;
   # No ss: the macOS socket table lists ours, lsof names us as owner.
-  netstat-own) printf 'tcp4 0 0 127.0.0.1.5173 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
+  netstat-own) echo "$ss_header" >"$TEST_ROOT/ss.out"
+    printf 'tcp4 0 0 127.0.0.1.5173 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
     printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
   # ss and netstat succeed with empty tables; only lsof names the preview.
-  lsof-only) printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
+  lsof-only) echo "$ss_header" >"$TEST_ROOT/ss.out"; : >"$TEST_ROOT/netstat.out"
+    printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
   # The fallback table lists ours plus an IPv4 wildcard that lsof misses.
-  netstat-v4-foreign) printf 'tcp4 0 0 127.0.0.1.5173 *.* LISTEN\ntcp4 0 0 *.5173 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
+  netstat-v4-foreign) echo "$ss_header" >"$TEST_ROOT/ss.out"
+    printf 'tcp4 0 0 127.0.0.1.5173 *.* LISTEN\ntcp4 0 0 *.5173 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
     printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
   hang) ;;
 esac
@@ -287,8 +298,38 @@ teardown() {
   run ! grep -q '^cargo' "$CALLS"
 }
 
-@test "preflight: a free port with readable tables proceeds" {
+@test "preflight: a valid table with other ports and lsof exiting 1 starts the build" {
+  [ ! -e "$TEST_ROOT/lsof.out" ]
+  run lsof -nP -iTCP:5173 -sTCP:LISTEN -Fpn
+  [ "$status" -eq 1 ]
   PREVIEW_MODE=own run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   grep -q '^pnpm build' "$CALLS"
+  grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "preflight: a header-only ss and an empty netstat are UNKNOWN; no build" {
+  echo "$ss_header" >"$TEST_ROOT/ss.out"
+  : >"$TEST_ROOT/netstat.out"
+  E2E_PORT_STATE_TRIES=2 PREVIEW_MODE=own run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot read the socket table"* ]]
+  run ! grep -q '^pnpm' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
+}
+
+@test "preflight: a 5173 listener in ss is BUSY; no build" {
+  printf '%s\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\nLISTEN 0 511 127.0.0.1:5173 0.0.0.0:*\n' "$ss_header" >"$TEST_ROOT/ss.out"
+  PREVIEW_MODE=own run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already in use"* ]]
+  run ! grep -q '^pnpm' "$CALLS"
+}
+
+@test "preflight: an IPv6 5173 listener in ss is BUSY; no build" {
+  printf '%s\nLISTEN 0 511 [::1]:5173 [::]:*\n' "$ss_header" >"$TEST_ROOT/ss.out"
+  PREVIEW_MODE=own run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already in use"* ]]
+  run ! grep -q '^pnpm' "$CALLS"
 }
