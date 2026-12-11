@@ -28,7 +28,9 @@ export const newCapturesQuery = () => libraryQuery("libraryNewCaptures")
 export const lastScanQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, 1)
 export const issuesQuery = () => libraryQuery("libraryIssues")
 export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts")
-export const sessionsQuery = (filter: SessionFilter | null) => libraryQuery("libraryListSessions", null, false, filter, 0, SESSION_PAGE)
+/** One page of the Sessions read, `offset` sessions in. */
+export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
+export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
 /** Every session of `filter`, read page by page until a short page: Pending work counts all of them, so its list must hold all of them. */
 export const allSessionsQuery = (filter: SessionFilter | null) =>
   queryOptions({
@@ -44,6 +46,7 @@ export const allSessionsQuery = (filter: SessionFilter | null) =>
     },
   })
 const listPage = (filter: SessionFilter | null, offset: number) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))
+
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)

@@ -352,6 +352,62 @@ pub async fn resume_run(pool: &SqlitePool, plan_id: &str, run_id: &str) -> DbRes
 
 // ── Per-item state transitions ────────────────────────────────────────────────
 
+/// Journal that the executor is about to run a `pending` item: set it
+/// `applying` before any filesystem step. Boot recovery treats an item left
+/// `applying` as interrupted, so an item whose outcome never reached the
+/// database is held for review instead of run again by resume. Counters are
+/// unchanged: the outcome flush moves them, and recovery counts `applying` as
+/// pending.
+///
+/// A row that is no longer `pending` is not touched. When a late Skip has
+/// already marked it `skipped` the answer is [`ItemStart::Skipped`]: the item
+/// must not run. Any other zero-row result is [`ItemStart::Missed`].
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure; the
+/// caller must then not run the item.
+pub async fn item_start_applying(
+    pool: &SqlitePool,
+    plan_id: &str,
+    item_id: &str,
+) -> DbResult<ItemStart> {
+    let changed = sqlx::query(
+        "UPDATE plan_items SET item_state = 'applying' \
+         WHERE id = ? AND plan_id = ? AND item_state = 'pending'",
+    )
+    .bind(item_id)
+    .bind(plan_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if changed == 1 {
+        return Ok(ItemStart::Started);
+    }
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT item_state FROM plan_items WHERE id = ? AND plan_id = ?")
+            .bind(item_id)
+            .bind(plan_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(match state.as_deref() {
+        Some("skipped") => ItemStart::Skipped,
+        other => ItemStart::Missed(other.unwrap_or("missing").to_owned()),
+    })
+}
+
+/// Result of [`item_start_applying`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemStart {
+    /// The row moved `pending -> applying`; the item may touch the disk.
+    Started,
+    /// A Skip committed first: the row reads `skipped`; the item must not run.
+    Skipped,
+    /// No row moved for another reason (the state found, or `missing`); the
+    /// item must not run and the run should pause.
+    Missed(String),
+}
+
 /// Transition a failed item back to `applying` (per-item retry within a run).
 /// Decrements items_failed.
 ///
@@ -1087,6 +1143,31 @@ pub async fn count_recovered_items(
          GROUP BY plan_id ORDER BY plan_id ASC",
     )
     .bind(format!("{INTERRUPTED_CODE}%"))
+    .bind(serde_json::to_string(plan_ids).unwrap_or_default())
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Of `plan_ids`, the plans with a `plan_item.persist_divergence` audit
+/// marker: a run that could not save an outcome it observed (GF-15). Their
+/// saved item states may not match the disk, so they need the user's review.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn plans_with_divergence(
+    pool: &SqlitePool,
+    plan_ids: &[String],
+) -> DbResult<Vec<String>> {
+    if plan_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT json_extract(payload, '$.planId') FROM audit_log_entry \
+         WHERE trigger = 'plan_item.persist_divergence' \
+           AND json_extract(payload, '$.planId') IN (SELECT value FROM json_each(?)) \
+         ORDER BY 1 ASC",
+    )
     .bind(serde_json::to_string(plan_ids).unwrap_or_default())
     .fetch_all(pool)
     .await?)

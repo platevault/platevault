@@ -212,6 +212,18 @@ impl ProfileInput {
     }
 }
 
+/// How corrected header values reach an application (PREP-FR-03). Apply
+/// plans isolated patched copies for every profile: a Configuration proof
+/// only says the application can load the View, not that it takes corrected
+/// values from its settings.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum CorrectionRoute {
+    #[default]
+    PatchedCopies,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -221,6 +233,9 @@ pub struct Profile {
     pub kind: ProfileKind,
     pub executable: Option<NativePath>,
     pub args: Vec<String>,
+    /// How Apply delivers this profile's corrected values. Read by the
+    /// Applications page; Apply matches on the same enum.
+    pub correction_route: CorrectionRoute,
     pub capability_evidence: CapabilityEvidence,
     pub revision: Revision,
     pub created_at: String,

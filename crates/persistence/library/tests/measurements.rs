@@ -779,3 +779,31 @@ async fn reviewed_imports_confirm_once_within_candidates_and_against_unchanged_a
     assert_eq!(drifted[0].drift, Drift::Differs);
     assert_eq!(drifted[0].value, Some(2.5));
 }
+
+/// A refused import review names its known field (spec 063 FR-045).
+#[tokio::test]
+async fn a_refused_import_review_names_its_field() {
+    let ix = indexed().await;
+    let field = |error: LibraryError| {
+        let path = error.field().unwrap_or_else(|| panic!("{error:?} names no field"));
+        let wire = error.response(None, None).field.map(|field| field.to_string());
+        assert_eq!(wire.as_deref(), Some(path.as_str()), "the wire names the field");
+        path.to_string()
+    };
+    let mut no_scope = review_input(&ix);
+    no_scope.scope.clear();
+    let error = ix.catalog.create_import_review(&no_scope).await.unwrap_err();
+    assert_eq!(field(error), "scope");
+    let mut no_digest = review_input(&ix);
+    no_digest.source.sha256 = "  ".into();
+    let error = ix.catalog.create_import_review(&no_digest).await.unwrap_err();
+    assert_eq!(field(error), "source.sha256");
+    let mut repeated = review_input(&ix);
+    repeated.columns[3].position = 1;
+    let error = ix.catalog.create_import_review(&repeated).await.unwrap_err();
+    assert_eq!(field(error), "columns.3.position");
+    let mut twice = review_input(&ix);
+    twice.scope = vec![ix.assets[0].id, ix.assets[1].id, ix.assets[0].id];
+    let error = ix.catalog.create_import_review(&twice).await.unwrap_err();
+    assert_eq!(field(error), "scope.2");
+}

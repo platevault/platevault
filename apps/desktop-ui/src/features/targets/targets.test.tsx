@@ -918,7 +918,8 @@ describe("Targets filter bar", () => {
       const row_ = await bar()
       await within(row_).findByRole("button", { name: new RegExp(`^${m.filter_bar_presets()}`) })
       expect(screen.getAllByRole("searchbox")).toHaveLength(1)
-      expect(within(row_).getByRole("searchbox", { name: m.targets_filter_search_label() })).toBeInTheDocument()
+      // J14 S1: the label names the field; a placeholder repeating it is explanation copy.
+      expect(within(row_).getByRole("searchbox", { name: m.targets_filter_search_label() })).not.toHaveAttribute("placeholder")
       for (const name of [m.targets_catalogues(), m.domain_suitable_filters(), m.targets_favourite(), m.filter_bar_presets()])
         expect(screen.getAllByRole("button", { name: new RegExp(`^${name}`) }).filter((b) => b.getAttribute("aria-haspopup") !== null)).toHaveLength(1)
       for (const name of [m.criteria_min_altitude(), m.criteria_min_duration()]) expect(within(row_).getAllByRole("spinbutton", { name: new RegExp(name) })).toHaveLength(1)
