@@ -123,7 +123,7 @@ fn assert_refused(cmd: &str, error: &Value, field: &str, code: &str) {
 }
 
 /// A request for `cmd` that decodes, with `page.limit` set to `limit`.
-fn request(cmd: &str, limit: Value) -> Value {
+fn request(cmd: &str, limit: &Value) -> Value {
     match cmd {
         "panel_group_query" => json!({ "panelGroupId": ID }),
         "mosaic_query" => json!({ "mosaicId": ID }),
@@ -169,7 +169,7 @@ fn bad_field_names_the_field() {
         let (args, field, code) = match cmd {
             "panel_group_query" => (json!({}), "panelGroupId", "missing"),
             "mosaic_query" => (json!({ "mosaicId": 7 }), "mosaicId", "invalid"),
-            _ => (request(cmd, json!(501)), "page.limit", "page_limit_out_of_range"),
+            _ => (request(cmd, &json!(501)), "page.limit", "page_limit_out_of_range"),
         };
         let error = shell.invoke(cmd, &json!({ "request": args })).expect_err(cmd);
         assert_refused(cmd, &error, field, code);
@@ -180,7 +180,7 @@ fn bad_field_names_the_field() {
 fn page_limit_of_wrong_type_names_page_limit() {
     let shell = Shell::new();
     for cmd in COMMANDS.iter().filter(|cmd| !cmd.ends_with("_query")) {
-        let args = json!({ "request": request(cmd, json!(false)) });
+        let args = json!({ "request": request(cmd, &json!(false)) });
         let error = shell.invoke(cmd, &args).expect_err(cmd);
         assert_refused(cmd, &error, "page.limit", "invalid");
     }
@@ -190,7 +190,7 @@ fn page_limit_of_wrong_type_names_page_limit() {
 fn decodable_request_reaches_the_handler() {
     let shell = Shell::new();
     for cmd in COMMANDS {
-        let reply = shell.invoke(cmd, &json!({ "request": request(cmd, json!(50)) }));
+        let reply = shell.invoke(cmd, &json!({ "request": request(cmd, &json!(50)) }));
         if let Err(error) = reply {
             assert!(error.is_object(), "{cmd} refused before its handler: {error}");
             assert_ne!(error["code"], "validation.request_invalid", "{cmd}: {error}");
