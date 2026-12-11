@@ -1549,3 +1549,144 @@ async fn a_pass_read_before_a_copy_started_is_stale() {
     let again = catalog.begin_output_copy(world.project, &evidence, &destination, &planned).await;
     refused(&again.unwrap_err(), "Copy to Output is already running");
 }
+
+// ── Adopting a Processing offer (astro_plan-6ccwa, CAL-FR-06/07) ─────────────
+
+/// A registered Calibration location with a `masters/` folder.
+async fn calibration_location(world: &World) -> (Location, PathBuf) {
+    let root = world.temp.path().join("Calibration");
+    fs::create_dir_all(root.join("masters")).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(
+            NativePath::from_path(&root),
+            "Calibration".into(),
+            LocationRole::Calibration,
+        )
+        .await
+        .unwrap();
+    (location, root)
+}
+
+/// The Project's one offered master dark, offered by the watcher.
+async fn offered_dark(world: &World) -> (ProcessingMasterOffer, PathBuf) {
+    let dark = world.processing().join("WBPP/master/masterDark_300s.fit");
+    stack(&dark, &MASTER_DARK);
+    let watch = world.watch();
+    world.settled(&watch).await;
+    watch.shutdown().await;
+    let offers = world.offers().await;
+    assert_eq!(offers.len(), 1, "{offers:#?}");
+    (offers[0].clone(), dark)
+}
+
+fn offer_source(offer: &ProcessingMasterOffer) -> AdoptionSource {
+    AdoptionSource::Offer { offer_id: offer.id, expected_sha256: offer.sha256.clone() }
+}
+
+fn into_masters(location: &Location) -> AdoptionDestination {
+    AdoptionDestination {
+        location_id: location.id,
+        relative_path: native("masters/masterDark_300s.fit"),
+    }
+}
+
+#[tokio::test]
+async fn an_offered_master_is_reviewed_as_itself_and_adopted_verified() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+    let before = fs::read(&dark).unwrap();
+
+    let review = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap();
+    assert_eq!(review.source.asset_id, None, "an offer is never an asset");
+    assert_eq!(review.source.location_id, None);
+    let offered = review.source.offer.as_ref().expect("the review names the offer");
+    assert_eq!((offered.offer_id, offered.project_id), (offer.id, world.project));
+    assert_eq!(offered.folder, NativePath::from_path(&world.processing()));
+    assert_eq!(review.source.relative_path, offer.path);
+    assert_eq!(review.source.sha256, digest(&dark));
+    assert_eq!(review.classification.kind, InputKind::Dark);
+    assert!(matches!(
+        &review.origin,
+        MasterOrigin::Processing { offer_id, project_id, .. }
+            if *offer_id == offer.id && *project_id == world.project
+    ));
+    assert!(!root.join("masters/masterDark_300s.fit").exists(), "review writes no file");
+
+    let operation = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    assert_eq!(operation.state, AdoptionState::Completed, "{operation:#?}");
+    let installed = root.join("masters/masterDark_300s.fit");
+    assert_eq!(digest(&installed), offer.sha256, "the copy holds the offered bytes");
+    assert_eq!(fs::read(&dark).unwrap(), before, "the Processing file is left in place");
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Adopted);
+    let again = world
+        .library
+        .calibration_review_adoption(
+            &offer_source(&offer),
+            &AdoptionDestination {
+                location_id: calibration.id,
+                relative_path: native("masters/again.fit"),
+            },
+        )
+        .await
+        .unwrap_err();
+    refused(&again, "already adopted");
+}
+
+#[tokio::test]
+async fn an_offer_whose_bytes_changed_after_review_registers_nothing() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+    let review = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap();
+    stack(&dark, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "21")]);
+
+    let operation = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    assert_eq!(operation.state, AdoptionState::Failed, "{operation:#?}");
+    assert!(operation.master.is_none(), "nothing is registered");
+    assert!(!root.join("masters/masterDark_300s.fit").exists(), "no copy is kept");
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Offered, "the offer stays");
+}
+
+#[tokio::test]
+async fn an_offer_review_refuses_stale_bytes_and_an_occupied_destination() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, dark) = offered_dark(&world).await;
+
+    let stale = AdoptionSource::Offer { offer_id: offer.id, expected_sha256: "00".repeat(32) };
+    let error = world
+        .library
+        .calibration_review_adoption(&stale, &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    refused(&error, "refresh the offer");
+
+    write(&root.join("masters/masterDark_300s.fit"), b"someone else's file");
+    let error = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), LibraryErrorCode::IdentityConflict, "{error}");
+    assert_eq!(fs::read(root.join("masters/masterDark_300s.fit")).unwrap(), b"someone else's file");
+
+    fs::remove_file(root.join("masters/masterDark_300s.fit")).unwrap();
+    stack(&dark, &[("IMAGETYP", "'Dark'"), ("STACKCNT", "21")]);
+    let error = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    refused(&error, "no longer holds the offered master's bytes");
+}
