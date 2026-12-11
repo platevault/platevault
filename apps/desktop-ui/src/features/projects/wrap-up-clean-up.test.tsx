@@ -15,6 +15,7 @@ import type { CleanUpEntry, CleanUpReview, NativePathWire, ProjectInputs_Seriali
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { m } from "@/lib/i18n"
+import { formatBytes } from "@/lib/format"
 import { createShellRouter } from "@/routes"
 import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
@@ -69,6 +70,7 @@ const edited: CleanUpEntry = {
   preselected: false,
 }
 const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, entries })
+const link = copy("Light_004.fits", { kind: { kind: "placed", seq: 2, placement: { kind: "symlink" } }, preselected: false })
 
 type Answer = (args: Record<string, unknown>) => unknown
 
@@ -208,6 +210,56 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(box).toBeChecked()
     await user.keyboard(" ")
     expect(box).not.toBeChecked()
+  })
+
+  it("groups the selection into the View and View (previous), then reviews what goes to the Trash, which links are deleted and what stays", async () => {
+    const user = userEvent.setup()
+    host({ project_clean_up_review: () => review([free, { ...link, preselected: true }, leftover]) })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    expect(within(dialog).getByText(`${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}`)).toBeInTheDocument()
+    expect(within(dialog).getByText(`${m.project_previous_title()} · ${m.wrapup_items({ count: 1 })}`)).toBeInTheDocument()
+    const line = (label: string, count: number, bytes: number) => m.dialog_group({ label, count, size: formatBytes(bytes) })
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_trash(), 1, 2048))).toBeInTheDocument()
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_delete(), 1, 2048))).toBeInTheDocument()
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_stay(), 1, 8))).toBeInTheDocument()
+    // Unticking a copy moves it to what stays; the review names the original each entry relies on.
+    await user.click(within(rowOf("View/Ha/Light_002.fits")).getByRole("checkbox"))
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_trash(), 0, 0))).toBeInTheDocument()
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_stay(), 2, 2056))).toBeInTheDocument()
+    await user.click(within(dialog).getByText(line(m.wrapup_cleanup_review_delete(), 1, 2048)))
+    expect(within(dialog).getByText(m.wrapup_cleanup_original_path({ path: "/Astro/Captures/Light_004.fits" }))).toBeInTheDocument()
+  })
+
+  it("keeps each processed entry on the page with its outcome once Clean up runs", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      project_clean_up_review: () => review([free, link, copy("Light_005.fits")]),
+      project_clean_up: () => ({
+        record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+        viewRemoved: false,
+        results: [
+          { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "trashed" } },
+          { path: path("View/Ha/Light_004.fits"), outcome: { outcome: "deleted" } },
+          { path: path("View/Ha/Light_005.fits"), outcome: { outcome: "kept", reason: { code: "source_unavailable", detail: "" } } },
+        ],
+      }),
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_004.fits" }) }))
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    // What it did stays on the page once the dialog closes.
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    const result = await screen.findByRole("table", { name: m.wrapup_cleanup_done({ deleted: 1, trashed: 1, kept: 1 }) })
+    const outcome = (file: string) => within(result).getByText(file).closest("tr")!.textContent
+    expect(outcome("View/Ha/Light_002.fits")).toContain(m.wrapup_cleanup_outcome_trashed())
+    expect(outcome("View/Ha/Light_004.fits")).toContain(m.wrapup_cleanup_outcome_deleted())
+    expect(outcome("View/Ha/Light_005.fits")).toContain(m.reason_source_unavailable())
   })
 
   it("says so when the View has nothing left to clean up", async () => {

@@ -21,12 +21,13 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type ActionResult, type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library, type NativePathWire } from "@/api/ipc"
+import { type ActionResult, type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library, type NativePathWire, type SessionSummary } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import type { Action, Column } from "@/components/app/contracts"
+import { FileReview } from "@/components/app/confirm-dialog"
+import type { Action, Column, FileRow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { Notice, type PageNotice } from "@/components/app/feedback"
 import { SelectField } from "@/components/app/fields"
@@ -52,9 +53,20 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
 
 const isConflict = (result: ActionResult<unknown>) => !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 
+/** Each session's own files, from and to, under its name (STO-FR-06); until every name reads, one group, so two unread sessions never share a label. */
+function SessionFiles({ m, sessions, names }: { m: Messages; sessions: ArchiveSessionOffer[]; names: ReadonlyMap<string, SessionSummary> }) {
+  const rowsOf = (files: ArchiveFile[]) => files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))
+  const shown = sessions.filter((s) => s.files.length > 0)
+  const groups = shown.every((s) => names.has(s.sessionId))
+    ? shown.map((s) => ({ label: labelOf(m, names, s.sessionId), rows: rowsOf(s.files), defaultOpen: true }))
+    : [{ label: m.wrapup_archive_moves(), rows: rowsOf(shown.flatMap((s) => s.files)), defaultOpen: true }]
+  return <FileReview key={groups.map((g) => g.label).join("\n")} groups={groups} />
+}
+
 interface LinkRow {
   link: KeptViewLink
   file: ArchiveFile
+  sessionId: string
 }
 
 export function ArchiveSessionsDialog({
@@ -97,10 +109,10 @@ export function ArchiveSessionsDialog({
   const drifted = !whole && !reading && planRead.data !== undefined && !matches
   const moves = settledPlan ? settledPlan.sessions.flatMap((s) => s.files) : []
   const bytes = moves.reduce((t, f) => t + f.sizeBytes, 0)
-  const byAsset = new Map(moves.map((f) => [f.assetId, f]))
+  const byAsset = new Map((settledPlan?.sessions ?? []).flatMap((s) => s.files.map((file) => [file.assetId, { file, sessionId: s.sessionId }] as const)))
   const links: LinkRow[] = (settledPlan?.links ?? []).flatMap((link) => {
-    const file = byAsset.get(link.assetId)
-    return file ? [{ link, file }] : []
+    const found = byAsset.get(link.assetId)
+    return found ? [{ link, ...found }] : []
   })
   const offline = target !== undefined && target.availability !== "available"
   const lowOnSpace = target?.freeBytes != null && target.freeBytes < bytes
@@ -151,14 +163,10 @@ export function ArchiveSessionsDialog({
     { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
     { id: "status", header: m.dialog_col_status(), cell: (s) => offerStatus(m, s), sortValue: (s) => offerStatus(m, s), truncate: true },
   ]
-  const fileColumns: Column<ArchiveFile>[] = [
-    { id: "from", header: m.dialog_col_from(), cell: (f) => pathText(f.from), sortValue: (f) => pathText(f.from), rowHeader: true, truncate: true },
-    { id: "to", header: m.dialog_col_to(), cell: (f) => pathText(f.to), sortValue: (f) => pathText(f.to), truncate: true },
-    { id: "size", header: m.dialog_col_size(), cell: (f) => formatBytes(f.sizeBytes), sortValue: (f) => f.sizeBytes, align: "right" },
-  ]
   const linkColumns: Column<LinkRow>[] = [
     { id: "link", header: m.wrapup_cleanup_link(), cell: (r) => pathText(r.link.link), sortValue: (r) => pathText(r.link.link), rowHeader: true, truncate: true },
     { id: "project", header: m.project_noun(), cell: (r) => r.link.project, sortValue: (r) => r.link.project, truncate: true },
+    { id: "session", header: m.project_col_session(), cell: (r) => labelOf(m, names, r.sessionId), sortValue: (r) => labelOf(m, names, r.sessionId), truncate: true },
     { id: "current", header: m.wrapup_link_current(), cell: (r) => pathText(r.file.from), sortValue: (r) => pathText(r.file.from), truncate: true },
     { id: "proposed", header: m.wrapup_link_proposed(), cell: (r) => pathText(r.file.to), sortValue: (r) => pathText(r.file.to), truncate: true },
   ]
@@ -203,7 +211,7 @@ export function ArchiveSessionsDialog({
       {lowOnSpace ? <Notice tone="warning" title={m.sessions_archive_low_space()} /> : null}
       {all.isError || planRead.isError ? <Notice tone="warning" title={m.home_read_failed()} /> : null}
       {selection ? <BoxTable label={m.wrapup_archive_title()} rows={rows} columns={sessionColumns} getRowId={(s) => s.sessionId} empty={m.wrapup_nothing_to_archive()} /> : null}
-      {moves.length > 0 ? <BoxTable label={m.wrapup_archive_moves()} rows={moves} columns={fileColumns} getRowId={(f) => f.assetId} /> : null}
+      {moves.length > 0 ? <SessionFiles m={m} sessions={settledPlan?.sessions ?? []} names={names} /> : null}
       {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
     </FormDialog>
   )

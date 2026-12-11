@@ -23,6 +23,7 @@ import { type ReactNode, useRef, useState } from "react"
 import { library, type WrapUpStatus, type WrapUpStep } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action, Blocker, FlowStep, StepFlow } from "@/components/app/contracts"
+import { KeyValueList } from "@/components/app/data"
 import { SegmentedField } from "@/components/app/fields"
 import { type DialogCommitOptions, FormDialog } from "@/components/app/form-dialog"
 import type { Messages } from "@/lib/i18n"
@@ -137,6 +138,7 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
           <RecordedStep m={m} status={status} step={viewing as WrapUpStep} />
         ) : last ? (
           <>
+            <PriorSteps m={m} status={status} />
             <SegmentedField
               label={m.projects_wrap_up_finish()}
               value={finish}
@@ -166,6 +168,15 @@ function RecordedStep({ m, status, step }: { m: Messages; status: WrapUpStatus; 
       {skipped ? m.projects_wrap_up_step_skipped({ step: label }) : m.projects_wrap_up_step_done({ step: label })}
     </p>
   )
+}
+
+/** Finish lists how each earlier step ended, as recorded (J28 S5). */
+function PriorSteps({ m, status }: { m: Messages; status: WrapUpStatus }) {
+  const items = WRAP_UP_FLOW.slice(0, -1).map((step) => {
+    const outcome = status.records.find((r) => r.step === step)?.outcome
+    return { label: wrapUpFlowLabel(m, step), value: outcome === "skipped" ? m.status_skipped() : outcome === "finished" ? m.status_done() : "–" }
+  })
+  return <KeyValueList items={items} />
 }
 
 /** Finish's choice, reset to Archive each time the dialog opens. */
