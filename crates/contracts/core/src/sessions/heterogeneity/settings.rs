@@ -332,8 +332,9 @@ impl MatchingSettings {
         ];
 
         let mut issues = Vec::new();
+        let mut in_range = [true; 12];
         for &(field, idx, min, max, warning) in RANGE_CHECKS {
-            check_range(&mut issues, field, values[idx], min, max, warning);
+            in_range[idx] = check_range(&mut issues, field, values[idx], min, max, warning);
         }
         if (self.mosaic.residual_sky_rotation_cap_deg.get() - 10.0).abs() > f64::EPSILON {
             issues.push(issue(
@@ -390,7 +391,7 @@ impl MatchingSettings {
         if self.fixed_rules != FixedMatchingRules::default() {
             issues.push(issue("settings.fixed_rule_changed", SettingsSeverity::Red, "fixedRules"));
         }
-        cross_constraints(&self.stored_units(), &mut issues);
+        cross_constraints(&self.stored_units(), &in_range, &mut issues);
         let valid = !issues.iter().any(|item| item.severity == SettingsSeverity::Red);
         SettingsValidation { valid, issues: bounded(issues), effective: self.clone() }
     }
@@ -447,6 +448,7 @@ fn issue(code: &str, severity: SettingsSeverity, field_path: &str) -> SettingsIs
     }
 }
 
+/// Records the range issue; returns whether the value is within its hard bounds.
 fn check_range(
     issues: &mut Vec<SettingsIssue>,
     field: &str,
@@ -454,14 +456,17 @@ fn check_range(
     min: f64,
     max: f64,
     warning: Option<(f64, bool)>,
-) {
+) -> bool {
     if !(min..=max).contains(&value.get()) {
         issues.push(issue("settings.out_of_bounds", SettingsSeverity::Red, field));
-    } else if let Some((boundary, warn_above)) = warning {
+        return false;
+    }
+    if let Some((boundary, warn_above)) = warning {
         if (warn_above && value.get() > boundary) || (!warn_above && value.get() < boundary) {
             issues.push(issue("settings.warning.risky_value", SettingsSeverity::Yellow, field));
         }
     }
+    true
 }
 
 /// A decimal in its stored integer unit, rounded as storage rounds it.
@@ -472,19 +477,57 @@ fn stored(value: FiniteDecimal, scale: f64) -> i64 {
 
 /// The SQL cross checks of `matching_settings_revision`, on the stored
 /// integer units, so a sum such as `0.189 + 0.5` cannot drift past `0.689`.
-fn cross_constraints(v: &[i64; 12], issues: &mut Vec<SettingsIssue>) {
-    let checks: [(bool, &str, &str); 7] = [
-        (v[3] > v[0], "settings.sibling_coverage_stricter", "sibling.coverageMinPercent"),
-        (v[4] < v[1], "settings.sibling_center_stricter", "sibling.centerSeparationMaxPercent"),
-        (v[5] < v[2], "settings.sibling_rotation_stricter", "sibling.rotationMaxDeg"),
-        (v[6] >= v[7], "settings.mosaic_overlap_order", "mosaic.overlapMinPercent"),
-        (v[7] > v[3] - 100_000, "settings.mosaic_sibling_gap", "mosaic.overlapMaxPercent"),
-        (v[9] < v[8] + 500, "settings.dark_thermal_gap", "darkThermal.severeDeg"),
-        (v[11] <= v[10], "settings.flat_orientation_order", "flatOrientation.redAboveDeg"),
+/// A check whose operand failed its range check is skipped (that field is
+/// already red); arithmetic is checked, and an overflow is an out-of-bounds
+/// issue, never a panic or a wrapped comparison.
+fn cross_constraints(v: &[i64; 12], in_range: &[bool; 12], issues: &mut Vec<SettingsIssue>) {
+    let checks: [(usize, usize, Option<bool>, &str, &str); 7] = [
+        (
+            3,
+            0,
+            Some(v[3] > v[0]),
+            "settings.sibling_coverage_stricter",
+            "sibling.coverageMinPercent",
+        ),
+        (
+            4,
+            1,
+            Some(v[4] < v[1]),
+            "settings.sibling_center_stricter",
+            "sibling.centerSeparationMaxPercent",
+        ),
+        (5, 2, Some(v[5] < v[2]), "settings.sibling_rotation_stricter", "sibling.rotationMaxDeg"),
+        (6, 7, Some(v[6] >= v[7]), "settings.mosaic_overlap_order", "mosaic.overlapMinPercent"),
+        (
+            7,
+            3,
+            v[3].checked_sub(100_000).map(|gap| v[7] > gap),
+            "settings.mosaic_sibling_gap",
+            "mosaic.overlapMaxPercent",
+        ),
+        (
+            9,
+            8,
+            v[8].checked_add(500).map(|gap| v[9] < gap),
+            "settings.dark_thermal_gap",
+            "darkThermal.severeDeg",
+        ),
+        (
+            11,
+            10,
+            Some(v[11] <= v[10]),
+            "settings.flat_orientation_order",
+            "flatOrientation.redAboveDeg",
+        ),
     ];
-    for (failed, code, field) in checks {
-        if failed {
-            issues.push(issue(code, SettingsSeverity::Red, field));
+    for (a, b, failed, code, field) in checks {
+        if !(in_range[a] && in_range[b]) {
+            continue;
+        }
+        match failed {
+            Some(true) => issues.push(issue(code, SettingsSeverity::Red, field)),
+            Some(false) => {}
+            None => issues.push(issue("settings.out_of_bounds", SettingsSeverity::Red, field)),
         }
     }
 }
