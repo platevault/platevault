@@ -48,12 +48,12 @@ use crate::layout::VIEW_FOLDER;
 use crate::library::{blocking, Library};
 use crate::ArchiveRefused::{ArchiveFolder as Folder, File, UnverifiedCopy, ViewLink};
 use crate::{
-    inventory, ArchiveDestinationCheck, ArchiveFile, ArchiveMoveOutcome, ArchiveOriginals,
-    ArchiveProgress, ArchiveRefused, ArchiveReview, ArchiveSelection, ArchiveSessionOffer,
-    Availability, CloseReport, CloseRequest, EntryEvidence, EntryKind, FileIdentity, ItemChange,
-    ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, MeasurementMethod,
-    NamingFallback, NativePath, ObservationFingerprint, ReasonCode, Revision, StorageItem,
-    StorageItemDraft, StorageOperationState, TransferDestination, Writability,
+    inventory, ArchiveDestinationCheck, ArchiveEmptyReason, ArchiveFile, ArchiveMoveOutcome,
+    ArchiveOriginals, ArchiveProgress, ArchiveReview, ArchiveSelection, ArchiveSessionOffer, Availability,
+    CloseReport, CloseRequest, EntryEvidence, EntryKind, FileIdentity, ItemChange, ItemOutcome,
+    ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, MeasurementMethod, NamingFallback,
+    NativePath, ObservationFingerprint, ReasonCode, Revision, StorageItem, StorageItemDraft,
+    StorageOperationState, TransferDestination, Writability,
 };
 
 /// What an archive asks while it runs.
@@ -416,6 +416,8 @@ impl Library {
                     .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
             hex::encode(Sha256::digest(encoded))
         };
+        let empty_reason =
+            drafts.is_empty().then(|| empty_reason(&offers, destination_refusal.is_some()));
         Ok(Plan {
             review: ArchiveReview {
                 project_id: project,
@@ -425,6 +427,7 @@ impl Library {
                 destination_check,
                 destination_refusal,
                 digest,
+                empty_reason,
             },
             drafts,
         })
@@ -834,6 +837,27 @@ fn journal_refusal(item: &StorageItem) -> ArchiveRefused {
 }
 
 /// `path` below `location`'s root.
+/// Why a review with no selectable session is empty, in
+/// [`ArchiveEmptyReason`]'s order.
+fn empty_reason(offers: &[ArchiveSessionOffer], destination_refused: bool) -> ArchiveEmptyReason {
+    let with_files: Vec<&ArchiveSessionOffer> =
+        offers.iter().filter(|offer| !offer.files.is_empty()).collect();
+    if offers.is_empty() {
+        ArchiveEmptyReason::NoSessions
+    } else if with_files.is_empty() {
+        ArchiveEmptyReason::NoFiles
+    } else if destination_refused {
+        ArchiveEmptyReason::DestinationRefused
+    } else {
+        let kept = with_files.iter().filter(|offer| !offer.kept_by.is_empty()).count();
+        let held = with_files.len() - kept;
+        ArchiveEmptyReason::NoneMovable {
+            kept: u32::try_from(kept).unwrap_or(u32::MAX),
+            held: u32::try_from(held).unwrap_or(u32::MAX),
+        }
+    }
+}
+
 fn absolute(
     locations: &BTreeMap<Uuid, Location>,
     location: Uuid,
