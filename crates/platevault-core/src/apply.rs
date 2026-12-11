@@ -2364,7 +2364,7 @@ impl Run<'_> {
 
 impl Run<'_> {
     /// Link Siril's working sets to the installed View (PREP-FR-17,
-    /// PREP-AC-37), only to folders the View holds.
+    /// PREP-AC-37), only to files the View holds.
     async fn install_siril(
         &self,
         inputs: &ApplyInputs,
@@ -2372,15 +2372,14 @@ impl Run<'_> {
     ) -> Result<(), LibraryError> {
         let sets = plan::siril_sets(&inputs.basis, &inputs.metadata)
             .map_err(|blocker| refusal(&[blocker]))?;
-        let folders: BTreeSet<PathBuf> = manifest
+        let view: Vec<(PathBuf, crate::EntrySource)> = manifest
             .entries
             .iter()
-            .filter_map(|entry| entry.path.to_path_buf().ok())
-            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .filter_map(|entry| Some((entry.path.to_path_buf().ok()?, entry.source)))
             .collect();
         let project = self.project.clone();
         blocking(move || {
-            Ok(siril::install(&project, &sets, &folders)
+            Ok(siril::install(&project, &sets, &view)
                 .map_err(|(path, error)| LibraryError::from_io(&path, &error)))
         })
         .await?

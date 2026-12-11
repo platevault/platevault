@@ -403,31 +403,6 @@ fn walk_kind(path: &Path, follow_symlinks: bool) -> io::Result<WalkKind> {
     })
 }
 
-/// Create a symlink from `source` to `destination`, pointing at a
-/// **folder** (`std::os::windows::fs::symlink_dir` on Windows; never a
-/// junction).
-///
-/// # Errors
-///
-/// Returns the underlying `io::Error` from the platform symlink call, or an
-/// "unsupported platform" error on targets that are neither unix nor
-/// windows.
-pub fn create_dir_symlink(source: &Path, destination: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, destination)
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_dir(source, destination)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (source, destination);
-        Err(io::Error::other("symlink not supported on this platform"))
-    }
-}
-
 /// Create a symlink from `source` to `destination`, pointing at a **file**
 /// (`std::os::windows::fs::symlink_file` on Windows — this crate does not
 /// yet materialize directory junctions; see `Materialization::Junction`

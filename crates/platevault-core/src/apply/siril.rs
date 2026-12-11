@@ -3,21 +3,28 @@
 
 //! Siril's working sets (spec 069 PREP-FR-07/17, PREP-AC-37): each set is a
 //! folder of `Processing/Siril/` whose `lights/`, `flats/`, `darks/` and
-//! `biases/` are folder symlinks into `View/`, in either View mode. Siril
-//! works and writes inside the set, outside `View/` and `Output/`; the View
-//! stays its input. Links are relative, so they follow the Project folder.
+//! `biases/` are folders holding a file symlink per View file, in either
+//! View mode. They are real folders, not folder links, so `..` from inside
+//! one is the set: Siril's own scripts (`cd lights`, `convert light
+//! -out=../process`) then work and write inside the set, outside `View/`
+//! and `Output/`; the View stays its input. Links are relative, so they
+//! follow the Project folder.
 //!
 //! shortcut: a set of an earlier Apply whose lights no longer sit in the View
 //! keeps its folder and stale links; prune those once a Siril rerun's output
 //! there has a review of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use uuid::Uuid;
+
 use super::plan::SirilSet;
 use crate::layout::{PROCESSING_FOLDER, VIEW_FOLDER};
+use crate::EntrySource;
 
 /// Siril's folder in `Processing/`.
 pub const SIRIL_FOLDER: &str = "Siril";
@@ -30,9 +37,9 @@ pub fn root(project: &Path) -> PathBuf {
     project.join(PROCESSING_FOLDER).join(SIRIL_FOLDER)
 }
 
-/// What a link of a set points at: `View/<folder>` from inside the set.
-fn target(view_folder: &Path) -> PathBuf {
-    Path::new("..").join("..").join("..").join(VIEW_FOLDER).join(view_folder)
+/// What a link in a set's Siril folder points at: `View/<file>` from there.
+fn target(view_file: &Path) -> PathBuf {
+    Path::new("../../../..").join(VIEW_FOLDER).join(view_file)
 }
 
 fn is_link(path: &Path) -> Option<bool> {
@@ -41,28 +48,48 @@ fn is_link(path: &Path) -> Option<bool> {
         .map(|metadata| fs_pathsafe::is_link_or_junction_metadata(&metadata))
 }
 
+/// A link Apply made: it points into `View/` from inside a Siril folder.
+fn ours(path: &Path) -> bool {
+    is_link(path) == Some(true)
+        && fs::read_link(path).is_ok_and(|to| to.starts_with(target(Path::new(""))))
+}
+
+/// Whether `folder`, a set's Siril folder, holds only links Apply made.
+/// Missing counts as ours.
+fn ours_folder(folder: &Path) -> bool {
+    match fs::symlink_metadata(folder) {
+        Err(_) => true,
+        Ok(metadata)
+            if !metadata.is_dir() || fs_pathsafe::is_link_or_junction_metadata(&metadata) =>
+        {
+            false
+        }
+        Ok(_) => fs::read_dir(folder).is_ok_and(|entries| {
+            entries.into_iter().all(|entry| entry.is_ok_and(|entry| ours(&entry.path())))
+        }),
+    }
+}
+
 /// The first path in the way of `sets`: a folder on the way that is a link
-/// or not a folder, or a set's Siril folder that is not a link Apply made.
-/// Apply never replaces what it didn't make.
+/// or not a folder, or a set's Siril folder that holds anything but links
+/// Apply made. Apply never replaces what it didn't make.
 pub fn occupied(project: &Path, sets: &[SirilSet]) -> Option<PathBuf> {
     let root = root(project);
-    for folder in [project.join(PROCESSING_FOLDER), root.clone()] {
-        if let Ok(metadata) = fs::symlink_metadata(&folder) {
+    let folders = [project.join(PROCESSING_FOLDER), root.clone()]
+        .into_iter()
+        .chain(sets.iter().map(|set| root.join(&set.name)));
+    for path in folders {
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
             if !metadata.is_dir() || fs_pathsafe::is_link_or_junction_metadata(&metadata) {
-                return Some(folder);
+                return Some(path);
             }
         }
     }
     for set in sets {
         let folder = root.join(&set.name);
-        if let Ok(metadata) = fs::symlink_metadata(&folder) {
-            if !metadata.is_dir() || fs_pathsafe::is_link_or_junction_metadata(&metadata) {
-                return Some(folder);
-            }
-        }
         for kind in KINDS {
             let path = folder.join(kind);
-            if is_link(&path) == Some(false) || (is_link(&path) == Some(true) && !ours(&path)) {
+            if !ours_folder(&path) {
                 return Some(path);
             }
         }
@@ -70,20 +97,49 @@ pub fn occupied(project: &Path, sets: &[SirilSet]) -> Option<PathBuf> {
     None
 }
 
-/// A link Apply made: it points into `View/` from inside its set.
-fn ours(path: &Path) -> bool {
-    fs::read_link(path).is_ok_and(|to| to.starts_with(target(Path::new(""))))
+/// The input a View entry places: a master or raw calibration set.
+fn input(source: &EntrySource) -> Option<Uuid> {
+    match source {
+        EntrySource::Light { .. } => None,
+        EntrySource::CalibrationFrame { session_id, .. } => Some(*session_id),
+        EntrySource::Master { master_id, .. } => Some(*master_id),
+    }
 }
 
-fn remove_link(path: &Path) -> io::Result<()> {
-    // A folder link on Windows is removed as a folder; elsewhere as a file.
-    fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+/// The links `set` takes, by Siril folder: link name to View file.
+fn wanted(
+    set: &SirilSet,
+    view: &[(PathBuf, EntrySource)],
+) -> BTreeMap<&'static str, BTreeMap<OsString, PathBuf>> {
+    let mut all: BTreeMap<&'static str, BTreeMap<OsString, PathBuf>> = BTreeMap::new();
+    for link in &set.links {
+        for (file, source) in view {
+            if file.parent() != Some(link.folder.as_path())
+                || link.input.is_some_and(|id| input(source) != Some(id))
+            {
+                continue;
+            }
+            let Some(name) = file.file_name() else { continue };
+            let names = all.entry(link.kind).or_default();
+            // Two light folders can hold the same file name.
+            let mut unique = name.to_os_string();
+            if names.contains_key(&unique) {
+                let mut prefixed = link.folder.file_name().unwrap_or_default().to_os_string();
+                prefixed.push("_");
+                prefixed.push(name);
+                unique = prefixed;
+            }
+            names.entry(unique).or_insert_with(|| file.clone());
+        }
+    }
+    all
 }
 
-/// Install `sets` in `project`: each set's folder, and a link for each kind
-/// whose View folder the applied View holds (`view_folders`, relative to
-/// `View/`). A link of an earlier Apply that points elsewhere is replaced,
-/// and one for a kind the set no longer takes is removed.
+/// Install `sets` in `project`: each set whose lights the applied View holds
+/// (`view`: each View file, relative to `View/`, with what it places) gets
+/// its folder and a link per View file of each kind. A link of an earlier
+/// Apply that is no longer wanted is removed, and so is a Siril folder
+/// left empty.
 ///
 /// # Errors
 /// The first path that can't be made, or that something Apply didn't make
@@ -91,48 +147,50 @@ fn remove_link(path: &Path) -> io::Result<()> {
 pub fn install(
     project: &Path,
     sets: &[SirilSet],
-    view_folders: &BTreeSet<PathBuf>,
+    view: &[(PathBuf, EntrySource)],
 ) -> Result<(), (PathBuf, io::Error)> {
     let root = root(project);
     for set in sets {
-        let Some((_, lights)) = set.links.iter().find(|(kind, _)| *kind == "lights") else {
-            continue;
-        };
-        if !view_folders.contains(lights) {
+        let wanted = wanted(set, view);
+        if !wanted.contains_key("lights") {
             continue;
         }
         let folder = root.join(&set.name);
-        fs::create_dir_all(&folder).map_err(|error| (folder.clone(), error))?;
         for kind in KINDS {
             let path = folder.join(kind);
-            let wanted = set
-                .links
-                .iter()
-                .find(|(name, view_folder)| *name == kind && view_folders.contains(view_folder))
-                .map(|(_, view_folder)| target(view_folder));
-            match (is_link(&path), wanted) {
-                (None | Some(false), None) => {}
-                (None, Some(to)) => {
-                    fs_pathsafe::create_dir_symlink(&to, &path).map_err(|error| (path, error))?;
-                }
-                (Some(true), wanted) => {
-                    let current = fs::read_link(&path).ok();
-                    if wanted.is_some() && current == wanted {
-                        continue;
-                    }
-                    if !ours(&path) {
-                        if wanted.is_none() {
-                            continue;
-                        }
-                        return Err((path, not_ours()));
-                    }
-                    remove_link(&path).map_err(|error| (path.clone(), error))?;
-                    if let Some(to) = wanted {
-                        fs_pathsafe::create_dir_symlink(&to, &path)
-                            .map_err(|error| (path, error))?;
+            if !ours_folder(&path) {
+                return Err((path, not_ours()));
+            }
+            let links = wanted.get(kind);
+            if let Ok(entries) = fs::read_dir(&path) {
+                for entry in entries {
+                    let entry = entry.map_err(|error| (path.clone(), error))?;
+                    let link = entry.path();
+                    let keep = links
+                        .and_then(|links| links.get(&entry.file_name()))
+                        .is_some_and(|file| fs::read_link(&link).ok() == Some(target(file)));
+                    if !keep {
+                        fs::remove_file(&link).map_err(|error| (link, error))?;
                     }
                 }
-                (Some(false), Some(_)) => return Err((path, not_ours())),
+            }
+            let Some(links) = links else {
+                if path.exists() {
+                    fs::remove_dir(&path).map_err(|error| (path, error))?;
+                }
+                continue;
+            };
+            fs::create_dir_all(&path).map_err(|error| (path.clone(), error))?;
+            let made: BTreeSet<OsString> = fs::read_dir(&path)
+                .map_err(|error| (path.clone(), error))?
+                .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+                .collect();
+            for (name, file) in links {
+                if !made.contains(name) {
+                    let link = path.join(name);
+                    fs_pathsafe::create_symlink(&target(file), &link)
+                        .map_err(|error| (link, error))?;
+                }
             }
         }
     }
@@ -147,23 +205,33 @@ fn not_ours() -> io::Error {
 mod tests {
     use super::*;
 
+    use super::super::plan::SirilLink;
+
     fn set(name: &str, links: &[(&'static str, &str)]) -> SirilSet {
         SirilSet {
             name: name.into(),
-            links: links.iter().map(|(kind, folder)| (*kind, PathBuf::from(folder))).collect(),
+            links: links
+                .iter()
+                .map(|(kind, folder)| SirilLink { kind, folder: folder.into(), input: None })
+                .collect(),
         }
     }
 
-    fn view(project: &Path, folders: &[&str]) -> BTreeSet<PathBuf> {
+    fn light() -> EntrySource {
+        EntrySource::Light { capture_key: Uuid::nil(), asset_id: Uuid::nil() }
+    }
+
+    /// An `a.fits` in each of `folders` of the View.
+    fn view(project: &Path, folders: &[&str]) -> Vec<(PathBuf, EntrySource)> {
         for folder in folders {
             fs::create_dir_all(project.join(VIEW_FOLDER).join(folder)).unwrap();
             fs::write(project.join(VIEW_FOLDER).join(folder).join("a.fits"), b"x").unwrap();
         }
-        folders.iter().map(PathBuf::from).collect()
+        folders.iter().map(|folder| (Path::new(folder).join("a.fits"), light())).collect()
     }
 
-    /// PREP-AC-37: each set's Siril folders are folder links that Siril can
-    /// follow into the View, one set per group and filter.
+    /// PREP-AC-37: each set's Siril folders hold a link per View file, one
+    /// set per group and filter.
     #[test]
     fn a_set_links_its_view_folders_and_reads_through_them() {
         let dir = tempfile::tempdir().unwrap();
@@ -185,10 +253,11 @@ mod tests {
         install(&project, &sets, &held).unwrap();
         let folder = root(&project).join("Ha_300s");
         for kind in KINDS {
-            let link = folder.join(kind);
-            assert!(is_link(&link).unwrap(), "{kind} is a link");
+            let link = folder.join(kind).join("a.fits");
+            assert_eq!(is_link(&folder.join(kind)), Some(false), "{kind} is a real folder");
+            assert!(is_link(&link).unwrap(), "{kind}/a.fits is a link");
             assert!(fs::read_link(&link).unwrap().is_relative());
-            assert_eq!(fs::read(link.join("a.fits")).unwrap(), b"x");
+            assert_eq!(fs::read(&link).unwrap(), b"x");
         }
         // Installing again keeps every link.
         install(&project, &sets, &held).unwrap();
@@ -205,6 +274,7 @@ mod tests {
         install(&project, &first, &held).unwrap();
         let folder = root(&project).join("Ha");
         assert_eq!(is_link(&folder.join("darks")), None, "Darks/ itself holds no file");
+        assert_eq!(is_link(&folder.join("lights/a.fits")), Some(true));
         let second = [set(
             "Ha",
             &[("lights", "NIGHT_2026-10-14/Lights/Ha_300s"), ("darks", "Darks/GAIN_120")],
@@ -296,24 +366,34 @@ mod tests {
         found
     }
 
-    /// PREP-FR-17: Siril follows a set's folder links, and its output stays
-    /// in the set, never in `View/`. Needs `siril-cli` on PATH, so it runs
-    /// only when asked: `cargo test -p platevault_core --lib -- --ignored
-    /// siril_follows_a_sets_links`.
+    /// PREP-FR-17: Siril follows a set's links, and its output stays in the
+    /// set, never in `View/`, with one set holding both exposures of a
+    /// filter. On the folder-link layout (bafa93ea) this failed: `..` from
+    /// inside `lights/` was the View folder. Needs `siril-cli` on PATH (with
+    /// a display, such as `xvfb-run -a`), so it runs only when asked:
+    /// `cargo test -p platevault_core --lib -- --ignored siril_follows`.
     #[test]
     #[ignore = "needs siril-cli on PATH"]
     fn siril_follows_a_sets_links_and_writes_only_in_the_set() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("NGC 7000");
-        let lights = "NIGHT_2026-10-14/Lights/Ha_300s";
-        let held = view(&project, &[lights]);
-        fs::remove_file(project.join(VIEW_FOLDER).join(lights).join("a.fits")).unwrap();
-        for (name, value) in [("light_001.fits", 100), ("light_002.fits", 300)] {
-            fs::write(project.join(VIEW_FOLDER).join(lights).join(name), fits(value)).unwrap();
+        let night = "NIGHT_2026-10-14/Lights";
+        let mut held = Vec::new();
+        for (exposure, value) in [("Ha_300s", 300), ("Ha_60s", 60)] {
+            let folder = Path::new(night).join(exposure);
+            fs::create_dir_all(project.join(VIEW_FOLDER).join(&folder)).unwrap();
+            fs::write(project.join(VIEW_FOLDER).join(&folder).join("light_001.fits"), fits(value))
+                .unwrap();
+            held.push((folder.join("light_001.fits"), light()));
         }
         let before = tree(&project.join(VIEW_FOLDER));
-        install(&project, &[set("Ha_300s", &[("lights", lights)])], &held).unwrap();
-        let folder = root(&project).join("Ha_300s");
+        let lights = [
+            ("lights", "NIGHT_2026-10-14/Lights/Ha_300s"),
+            ("lights", "NIGHT_2026-10-14/Lights/Ha_60s"),
+        ];
+        install(&project, &[set("Ha", &lights)], &held).unwrap();
+        let folder = root(&project).join("Ha");
+        assert_eq!(fs::read_dir(folder.join("lights")).unwrap().count(), 2, "both exposures");
         // Siril's own preprocessing steps: convert from `lights/` into a
         // sibling folder, then stack from there.
         fs::write(

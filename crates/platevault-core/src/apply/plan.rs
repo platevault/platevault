@@ -357,7 +357,8 @@ fn lit<'a>(
 struct SessionFolders {
     group: Option<String>,
     night: String,
-    light: Option<String>,
+    /// The flat folder's name: the light folder's without the exposure.
+    flat: Option<String>,
     lights: PathBuf,
     flats: PathBuf,
     darks: (PathBuf, Placed),
@@ -380,9 +381,8 @@ fn session_folders(
         let group_root: PathBuf = group_folder.clone().map(PathBuf::from).unwrap_or_default();
         let night = night_folder(session.night, flat_index[index]);
         let night_dir = group_root.join(&night);
-        let light = names.light_folder(settings);
         let mut lights = night_dir.join("Lights");
-        lights.extend(light.clone());
+        lights.extend(names.light_folder(settings));
         let in_night = Placed { group_id: Some(group.id), night: session.night };
         let mut flats = night_dir.join("Flats");
         flats.extend(names.flat_folder(settings));
@@ -400,7 +400,7 @@ fn session_folders(
         all.push(SessionFolders {
             group: group_folder,
             night,
-            light,
+            flat: names.flat_folder(settings),
             lights,
             flats,
             darks: calibration(&dark_per_night, "Darks"),
@@ -412,22 +412,35 @@ fn session_folders(
 
 /// One Siril working set (PREP-FR-17): a folder of
 /// `Processing/Siril/` whose `lights/`, `flats/`, `darks/` and `biases/`
-/// link the View folders one light set and its calibration sit in.
+/// hold a link per View file of its lights and their calibration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SirilSet {
     /// One path component.
     pub name: String,
-    /// Each Siril folder and the View folder it links, relative to `View/`;
-    /// a kind the lights take nothing of is absent.
-    pub links: Vec<(&'static str, PathBuf)>,
+    /// What each Siril folder links; a kind the lights take nothing of is
+    /// absent, and `lights` may name several View folders.
+    pub links: Vec<SirilLink>,
+}
+
+/// The View files one Siril folder of a set links.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SirilLink {
+    /// `lights`, `flats`, `darks` or `biases`.
+    pub kind: &'static str,
+    /// Relative to `View/`.
+    pub folder: PathBuf,
+    /// Only the folder's files of this master or raw set; `None` for all.
+    pub input: Option<Uuid>,
 }
 
 /// Siril's working sets (PREP-FR-17, PREP-AC-37): one per group and
-/// filter, and per night when the group and filter span several night
-/// folders, since a folder link reaches one View folder. A set is named by
-/// its group folder, then its night folder when needed, then its light
-/// folder. Kinds no session of the set pins are left out; the installer
-/// links only folders the applied View holds.
+/// filter, with every exposure of its lights, and per night when the group
+/// and filter span several night folders, since each night has its own
+/// flats. A set is named by its group folder, then its night folder when
+/// needed, then its flat folder's name. Each calibration kind takes the pin
+/// of the set's first session that pins one, so a set mixing exposures
+/// takes the darks of one exposure. Kinds no session of the set pins are
+/// left out; the installer links only files the applied View holds.
 ///
 /// # Errors
 /// As [`plan`] for folder names.
@@ -440,32 +453,48 @@ pub fn siril_sets(
     let mut nights: BTreeMap<(Option<&str>, Option<&str>), BTreeSet<&str>> = BTreeMap::new();
     for folders in &folders {
         nights
-            .entry((folders.group.as_deref(), folders.light.as_deref()))
+            .entry((folders.group.as_deref(), folders.flat.as_deref()))
             .or_default()
             .insert(folders.night.as_str());
     }
-    let mut sets: BTreeMap<PathBuf, SirilSet> = BTreeMap::new();
+    let mut sets: BTreeMap<String, SirilSet> = BTreeMap::new();
     for ((_, session, _), folders) in lit.iter().zip(&folders) {
-        let several = nights[&(folders.group.as_deref(), folders.light.as_deref())].len() > 1;
+        let several = nights[&(folders.group.as_deref(), folders.flat.as_deref())].len() > 1;
         let mut parts: Vec<&str> = folders.group.iter().map(String::as_str).collect();
         if several {
             parts.push(&folders.night);
         }
-        parts.push(folders.light.as_deref().unwrap_or("Lights"));
-        let set = sets.entry(folders.lights.clone()).or_insert_with(|| SirilSet {
-            name: layout::fitted(&parts.join("_")),
-            links: vec![("lights", folders.lights.clone())],
-        });
+        parts.push(folders.flat.as_deref().unwrap_or("Lights"));
+        let key = parts.join("_");
+        let set = sets
+            .entry(key.clone())
+            .or_insert_with(|| SirilSet { name: layout::fitted(&key), links: Vec::new() });
+        if !set.links.iter().any(|link| link.kind == "lights" && link.folder == folders.lights) {
+            set.links.push(SirilLink {
+                kind: "lights",
+                folder: folders.lights.clone(),
+                input: None,
+            });
+        }
         for (kind, siril, folder) in [
             (InputKind::Flat, "flats", &folders.flats),
             (InputKind::Dark, "darks", &folders.darks.0),
             (InputKind::Bias, "biases", &folders.bias.0),
         ] {
-            let pinned = session.calibration.kind(kind).target().is_some();
-            if pinned && !set.links.iter().any(|(name, _)| *name == siril) {
-                set.links.push((siril, folder.clone()));
+            let Some(target) = session.calibration.kind(kind).target() else { continue };
+            if !set.links.iter().any(|link| link.kind == siril) {
+                let input = Some(target.input.id());
+                set.links.push(SirilLink { kind: siril, folder: folder.clone(), input });
             }
         }
+    }
+    for set in sets.values_mut() {
+        set.links.sort_by_key(|link| {
+            (
+                ["lights", "flats", "darks", "biases"].iter().position(|kind| *kind == link.kind),
+                link.folder.clone(),
+            )
+        });
     }
     Ok(sets.into_values().collect())
 }
@@ -985,7 +1014,7 @@ mod tests {
                 let links = set
                     .links
                     .into_iter()
-                    .map(|(kind, folder)| (kind, folder.to_string_lossy().into_owned()))
+                    .map(|link| (link.kind, link.folder.to_string_lossy().into_owned()))
                     .collect();
                 (set.name, links)
             })
@@ -1026,7 +1055,7 @@ mod tests {
                 ["Ha", "OIII"].map(|filter| {
                     let root = format!("GROUP_{group}/{night}");
                     (
-                        format!("GROUP_{group}_{filter}_300s"),
+                        format!("GROUP_{group}_{filter}"),
                         vec![
                             ("lights", format!("{root}/Lights/{filter}_300s")),
                             ("flats", format!("{root}/Flats/{filter}")),
@@ -1052,6 +1081,34 @@ mod tests {
             ],
         )]);
         let names: Vec<String> = sets(&layout).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, ["NIGHT_2026-10-12_Ha_300s", "NIGHT_2026-10-13_Ha_300s"]);
+        assert_eq!(names, ["NIGHT_2026-10-12_Ha", "NIGHT_2026-10-13_Ha"]);
+    }
+
+    /// Review of PR 2242, finding 2 (PREP-FR-17): one set per group and
+    /// filter takes every exposure of its lights, and the darks of one
+    /// exposure.
+    #[test]
+    fn siril_takes_every_exposure_of_a_filter_in_one_set() {
+        let night = date!(2026 - 10 - 14);
+        let long = session(1, night, &[10], raw(5, &[50], night), raw(70, &[700], night));
+        let mut short = session(2, night, &[11], raw(5, &[50], night), raw(71, &[710], night));
+        short.meta = meta("Ha", 60.0, "ASI2600MM");
+        let layout = layout(vec![("RedCat", vec![long, short])]);
+        let found = sets(&layout);
+        let lights: Vec<&str> = found
+            .iter()
+            .flat_map(|(_, links)| links.iter())
+            .filter(|(kind, _)| *kind == "lights")
+            .map(|(_, folder)| folder.as_str())
+            .collect();
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Ha"], "{found:#?}");
+        assert_eq!(
+            lights,
+            ["NIGHT_2026-10-14/Lights/Ha_300s", "NIGHT_2026-10-14/Lights/Ha_60s"],
+            "{found:#?}"
+        );
+        let darks = found[0].1.iter().filter(|(kind, _)| *kind == "darks").count();
+        assert_eq!(darks, 1, "the darks of one exposure: {found:#?}");
     }
 }
