@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest"
+import type { Issue, IssueView } from "@/api/ipc"
+import { m } from "@/lib/i18n"
+import { counterPages } from "./status-bar"
+
+const library = (kind: Issue["kind"], severity: Issue["severity"], count: number): Issue => ({
+  id: kind,
+  fingerprint: kind,
+  kind,
+  severity,
+  count,
+  bytes: null,
+  name: null,
+  owner: { kind: "library" },
+  page: { kind: "sessions" },
+  dismissable: true,
+})
+
+const view = (issues: Issue[]): IssueView => {
+  const pages: IssueView["pages"] = []
+  for (const i of issues) {
+    const hit = pages.find((p) => p.severity === i.severity)
+    if (hit) hit.count += 1
+    else pages.push({ severity: i.severity, page: i.page, count: 1 })
+  }
+  return { issues, dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages }
+}
+
+describe("counterPages on the Sessions page", () => {
+  it("opens the filter each library count names, at its own severity", () => {
+    const v = view([library("not-in-project", "info", 9), library("needs-target", "warning", 1)])
+    const info = counterPages(m, v, "info", () => true)
+    const warning = counterPages(m, v, "warning", () => true)
+    expect(info.map((p) => p.link)).toEqual([{ to: "/sessions", search: { filter: "not-in-project" } }])
+    expect(info[0]?.label).toBe(m.status_bar_issue_page({ page: m.nav_sessions(), count: "9" }))
+    expect(warning.map((p) => p.link)).toEqual([{ to: "/sessions", search: { filter: "needs-target" } }])
+    expect(warning[0]?.label).toBe(m.status_bar_issue_page({ page: m.nav_sessions(), count: "1" }))
+  })
+
+  it("names the filter when one severity has several", () => {
+    const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 4)])
+    const pages = counterPages(m, v, "warning", () => true)
+    expect(pages.map((p) => p.link.search)).toEqual([{ filter: "needs-target" }, { filter: "needs-calibration" }])
+    expect(pages[0]?.label).toBe(m.status_bar_issue_page({ page: m.status_bar_page_in({ area: m.nav_sessions(), page: m.sessions_filter_needs_target() }), count: "2" }))
+  })
+})
