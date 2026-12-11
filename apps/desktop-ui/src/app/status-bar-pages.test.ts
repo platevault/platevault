@@ -40,7 +40,17 @@ describe("counterPages on the Sessions page", () => {
   it("names the filter when one severity has several", () => {
     const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 4)])
     const pages = counterPages(m, v, "warning", () => true)
-    expect(pages.map((p) => p.link.search)).toEqual([{ filter: "needs-target" }, { filter: "needs-calibration" }])
-    expect(pages[0]?.label).toBe(m.status_bar_issue_page({ page: m.status_bar_page_in({ area: m.nav_sessions(), page: m.sessions_filter_needs_target() }), count: "2" }))
+    expect(pages.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "warning", library: "1" }, { filter: "needs-target" }, { filter: "needs-calibration" }])
+    expect(pages[0]?.label).toBe(m.nav_sessions())
+    expect(pages[1]?.label).toBe(m.status_bar_issue_page({ page: m.status_bar_page_in({ area: m.nav_sessions(), page: m.sessions_filter_needs_target() }), count: "2" }))
+  })
+
+  it("offers the combined entry and per-severity fallback links when library and session issues share Sessions (J38 S2)", () => {
+    const sessionOwned = (kind: Issue["kind"], severity: Issue["severity"]): Issue => ({ ...library(kind, severity, 1), id: `${kind}-${severity}`, owner: { kind: "session", id: "s1" } })
+    const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 1), sessionOwned("pin-drift", "warning"), sessionOwned("pin-drift", "danger")])
+    const warning = counterPages(m, v, "warning", () => true)
+    expect(warning.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "warning", library: "1" }, { filter: "needs-target" }, { filter: "needs-calibration" }, { issues: "with-issues", severity: "warning" }])
+    const danger = counterPages(m, v, "danger", () => true)
+    expect(danger.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "danger" }])
   })
 })

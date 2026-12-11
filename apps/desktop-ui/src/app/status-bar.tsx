@@ -138,16 +138,18 @@ function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity): St
     if (issue.severity !== severity || issue.page.kind !== "sessions") continue
     const named = issue.owner.kind === "library" ? SESSION_FILTERS[issue.kind] : undefined
     const key = named?.filter ?? "with-issues"
-    const group = groups.get(key) ?? { link: named ? { to: "/sessions", search: { filter: named.filter } } : issuePageLink(issue.page), count: 0, filter: named?.label(m) }
+    const group = groups.get(key) ?? { link: named ? { to: "/sessions", search: { filter: named.filter } } : { to: "/sessions", search: { ...WITH_ISSUES, severity } }, count: 0, filter: named?.label(m) }
     group.count += named ? issue.count : 1
     groups.set(key, group)
   }
   const lone = groups.size === 1
-  return [...groups].map(([key, group]) => ({
+  // J38 S2: several kinds share Sessions, so the menu also offers every affected row at once (the count of distinct sessions is not in the issue view, so none is shown).
+  const combined: StatusCounterPage[] = lone || groups.size === 0 ? [] : [{ id: `${severity}:sessions:all`, link: { to: "/sessions", search: { ...WITH_ISSUES, severity, library: "1" } }, label: m.nav_sessions() }]
+  return [...combined, ...[...groups].map(([key, group]) => ({
     id: `${severity}:sessions:${key}`,
     link: group.link,
     label: m.status_bar_issue_page({ page: lone || !group.filter ? m.nav_sessions() : m.status_bar_page_in({ area: m.nav_sessions(), page: group.filter }), count: formatCount(group.count) }),
-  }))
+  }))]
 }
 
 /** The pages one severity's issues are on, in the library's order, each with its count; a page whose route is not registered yet is left out. */
