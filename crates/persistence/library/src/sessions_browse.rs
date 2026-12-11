@@ -364,7 +364,10 @@ impl Narrowing<'_> {
             return false;
         }
         match &self.search {
-            Some(text) => facts.text.get(&id).is_some_and(|haystack| haystack.contains(text)),
+            Some(text) => facts
+                .text
+                .get(&id)
+                .is_some_and(|fields| fields.iter().any(|field| field.contains(text.as_str()))),
             None => true,
         }
     }
@@ -377,7 +380,8 @@ struct Facts {
     rig_of: HashMap<Uuid, SessionRig>,
     key_of: HashMap<Uuid, KeyParts>,
     /// Lower-cased capture-key values, framing label and rig name.
-    text: HashMap<Uuid, String>,
+    /// Each searchable field, lowercased, kept apart.
+    text: HashMap<Uuid, Vec<String>>,
     needs_calibration: HashSet<Uuid>,
     /// Sessions with a session issue that is not dismissed.
     issued: HashSet<Uuid>,
@@ -423,8 +427,7 @@ impl Facts {
             fields.extend(parts.values.iter().cloned());
             fields.extend(framing_label(framing.as_ref()));
             fields.extend(rig_of.get(&id).map(|rig| rig.name.clone()));
-            let haystack = fields.join("\u{1f}");
-            text.insert(id, haystack.to_lowercase());
+            text.insert(id, fields.iter().map(|field| field.to_lowercase()).collect());
             key_of.insert(id, parts);
         }
         let dismissed = issues::dismissals(conn).await?;
@@ -619,13 +622,11 @@ impl SortKeys<'_> {
             SessionSortColumn::Exposure => {
                 last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d)
             }
-            SessionSortColumn::Session => flip(
-                self.night(a)
-                    .cmp(&self.night(b))
-                    .then_with(|| filter(pa).cmp(&filter(pb)))
-                    .then_with(|| exposure(pa).total_cmp_opt(exposure(pb)))
-                    .then_with(|| pa.map(|p| p.ordinal).cmp(&pb.map(|p| p.ordinal))),
-            ),
+            // Each field on its own, so an unknown comes last in both directions.
+            SessionSortColumn::Session => last_none(self.night(a), self.night(b), d)
+                .then_with(|| last_none(filter(pa), filter(pb), d))
+                .then_with(|| last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d))
+                .then_with(|| flip(pa.map(|p| p.ordinal).cmp(&pb.map(|p| p.ordinal)))),
             SessionSortColumn::Frames => {
                 flip(summary(a).map(|s| s.capture_count).cmp(&summary(b).map(|s| s.capture_count)))
             }
@@ -670,19 +671,6 @@ impl PartialOrd for OrdF64 {
 impl Ord for OrdF64 {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.total_cmp(&other.0)
-    }
-}
-
-trait TotalCmpOpt {
-    fn total_cmp_opt(self, other: Self) -> std::cmp::Ordering;
-}
-
-impl TotalCmpOpt for Option<f64> {
-    fn total_cmp_opt(self, other: Self) -> std::cmp::Ordering {
-        match (self, other) {
-            (Some(a), Some(b)) => a.total_cmp(&b),
-            (a, b) => a.is_some().cmp(&b.is_some()),
-        }
     }
 }
 
@@ -929,11 +917,21 @@ mod tests {
             ..Default::default()
         };
         catalog.sessions_browse(&query).await.unwrap();
-        let started = std::time::Instant::now();
-        let browse = catalog.sessions_browse(&query).await.unwrap();
-        let elapsed = started.elapsed();
-        assert_eq!(browse.rows.len(), 100);
-        assert!(browse.total > 100);
-        assert!(elapsed.as_millis() < 500, "browse took {elapsed:?}");
+        // The default night sort, then Frames and Availability, which
+        // summarize every match before the page is cut.
+        for column in
+            [SessionSortColumn::Night, SessionSortColumn::Frames, SessionSortColumn::Availability]
+        {
+            let query = SessionBrowseQuery {
+                sort: SessionSort { column, descending: false },
+                ..query.clone()
+            };
+            let started = std::time::Instant::now();
+            let browse = catalog.sessions_browse(&query).await.unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(browse.rows.len(), 100, "{column:?}");
+            assert!(browse.total > 100, "{column:?}");
+            assert!(elapsed.as_millis() < 500, "{column:?} browse took {elapsed:?}");
+        }
     }
 }

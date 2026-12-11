@@ -162,6 +162,37 @@ impl World {
         sqlx::Connection::close(conn).await.unwrap();
     }
 
+    /// Rewrite the session's stored capture key, field by field.
+    async fn rekey(&self, index: usize, edit: impl Fn(&mut Vec<(String, String)>)) {
+        let mut conn = raw(&self.fx.db).await;
+        let id = self.id(index).to_string();
+        let key: String = sqlx::query_scalar("SELECT capture_key FROM sessions WHERE id = ?1")
+            .bind(&id)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        let mut parts = key.split('|');
+        let head = parts.next().unwrap().to_owned();
+        let mut fields: Vec<(String, String)> = parts
+            .map(|field| {
+                let (name, value) = field.split_once('=').unwrap();
+                (name.to_owned(), value.to_owned())
+            })
+            .collect();
+        edit(&mut fields);
+        let key = std::iter::once(head)
+            .chain(fields.iter().map(|(name, value)| format!("{name}={value}")))
+            .collect::<Vec<_>>()
+            .join("|");
+        sqlx::query("UPDATE sessions SET capture_key = ?1 WHERE id = ?2")
+            .bind(key)
+            .bind(&id)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::Connection::close(conn).await.unwrap();
+    }
+
     async fn browse(&self, query: SessionBrowseQuery) -> SessionBrowse {
         self.catalog.sessions_browse(&query).await.unwrap()
     }
@@ -361,10 +392,12 @@ async fn search_matches_key_values_and_the_rig_name_and_narrows_every_count() {
         .browse(SessionBrowseQuery { search: Some("filter=ha".into()), ..Default::default() })
         .await;
     assert_eq!(by_raw_key.total, 12);
-    let across = w
-        .browse(SessionBrowseQuery { search: Some("esprit 100 ha".into()), ..Default::default() })
-        .await;
-    assert_eq!(across.total, 0, "a search never spans two fields");
+    for across in ["ha 300", "ha\u{1f}light", "ha\u{1f}"] {
+        let query = SessionBrowseQuery { search: Some(across.into()), ..Default::default() };
+        let browse = w.browse(query).await;
+        assert_eq!(browse.total, 0, "{across:?}: a search never spans two fields");
+        assert_eq!(browse.facets.status.all, 0, "{across:?}");
+    }
 
     let blank = w.browse(SessionBrowseQuery { search: Some("  ".into()), ..Default::default() });
     assert_eq!(blank.await.total, 12);
@@ -417,6 +450,44 @@ async fn night_groups_and_the_rig_sort_put_no_rig_last() {
         assert_eq!(indexes[10..], [11, 10], "descending {descending}");
         let first = if descending { "RedCat 51" } else { "Esprit 100" };
         assert_eq!(browse.rows[0].rig.as_ref().unwrap().name, first);
+    }
+}
+
+/// The Session sort compares night, filter and exposure each on its own: an
+/// unknown comes last in both directions, also on a tie on the fields before.
+#[tokio::test]
+async fn the_session_sort_puts_each_unknown_field_last_both_ways() {
+    let w = world().await;
+    let drop_field = |name: &'static str| {
+        move |fields: &mut Vec<(String, String)>| fields.retain(|(n, _)| n != name)
+    };
+    let night_of = |index: usize| {
+        move |fields: &mut Vec<(String, String)>| {
+            for (name, value) in fields.iter_mut() {
+                if name == "night" {
+                    *value = night(index);
+                }
+            }
+        }
+    };
+    w.rekey(0, drop_field("night")).await;
+    // 2 ties 1 on night and has no filter; 4 ties 3 on night and filter and
+    // has no exposure.
+    w.rekey(2, night_of(1)).await;
+    w.rekey(2, drop_field("filter")).await;
+    w.rekey(4, night_of(3)).await;
+    w.rekey(4, drop_field("exposure_s")).await;
+
+    for (descending, expected) in [
+        (false, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0]),
+        (true, [11, 10, 9, 8, 7, 6, 5, 3, 4, 1, 2, 0]),
+    ] {
+        let sort = SessionSort { column: SessionSortColumn::Session, descending };
+        let browse = w.browse(SessionBrowseQuery { sort, ..Default::default() }).await;
+        assert_eq!(w.indexes(&browse), expected, "descending {descending}");
+        let first = w.browse(SessionBrowseQuery { sort, limit: 1, ..Default::default() }).await;
+        assert_eq!(w.indexes(&first), [expected[0]], "descending {descending}");
+        assert_eq!(first.total, 12);
     }
 }
 
