@@ -77,6 +77,8 @@ import type {
   PathPatternPreviewResponse,
   ProjectNoteGetResult,
   ProjectNoteUpdateResult,
+  ManifestDetectResponse,
+  ManifestExportResponse,
   ManifestListResponse_Serialize,
   PlanSummary_Serialize,
   OnboardingStateDto,
@@ -1064,6 +1066,15 @@ const mockHandlers = {
   },
   manifest_reveal_in_os: async () => {
     return null;
+  },
+  manifest_export_copy: async () => {
+    return {
+      path: '/mock/exports/manifest-2026-05-20.md',
+    } satisfies ManifestExportResponse;
+  },
+  // A new mock project folder holds no manifests yet (spec 024 FR-006).
+  manifest_detect_existing: async () => {
+    return { files: [], skipped: [] } satisfies ManifestDetectResponse;
   },
   projects_channels_reinfer: async (_args) => {
     const req = (_args as { req?: { projectId?: string } } | undefined)?.req;

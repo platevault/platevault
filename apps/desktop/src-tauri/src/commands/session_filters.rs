@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
     ExpectedSession, Project, ProjectAdded, ProjectAddition, ProjectInput, Revision,
     SessionFilterCounts,
@@ -36,7 +36,7 @@ use super::library::{fail, Reply};
 pub async fn library_session_filter_counts(
     library: State<'_, Arc<Library>>,
 ) -> Reply<SessionFilterCounts> {
-    library.catalog().session_filter_counts().await.map_err(fail(None))
+    library.catalog().session_filter_counts(InventoryProbe::default()).await.map_err(fail(None))
 }
 
 /// Create Project's prefill from a session: its confirmed Target as the one

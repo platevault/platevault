@@ -339,6 +339,16 @@ fn project_inputs_family_takes_its_arguments() {
         NOT_FOUND,
         project,
     );
+    let key = Uuid::new_v4();
+    for (keys, field) in [(json!([]), "captureKeys"), (json!([key, key]), "captureKeys.1")] {
+        let refused = shell.refusal(
+            "project_set_frames",
+            &edit(json!({ "captureKeys": keys, "choice": "exclude" })),
+            LibraryErrorCode::InvalidInput,
+            project,
+        );
+        assert_eq!(refused["field"], json!(field), "{refused}");
+    }
 }
 
 #[test]
@@ -960,6 +970,13 @@ fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
         json!("deferred"),
         "deferred survives"
     );
+    let refused = shell
+        .invoke("library_leave_setup", &json!({"exit": "finish"}))
+        .expect_err("finishing without a Captures location is refused");
+    assert_eq!(refused["code"], json!("invalid_input"), "{refused}");
+    assert_eq!(shell.call("library_setup_state", &json!({})), json!("deferred"));
+    let captures = tempfile::tempdir().expect("temp dir");
+    shell.destination(captures.path());
     assert_eq!(
         shell.call("library_leave_setup", &json!({"exit": "finish"})),
         json!({"state": "finished", "firstExit": false})

@@ -431,12 +431,13 @@ fn set_details_keeps_a_results_kind_and_channel() {
         );
         assert_eq!(serde_json::to_value(&set.kind).unwrap(), kind);
     }
-    shell.refuses(
+    let unknown = shell.refusal(
         "project_output_set_details",
         &args(json!({ "kind": "bogus" }), Value::Null),
         LibraryErrorCode::InvalidInput,
         world.project,
     );
+    assert_eq!(unknown["field"], json!("kind"), "{unknown}");
     shell.refuses(
         "project_output_set_details",
         &args(json!({ "kind": "other", "label": "  " }), Value::Null),
