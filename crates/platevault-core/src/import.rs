@@ -1566,6 +1566,10 @@ impl Library {
                 skipped.push(destination_changed(record, path));
                 continue;
             };
+            if !self.holds_approved_bytes(asset_id, record).await {
+                skipped.push(destination_changed(record, path));
+                continue;
+            }
             decisions.push(ReviewDecision {
                 asset_id,
                 frame_type: recorded_type(&record.item),
@@ -1587,6 +1591,16 @@ impl Library {
         // that regroup made, after its commit. Import never waits on it.
         self.match_calibration_after_commit().await;
         Ok(waiting)
+    }
+
+    /// Whether the frame indexing found holds the bytes review approved,
+    /// hashed now and bound to its observation: the item's camera answer
+    /// binds to that digest, so a copy rewritten before indexing is not the
+    /// item's frame. An item with no approved digest has nothing to compare.
+    async fn holds_approved_bytes(&self, asset_id: Uuid, record: &ImportItemRecord) -> bool {
+        let Some(approved) = record.item.sha256.as_deref() else { return true };
+        let digest = self.catalog().verify_digest(asset_id, InventoryProbe::default()).await;
+        matches!(&digest, Ok(evidence) if evidence.sha256 == approved)
     }
 
     /// Confirm each Target on the library sessions its imported lights now
@@ -2315,7 +2329,7 @@ fn destination_changed(record: &ImportItemRecord, path: &NativePath) -> ImportIt
         ReasonCode::DestinationChanged,
         format!(
             "the copy landed ({phase:?}), but the library has no frame with the identity \
-             written at {}: it is missing or was replaced",
+             and bytes written at {}: it is missing, was replaced or was changed",
             path.display()
         ),
     ));

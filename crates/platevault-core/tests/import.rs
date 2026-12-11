@@ -1811,7 +1811,7 @@ async fn a_camera_a_started_import_chose_is_not_deleted() {
     library.start_import(chosen.id, chosen.revision, ImportMode::Copy).await.unwrap();
 
     let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
-    assert!(error.to_string().contains("1 open import(s)"), "{error}");
+    refused_for_import(&error, chosen.id);
     assert!(library.catalog().camera(a.id).await.is_ok());
     library.catalog().delete_camera(b.id, b.revision).await.unwrap();
 }
@@ -3399,4 +3399,217 @@ async fn a_location_is_low_under_the_saved_share_of_its_volume_which_defaults_to
         "kept across a reopen; no refusal stored"
     );
     assert!(probed(reopened.list_locations().await.unwrap()), "probed after a reopen");
+}
+
+/// Choose camera A for the one dark on the card and Start it in `mode`.
+async fn dark_started_on(fixture: &Fixture, camera: &Camera, mode: ImportMode) -> ImportOperation {
+    let library = &fixture.library;
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, camera.id).await.unwrap();
+    library.start_import(chosen.id, chosen.revision, mode).await.unwrap()
+}
+
+/// Edit A's model so the header's model names only B; A comes back saved.
+async fn retire_model(library: &Library, a: &Camera) -> Camera {
+    let saved = library
+        .catalog()
+        .save_cameras(&[Camera { model: "ZWO ASI294MM Pro".into(), ..a.clone() }])
+        .await
+        .unwrap();
+    saved[0].clone()
+}
+
+/// Review 12 (1): matching that runs while an import's dark is landed but
+/// not indexed never pins it by its header. A Copy started on A, A's model
+/// edited so the header names B, a light of B waiting: the light is never
+/// pinned to the dark, which reads A once indexed.
+#[tokio::test]
+async fn a_dark_matched_before_its_import_indexes_is_never_pinned_by_its_header() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, b) = two_cameras(library).await;
+    frame(
+        &fixture.card.join("darks/dark_1.fits"),
+        &[
+            ("IMAGETYP", "'DARK'"),
+            ("EXPTIME", "300"),
+            ("GAIN", "100"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let started = dark_started_on(&fixture, &a, ImportMode::Copy).await;
+    retire_model(library, &a).await;
+    light(
+        &fixture.captures.join("lights/light_1.fits"),
+        Some("NGC7000"),
+        "Ha",
+        "2026-10-14T22:00:00",
+    );
+    scan_support::scan_to_end(library, fixture.captures_id).await;
+
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(item(&done, "darks/dark_1.fits").phase, ImportItemPhase::Copied);
+    let sets = raw_set_sessions(library).await;
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    assert_eq!(sets[0].1, Some(a.id), "the dark reads A");
+    let mut checked = 0;
+    for light in light_sessions(&fixture).await {
+        let status = library.catalog().session_calibration(light.id).await.unwrap();
+        let (PinState::Pinned { target, .. } | PinState::Suggested { target }) =
+            &status.calibration.dark
+        else {
+            continue;
+        };
+        if !matches!(target.input, InputRef::RawSet { session_id, .. } if session_id == sets[0].0) {
+            continue;
+        }
+        assert!(
+            !matches!(status.calibration.dark, PinState::Pinned { .. }),
+            "B's light is never pinned to A's dark: {status:?}"
+        );
+        let camera = target
+            .evaluation
+            .criteria
+            .iter()
+            .find(|criterion| criterion.criterion == CriterionId::Camera)
+            .expect("a camera check");
+        assert_ne!(camera.input_value, Some(b.id.to_string()), "the dark side reads A, never B");
+        checked += 1;
+    }
+    assert_eq!(checked, 1, "the light was matched against the dark");
+}
+
+/// Review 12 (2): a landed copy rewritten in place before indexing keeps
+/// its identity but not its bytes: it is not the item's frame, so it ends
+/// Uncertain with `DestinationChanged` and never reads A.
+#[tokio::test]
+async fn a_landed_copy_rewritten_before_indexing_never_takes_the_import_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let started = dark_started_on(&fixture, &a, ImportMode::Move).await;
+    let destination = fixture.destination(item(&started, "darks/dark_1.fits"));
+    let mut trash = FakeTrash::new(&fixture.temp.path().join("bin"));
+    {
+        let destination = destination.clone();
+        trash.after_move = Some(Box::new(move |_| {
+            let mut file = fs::OpenOptions::new().write(true).open(&destination).unwrap();
+            file.seek(SeekFrom::End(-1)).unwrap();
+            file.write_all(b"!").unwrap();
+        }));
+    }
+
+    let done = library.run_import(started.id, as_dyn(&Arc::new(trash))).await.unwrap();
+    let dark_1 = item(&done, "darks/dark_1.fits");
+    assert!(dark_1.landed && !dark_1.indexed, "{dark_1:?}");
+    assert_eq!(dark_1.phase, ImportItemPhase::Uncertain);
+    assert_eq!(reason_code(dark_1), Some(ReasonCode::DestinationChanged));
+    assert_eq!(raw_set_sessions(library).await[0].1, None, "the changed bytes never read A");
+}
+
+/// Review 12 (3): a copy replaced after indexing by other bytes at the
+/// same path loses the import's camera: both cameras match its header, so
+/// the set needs an answer.
+#[tokio::test]
+async fn a_copy_replaced_after_indexing_loses_the_import_camera() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let started = dark_started_on(&fixture, &a, ImportMode::Copy).await;
+    let done = library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+    let destination = fixture.destination(item(&done, "darks/dark_1.fits"));
+    let old = digest(&destination);
+    fs::remove_file(&destination).unwrap();
+    dark(&destination, "2026-10-14T12:00:30");
+    assert_ne!(digest(&destination), old, "other bytes");
+
+    scan_support::scan_to_end(library, fixture.calibration_id.unwrap()).await;
+    let sets = raw_set_sessions(library).await;
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    assert_eq!(sets[0].1, None, "the replacement never reads A");
+}
+
+/// Review 12 (4): a set holding a dark Copy brought on A and a scanned dark
+/// with no import answer needs an answer: it never falls back to the link
+/// by model, which after A's model edit names B.
+#[tokio::test]
+async fn a_mixed_raw_set_never_falls_back_to_a_link_by_model() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let started = dark_started_on(&fixture, &a, ImportMode::Copy).await;
+    retire_model(library, &a).await;
+    library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+
+    dark(&fixture.calibration.join("darks/dark_0.fits"), "2026-10-14T12:10:00");
+    scan_support::scan_to_end(library, fixture.calibration_id.unwrap()).await;
+    let sets = raw_set_sessions(library).await;
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    assert_eq!(library.catalog().session(sets[0].0).await.unwrap().assets.len(), 2);
+    assert_eq!(sets[0].1, None, "partial import answers need an answer, never B");
+}
+
+fn refused_for_import(error: &LibraryError, import_id: Uuid) {
+    match error {
+        LibraryError::Context { error, identity, .. } => {
+            assert_eq!(*identity, Some(import_id), "names the import: {error}");
+            assert!(matches!(**error, LibraryError::InvalidInput(_)), "{error}");
+        }
+        other => panic!("delete must refuse naming the import: {other:?}"),
+    }
+}
+
+/// Review 12 (5): a camera an indexed import chose is not deleted: its dark
+/// would read B. The set still reads A.
+#[tokio::test]
+async fn a_camera_an_indexed_import_chose_is_not_deleted() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let started = dark_started_on(&fixture, &a, ImportMode::Copy).await;
+    let a = retire_model(library, &a).await;
+    library.run_import(started.id, as_dyn(&fixture.trash())).await.unwrap();
+    assert_eq!(raw_set_cameras(library).await, [a.id]);
+
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    refused_for_import(&error, started.id);
+    assert_eq!(raw_set_cameras(library).await, [a.id], "still A");
+}
+
+/// Review 12 (6): a camera an imported master was chosen on is not deleted
+/// before the master is adopted: adoption and matching keep A.
+#[tokio::test]
+async fn a_camera_an_imported_master_chose_is_not_deleted_before_adoption() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    frame(
+        &fixture.card.join("masters/master_dark_300s.fits"),
+        &[
+            ("IMAGETYP", "'Master Dark'"),
+            ("NCOMBINE", "20"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-10-14T12:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let preview = fixture.preview().await;
+    let master = seqs(&preview, &["masters/master_dark_300s.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &master, a.id).await.unwrap();
+    let done = fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+    assert!(item(&done, "masters/master_dark_300s.fits").indexed);
+
+    let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
+    refused_for_import(&error, chosen.id);
+    assert!(library.catalog().camera(a.id).await.is_ok());
 }
