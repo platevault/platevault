@@ -282,6 +282,63 @@ describe("New Project", () => {
     expect(screen.queryByText(m.targets_source_simbad())).toBeNull()
   })
 
+  describe("a failed subject search", () => {
+    const tri = { ...NGC7000, id: "t-tri", designation: "Triangulum", commonName: null }
+    const hit: TargetsSearchResults = { results: [{ target: tri as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }
+    const empty: TargetsSearchResults = { results: [], simbad: { state: "searched" } }
+    /** `targets_search` answers by the script for its query: a result, an error, or a reply held until released. */
+    function scripted(script: (query: string, call: number) => TargetsSearchResults | Error | Promise<TargetsSearchResults>) {
+      const calls: string[] = []
+      mockIPC((command, args) => {
+        if (command === "library_list_equipment") return RIGS
+        if (command === "goal_template_list") return TEMPLATES
+        if (command === "lookup_provider_get") return ONLINE
+        if (command === "targets_search") {
+          const query = String((args as { text?: string }).text ?? "")
+          calls.push(query)
+          // `call` counts this query's requests, as typing sends each prefix too.
+          const out = script(query, calls.filter((c) => c === query).length)
+          if (out instanceof Error) throw out
+          return out
+        }
+        return null
+      })
+      return calls
+    }
+    const typeQuery = async (user: User, text: string) => {
+      const box = await screen.findByRole("combobox", { name: m.project_subjects() })
+      await user.click(box)
+      await user.clear(box)
+      await user.type(box, text)
+    }
+
+    it("shows the loading line, not the failure, while Retry runs", async () => {
+      let release: (r: TargetsSearchResults) => void = () => {}
+      const calls = scripted((q, call) => (q !== "M31" ? empty : call === 1 ? new Error("down") : new Promise<TargetsSearchResults>((r) => (release = r))))
+      const { user } = renderDialog()
+      await typeQuery(user, "M31")
+      await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(calls.filter((c) => c === "M31")).toHaveLength(2))
+      expect(await screen.findByText(m.targets_lookup_searching())).toBeInTheDocument()
+      expect(screen.queryByText(m.picker_search_failed())).toBeNull()
+      expect(screen.queryByRole("button", { name: m.verb_retry() })).toBeNull()
+      await act(async () => release(empty))
+    })
+
+    it("shows the failure and Retry over matches cached for an earlier answer", async () => {
+      scripted((q, call) => (q !== "M33" ? empty : call === 1 ? hit : new Error("down")))
+      const { user } = renderDialog()
+      await typeQuery(user, "M33")
+      expect(await screen.findByRole("option", { name: /Triangulum/ })).toBeInTheDocument()
+      await typeQuery(user, "M32")
+      await screen.findByText(m.fields_no_match())
+      await typeQuery(user, "M33")
+      expect(await screen.findByText(m.picker_search_failed())).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+      expect(screen.queryByRole("option", { name: /Triangulum/ })).toBeNull()
+    })
+  })
+
   it.each(LOCALES)("says no online results, not lookup off, when an enabled provider failed after it got the name (%s)", async (locale) => {
     act(() => setLocale(locale))
     const failed: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "provider unavailable: CDS Sesame: timed out" } }

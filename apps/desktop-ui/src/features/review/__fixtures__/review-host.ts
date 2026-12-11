@@ -333,6 +333,9 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const counts = { all: host.frames.length, picked: 0, rejected: 0, unreviewed: 0 }
         for (const f of host.frames) counts[f.label] += 1
         const list: SessionReviewList_Serialize = { sessionId: SESSION_ID, groupingRevision: host.groupingRevision, filter: "all", counts, frames: structuredClone(host.frames) }
+        // A token preset names every frame by its template and place; the path stays the file's (PIX-FR-16).
+        const names = args.names as { kind: "file_name" } | { kind: "tokens"; template: string } | null | undefined
+        if (names?.kind === "tokens") list.frames.forEach((f) => (f.display = { ...f.display, name: names.template }))
         // The host reads a frame Pending while the Running run holds it and it has no record yet.
         if (host.run?.state === "running") for (const f of list.frames) if (queued.includes(f.asset.id) && f.state.state === "not_measured") f.state.state = "pending"
         return list
@@ -418,7 +421,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
           scaling: { zero: 32768, scale: 1 },
           blank: null,
           saturation: { level: 65535, source: "type_maximum" },
-          planes: [],
+          planes: [{ index: 0, basis: { kind: "mono" }, masks: { nan: 3, posInf: 0, negInf: 0, blank: 5, saturated: 12 }, statistics: { valid: 1079980, min: 0, max: 60000, median: 1500, mad: 200, histogram: [900,5000,40000,200000,500000,300000,30000,4000,900,80,20,5] } }],
           matchesRecord: true,
         }
         return preview
