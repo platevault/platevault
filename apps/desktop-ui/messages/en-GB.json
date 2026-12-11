@@ -7102,6 +7102,7 @@
   "action_failure_session_not_ready": "A session in this Project isn't Ready, so Apply waits.",
   "action_failure_input_write_risk": "The inputs aren't proven read-only, so Symlinks is refused. Use Copies.",
   "action_failure_unreachable": "PlateVault couldn't reach the library. Retry.",
+  "action_failure_unknown": "PlateVault couldn't finish that. Try again.",
   "menu_about": "About PlateVault",
   "menu_edit": "Edit",
   "menu_undo": "Undo",
