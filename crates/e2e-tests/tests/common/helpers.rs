@@ -273,18 +273,25 @@ impl std::fmt::Display for AppExited {
 
 impl std::error::Error for AppExited {}
 
-/// Whether the app `tauri-webdriver` (process `driver`) launched has exited:
-/// the driver is alive but has no live child. `None` when the process table
-/// cannot be read, so the caller keeps waiting as before.
-///
-/// The driver keeps its child's handle and never reaps it, so an exited app
-/// stays a zombie on Unix; zombies count as exited.
-pub(super) fn launched_app_exited(driver: u32) -> Option<bool> {
-    live_children(driver).map(|children| children.is_empty())
+/// What the process table shows of the app `tauri-webdriver` (process
+/// `driver`) launched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AppChildren {
+    /// The driver has a child, an exited one included: the driver keeps its
+    /// child's handle and never reaps it, so on Unix an exited app stays a
+    /// zombie.
+    pub spawned: bool,
+    /// At least one child is still running.
+    pub live: bool,
+}
+
+/// The driver's children, or `None` when the process table cannot be read.
+pub(super) fn app_children(driver: u32) -> Option<AppChildren> {
+    live_children(driver)
 }
 
 #[cfg(unix)]
-fn live_children(parent: u32) -> Option<Vec<u32>> {
+fn live_children(parent: u32) -> Option<AppChildren> {
     let out = Command::new("ps")
         .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "stat="])
         .output()
@@ -295,24 +302,29 @@ fn live_children(parent: u32) -> Option<Vec<u32>> {
     Some(parse_ps(&String::from_utf8_lossy(&out.stdout), parent))
 }
 
-/// The live children of `parent` in `ps -o pid=,ppid=,stat=` output.
-fn parse_ps(table: &str, parent: u32) -> Vec<u32> {
-    table
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let pid = fields.next()?.parse().ok()?;
-            let ppid: u32 = fields.next()?.parse().ok()?;
-            let stat = fields.next()?;
-            (ppid == parent && !stat.starts_with('Z')).then_some(pid)
-        })
-        .collect()
+/// The children of `parent` in `ps -o pid=,ppid=,stat=` output; a zombie
+/// counts as spawned but not live.
+fn parse_ps(table: &str, parent: u32) -> AppChildren {
+    let mut children = AppChildren { spawned: false, live: false };
+    for line in table.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(_pid), Some(ppid), Some(stat)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if ppid.parse() == Ok(parent) {
+            children.spawned = true;
+            children.live |= !stat.starts_with('Z');
+        }
+    }
+    children
 }
 
-/// shortcut: one PowerShell start per check (about a second), fine for a
-/// once-per-retry check; use the Toolhelp API if it is ever needed in a loop.
+/// shortcut: one PowerShell start per check (about a second), and an exited
+/// process leaves the list, so an app is seen only while it runs; use the
+/// Toolhelp API if a faster or exit-aware check is ever needed.
 #[cfg(windows)]
-fn live_children(parent: u32) -> Option<Vec<u32>> {
+fn live_children(parent: u32) -> Option<AppChildren> {
     let query = format!(
         "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent}' | \
          ForEach-Object {{ $_.ProcessId }}"
@@ -324,12 +336,8 @@ fn live_children(parent: u32) -> Option<Vec<u32>> {
     if !out.status.success() {
         return None;
     }
-    Some(
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
-            .collect(),
-    )
+    let any = String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim().parse::<u32>().is_ok());
+    Some(AppChildren { spawned: any, live: any })
 }
 
 /// The launcher stand-in binary (`src/bin/e2e_launcher_standin.rs`): from
@@ -795,15 +803,17 @@ mod launcher_tests {
     use std::process::Stdio;
 
     use super::{
-        launcher_command, parse_ps, standin_path, webdriver_command, BridgeRun, InstanceEnv,
+        launcher_command, parse_ps, standin_path, webdriver_command, AppChildren, BridgeRun,
+        InstanceEnv,
     };
 
-    /// Only the parent's children count, and a zombie is not alive.
+    /// Only the parent's children count, and a zombie is spawned but not alive.
     #[test]
     fn only_live_children_of_the_driver_count() {
         let table = "  10   1 Ss\n  11  10 Sl\n  12  10 Z\n  13  11 S+\n 14 10 R\n";
-        assert_eq!(parse_ps(table, 10), vec![11, 14]);
-        assert_eq!(parse_ps("  12  10 Z+\n", 10), Vec::<u32>::new());
+        assert_eq!(parse_ps(table, 10), AppChildren { spawned: true, live: true });
+        assert_eq!(parse_ps("  12  10 Z+\n", 10), AppChildren { spawned: true, live: false });
+        assert_eq!(parse_ps(table, 13), AppChildren { spawned: false, live: false });
     }
 
     fn env_of(cmd: &std::process::Command, key: &str) -> Option<String> {

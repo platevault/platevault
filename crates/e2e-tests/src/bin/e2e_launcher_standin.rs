@@ -16,7 +16,9 @@
 //! carrying `tauri:options.application` spawns that program as the app (with
 //! `PV_STANDIN_APP=refuse`), never reaps it, and every request is answered
 //! `session not created`, as the driver does when its app's plugin never
-//! comes up. The app prints WebView2's profile-in-use refusal and exits 1.
+//! comes up. The app runs for a second, prints WebView2's profile-in-use
+//! refusal and exits 1. Only the app prints the refusal; the driver's
+//! answers are generic, so a refusal in the log proves the app ran.
 //!
 //! When the application's file name contains [`SPLASH`], the app instead
 //! opens its splash first: the driver answers `/status`, creates session
@@ -24,6 +26,14 @@
 //! `/session/splash-session/window/handles` the app prints the same refusal
 //! and exits 1 (building `main` failed) while the driver stays up and answers
 //! that request, and every later one, with an error.
+//!
+//! When it contains [`HOLD`], the splash app refuses during
+//! `POST /session/splash-session/timeouts` and the driver holds that reply
+//! open until it is killed.
+//!
+//! When the stand-in's own file name contains [`SLOW_DRIVER`], the driver
+//! waits three seconds before it binds its port, as a slow `tauri-webdriver`
+//! start does.
 
 use std::io::BufRead as _;
 use std::path::PathBuf;
@@ -49,11 +59,19 @@ const REFUSAL: &str = "failed to create the `main` window: WebView2 error: (0x80
 /// The application file-name marker that selects the splash-first refusal.
 const SPLASH: &str = "pv-standin-splash";
 
+/// The application file-name marker that selects the held timeouts reply.
+const HOLD: &str = "pv-standin-hold";
+
+/// The stand-in's own file-name marker that delays the driver's bind.
+const SLOW_DRIVER: &str = "pv-standin-slowdriver";
+
 fn main() -> Result<(), String> {
     if let Some(mode) = std::env::var_os("PV_STANDIN_APP") {
         if mode == "splash" {
-            // Hold the splash until the driver closes stdin at window/handles.
+            // Hold the splash until the driver closes stdin.
             let _ = std::io::stdin().lock().read_line(&mut String::new());
+        } else {
+            std::thread::sleep(std::time::Duration::from_secs(1));
         }
         eprintln!("{REFUSAL}");
         std::process::exit(1);
@@ -90,12 +108,21 @@ fn serve_refusing_driver() -> Result<(), String> {
         .position(|a| a == "--port")
         .and_then(|i| args.get(i + 1))
         .ok_or("--port is missing")?;
+    let slow = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().contains(SLOW_DRIVER)))
+        .unwrap_or(false);
+    if slow {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
     let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}"))
         .map_err(|e| format!("bind {port}: {e}"))?;
     // Held, never waited on: the real driver keeps its app's handle the same way.
     let mut apps = Vec::new();
     // The splash app's stdin: closing it makes the app refuse and exit.
     let mut splash_stdin = None;
+    // Whether that app refuses during its timeouts, behind a held reply.
+    let mut hold = false;
     for stream in listener.incoming() {
         let mut stream = stream.map_err(|e| format!("accept: {e}"))?;
         let mut request = Vec::new();
@@ -129,7 +156,8 @@ fn serve_refusing_driver() -> Result<(), String> {
         let path = path.split(' ').next().unwrap_or_default();
         let mut reply = (500, REFUSED_SESSION.to_owned());
         if let Some(app) = application(&body) {
-            let splash = app.contains(SPLASH);
+            hold = app.contains(HOLD);
+            let splash = hold || app.contains(SPLASH);
             let mut command = std::process::Command::new(&app);
             command.env("PV_STANDIN_APP", if splash { "splash" } else { "refuse" });
             if splash {
@@ -141,7 +169,7 @@ fn serve_refusing_driver() -> Result<(), String> {
                 reply = (200, SPLASH_SESSION.to_owned());
             } else {
                 // Answer once the app is gone, as the driver does after its plugin wait.
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                std::thread::sleep(std::time::Duration::from_millis(1500));
             }
             apps.push(child);
         } else if path == "/status" {
@@ -151,12 +179,11 @@ fn serve_refusing_driver() -> Result<(), String> {
                 // The app is refusing; answer once it is gone.
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
-            reply = (
-                500,
-                format!(
-                    r#"{{"value":{{"error":"unknown error","message":"{REFUSAL}","stacktrace":""}}}}"#
-                ),
-            );
+            reply = (500, GONE.to_owned());
+        } else if hold && path.ends_with("/timeouts") {
+            // The app refuses; the reply is never sent.
+            drop(splash_stdin.take());
+            std::thread::sleep(std::time::Duration::from_secs(300));
         } else if path.starts_with("/session/splash-session") {
             // Timeouts, and the DELETE of cleanup.
             reply = (200, r#"{"value":null}"#.to_owned());
@@ -175,6 +202,10 @@ fn serve_refusing_driver() -> Result<(), String> {
 
 /// The driver's answer to a session request while its app's plugin is down.
 const REFUSED_SESSION: &str = r#"{"value":{"error":"session not created","message":"Plugin server not ready after timeout","stacktrace":""}}"#;
+
+/// The driver's answer to a request once its app is gone.
+const GONE: &str =
+    r#"{"value":{"error":"unknown error","message":"the app is gone","stacktrace":""}}"#;
 
 /// The driver's answer to a session request bound to the app's splash.
 const SPLASH_SESSION: &str =

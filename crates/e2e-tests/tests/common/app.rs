@@ -24,8 +24,8 @@ use super::boot::{
     SCRIPT_TIMEOUT_PAGE_LOAD,
 };
 use super::helpers::{
-    app_binary_path, blocking_session_delete, clean_shutdown_marker, drain_into, kill_driver_proc,
-    launched_app_exited, port_accepts, preflight, reset_database, reset_webview_storage,
+    app_binary_path, app_children, blocking_session_delete, clean_shutdown_marker, drain_into,
+    kill_driver_proc, port_accepts, preflight, reset_database, reset_webview_storage,
     reset_window_state, spawn_launcher, window_state_path, AppExited, ProcLog,
 };
 #[cfg(target_os = "windows")]
@@ -336,6 +336,7 @@ impl E2eApp {
 
             let deadline = Instant::now() + LAUNCH_TIMEOUT;
             let mut launched = false;
+            let mut watch = AppWatch { driver_pid: driver_proc.id(), seen: false };
 
             let session_result: Result<WebDriver> = loop {
                 // Check whether `tauri-webdriver` exited early — this is the
@@ -378,27 +379,31 @@ impl E2eApp {
                     }
                 }
 
-                match WebDriver::new(&webdriver_url, caps).await {
-                    Ok(driver) => break Ok(driver),
-                    Err(e) => {
-                        // Any typed WebDriver response means the CLI handled
-                        // the POST — and therefore already spawned the app
-                        // process. Only a transport-level RequestFailed means
-                        // it didn't.
+                let request = WebDriver::new(&webdriver_url, caps);
+                match unless_app_exits(
+                    &mut watch,
+                    attempt,
+                    &proc_log,
+                    "the session request",
+                    request,
+                )
+                .await
+                {
+                    Err(exited) => break Err(exited),
+                    Ok(Ok(driver)) => break Ok(driver),
+                    Ok(Err(e)) => {
+                        // A typed WebDriver response means the CLI handled
+                        // the POST and so already spawned the app; a seen
+                        // child proves it too. A transport error (a refused
+                        // connection is `HttpError`) means the CLI is not
+                        // serving yet: the next POST must still name the app.
                         use thirtyfour::error::WebDriverErrorInner;
-                        if !matches!(e.as_inner(), WebDriverErrorInner::RequestFailed(_)) {
-                            launched = true;
-                        }
-                        // The driver answers but its app is gone: the app
-                        // refused to start. Waiting out the deadline or
-                        // retrying on fresh ports cannot change that.
-                        if launched {
-                            if let Some(exited) =
-                                exited_app(driver_proc.id(), attempt, &e, &proc_log).await
-                            {
-                                break Err(exited);
-                            }
-                        }
+                        let transport = matches!(
+                            e.as_inner(),
+                            WebDriverErrorInner::RequestFailed(_)
+                                | WebDriverErrorInner::HttpError(_)
+                        );
+                        launched |= !transport || watch.seen;
                         if Instant::now() >= deadline {
                             // Ask the CLI to kill the app it launched (any
                             // DELETE /session/{id} triggers that), then kill
@@ -468,15 +473,23 @@ impl E2eApp {
                 /* implicit */
                 Some(Duration::from_secs(0)),
             );
-            if let Err(e) = driver.update_timeouts(timeouts).await {
-                // Look before cleanup kills the app: a dead app is its refusal.
-                let exited = exited_app(driver_proc.id(), attempt, &e, &proc_log).await;
+            // A dead app is its refusal: the watch reports it before cleanup
+            // kills anything, even while the driver holds the reply.
+            let setup = driver.update_timeouts(timeouts);
+            let failed =
+                match unless_app_exits(&mut watch, attempt, &proc_log, "the timeout setup", setup)
+                    .await
+                {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(
+                        anyhow::Error::new(e).context("failed to set explicit WebDriver timeouts"),
+                    ),
+                    Err(exited) => Some(exited),
+                };
+            if let Some(e) = failed {
                 blocking_session_delete(proxy_port);
                 kill_driver_proc(&mut driver_proc);
-                return match exited {
-                    Some(exited) => Err(exited),
-                    None => Err(e).context("failed to set explicit WebDriver timeouts"),
-                };
+                return Err(e);
             }
 
             // The plugin binds a new session to
@@ -488,8 +501,7 @@ impl E2eApp {
             // has no `__PV_E2E__` bridge, and every journey would fail in
             // `wait_bridge_ready` with no indication why.
             if let Err(e) =
-                Self::switch_to_main_window(&driver, deadline, &driver_proc, attempt, &proc_log)
-                    .await
+                Self::switch_to_main_window(&driver, deadline, &mut watch, attempt, &proc_log).await
             {
                 blocking_session_delete(proxy_port);
                 kill_driver_proc(&mut driver_proc);
@@ -521,36 +533,36 @@ impl E2eApp {
     /// (`webview_windows().keys()`), so `main` is matched by name, not by
     /// position.
     ///
-    /// Each poll that does not find `main` first checks the app `driver_proc`
-    /// launched: an app that exited (one that refused after its splash
-    /// opened) ends the wait at once as [`AppExited`], before the caller's
-    /// cleanup kills anything.
+    /// Every request races `watch`, and each poll that does not find `main`
+    /// checks it once more: an app that exited (one that refused after its
+    /// splash opened) ends the wait at once as [`AppExited`], even while the
+    /// driver holds a reply, and before the caller's cleanup kills anything.
     async fn switch_to_main_window(
         driver: &WebDriver,
         deadline: Instant,
-        driver_proc: &std::process::Child,
+        watch: &mut AppWatch,
         attempt: u32,
         proc_log: &ProcLog,
     ) -> Result<()> {
         let deadline = deadline.max(Instant::now() + Duration::from_secs(60));
         let main = WindowHandle::from(MAIN_WINDOW_LABEL);
         loop {
-            let (handles, error) = match driver.windows().await {
+            let listed =
+                unless_app_exits(watch, attempt, proc_log, "the window list", driver.windows())
+                    .await?;
+            let (handles, error) = match listed {
                 Ok(handles) => (handles, None),
                 Err(e) => (Vec::new(), Some(e.to_string())),
             };
             if handles.contains(&main) {
-                return match driver.switch_to_window(main).await {
-                    Ok(()) => Ok(()),
-                    Err(e) => match exited_app(driver_proc.id(), attempt, &e, proc_log).await {
-                        Some(exited) => Err(exited),
-                        None => Err(e).context("failed to switch the session to the `main` window"),
-                    },
-                };
+                let switch = driver.switch_to_window(main);
+                return unless_app_exits(watch, attempt, proc_log, "the window switch", switch)
+                    .await?
+                    .context("failed to switch the session to the `main` window");
             }
             let seen = error.unwrap_or_else(|| format!("no `main` window; handles: {handles:?}"));
-            if let Some(exited) = exited_app(driver_proc.id(), attempt, &seen, proc_log).await {
-                return Err(exited);
+            if watch.exited_now().await {
+                return Err(app_exited(attempt, &seen, proc_log).await);
             }
             if Instant::now() >= deadline {
                 return Err(anyhow!(
@@ -2207,22 +2219,68 @@ impl Drop for E2eApp {
     }
 }
 
-/// [`AppExited`] when the app the driver (`driver_pid`) launched has exited,
-/// with `error` as what the driver last answered; `None` while the app runs
-/// or when the process table cannot be read. Call it before any cleanup kills
-/// the app, or the kill itself reads as an exit.
-async fn exited_app(
+/// Watches the app a launch's driver (`driver_pid`) spawned. An exit counts
+/// only once the app was seen: a driver that has spawned nothing yet (still
+/// starting, its port not up) has no app that could have exited.
+struct AppWatch {
     driver_pid: u32,
-    attempt: u32,
-    error: &dyn std::fmt::Display,
-    proc_log: &ProcLog,
-) -> Option<anyhow::Error> {
-    if launched_app_exited(driver_pid) != Some(true) {
-        return None;
+    /// The driver was seen with a child.
+    seen: bool,
+}
+
+impl AppWatch {
+    /// One look at the process table: `true` when the app was seen and none
+    /// of it runs now. `false` while the table cannot be read.
+    async fn exited_now(&mut self) -> bool {
+        let pid = self.driver_pid;
+        let Ok(Some(children)) = tokio::task::spawn_blocking(move || app_children(pid)).await
+        else {
+            return false;
+        };
+        self.seen |= children.spawned;
+        self.seen && !children.live
     }
+
+    /// Resolves once the app was seen and has exited; pending while it runs.
+    async fn exited(&mut self) {
+        while !self.exited_now().await {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+}
+
+/// `request`'s result, unless the watched app exits first: then
+/// [`AppExited`], whatever the driver does with the pending reply. A failed
+/// result is checked once more, for an app that exited just before the
+/// driver answered.
+async fn unless_app_exits<T, E: fmt::Display>(
+    watch: &mut AppWatch,
+    attempt: u32,
+    proc_log: &ProcLog,
+    what: &str,
+    request: impl Future<Output = std::result::Result<T, E>>,
+) -> Result<std::result::Result<T, E>> {
+    let result = tokio::select! {
+        result = request => result,
+        () = watch.exited() => {
+            let pending = format!("the app exited while {what} was pending");
+            return Err(app_exited(attempt, &pending, proc_log).await);
+        }
+    };
+    if let Err(e) = &result {
+        if watch.exited_now().await {
+            return Err(app_exited(attempt, e, proc_log).await);
+        }
+    }
+    Ok(result)
+}
+
+/// [`AppExited`] for an exit the watch confirmed, with `error` as what the
+/// driver last answered.
+async fn app_exited(attempt: u32, error: &dyn fmt::Display, proc_log: &ProcLog) -> anyhow::Error {
     // Let the drain threads take the app's last lines.
     tokio::time::sleep(Duration::from_millis(250)).await;
-    Some(AppExited { attempt, session_error: error.to_string(), log: proc_log.dump() }.into())
+    AppExited { attempt, session_error: error.to_string(), log: proc_log.dump() }.into()
 }
 
 #[cfg(test)]
