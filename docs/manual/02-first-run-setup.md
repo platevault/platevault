@@ -1,8 +1,8 @@
 # First-run setup
 
-Setup registers the folders PlateVault works with and scans what they already hold. It opens at launch until you finish it.
-
 ## How do I add my capture, calibration and results folders
+
+Setup opens at launch until you finish it.
 
 1. On **Welcome to PlateVault**, pick your language in **Language**.
 2. Under **Captures**, select **Add capture location…**. Captures is required.
@@ -34,7 +34,7 @@ Setup registers the folders PlateVault works with and scans what they already ho
 
 ## How do I take or skip the orientation walk
 
-The walk opens once, after you first select **Open library**. Each stop opens a page and points at its place in the source list or toolbar.
+The walk opens once, after you first select **Open library**. Each stop points out a page in the source list, or the **Import** button.
 
 1. Read the stop.
 2. Select **Next** to go on, or **Back** to go back.
@@ -61,5 +61,5 @@ After the walk ends, it does not open by itself again.
 2. Next to **First-run setup**, select **Restart setup…**.
 3. In **Restart first-run setup?**, select **Restart setup**. The setup page opens with your folders and scan results.
 4. Add or change folders.
-5. Select **Start scan** to scan the new folders.
+5. If the footer offers **Start scan**, select it to scan the new folders and wait for **Scan finished**.
 6. Select **Open library** to finish.

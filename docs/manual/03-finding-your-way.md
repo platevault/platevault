@@ -1,7 +1,5 @@
 # Find your way around
 
-The window has a source list, a toolbar and a status bar around the open page.
-
 ## How do I move between pages?
 
 1. In the source list, select one of these pages:
@@ -37,14 +35,14 @@ Go-to keys wait while you type in a field or while a dialog or menu is open.
 
 ![Home page with the command palette open](images/03-finding-your-way-palette.png)
 
-Under **Go to**, the palette lists each page and each Settings section, such as **Settings: Observing sites**.
+Under **Go to**, the palette lists the source-list pages, the Settings sections, such as **Settings: Observing sites**, and the design-system page.
 
 Under **Actions**, it lists:
 
 - **Theme…**
 - **Toggle sidebar**
 - **Show keyboard shortcuts**
-- the single-key shortcuts switch
+- **Single-key shortcuts: Off** or **Single-key shortcuts: On**, whichever switches the setting
 
 It also finds sessions, projects and targets by name. Press Esc to close the palette.
 

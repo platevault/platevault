@@ -19,7 +19,7 @@ PlateVault has no build for Intel Macs, or for Windows and Linux on Arm.
 
 1. Run `PlateVault_<version>_x64-setup.exe` or the `.msi` file.
 2. If Windows shows "Windows protected your PC", click **More info**, then click **Run anyway**.
-3. Read the Privacy notice page and click **Next**.
+3. If the installer shows a Privacy notice, read it and click **Next**.
 4. Follow the rest of the installer.
 5. Open PlateVault from the Start menu.
 
@@ -61,11 +61,7 @@ On macOS 14 Sonoma and earlier:
 1. In the Applications folder, Control-click PlateVault and choose **Open**.
 2. Click **Open** in the dialog.
 
-If macOS says the app "is damaged", run this in Terminal, then open PlateVault again:
-
-```sh
-xattr -d com.apple.quarantine /Applications/PlateVault.app
-```
+If macOS says the app "is damaged", delete it, [verify a fresh download](#verify-a-download) and install that copy.
 
 ## Install on Linux
 
@@ -84,10 +80,16 @@ Debian, Ubuntu and their relatives:
 sudo apt install ./PlateVault_*_amd64.deb
 ```
 
-Fedora, openSUSE and their relatives:
+Fedora and its relatives:
 
 ```sh
 sudo dnf install ./PlateVault-*-1.x86_64.rpm
+```
+
+openSUSE:
+
+```sh
+sudo zypper install ./PlateVault-*-1.x86_64.rpm
 ```
 
 ## Verify a download
@@ -106,7 +108,7 @@ To check the file's checksum:
    - Windows PowerShell: `Get-FileHash <file>`
 3. Compare the two. The release lists each one as `sha256:` followed by the checksum.
 
-To check which GitHub workflow built the file, run this with the [GitHub CLI](https://cli.github.com/):
+Release v0.6.1 has no GitHub attestations, so use the checksum. Builds from `rc/v0.7.0-rc.2` publish an attestation for some files. To check which GitHub workflow built such a file, run this with the [GitHub CLI](https://cli.github.com/):
 
 ```sh
 gh attestation verify <file> -R platevault/platevault

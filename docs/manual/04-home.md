@@ -1,7 +1,5 @@
 # Work from Home
 
-Home shows what needs you next, what runs now, and when to capture next.
-
 ![Home with Pending work, Tonight, the Calendar and Open work](images/04-home-dashboard.png)
 
 ## How do I see which projects need me next?
@@ -13,7 +11,7 @@ Home shows what needs you next, what runs now, and when to capture next.
 5. Read **Pending work**. It lists the sessions that need you, grouped by need, such as **Needs a Target**.
 6. To act on a session, select its button, such as **Choose Target**.
 7. To open a session, open its actions menu and select **Open session**.
-8. When **Open work** has more than five projects, select **All N ›** to open **Projects**.
+8. When **Open work** has more than five projects, select **All 6 ›** (the number is your project count) to open **Projects**.
 
 ## How do I see what suits tonight and what my plans hold?
 
@@ -37,10 +35,10 @@ Home shows what needs you next, what runs now, and when to capture next.
 
 Home keeps the order for this library on this device.
 
-## How do I jump from Home into a project step?
+## How do I open a project or goal from Home?
 
-1. In **Open work**, select the button in the **Next** column. The project opens at that step.
-2. Or select the project row. It opens at the same step.
-3. To open the project at its **Sessions** step, open the row's actions menu and select **Open Project**.
+1. In **Open work**, select the button in the **Next** column. It follows the named action.
+2. Or select the project row. It follows the same action. For example, **Plan tonight** opens **Targets**.
+3. To open the project itself, open the row's actions menu and select **Open Project**.
 4. In **Tonight**, select a goal to open its target.
 5. To open the goal's project, open the row's actions menu and select **Open Project**.
