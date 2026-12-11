@@ -282,6 +282,8 @@ function noWindowText(m: Messages, reason: NoWindowReason): string {
       return m.targets_no_window_short()
     case "no_overlap":
       return m.targets_no_window_no_overlap()
+    case "below_minimum_altitude":
+      return m.targets_no_window_below_minimum()
   }
 }
 
