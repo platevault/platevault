@@ -144,8 +144,9 @@ export function RigDialog({
   const optics = opticsOf(idOf(values.cameraId), idOf(values.telescopeId), values.focalLengthMm, idOf(values.reducerId))
   const picked = optics.cameraId !== null || optics.telescopeId !== null || optics.reducerId !== null
   // The optics as the dialog opened on the rig: a gap the rig had then from its version (a focal length saved elsewhere) is no edit, so a rename adds no version (PLAN-EQ-FR-07).
-  const [opened] = useState(() => draftOf(rig, current, components))
-  const unedited = sameOptics(optics, opticsOf(idOf(opened.cameraId), idOf(opened.telescopeId), opened.focalLengthMm, idOf(opened.reducerId)))
+  const [opened] = useState(() => ({ draft: draftOf(rig, current, components), versionId: current?.id }))
+  // Once another version is current (one this dialog saved, or one a merge read), the comparison is with that version alone.
+  const unedited = opened.versionId === current?.id && sameOptics(optics, opticsOf(idOf(opened.draft.cameraId), idOf(opened.draft.telescopeId), opened.draft.focalLengthMm, idOf(opened.draft.reducerId)))
   const addsVersion = current ? !unedited && !sameOptics(optics, current.optics) : picked
   const label = m.settings_save()
   // A version whose reply was lost is this Save's own: its date is no clash until it settles.

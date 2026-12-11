@@ -445,6 +445,37 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
   )
 
   it(
+    "after a lost version settles, going back to the optics the dialog opened on still adds a version",
+    async () => {
+      const { saved } = serve({ loseOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      const focal = within(dialog).getByRole("spinbutton", { name: m.equipment_native_focal_length() })
+      await user.clear(focal)
+      await user.type(focal, "300")
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      await user.clear(focal)
+      await user.type(focal, "250")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      expect(await within(dialog).findByText(m.equipment_version_saved_from({ night: formatNight("2026-11-02", true) }))).toBeInTheDocument()
+      const later = await within(dialog).findByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(later)
+      await user.type(later, "2026-11-03")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(saved.versions.map((v) => [v.validFrom, v.optics.focalLengthMm])).toEqual([
+        ["2026-11-02", "300"],
+        ["2026-11-03", "250"],
+      ])
+    },
+    TEST_MS,
+  )
+
+  it(
     "a stale rig revision merges over the rig as saved elsewhere and keeps the picks the user made",
     async () => {
       const { host } = serve()
