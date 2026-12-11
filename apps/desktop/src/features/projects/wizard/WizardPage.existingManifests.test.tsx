@@ -282,6 +282,30 @@ describe('FR-006: existing manifests in the project folder', () => {
     expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
   });
 
+  it('a Keep covers only the list the user reviewed', async () => {
+    mockDetect.mockResolvedValue({ status: 'ok', data: [FOUND[0]] });
+    renderWizard();
+    await advanceToReview();
+    fireEvent.click(await screen.findByTestId('wizard-manifests-keep'));
+    expect(screen.getByTestId('wizard-create-btn')).toBeEnabled();
+
+    mockDetect.mockResolvedValue({ status: 'ok', data: FOUND });
+    fireEvent.click(screen.getByText('← Back'));
+    fireEvent.click(screen.getByText(/Next: review/i));
+
+    const prompt = await screen.findByTestId('wizard-existing-manifests');
+    await waitFor(() => expect(prompt).toHaveTextContent(FOUND[1]));
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
+    expect(screen.getByTestId('wizard-manifests-keep')).toBeInTheDocument();
+
+    mockDetect.mockResolvedValue({ status: 'ok', data: [FOUND[0]] });
+    fireEvent.click(screen.getByText('← Back'));
+    fireEvent.click(screen.getByText(/Next: review/i));
+    await waitFor(() => expect(mockDetect).toHaveBeenCalledTimes(3));
+    await screen.findByTestId('wizard-manifests-keep');
+    expect(screen.getByTestId('wizard-create-btn')).toBeDisabled();
+  });
+
   it('does not take a check still pending from an earlier visit as the answer', async () => {
     let finishFirst: (v: unknown) => void = () => {};
     mockDetect.mockReturnValueOnce(

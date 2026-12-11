@@ -291,11 +291,22 @@ export function WizardPage() {
     networkMode: 'always',
   });
   const existingManifests = manifestProbe.data ?? [];
+  // Keep answers for the exact list the user reviewed: a probe that returns
+  // any other list clears it, so files the user never saw are never kept.
+  const reviewedList = JSON.stringify([reviewPath, existingManifests]);
   const [manifestsKeptFor, setManifestsKeptFor] = useState<string | null>(null);
+  if (
+    manifestsKeptFor !== null &&
+    manifestProbe.isSuccess &&
+    !manifestProbe.isFetching &&
+    manifestsKeptFor !== reviewedList
+  ) {
+    setManifestsKeptFor(null);
+  }
   const manifestsUnanswered =
     !manifestProbe.isSuccess ||
     manifestProbe.isFetching ||
-    (existingManifests.length > 0 && manifestsKeptFor !== reviewPath);
+    (existingManifests.length > 0 && manifestsKeptFor !== reviewedList);
 
   const { data: allSessions } = useQuery({
     queryKey: queryKeys.sessions.all(),
@@ -812,7 +823,7 @@ export function WizardPage() {
                 : null,
               onRetry: () => void manifestProbe.refetch(),
               kept: !manifestsUnanswered,
-              onKeep: () => setManifestsKeptFor(reviewPath),
+              onKeep: () => setManifestsKeptFor(reviewedList),
               // The draft stays saved, so the user can come back after
               // checking the folder.
               onInspect: () => void navigate({ to: '/projects' }),

@@ -205,7 +205,8 @@ pub struct ManifestDetectRequest {
 ///
 /// # Errors
 /// `"path.invalid"` when the path cannot be anchored; `"internal"` when the
-/// `notes/` folder cannot be listed.
+/// folder lookup fails in the database; `"manifest.scan_failed"` when the
+/// `notes/` folder or a matching entry cannot be read.
 #[tauri::command]
 #[specta::specta]
 pub async fn manifest_detect_existing(

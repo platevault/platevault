@@ -406,7 +406,14 @@ async fn export_copy_inner(
         manifest_op_error(code, &format!("{}: {}", rejected.message(), dest.display()))
     })?;
 
-    let bytes = tokio::fs::read(&source).await.map_err(|e| {
+    let bytes = tokio::task::spawn_blocking({
+        let root = std::path::PathBuf::from(&project.path);
+        let rel = row.path.clone();
+        move || read_confined_manifest(&root, &rel)
+    })
+    .await
+    .map_err(|e| manifest_op_error("internal", &format!("export task failed: {e}")))?
+    .map_err(|e| {
         manifest_op_error("manifest.export_failed", &format!("{}: {e}", source.display()))
     })?;
     let written = tokio::task::spawn_blocking(move || {
@@ -429,6 +436,57 @@ async fn export_copy_inner(
     }
 }
 
+/// Read a manifest's bytes from `<root>/notes/<name>` without following a
+/// link: the stored path must name a file directly inside `notes/`, neither
+/// `notes/` nor the file may be a link or junction, and the opened handle must
+/// be the regular file that was checked (FR-005).
+fn read_confined_manifest(root: &Path, rel: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::path::Component;
+
+    let refused = |why: &str| Error::new(ErrorKind::InvalidInput, why.to_owned());
+    let parts: Vec<_> = Path::new(rel).components().collect();
+    let name = match parts.as_slice() {
+        [Component::Normal(dir), Component::Normal(name)] if dir.to_str() == Some("notes") => *name,
+        _ => return Err(refused("manifest is not a file directly in the notes folder")),
+    };
+    let notes = root.join("notes");
+    let notes_meta = std::fs::symlink_metadata(&notes)?;
+    if fs_pathsafe::is_link_or_junction_metadata(&notes_meta) || !notes_meta.is_dir() {
+        return Err(refused("the notes folder is a link or not a folder"));
+    }
+    let source = notes.join(name);
+    let meta = std::fs::symlink_metadata(&source)?;
+    if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_file() {
+        return Err(refused("manifest is a link or not a regular file"));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link as itself, never its target.
+        options.custom_flags(0x0020_0000);
+    }
+    let mut file = options.open(&source)?;
+    let opened = file.metadata()?;
+    if fs_pathsafe::is_link_or_junction_metadata(&opened) || !opened.is_file() {
+        return Err(refused("manifest is a link or not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        // shortcut: no O_NOFOLLOW constant without a libc dependency; the
+        // handle is matched to the checked entry instead.
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+            return Err(refused("manifest changed while it was opened"));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 // ── detect_existing (FR-006) ──────────────────────────────────────────────────
 
 /// List `notes/manifest-*.md` files already in a project folder before it is
@@ -440,39 +498,55 @@ async fn export_copy_inner(
 ///
 /// # Errors
 /// `"path.invalid"` when the path cannot be anchored; `"internal"` when the
-/// `notes/` folder exists but cannot be listed.
+/// project-folder lookup fails in the database; `"manifest.scan_failed"` when
+/// the `notes/` folder exists but it, or the type of a matching entry, cannot
+/// be read: the list would be incomplete, so none is returned.
 pub async fn detect_existing(
     pool: &SqlitePool,
     raw_path: &str,
 ) -> Result<Vec<String>, ManifestOpError> {
-    let root = crate::project_setup::anchor_project_path(pool, raw_path)
-        .await
-        .map_err(|e| manifest_op_error("path.invalid", &e.message))?;
+    let root = crate::project_setup::anchor_project_path(pool, raw_path).await.map_err(|e| {
+        let code = if e.code == contracts_core::error_code::ErrorCode::PathInvalid {
+            "path.invalid"
+        } else {
+            "internal"
+        };
+        manifest_op_error(code, &e.message)
+    })?;
     let notes = Path::new(&root).join("notes");
+    let scan_failed = |e: std::io::Error| {
+        manifest_op_error("manifest.scan_failed", &format!("{}: {e}", notes.display()))
+    };
     let mut entries = match tokio::fs::read_dir(&notes).await {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => {
-            return Err(manifest_op_error("internal", &format!("{}: {e}", notes.display())));
-        }
+        Err(e) => return Err(scan_failed(e)),
     };
     let mut found = Vec::new();
-    while let Some(entry) = entries
-        .next_entry()
-        .await
-        .map_err(|e| manifest_op_error("internal", &format!("{}: {e}", notes.display())))?
-    {
-        let is_file = entry.file_type().await.is_ok_and(|t| t.is_file());
+    while let Some(entry) = entries.next_entry().await.map_err(scan_failed)? {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if is_file
-            && name.starts_with("manifest-")
-            && Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        {
+        let is_file = async { entry.file_type().await.map(|t| t.is_file()) };
+        if is_listed_manifest(&name, is_file).await.map_err(scan_failed)? {
             found.push(format!("notes/{name}"));
         }
     }
     found.sort();
     Ok(found)
+}
+
+/// Whether a `notes/` entry named `name` is a listed manifest. The name is
+/// checked first, so only a matching entry's type is looked up; a failed
+/// lookup is returned, never read as "not a file" (FR-006).
+async fn is_listed_manifest(
+    name: &str,
+    is_file: impl std::future::Future<Output = std::io::Result<bool>>,
+) -> std::io::Result<bool> {
+    if !name.starts_with("manifest-")
+        || !Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
+    {
+        return Ok(false);
+    }
+    is_file.await
 }
 
 // ── Source-map / calibration snapshot (#740) ───────────────────────────────────
@@ -1445,7 +1519,87 @@ mod tests {
         assert_eq!(std::fs::read(&left[0]).unwrap(), std::fs::read(source).unwrap());
     }
 
+    #[tokio::test]
+    async fn export_copy_refuses_a_linked_manifest_and_records_failure() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let id = written_manifest(&pool, &bus, root.path()).await;
+        let (rel,): (String,) = sqlx::query_as("SELECT path FROM manifests WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let manifest = root.path().join(&rel);
+        let elsewhere = root.path().join("unrelated.txt");
+        std::fs::write(&elsewhere, "unrelated bytes").unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        fs_pathsafe::create_symlink(&elsewhere, &manifest).unwrap();
+
+        let err = export_copy(&pool, &bus, &id, dest.path()).await.unwrap_err();
+
+        assert_eq!(err.code, "manifest.export_failed");
+        assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
+        let events = export_events(&pool).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["auditOutcome"], "failed");
+        assert_eq!(events[0]["outcome"], "failure");
+    }
+
+    #[tokio::test]
+    async fn export_copy_refuses_a_manifest_outside_the_notes_folder() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let id = written_manifest(&pool, &bus, root.path()).await;
+        std::fs::write(root.path().join("elsewhere.md"), "unrelated").unwrap();
+        sqlx::query("UPDATE manifests SET path = 'elsewhere.md' WHERE id = ?")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let err = export_copy(&pool, &bus, &id, dest.path()).await.unwrap_err();
+
+        assert_eq!(err.code, "manifest.export_failed");
+        assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
+        assert_eq!(export_events(&pool).await[0]["outcome"], "failure");
+    }
+
     // ── FR-006: onboarding detects existing manifests ─────────────────────────
+
+    #[tokio::test]
+    async fn detect_existing_checks_the_type_of_matching_names_only() {
+        let unreadable = || async { Err(std::io::Error::other("stat failed")) };
+
+        assert!(!is_listed_manifest("notes.md", unreadable()).await.unwrap());
+        assert!(is_listed_manifest("manifest-a.md", unreadable()).await.is_err());
+        assert!(is_listed_manifest("manifest-a.MD", async { Ok(true) }).await.unwrap());
+        assert!(!is_listed_manifest("manifest-a.md", async { Ok(false) }).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn detect_existing_reports_an_unreadable_notes_folder_as_a_scan_failure() {
+        let pool = setup().await;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("notes"), "not a folder").unwrap();
+
+        let err = detect_existing(&pool, &root.path().to_string_lossy()).await.unwrap_err();
+
+        assert_eq!(err.code, "manifest.scan_failed");
+    }
+
+    #[tokio::test]
+    async fn detect_existing_keeps_a_database_error_from_the_root_lookup() {
+        let pool = setup().await;
+        sqlx::query("DROP TABLE registered_sources").execute(&pool).await.unwrap();
+
+        let err = detect_existing(&pool, "projects/m31").await.unwrap_err();
+
+        assert_eq!(err.code, "internal");
+    }
 
     #[tokio::test]
     async fn detect_existing_lists_only_manifest_markdown_in_notes() {

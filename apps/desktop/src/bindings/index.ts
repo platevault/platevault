@@ -2130,7 +2130,8 @@ export const commands = {
 	 * 
 	 *  # Errors
 	 *  `"path.invalid"` when the path cannot be anchored; `"internal"` when the
-	 *  `notes/` folder cannot be listed.
+	 *  folder lookup fails in the database; `"manifest.scan_failed"` when the
+	 *  `notes/` folder or a matching entry cannot be read.
 	 */
 	manifestDetectExisting: (request: ManifestDetectRequest) => typedError<string[], ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_detect_existing", { request })),
 	/**
