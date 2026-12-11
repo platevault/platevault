@@ -1637,19 +1637,32 @@ fn import_error(error: impl std::fmt::Display) -> StepError {
 
 /// A handle on `file` the platform can flush: Windows' `FlushFileBuffers`
 /// needs write access, so a read-only handle cannot (review 6, blocker 3).
-/// It opens the existing file without truncating or creating it.
+/// It opens the existing file without truncating or creating it. Windows
+/// stages carry no read-only attribute (the master's mode is not copied
+/// there), so this open succeeds.
+#[cfg(windows)]
 fn flush_handle(file: &Path) -> std::io::Result<fs::File> {
     fs::OpenOptions::new().write(true).open(file)
 }
 
-/// Flush `file` and its folder to the volume as the platform allows
-/// ([`fs_pathsafe::sync::sync`] through [`flush_handle`], and the folder sync
-/// custody uses, which Windows skips); an error fails Import (review 5,
-/// blocker 9). Callers pass a file they verified as the installed master.
-fn sync_install(file: &Path) -> Result<(), StepError> {
-    let handle = flush_handle(file).map_err(import_error)?;
-    fs_pathsafe::sync::sync(&handle).map_err(import_error)?;
-    drop(handle);
+/// The install flush: the verified handle and the name it was verified at.
+type SyncInstall = fn(&fs::File, &Path) -> Result<(), StepError>;
+
+/// Flush the verified install `held` (named `file`) and its folder to the
+/// volume as the platform allows, and the folder sync custody uses, which
+/// Windows skips; an error fails Import (review 5, blocker 9). On Linux and
+/// macOS `fsync` works on the read handle itself, so an install that keeps
+/// a read-only master's mode is never reopened for write (review 2113-4,
+/// blocker B4). Windows flushes through [`flush_handle`].
+fn sync_install(held: &fs::File, file: &Path) -> Result<(), StepError> {
+    #[cfg(windows)]
+    {
+        let _ = held;
+        let handle = flush_handle(file).map_err(import_error)?;
+        fs_pathsafe::sync::sync(&handle).map_err(import_error)?;
+    }
+    #[cfg(not(windows))]
+    fs_pathsafe::sync::sync(held).map_err(import_error)?;
     let folder = file.parent().ok_or_else(|| import_error("no folder"))?;
     crate::custody::transfer::sync_folder(folder).map_err(import_error)
 }
@@ -1672,7 +1685,7 @@ fn resume_install(
     staged: Option<&crate::ObservationFingerprint>,
     installed: Option<&crate::ObservationFingerprint>,
     linking: bool,
-    sync: fn(&Path) -> Result<(), StepError>,
+    sync: SyncInstall,
 ) -> Result<Resume, StepError> {
     if linking {
         return resume_linked(root, target, staging, staged, installed, sync);
@@ -1722,7 +1735,7 @@ fn resume_linked(
     staging: Option<&Path>,
     staged: Option<&crate::ObservationFingerprint>,
     installed: Option<&crate::ObservationFingerprint>,
-    sync: fn(&Path) -> Result<(), StepError>,
+    sync: SyncInstall,
 ) -> Result<Resume, StepError> {
     let proved = match (staging, staged) {
         (Some(staging), Some(staged)) => {
@@ -1745,6 +1758,22 @@ fn resume_linked(
     }
     let owned = installed.or(staged).expect("proved above");
     let (sha256, fingerprint) = finish_install_with(root, target, owned, sync)?;
+    // The sync and digest read are slow: the stage's name may have gone or
+    // been replaced meanwhile. It must still be the verified object, one
+    // entry with the target, before the attempt counts; else it needs
+    // review and nothing is touched (review 2113-4, blocker B6).
+    let (staging, staged) = (staging.expect("proved above"), staged.expect("proved above"));
+    let still_linked = names_one_entry(staging, target)
+        && InventoryProbe::default().fingerprint(staging).is_ok_and(|now| {
+            now.identity == staged.identity && now.size_bytes == staged.size_bytes
+        });
+    if !still_linked {
+        return Err(import_error(format!(
+            "{}'s stage name changed while the link install was verified; every file stays and \
+             the attempt needs attention",
+            target.display()
+        )));
+    }
     Ok(Resume::Installed(sha256, fingerprint))
 }
 
@@ -2396,7 +2425,7 @@ fn finish_install_with(
     root: &CalibrationRoot,
     target: &Path,
     installed: &crate::ObservationFingerprint,
-    sync: fn(&Path) -> Result<(), StepError>,
+    sync: SyncInstall,
 ) -> Result<(String, crate::ObservationFingerprint), StepError> {
     root.check()?;
     require_contained(&root.path, target).map_err(import_error)?;
@@ -2418,7 +2447,7 @@ fn finish_install_with(
     if !held_is(&handle, &opened, &installed.identity) {
         return Err(not_installed());
     }
-    sync(target)?;
+    sync(&handle, target)?;
     let sha256 = sha256_of_file(&handle).map_err(import_error)?;
     opened.verify()?;
     if !is_installed()
@@ -2672,8 +2701,7 @@ mod tests {
     fn a_resumed_install_counts_only_after_its_sync() {
         let temp = tempfile::tempdir().unwrap();
         let (_, target, staged) = staged_master(temp.path());
-        let failing: fn(&Path) -> Result<(), StepError> =
-            |_| Err(import_error("the volume refused the flush"));
+        let failing: SyncInstall = |_, _| Err(import_error("the volume refused the flush"));
         let error = resume_install(
             &root_at(temp.path()),
             &target,
@@ -2717,6 +2745,7 @@ mod tests {
     /// Review 6, blocker 3: the flush handle can write, which Windows'
     /// `FlushFileBuffers` needs; a read-only handle cannot. It changes
     /// nothing in the file.
+    #[cfg(windows)]
     #[test]
     fn the_flush_handle_is_write_capable() {
         let temp = tempfile::tempdir().unwrap();
@@ -2735,7 +2764,8 @@ mod tests {
     fn windows_flushes_the_install_and_its_resume() {
         let temp = tempfile::tempdir().unwrap();
         let (_, target, staged) = staged_master(temp.path());
-        sync_install(&target).expect("the initial install flushes");
+        sync_install(&fs::File::open(&target).unwrap(), &target)
+            .expect("the initial install flushes");
         let resumed = resume_install(
             &root_at(temp.path()),
             &target,
@@ -3711,6 +3741,119 @@ mod tests {
             )
             .unwrap();
             assert!(matches!(resumed, Resume::Installed(..)));
+        }
+    }
+
+    /// Review 2113-4, blocker B4: a read-only (0444) master keeps its mode
+    /// through the link publication, and its final verification and linked
+    /// recovery never reopen it for write. Root ignores the mode, so the
+    /// write-open control fails the test under root.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_only_master_installs_verifies_and_recovers() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        assert!(
+            tells_reuse_apart(staged.identity.file_id.as_deref()),
+            "no kernel file handle on {}; run on a disk that has them (not tmpfs)",
+            temp.path().display()
+        );
+        let placed = lacking(1, || {
+            publish(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+        })
+        .unwrap();
+        let installed = placed.import_installed.expect("the link is journaled");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&target), 0o444, "the install keeps the master's mode");
+        assert!(fs::OpenOptions::new().write(true).open(&target).is_err(), "write-open control");
+        finish_install(&root, &target, &installed).expect("final verification of a 0444 install");
+        for receipt in [None, Some(&installed)] {
+            let resumed = resume_install(
+                &root,
+                &target,
+                Some(&staging),
+                Some(&staged),
+                receipt,
+                true,
+                sync_install,
+            )
+            .unwrap_or_else(|error| panic!("{receipt:?}: {}", error.detail));
+            assert!(matches!(resumed, Resume::Installed(..)));
+        }
+        assert_eq!(mode(&target), 0o444, "the mode stays");
+        assert_eq!(fs::read(&target).unwrap(), b"master bytes");
+    }
+
+    thread_local! {
+        /// The stage name the test sync changes after it flushes, and how.
+        static LATE_CHANGE: RefCell<Option<(PathBuf, Lost)>> = const { RefCell::new(None) };
+    }
+
+    /// [`sync_install`], then the change [`LATE_CHANGE`] holds: the window
+    /// after the both-name check and before the attempt is accepted.
+    fn sync_then_change_stage(held: &fs::File, file: &Path) -> Result<(), StepError> {
+        sync_install(held, file)?;
+        if let Some((staging, lost)) = LATE_CHANGE.take() {
+            fs::remove_file(&staging).unwrap();
+            if matches!(lost, Lost::StageReplaced) {
+                fs::write(&staging, b"master bytes").unwrap();
+            }
+        }
+        Ok(())
+    }
+
+    /// Review 2113-4, blocker B6: a stage name that goes or is replaced
+    /// during the final sync and digest read is caught before the linked
+    /// attempt is accepted, before and after its receipt commits. It needs
+    /// review and nothing is touched: the target keeps its bytes and no file
+    /// is made.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stage_changed_during_linked_verification_needs_review() {
+        for lost in [Lost::StageMissing, Lost::StageReplaced] {
+            for receipt in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let source = temp.path().join("source.fits");
+                let target = temp.path().join("master.fits");
+                fs::write(&source, b"master bytes").unwrap();
+                let root = root_at(temp.path());
+                let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+                assert!(
+                    tells_reuse_apart(staged.identity.file_id.as_deref()),
+                    "no kernel file handle on {}; run on a disk that has them (not tmpfs)",
+                    temp.path().display()
+                );
+                let journal = journaled(&target, &staging, &staged);
+                let placed =
+                    lacking(1, || publish(&root, &staging, &target, &staged, &journal)).unwrap();
+                let installed = placed.import_installed.clone();
+                LATE_CHANGE.set(Some((staging.clone(), lost)));
+                let resumed = resume_install(
+                    &root,
+                    &target,
+                    Some(&staging),
+                    Some(&staged),
+                    installed.as_ref().filter(|_| receipt),
+                    true,
+                    sync_then_change_stage,
+                );
+                assert!(LATE_CHANGE.take().is_none(), "{lost:?}/{receipt}: the sync ran");
+                let error =
+                    resumed.err().unwrap_or_else(|| panic!("{lost:?}/{receipt}: recovered"));
+                assert_eq!(error.reason, ProcessReason::ImportFailed, "{lost:?}: {}", error.detail);
+                assert_eq!(fs::read(&target).unwrap(), b"master bytes", "{lost:?}/{receipt}");
+                let stage_now =
+                    matches!(lost, Lost::StageReplaced).then(|| b"master bytes".to_vec());
+                assert_eq!(fs::read(&staging).ok(), stage_now, "{lost:?}/{receipt}: stage");
+                let names: Vec<_> =
+                    fs::read_dir(temp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+                assert!(names.len() <= 3, "{lost:?}/{receipt}: no new file: {names:?}");
+            }
         }
     }
 
