@@ -1,6 +1,6 @@
 # Feature Specification: SIMBAD Resolver Caching, Dual-Lookup, and Cone-Search
 
-> **Status: Partly superseded** by spec 072 PLAN-TGT-FR-03 (US2 FR-008, FR-009) and spec 063 D-W33 and D-W124 (US3 FR-012..FR-017); US1 stands (2026-12-11). See specs/072-observing-plans/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+> **Status: Partly superseded** (2026-12-11). US2 FR-008 and FR-009 by spec 072 PLAN-TGT-FR-03 ("the online lookup provider chosen in Settings"). In US3, the Inbox ingest point of FR-012 and FR-017 goes by spec 063 D-W33 ("The Inbox is dropped"), and FR-016's explicit confirmation by D-W124 (a pointing match "counts as confirmed"). FR-014's pre-selection is replaced by spec 071 STO-IMP-FR-03 ("Unclassified stays preselected"). US3 matching stands there ("the preview recommends the Target nearest the field centre"), but FR-015's nearest-centre rule is under replacement, see astro_plan-tj8y9 (PR #2149, open: "A frame associates with a **library** Target when its pointing lies inside that Target's footprint"). US1 and the rest of US3 stand. See specs/072-observing-plans/spec.md, specs/071-storage-custody/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
 
 **Feature Branch**: `052-simbad-caching-dual-lookup-cone-search`
 

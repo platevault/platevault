@@ -1,6 +1,6 @@
 # Feature Specification: Target Lookup From FITS OBJECT
 
-> **Status: Superseded** by spec 035 (2026-12-11). See specs/035-simbad-target-resolution/spec.md.
+> **Status: Partly superseded** by spec 035 (2026-12-11): 035 now owns target resolution ("Online name resolution — previously deferred in spec 013 R4 — becomes the primary mechanism"); the target-identity model stands ("It retains and reuses the **target-identity model** from spec 013"). See specs/035-simbad-target-resolution/spec.md.
 
 > **⚠ PARTIALLY SUPERSEDED (2026-06-18) by [Spec 035 — SIMBAD Target Resolution](../035-simbad-target-resolution/spec.md).**
 > The offline-only resolution approach and the research-R4 deferral of online providers

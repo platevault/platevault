@@ -1,6 +1,6 @@
 # Feature Specification: Validation Bugfix & Remediation
 
-> **Status: Partly superseded** by spec 035 (FR-026..FR-029), spec 056 FR-027 (FR-010, FR-011), spec 063 D-W33 (FR-032, FR-040) and spec 041 FR-051 (FR-033 show ignored); the other FRs stand (2026-12-11). See specs/035-simbad-target-resolution/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+> **Status: Partly superseded** by spec 035 (FR-026..FR-029), spec 056 FR-027 (FR-010, FR-011) and spec 063 D-W33 (FR-032, FR-040; "The Inbox is dropped"); the other FRs stand, including FR-033, whose "show ignored items" clause is still unresolved (2026-12-11). See specs/035-simbad-target-resolution/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
 
 **Feature Branch**: `main` (worked on `main` per the 2026-06-17 handover and the validated Windows sync loop; not a dedicated feature branch)
 

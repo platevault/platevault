@@ -1,6 +1,6 @@
 # Feature Specification: Targets Planner — Track A (Moon-Aware, Filter-Aware Planning)
 
-> **Status: Partly superseded** by D-W88 (FR-011, FR-013); the other FRs stand (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+> **Status: Partly superseded** by D-W88 (2026-12-11): the recommendation-category filter of FR-011 and the "unknown" filter choice of FR-013 are replaced by Suitable filters ("A Target qualifies when any chosen band suits it"); FR-013's unknown guidance state stands. FR-015's placeholder clause was superseded in place on 2026-07-15; its enduring half stands ("Track A MUST NOT request or use observer location"). The other FRs stand. See specs/063-clean-rebuild-contract/workflow-decisions.md.
 
 **Feature Branch**: `047-targets-planner-moon-filters`
 
