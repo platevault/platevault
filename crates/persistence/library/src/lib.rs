@@ -6349,6 +6349,26 @@ async fn upsert_equipment(
     equipment: &Equipment,
     decision_revision: Revision,
 ) -> Result<()> {
+    // A rig whose latest version mounts a camera reads its kind and sensor
+    // from that camera, so its own four values are a fallback the save keeps
+    // as stored; writing them must not change what the rig reads (§3.5).
+    let mounted = sqlx::query_as::<_, (Option<f64>, Option<u32>, Option<u32>, Option<String>)>(
+        "SELECT pixel_size_um, sensor_width_px, sensor_height_px, color_kind FROM equipment \
+         WHERE id = ?1 AND (SELECT v.camera_id FROM rig_versions v WHERE v.equipment_id = ?1 \
+         ORDER BY v.valid_from DESC LIMIT 1) IS NOT NULL",
+    )
+    .bind(equipment.id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (pixel_size_um, sensor_width_px, sensor_height_px, color_kind) = match mounted {
+        Some(stored) => stored,
+        None => (
+            equipment.pixel_size_um,
+            equipment.sensor_width_px,
+            equipment.sensor_height_px,
+            equipment.color_kind.as_ref().map(to_text).transpose()?,
+        ),
+    };
     sqlx::query(
         "INSERT INTO equipment (id, name, camera, telescope, focal_length_mm, pixel_size_um, \
          sensor_width_px, sensor_height_px, color_kind, state, provenance, decision_revision, \
@@ -6367,10 +6387,10 @@ async fn upsert_equipment(
     .bind(equipment.camera.as_deref())
     .bind(equipment.telescope.as_deref())
     .bind(equipment.focal_length_mm)
-    .bind(equipment.pixel_size_um)
-    .bind(equipment.sensor_width_px)
-    .bind(equipment.sensor_height_px)
-    .bind(equipment.color_kind.as_ref().map(to_text).transpose()?)
+    .bind(pixel_size_um)
+    .bind(sensor_width_px)
+    .bind(sensor_height_px)
+    .bind(color_kind)
     .bind(to_text(&equipment.state)?)
     .bind(to_json(&equipment.provenance)?)
     .bind(db_revision(decision_revision)?)

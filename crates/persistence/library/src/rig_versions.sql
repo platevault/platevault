@@ -24,9 +24,9 @@ CREATE TABLE IF NOT EXISTS cameras (
     -- Mono or OSC and the sensor, from the camera alone; NULL while unknown.
     -- Last, as version 34 added them, so an upgraded table has the same columns.
     color_kind TEXT CHECK (color_kind IN ('mono', 'osc')),
-    pixel_size_um REAL CHECK (pixel_size_um IS NULL OR pixel_size_um > 0),
-    sensor_width_px INTEGER CHECK (sensor_width_px IS NULL OR sensor_width_px > 0),
-    sensor_height_px INTEGER CHECK (sensor_height_px IS NULL OR sensor_height_px > 0),
+    pixel_size_um REAL CHECK (pixel_size_um IS NULL OR pixel_size_um BETWEEN 1e-300 AND 1e300),
+    sensor_width_px INTEGER CHECK (sensor_width_px IS NULL OR sensor_width_px BETWEEN 1 AND 4294967295),
+    sensor_height_px INTEGER CHECK (sensor_height_px IS NULL OR sensor_height_px BETWEEN 1 AND 4294967295),
     CHECK ((alias IS NULL) = (alias_key IS NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS cameras_model ON cameras (model_key);

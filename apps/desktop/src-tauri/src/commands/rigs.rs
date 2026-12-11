@@ -74,10 +74,15 @@ pub struct CameraSaveInput {
     pub alias: Option<String>,
     pub no_darks: bool,
     pub no_bias: bool,
-    /// Mono or OSC; `null` while unknown.
+    /// Mono or OSC; absent while unknown. An absent field stays out of the
+    /// request, so a save sent before version 34 replays as the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_kind: Option<ColorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_size_um: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensor_width_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensor_height_px: Option<u32>,
 }
 
@@ -587,4 +592,18 @@ pub async fn rig_filter_set_hidden(
         .set_rig_filter_hidden(equipment_id, &value, hidden)
         .await
         .map_err(fail(Some(equipment_id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CameraSaveInput;
+
+    /// A save sent before version 34 names none of the camera geometry, and its
+    /// request reads back byte for byte, so its receipt still matches a retry.
+    #[test]
+    fn a_save_without_geometry_keeps_its_version_33_request() {
+        let sent = r#"{"id":null,"model":"ASI533MC","alias":null,"noDarks":false,"noBias":false}"#;
+        let input: CameraSaveInput = serde_json::from_str(sent).unwrap();
+        assert_eq!(serde_json::to_string(&input).unwrap(), sent);
+    }
 }

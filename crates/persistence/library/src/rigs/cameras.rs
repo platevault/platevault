@@ -384,22 +384,30 @@ pub async fn upgrade_from_33(conn: &mut SqliteConnection) -> Result<()> {
         "ALTER TABLE cameras ADD COLUMN color_kind TEXT \
          CHECK (color_kind IN ('mono', 'osc'))",
         "ALTER TABLE cameras ADD COLUMN pixel_size_um REAL \
-         CHECK (pixel_size_um IS NULL OR pixel_size_um > 0)",
+         CHECK (pixel_size_um IS NULL OR pixel_size_um BETWEEN 1e-300 AND 1e300)",
         "ALTER TABLE cameras ADD COLUMN sensor_width_px INTEGER \
-         CHECK (sensor_width_px IS NULL OR sensor_width_px > 0)",
+         CHECK (sensor_width_px IS NULL OR sensor_width_px BETWEEN 1 AND 4294967295)",
         "ALTER TABLE cameras ADD COLUMN sensor_height_px INTEGER \
-         CHECK (sensor_height_px IS NULL OR sensor_height_px > 0)",
+         CHECK (sensor_height_px IS NULL OR sensor_height_px BETWEEN 1 AND 4294967295)",
     ] {
         sqlx::query(statement).execute(&mut *conn).await?;
     }
-    for column in ["color_kind", "pixel_size_um", "sensor_width_px", "sensor_height_px"] {
-        // `column` is one of the fixed names above, never input.
+    // Each column with the range the camera holds: a value the rigs agree on
+    // outside it (infinite, or too wide for a u32) is left unknown, since the
+    // camera cannot store it. Agreement counts every value the rigs hold.
+    for (column, holds) in [
+        ("color_kind", "IN ('mono', 'osc')"),
+        ("pixel_size_um", "BETWEEN 1e-300 AND 1e300"),
+        ("sensor_width_px", "BETWEEN 1 AND 4294967295"),
+        ("sensor_height_px", "BETWEEN 1 AND 4294967295"),
+    ] {
+        // `column` and `holds` are the fixed text above, never input.
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE cameras SET {column} = ( \
-             SELECT CASE WHEN COUNT(DISTINCT e.{column}) = 1 THEN MAX(e.{column}) END \
+             SELECT CASE WHEN COUNT(DISTINCT e.{column}) = 1 AND MAX(e.{column}) {holds} \
+             THEN MAX(e.{column}) END \
              FROM rig_versions v JOIN equipment e ON e.id = v.equipment_id \
              WHERE v.camera_id = cameras.id AND e.{column} IS NOT NULL \
-             AND (typeof(e.{column}) = 'text' OR e.{column} > 0) \
              AND v.valid_from = (SELECT MAX(w.valid_from) FROM rig_versions w \
                                  WHERE w.equipment_id = v.equipment_id))"
         )))

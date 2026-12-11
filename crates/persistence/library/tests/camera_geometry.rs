@@ -150,12 +150,39 @@ async fn a_rig_reads_the_kind_and_sensor_of_the_camera_its_latest_version_mounts
     assert_eq!(rig_geometry(&listed[0]), rig_geometry(&read), "the list reads the same");
 
     // Saving the rig's own values leaves the camera as it was.
-    let edit =
-        Equipment { pixel_size_um: Some(9.0), color_kind: Some(ColorKind::Osc), ..read.clone() };
+    // Saving the rig keeps its stored fallback too: the height the camera
+    // lacks stays the rig's 3000.
+    let edit = Equipment {
+        pixel_size_um: Some(9.0),
+        color_kind: Some(ColorKind::Osc),
+        sensor_height_px: Some(1),
+        ..read.clone()
+    };
     let after = catalog.save_equipment(&edit, Some(read.decision_revision)).await.unwrap();
-    assert_eq!(after.pixel_size_um, Some(3.76));
-    assert_eq!(after.color_kind, Some(ColorKind::Mono));
+    assert_eq!(rig_geometry(&after), rig_geometry(&read), "a mounted rig's save moves no value");
     assert_eq!(geometry(&catalog.camera(mounted.id).await.unwrap()), geometry(&mounted));
+
+    // A later version that mounts another camera is the one the rig reads.
+    let other = Camera {
+        color_kind: Some(ColorKind::Osc),
+        pixel_size_um: Some(2.9),
+        sensor_width_px: Some(3096),
+        sensor_height_px: Some(2080),
+        ..camera("ASI585MC")
+    };
+    let other = catalog.save_cameras(&[other]).await.unwrap().remove(0);
+    let remount = RigVersion {
+        id: Uuid::new_v4(),
+        valid_from: date!(2026 - 06 - 01),
+        optics: OpticsSignature::new(Some(other.id), None, Some(250.0), None).unwrap(),
+        ..version
+    };
+    catalog.add_rig_version(&remount).await.unwrap();
+    assert_eq!(
+        rig_geometry(&catalog.equipment(saved.id).await.unwrap()),
+        (Some(ColorKind::Osc), Some(2.9), Some(3096), Some(2080)),
+        "the latest version's camera is the source"
+    );
 }
 
 // ── Version 33 upgrade ───────────────────────────────────────────────────────
@@ -243,18 +270,27 @@ async fn a_version_33_catalog_takes_the_geometry_its_rigs_agree_on() {
     let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
     sqlx::raw_sql(include_str!("fixtures/catalog_v33.sql")).execute(&mut conn).await.unwrap();
-    let (agreed, split, unused, remounted) =
-        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (agreed, split, unused, remounted, unholdable) =
+        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     v33_camera(&mut conn, agreed, "ASI2600MM", "A").await;
     v33_camera(&mut conn, split, "ASI2600MM", "B").await;
     v33_camera(&mut conn, unused, "ASI2600MM", "C").await;
     v33_camera(&mut conn, remounted, "ASI2600MM", "D").await;
+    v33_camera(&mut conn, unholdable, "ASI2600MM", "E").await;
     // Two rigs agree on everything but the height, which only one gives.
     v33_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
     v33_rig(&mut conn, agreed, "2026-01-01", ["mono", "3.76", "6248", ""]).await;
     // Two rigs agree on the kind only.
     v33_rig(&mut conn, split, "2026-01-01", ["osc", "3.76", "6248", "4176"]).await;
     v33_rig(&mut conn, split, "2026-01-01", ["osc", "4.63", "4144", "2822"]).await;
+    // Rigs agree on a width no u32 holds, and disagree on the pixel size by
+    // a value below zero that version 33 kept: every value counts.
+    v33_rig(&mut conn, unholdable, "2026-01-01", ["mono", "3.76", "4294967296", ""]).await;
+    v33_rig(&mut conn, unholdable, "2026-01-01", ["mono", "-1", "4294967296", ""]).await;
+    // An infinite pixel size every rig agrees on is not one the camera holds.
+    let infinite = Uuid::new_v4();
+    v33_camera(&mut conn, infinite, "ASI2600MM", "F").await;
+    v33_rig(&mut conn, infinite, "2026-01-01", ["", "1e999", "", ""]).await;
     // A rig that once mounted `remounted` now mounts `agreed`: only its latest
     // version counts, so `remounted` takes nothing from it.
     let moved = v33_rig(&mut conn, remounted, "2026-01-01", ["mono", "3.76", "6248", "4176"]).await;
@@ -275,6 +311,12 @@ async fn a_version_33_catalog_takes_the_geometry_its_rigs_agree_on() {
     assert_eq!(agreed_camera.revision, 1, "the backfill does not bump the revision");
     assert_eq!(geometry(&read(split).await), (Some(ColorKind::Osc), None, None, None));
     assert_eq!(geometry(&read(unused).await), (None, None, None, None), "no rig");
+    assert_eq!(
+        geometry(&read(unholdable).await),
+        (Some(ColorKind::Mono), None, None, None),
+        "a width no u32 holds, and a pixel size the rigs disagree on, stay unknown"
+    );
+    assert_eq!(geometry(&read(infinite).await), (None, None, None, None), "infinite");
     assert_eq!(geometry(&read(remounted).await), (None, None, None, None), "superseded");
     catalog.close().await.unwrap();
 

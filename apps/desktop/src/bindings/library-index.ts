@@ -1686,7 +1686,7 @@ export const commands = {
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
+	librarySaveCamera: (input: CameraSaveInput_Deserialize, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -3834,17 +3834,40 @@ export type Camera = {
 };
 
 /**  Editable fields for one camera create or update. */
-export type CameraSaveInput = {
+export type CameraSaveInput = CameraSaveInput_Serialize | CameraSaveInput_Deserialize;
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Deserialize = {
 	id: string | null,
 	model: string,
 	alias: string | null,
 	noDarks: boolean,
 	noBias: boolean,
-	/**  Mono or OSC; `null` while unknown. */
-	colorKind: ColorKind | null,
-	pixelSizeUm: number | null,
-	sensorWidthPx: number | null,
-	sensorHeightPx: number | null,
+	/**
+	 *  Mono or OSC; absent while unknown. An absent field stays out of the
+	 *  request, so a save sent before version 34 replays as the same one.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
+};
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Serialize = {
+	id: string | null,
+	model: string,
+	alias: string | null,
+	noDarks: boolean,
+	noBias: boolean,
+	/**
+	 *  Mono or OSC; absent while unknown. An absent field stays out of the
+	 *  request, so a save sent before version 34 replays as the same one.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 };
 
 /**  Any listed input, reusable or not. */
