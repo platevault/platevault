@@ -291,6 +291,12 @@ pub struct ApplyPreview {
     pub changed_copies: Vec<NativePath>,
     /// What `View (previous)/` still holds, with its review.
     pub leftovers: Vec<PreviousItem>,
+    /// The files the user kept in `View (previous)/`, relative to the
+    /// Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+    /// sheet names them before Apply, which names them again in
+    /// [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_missing: Vec<NativePath>,
     /// Each light session's dark settings key: darks match within one key.
     pub dark_keys: BTreeMap<Uuid, String>,
     pub blockers: Vec<ApplyBlocker>,
