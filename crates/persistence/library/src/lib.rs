@@ -2831,6 +2831,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
             Some(_) => {}
         }
     }
+    settings_activity::activity_records_upgrade(&mut txn).await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
     if fresh {
         plan_criteria::seed_library(&mut txn, None).await?;

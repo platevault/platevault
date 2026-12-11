@@ -4,11 +4,10 @@
 //! Settings saves and other refusals recorded for Activity (astro_plan-bsgbt,
 //! J10 S3, J12 S5, FR-130).
 //!
-//! In the library catalog Activity's durable history is `activity_records`
-//! (refusals, failed saves) and `settings_edits` (committed edits), read by
+//! In the library catalog Activity's one durable record of these is
+//! `activity_records` (refusals, failed saves and committed edits), read by
 //! [`Catalog::activity_operations`]; the catalog has no `audit_log_entry`
-//! table, which belongs to the legacy shell. Each outcome is one row in one of
-//! them, never two.
+//! table, which belongs to the legacy shell. Each outcome is one row.
 //!
 //! A refusal's reason is its error's stable code (`invalid_input`,
 //! `conflict`, ...), which the desktop catalogues word as
@@ -191,17 +190,47 @@ async fn insert_settings_edit(
     let id = Uuid::new_v4();
     let recorded_at = now()?;
     sqlx::query(
-        "INSERT INTO settings_edits (id, action, subject_id, subject_label, \
-         before_value, after_value, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, recorded_at, before_value, after_value) \
+         VALUES (?1, 'settings_edit', ?2, ?3, ?4, ?5, 'edited', ?6, ?7, ?8)",
     )
     .bind(id.to_string())
     .bind(action)
+    .bind(&subject.kind)
     .bind(subject.id.map(|id| id.to_string()))
     .bind(&subject.label)
+    .bind(&recorded_at)
     .bind(&change.before)
     .bind(&change.after)
-    .bind(&recorded_at)
     .execute(&mut *conn)
     .await?;
     Ok(ActivityOperation::from_settings_edit(id, action.into(), subject, change, recorded_at))
+}
+
+/// Bring an `activity_records` made before `settings_edit` existed to this
+/// shape, keeping its rows and their order. Idempotent and without a schema
+/// version: it acts only when the table's stored DDL lacks the new kind, so a
+/// current catalog is untouched. Runs on open, before the schema script.
+pub async fn activity_records_upgrade(conn: &mut SqliteConnection) -> Result<()> {
+    let ddl: Option<String> =
+        sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'activity_records'")
+            .fetch_optional(&mut *conn)
+            .await?;
+    if ddl.is_none_or(|ddl| ddl.contains("settings_edit")) {
+        return Ok(());
+    }
+    sqlx::query("ALTER TABLE activity_records RENAME TO activity_records_old")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::raw_sql(include_str!("activity.sql")).execute(&mut *conn).await?;
+    sqlx::query(
+        "INSERT INTO activity_records (sequence, id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, retry_command, retry_payload, recorded_at) \
+         SELECT sequence, id, kind, action, subject_kind, subject_id, subject_label, reason, \
+         retry_command, retry_payload, recorded_at FROM activity_records_old ORDER BY sequence",
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DROP TABLE activity_records_old").execute(&mut *conn).await?;
+    Ok(())
 }

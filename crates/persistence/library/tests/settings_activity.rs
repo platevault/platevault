@@ -170,7 +170,8 @@ async fn a_naming_save_whose_edit_cannot_be_recorded_is_not_saved() {
         .await
         .unwrap();
     raw.execute(
-        "CREATE TRIGGER refuse_edit BEFORE INSERT ON settings_edits \
+        "CREATE TRIGGER refuse_edit BEFORE INSERT ON activity_records \
+         WHEN NEW.kind = 'settings_edit' \
          BEGIN SELECT RAISE(ABORT, 'audit refused'); END",
     )
     .await
@@ -179,4 +180,75 @@ async fn a_naming_save_whose_edit_cannot_be_recorded_is_not_saved() {
     let error = save_light(&catalog, Some("B")).await.unwrap_err();
     assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{error:?}");
     assert_eq!(catalog.naming_overrides().await.unwrap(), []);
+}
+
+/// FR-131: `activity_records` is the one Activity record, so an edit and a
+/// refusal are both rows of it after a reopen, and no second table holds them.
+#[tokio::test]
+async fn an_edit_and_a_refusal_are_both_rows_of_activity_records_after_reopen() {
+    use sqlx::{Connection, Row};
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let edit = SettingsOutcome::Committed { before: json!("a"), after: json!("b") };
+    catalog.record_settings_outcome(&attempt(), edit).await.unwrap().unwrap();
+    let refused = LibraryError::InvalidInput("stale".into());
+    let outcome = SettingsOutcome::Refused(&refused);
+    catalog.record_settings_outcome(&attempt(), outcome).await.unwrap().unwrap();
+    catalog.close().await.unwrap();
+
+    let reopened = Catalog::open(&fx.db).await.unwrap();
+    let feed = reopened.activity_operations(None, 0, 10).await.unwrap();
+    let mut kinds: Vec<_> = feed.iter().map(|row| row.kind).collect();
+    kinds.sort_by_key(|kind| format!("{kind:?}"));
+    assert_eq!(kinds, [ActivityKind::Refusal, ActivityKind::SettingsEdit]);
+
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    let rows = sqlx::query("SELECT kind FROM activity_records ORDER BY sequence")
+        .fetch_all(&mut raw)
+        .await
+        .unwrap();
+    let stored: Vec<String> = rows.iter().map(|row| row.get("kind")).collect();
+    assert_eq!(stored, ["settings_edit", "refusal"]);
+    let side_table: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'settings_edits'")
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+    assert_eq!(side_table, 0);
+}
+
+/// A catalog whose `activity_records` predates `settings_edit` keeps its rows
+/// when opened, and then takes an edit.
+#[tokio::test]
+async fn an_older_activity_records_table_is_rebuilt_with_its_rows() {
+    use sqlx::{Connection, Executor};
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    raw.execute(
+        "ALTER TABLE activity_records RENAME TO activity_records_new; \
+         CREATE TABLE activity_records (sequence INTEGER PRIMARY KEY AUTOINCREMENT, \
+          id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save')), \
+          action TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_id TEXT, \
+          subject_label TEXT NOT NULL, reason TEXT NOT NULL, retry_command TEXT, \
+          retry_payload TEXT, recorded_at TEXT NOT NULL) STRICT; \
+         INSERT INTO activity_records (id, kind, action, subject_kind, subject_label, reason, \
+          recorded_at) VALUES ('6f1c2d3e-0000-4000-8000-000000000001', 'refusal', 'naming_save', \
+          'settings', 'Naming', 'conflict', '2026-01-01T00:00:00Z'); \
+         DROP TABLE activity_records_new;",
+    )
+    .await
+    .unwrap();
+    drop(raw);
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let edit = SettingsOutcome::Committed { before: json!("a"), after: json!("b") };
+    catalog.record_settings_outcome(&attempt(), edit).await.unwrap().unwrap();
+    let feed = catalog.activity_operations(None, 0, 10).await.unwrap();
+    assert_eq!(feed.len(), 2);
+    assert!(feed.iter().any(|row| row.kind == ActivityKind::Refusal));
 }
