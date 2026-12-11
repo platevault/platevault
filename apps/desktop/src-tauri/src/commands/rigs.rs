@@ -78,7 +78,7 @@ pub struct CameraSaveInput {
     /// Mono or OSC. Each geometry field is three-way: absent keeps what the
     /// camera holds (a new camera holds none), `null` clears it, and a value
     /// sets it. An absent field stays out of the request, so a save sent
-    /// before version 34 replays as the same one, and a clear is a different
+    /// before version 35 replays as the same one, and a clear is a different
     /// request from a keep.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<ColorKind>)]
@@ -628,7 +628,7 @@ pub async fn rig_filter_set_hidden(
 mod tests {
     use super::CameraSaveInput;
 
-    /// A save sent before version 34 names none of the camera geometry, and its
+    /// A save sent before version 35 names none of the camera geometry, and its
     /// request reads back byte for byte, so its receipt still matches a retry.
     #[test]
     fn a_save_without_geometry_keeps_its_version_33_request() {
