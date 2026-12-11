@@ -1766,7 +1766,12 @@ fn resume_linked(
     let still_linked = names_one_entry(staging, target)
         && InventoryProbe::default().fingerprint(staging).is_ok_and(|now| {
             now.identity == staged.identity && now.size_bytes == staged.size_bytes
-        });
+        })
+        // Both names must still open for reading as the verified object: a
+        // mode changed meanwhile leaves the held handle readable but
+        // neither name (review 2113-5).
+        && opens_as(root, staging, &staged.identity)
+        && opens_as(root, target, &staged.identity);
     if !still_linked {
         return Err(import_error(format!(
             "{}'s stage name changed while the link install was verified; every file stays and \
@@ -1775,6 +1780,27 @@ fn resume_linked(
         )));
     }
     Ok(Resume::Installed(sha256, fingerprint))
+}
+
+/// Whether a fresh read-only open of `path`, not following a link, holds
+/// `claim` ([`held_is`], against `path`'s folder opened from `root`).
+fn opens_as(root: &CalibrationRoot, path: &Path, claim: &crate::FileIdentity) -> bool {
+    let Some(Ok(opened)) = path.parent().map(|folder| InstallFolder::open(root, folder, None))
+    else {
+        return false;
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{openat, Mode, OFlags, CWD};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        openat(CWD, path, flags, Mode::empty())
+            .is_ok_and(|fd| held_is(&fs::File::from(fd), &opened, claim))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (opened, claim);
+        false
+    }
 }
 
 /// Whether anything is at `path`. Only `NotFound` reads as absent; any other
@@ -3799,6 +3825,11 @@ mod tests {
     fn sync_then_change_stage(held: &fs::File, file: &Path) -> Result<(), StepError> {
         sync_install(held, file)?;
         if let Some((staging, lost)) = LATE_CHANGE.take() {
+            if matches!(lost, Lost::StageUnreadable) {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&staging, fs::Permissions::from_mode(0o000)).unwrap();
+                return Ok(());
+            }
             fs::remove_file(&staging).unwrap();
             if matches!(lost, Lost::StageReplaced) {
                 fs::write(&staging, b"master bytes").unwrap();
@@ -3815,7 +3846,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_stage_changed_during_linked_verification_needs_review() {
-        for lost in [Lost::StageMissing, Lost::StageReplaced] {
+        for lost in [Lost::StageMissing, Lost::StageReplaced, Lost::StageUnreadable] {
             for receipt in [false, true] {
                 let temp = tempfile::tempdir().unwrap();
                 let source = temp.path().join("source.fits");
@@ -3843,12 +3874,19 @@ mod tests {
                     sync_then_change_stage,
                 );
                 assert!(LATE_CHANGE.take().is_none(), "{lost:?}/{receipt}: the sync ran");
+                if matches!(lost, Lost::StageUnreadable) {
+                    use std::os::unix::fs::PermissionsExt;
+                    // Review 2113-5: neither name opens for reading now.
+                    assert!(fs::File::open(&staging).is_err(), "{receipt}: stage opens");
+                    assert!(fs::File::open(&target).is_err(), "{receipt}: target opens");
+                    fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+                }
                 let error =
                     resumed.err().unwrap_or_else(|| panic!("{lost:?}/{receipt}: recovered"));
                 assert_eq!(error.reason, ProcessReason::ImportFailed, "{lost:?}: {}", error.detail);
                 assert_eq!(fs::read(&target).unwrap(), b"master bytes", "{lost:?}/{receipt}");
                 let stage_now =
-                    matches!(lost, Lost::StageReplaced).then(|| b"master bytes".to_vec());
+                    (!matches!(lost, Lost::StageMissing)).then(|| b"master bytes".to_vec());
                 assert_eq!(fs::read(&staging).ok(), stage_now, "{lost:?}/{receipt}: stage");
                 let names: Vec<_> =
                     fs::read_dir(temp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
