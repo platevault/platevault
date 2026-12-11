@@ -649,6 +649,9 @@ pub struct NightMoon {
     /// Illuminated fraction of the disk, 0 to 1.
     pub illumination: f64,
     pub phase: MoonPhase,
+    /// Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+    /// new. The age every band's Moon-avoidance curve is read at.
+    pub age_days: f64,
     #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
     #[serde(with = "time::serde::rfc3339::option")]
     pub rise_utc: Option<OffsetDateTime>,
