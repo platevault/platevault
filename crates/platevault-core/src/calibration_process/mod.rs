@@ -57,14 +57,29 @@ impl From<StepError> for StepFailure {
     }
 }
 
+/// A refused launch: no application started. `leftover` names the attempt
+/// folder the attempt made and could not remove; Stack records it on the
+/// process as needing attention before it returns (review 12, blocker 5).
+#[derive(Debug)]
+pub struct LaunchRefusal {
+    pub error: LibraryError,
+    pub leftover: Option<NativePath>,
+}
+
+impl From<LibraryError> for LaunchRefusal {
+    fn from(error: LibraryError) -> Self {
+        Self { error, leftover: None }
+    }
+}
+
 /// The file and catalog work of each step.
 #[allow(async_fn_in_trait)]
 pub trait ProcessEffects {
     /// Hand the raw frames to the stacking application with the output folder.
     ///
     /// # Errors
-    /// The refusal, with nothing started.
-    async fn launch(&self, process: &CalibrationProcess) -> Result<(), LibraryError>;
+    /// The refusal, with nothing started, and any attempt folder it left.
+    async fn launch(&self, process: &CalibrationProcess) -> Result<(), LaunchRefusal>;
     /// The finished master of the process's kind in its output folder, if any.
     ///
     /// # Errors
@@ -107,6 +122,12 @@ fn failed(error: StepError) -> StepRecord {
     }
 }
 
+/// A step stopped on something the user must resolve: it reads Failed with
+/// no reason code and `detail` saying what (review 12, blockers 3 and 5).
+fn needs_attention(detail: String) -> StepRecord {
+    StepRecord { state: StepState::Failed, at: None, reason: None, detail: Some(detail) }
+}
+
 fn refuse(why: &str) -> LibraryError {
     LibraryError::InvalidInput(why.to_owned())
 }
@@ -137,6 +158,11 @@ pub fn begin_stack(
     }
     if process.steps.register.state == StepState::Done {
         return Err(refuse("the process already registered its master"));
+    }
+    // A refused launch that could not remove its attempt folder recorded it
+    // here; a new Stack would forget it (review 12, blocker 5).
+    if process.steps.stack.state == StepState::Failed {
+        return Err(refuse("the last Stack left its attempt folder behind; remove it, then retry"));
     }
     // A failed Import or Register still holds file receipts: a journaled
     // target, a partial or staged copy, or an installed master. A new Stack
@@ -250,7 +276,18 @@ pub async fn detect<E: ProcessEffects, S: ProcessStore>(
     if process.steps.detect.state != StepState::Running {
         return Err(refuse("the process is not stacking"));
     }
-    match effects.find_master(process).await? {
+    // A folder or candidate Detect cannot read, or two masters, is saved as
+    // needing attention before the error returns, so Open work shows it on
+    // a fresh read (review 12, blocker 3). An empty folder keeps waiting.
+    let found = match effects.find_master(process).await {
+        Ok(found) => found,
+        Err(error) => {
+            process.steps.detect = needs_attention(error.to_string());
+            store.save(process).await?;
+            return Err(error);
+        }
+    };
+    match found {
         Some(master) => {
             process.detected = Some(master);
             process.steps.detect = done(now);
@@ -347,9 +384,13 @@ pub async fn stack<E: ProcessEffects, S: ProcessStore>(
     if let Err(refusal) = effects.launch(&next).await {
         let mut back = process.clone();
         back.revision = next.revision;
+        if let Some(folder) = refusal.leftover {
+            back.output_folder = Some(folder);
+            back.steps.stack = needs_attention(refusal.error.to_string());
+        }
         store.save(&mut back).await?;
         *process = back;
-        return Err(refusal);
+        return Err(refusal.error);
     }
     launched(&mut next, Some(now.to_owned()));
     *process = next;
@@ -364,7 +405,12 @@ pub mod pacing {
     use std::path::Path;
     use std::sync::{Mutex, PoisonError};
 
-    pub use super::library::hold_claim_for_test as hold_claim;
+    /// Hold `id`'s claim, as an operation in flight does, until the guard
+    /// drops (a test makes a relaunch pass meet a busy process).
+    #[must_use]
+    pub fn hold_claim(id: uuid::Uuid) -> Option<impl Drop> {
+        super::library::hold_claim_for_test(id)
+    }
 
     type Hook = Box<dyn Fn(&Path) + Send>;
     static BEFORE_REGISTER_WRITER: Mutex<Option<Hook>> = Mutex::new(None);
@@ -394,6 +440,28 @@ pub mod pacing {
         if let Some(hook) = &*AFTER_REGISTER_COMMIT.lock().unwrap_or_else(PoisonError::into_inner) {
             hook(path);
         }
+    }
+
+    static REFUSE_READ: Mutex<Vec<(uuid::Uuid, &'static str)>> = Mutex::new(Vec::new());
+
+    /// Fail the next catalog read named `what` (`"import locations"`,
+    /// `"naming overrides"` or `"register locations"`) that a step of
+    /// process `id` makes, once, as a
+    /// store error would (review 12, blocker 1).
+    pub fn refuse_next_read(id: uuid::Uuid, what: &'static str) {
+        REFUSE_READ.lock().unwrap_or_else(PoisonError::into_inner).push((id, what));
+    }
+
+    pub(crate) fn refuse_read(id: uuid::Uuid, what: &str) -> Result<(), crate::LibraryError> {
+        let mut held = REFUSE_READ.lock().unwrap_or_else(PoisonError::into_inner);
+        let refused = held.iter().position(|entry| *entry == (id, what)).map(|at| held.remove(at));
+        drop(held);
+        if refused.is_some() {
+            return Err(crate::LibraryError::PersistenceFailure(format!(
+                "a test refused the {what} read"
+            )));
+        }
+        Ok(())
     }
 
     type SaveHook = Box<dyn Fn(&crate::CalibrationProcess) -> bool + Send>;

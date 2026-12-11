@@ -98,9 +98,7 @@ impl Library {
         metadata: &NamingMetadata,
     ) -> Result<NamingResolution, LibraryError> {
         let overrides = self.catalog().naming_overrides().await?;
-        let template = template_of(frame_type, &overrides).template;
-        check_template(frame_type, &template)?;
-        resolve_template(frame_type, &template, metadata)
+        resolve_with(frame_type, &overrides, metadata)
     }
 }
 
@@ -118,6 +116,21 @@ const fn class_of(frame_type: NamingFrameType) -> FrameTypeClass {
 
 fn default_template(frame_type: NamingFrameType) -> &'static str {
     default_pattern(class_of(frame_type))
+}
+
+/// Resolve a frame's destination folder from its type's effective template
+/// among `overrides` already read, validating the template again first.
+///
+/// # Errors
+/// `InvalidInput` when the template or a metadata value is refused.
+pub(crate) fn resolve_with(
+    frame_type: NamingFrameType,
+    overrides: &[(NamingFrameType, String)],
+    metadata: &NamingMetadata,
+) -> Result<NamingResolution, LibraryError> {
+    let template = template_of(frame_type, overrides).template;
+    check_template(frame_type, &template)?;
+    resolve_template(frame_type, &template, metadata)
 }
 
 fn template_of(

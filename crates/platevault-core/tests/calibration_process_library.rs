@@ -1449,8 +1449,19 @@ async fn a_denied_output_folder_needs_attention_not_not_found() {
     let error = detected.expect_err("an unreadable folder is an error");
     assert!(error.to_string().contains("needs attention"), "{error}");
     let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
-    assert!(after.failure().is_none(), "not Tool output not found: {:?}", after.steps);
-    assert_eq!(after.steps.detect.state, StepState::Running);
+    assert_needs_attention(&after, ProcessStep::Detect);
+}
+
+/// Review 12, blocker 3: the process reads Failed at `step` with no reason
+/// code and a diagnostic, in Open work on a fresh read.
+fn assert_needs_attention(process: &CalibrationProcess, step: ProcessStep) {
+    let failure = process.failure().expect("a step needs attention");
+    assert_eq!(failure.step, step, "{:?}", process.steps);
+    assert_eq!(failure.reason, None, "not Tool output not found: {:?}", process.steps);
+    assert!(process.steps.get(step).detail.as_deref().is_some_and(|d| d.contains("attention")));
+    let open = process.open_work(Vec::new()).expect("an open process");
+    assert_eq!(open.status, ProcessStatus::Failed);
+    assert_eq!(open.failure.map(|failure| failure.step), Some(step));
 }
 
 /// Review 11, blocker 5: a readable master beside an unreadable candidate is
@@ -1474,7 +1485,67 @@ async fn an_unreadable_candidate_beside_a_master_needs_attention() {
     fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(watched.is_err(), "the unreadable candidate is reported");
     assert!(after.master_id.is_none(), "nothing registered: {:?}", after.steps);
-    assert_eq!(after.steps.detect.state, StepState::Running);
+    assert_needs_attention(&after, ProcessStep::Detect);
+}
+
+/// Review 12, blocker 2: a settled candidate whose header cannot be read
+/// beside a valid master stops selection; the process needs attention.
+#[tokio::test]
+async fn an_unreadable_header_beside_a_master_needs_attention() {
+    let fx = fixture().await;
+    let process = fx.stack().await;
+    fx.write_master().await;
+    let folder = process.output_folder.unwrap().to_path_buf().unwrap();
+    let other = folder.join("master_dark_300s_b.fits");
+    fs::write(&other, b"not a FITS header").unwrap();
+    let file = fs::File::options().write(true).open(&other).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+    let watched = fx.library().calibration_watch(&fx.host, false).await;
+    assert!(watched.is_err(), "the unreadable header is reported");
+    let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
+    assert!(after.master_id.is_none(), "nothing registered: {:?}", after.steps);
+    assert_needs_attention(&after, ProcessStep::Detect);
+}
+
+/// Review 12, blocker 3: two matching masters are saved as needing
+/// attention on an ordinary pass; an empty readable folder keeps waiting.
+#[tokio::test]
+async fn two_masters_need_attention_in_open_work() {
+    let fx = fixture().await;
+    let process = fx.stack().await;
+    fx.library().calibration_watch(&fx.host, false).await.unwrap();
+    let waiting = fx.library().catalog().calibration_process(process.id).await.unwrap();
+    assert_eq!(waiting.steps.detect.state, StepState::Running, "an empty folder waits");
+    fx.write_master().await;
+    let folder = process.output_folder.unwrap().to_path_buf().unwrap();
+    settled_fits(&folder.join("master_dark_300s_b.fits"), &DARK_MASTER);
+    let watched = fx.library().calibration_watch(&fx.host, false).await;
+    assert!(watched.is_err(), "two masters are reported");
+    let after = fx.library().catalog().calibration_process(process.id).await.unwrap();
+    assert!(after.master_id.is_none(), "nothing registered: {:?}", after.steps);
+    assert_needs_attention(&after, ProcessStep::Detect);
+}
+
+/// Review 12, blocker 1: a failed catalog read in Import or Register is an
+/// error up the call chain, never a Failed step; the next pass finishes.
+/// Run with `--features test-pacing`.
+#[cfg(feature = "test-pacing")]
+#[tokio::test]
+async fn a_failed_catalog_read_is_an_error_not_a_failed_step() {
+    use platevault_core::calibration_process::pacing;
+    for read in ["import locations", "naming overrides", "register locations"] {
+        let fx = fixture().await;
+        let id = fx.stack().await.id;
+        fx.write_master().await;
+        pacing::refuse_next_read(id, read);
+        let watched = fx.library().calibration_watch(&fx.host, false).await;
+        assert!(watched.is_err(), "{read}: the read error fails the pass");
+        let after = fx.library().catalog().calibration_process(id).await.unwrap();
+        assert!(after.failure().is_none(), "{read}: no step reads Failed: {:?}", after.steps);
+        fx.library().calibration_watch(&fx.host, false).await.unwrap();
+        let after = fx.library().catalog().calibration_process(id).await.unwrap();
+        assert_eq!(after.status(), ProcessStatus::Done, "{read}: {:?}", after.steps);
+    }
 }
 
 struct Refusing;
@@ -1515,5 +1586,62 @@ async fn a_refused_launch_removes_its_working_copies() {
     }
     let left: Vec<_> = fs::read_dir(&fx.output).unwrap().collect();
     assert!(left.is_empty(), "no attempt folder or copy is left: {left:?}");
+    assert!(fx.raws_untouched(), "the raws are unchanged");
+}
+
+/// Replaces one working copy with another file, then refuses the launch.
+struct ReplacingRefuser;
+
+impl ViewLauncher for ReplacingRefuser {
+    fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {
+        let copy = launch.args.iter().map(PathBuf::from).find(|arg| arg.is_file()).unwrap();
+        fs::remove_file(&copy).unwrap();
+        fs::write(&copy, b"someone else's file").unwrap();
+        Err("not installed".into())
+    }
+}
+
+/// Review 12, blockers 4 and 5: a refused launch removes only the copies it
+/// created; a replaced one stays, and the attempt folder it could not remove
+/// is named on the process as needing attention. Stack and Retry do not
+/// forget it while it is there.
+#[tokio::test]
+async fn a_refused_launch_that_cannot_clean_up_names_its_folder() {
+    let fx = fixture().await;
+    let program = fx.world.temp.path().join("other");
+    fs::write(&program, b"").unwrap();
+    let profile = fx
+        .world
+        .catalog()
+        .create_profile(&ProfileInput {
+            name: "Other".into(),
+            kind: ProfileKind::Siril,
+            executable: Some(NativePath::from_path(&program)),
+            args: vec!["{view}".into()],
+            capability_evidence: CapabilityEvidence::default(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let host = ProcessHost { launcher: Arc::new(ReplacingRefuser) as Arc<dyn ViewLauncher> };
+    let id = fx.dark_process().await.id;
+    let output = NativePath::from_path(&fx.output);
+    let refused = fx.library().calibration_stack(id, profile, output.clone(), &host).await;
+    let error = refused.expect_err("the launch was refused");
+    assert!(error.to_string().contains("needs attention"), "{error}");
+    let after = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_needs_attention(&after, ProcessStep::Stack);
+    let folder = after.output_folder.clone().unwrap().to_path_buf().unwrap();
+    assert!(folder.starts_with(&fx.output) && folder.is_dir(), "{}", folder.display());
+    let kept: Vec<_> = fs::read_dir(folder.join("PlateVault inputs"))
+        .unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(kept, vec![b"someone else's file".to_vec()], "only the replaced file stays");
+    let again = fx.library().calibration_stack(id, profile, output, &host).await;
+    assert!(again.is_err(), "a new Stack does not forget the folder");
+    assert!(fx.library().calibration_retry(id, &host).await.is_err(), "nor does Retry");
+    let still = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(still.output_folder, after.output_folder);
     assert!(fx.raws_untouched(), "the raws are unchanged");
 }

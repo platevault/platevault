@@ -10,8 +10,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use platevault_core::calibration_process::{
-    advance, cancel, detect, recover, retry, stack, ProcessEffects, ProcessStore, StepError,
-    StepFailure,
+    advance, cancel, detect, recover, retry, stack, LaunchRefusal, ProcessEffects, ProcessStore,
+    StepError, StepFailure,
 };
 use platevault_core::{
     CalibrationProcess, DetectedMaster, InputKind, LibraryError, NativePath, ProcessReason,
@@ -37,10 +37,10 @@ struct Fake {
 
 #[allow(clippy::unused_async_trait_impl)] // the fakes answer at once
 impl ProcessEffects for Fake {
-    async fn launch(&self, process: &CalibrationProcess) -> Result<(), LibraryError> {
+    async fn launch(&self, process: &CalibrationProcess) -> Result<(), LaunchRefusal> {
         self.launched_at.borrow_mut().push(process.revision);
         if self.refuse_launch.get() {
-            return Err(LibraryError::SourceUnavailable("Siril not set up".into()));
+            return Err(LibraryError::SourceUnavailable("Siril not set up".into()).into());
         }
         self.launches.set(self.launches.get() + 1);
         self.calls.borrow_mut().push("launch".into());

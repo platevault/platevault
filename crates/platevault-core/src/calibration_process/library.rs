@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 use persistence_library::{CalibrationInputSummary, InputQuery, SourceProbe, StoredMaster};
 use uuid::Uuid;
 
-use super::{ProcessEffects, ProcessStore, StepError, StepFailure};
+use super::{LaunchRefusal, ProcessEffects, ProcessStore, StepError, StepFailure};
 use crate::calibration::Rules;
 use crate::handoff::{ViewLaunch, ViewLauncher};
 use crate::import::{naming_metadata, read_header, sha256_of};
@@ -94,7 +94,7 @@ impl Watched {
 /// (a test makes a relaunch pass meet a busy process).
 #[cfg(feature = "test-pacing")]
 #[must_use]
-pub fn hold_claim_for_test(id: Uuid) -> Option<impl Drop> {
+pub(super) fn hold_claim_for_test(id: Uuid) -> Option<impl Drop> {
     Claim::take(id)
 }
 
@@ -225,7 +225,9 @@ impl Library {
             // its own: a failed save after the launch keeps it and the
             // process needs attention, the saved Stack claim watched on the
             // next relaunch pass (review 10, blocker 3).
-            if process.output_folder.as_ref() == Some(&attempt) {
+            if process.output_folder.as_ref() == Some(&attempt)
+                && process.steps.stack.state != StepState::Failed
+            {
                 return Err(LibraryError::PersistenceFailure(format!(
                     "the application started on {} but its launch was not saved ({refusal}); \
                      the folder stays and the process needs attention",
@@ -278,6 +280,19 @@ impl Library {
     ) -> Result<CalibrationProcess, LibraryError> {
         let claim = Claim::require(id)?;
         let mut process = self.catalog().calibration_process(id).await?;
+        if process.failure().is_some_and(|failure| failure.step == crate::ProcessStep::Stack) {
+            // A Stack that left its attempt folder is retried only once the
+            // folder is gone (review 12, blocker 5).
+            if let Some(folder) = process.output_folder.as_ref() {
+                let folder = folder.to_path_buf()?;
+                match fs::symlink_metadata(&folder) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => {
+                        return Err(refuse_retry(&folder));
+                    }
+                }
+            }
+        }
         super::retry(&mut process)?;
         self.catalog().save_calibration_process(&mut process).await?;
         if process.steps.detect.state == StepState::Running {
@@ -536,6 +551,13 @@ fn now() -> String {
         .unwrap_or_default()
 }
 
+fn refuse_retry(folder: &Path) -> LibraryError {
+    LibraryError::InvalidInput(format!(
+        "the last Stack left {}; remove it, then retry",
+        folder.display()
+    ))
+}
+
 fn step(reason: ProcessReason) -> impl Fn(LibraryError) -> StepError {
     move |error| StepError::new(reason, error.to_string())
 }
@@ -549,7 +571,7 @@ const fn master_type(kind: InputKind) -> NamingFrameType {
 }
 
 impl ProcessEffects for Effects<'_> {
-    async fn launch(&self, process: &CalibrationProcess) -> Result<(), LibraryError> {
+    async fn launch(&self, process: &CalibrationProcess) -> Result<(), LaunchRefusal> {
         let profile_id = process.profile_id.unwrap_or_default();
         let profile = self.library.catalog().profile(profile_id).await?;
         let executable = profile
@@ -575,7 +597,9 @@ impl ProcessEffects for Effects<'_> {
             // shortcut: arguments carry UTF-8 paths only; a non-UTF-8 raw path
             // refuses Stack until profiles take a file list.
             if handed.to_str().is_none() {
-                return Err(LibraryError::invalid_field("raws", "a raw frame's path is not UTF-8"));
+                return Err(
+                    LibraryError::invalid_field("raws", "a raw frame's path is not UTF-8").into()
+                );
             }
             originals.push((path, handed, raw.sha256.clone()));
         }
@@ -611,15 +635,25 @@ impl ProcessEffects for Effects<'_> {
         // No application ran: the folder and copies this attempt made are
         // PlateVault's own staging, removed by tracked name (review 11,
         // blocker 6). A failed removal keeps them and needs attention.
+        let attempt = NativePath::from_path(&folder);
         let removed = blocking(move || Ok(remove_attempt(&folder, &made))).await?;
         if let Err(error) = removed {
             tracing::error!(%error, "a refused launch left its attempt folder behind");
-            return Err(LibraryError::SourceUnavailable(format!(
-                "{refusal}; PlateVault could not remove the attempt folder it made ({error}); \
-                 the process needs attention"
-            )));
+            // The folder is named on the process before the error returns
+            // (review 12, blocker 5).
+            return Err(LaunchRefusal {
+                error: LibraryError::SourceUnavailable(format!(
+                    "{refusal}; PlateVault could not remove the attempt folder it made at {} \
+                     ({error}); the process needs attention",
+                    attempt
+                        .to_path_buf()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default()
+                )),
+                leftover: Some(attempt),
+            });
         }
-        Err(refusal)
+        Err(refusal.into())
     }
 
     async fn find_master(
@@ -640,8 +674,7 @@ impl ProcessEffects for Effects<'_> {
             .ok_or_else(|| StepError::new(ProcessReason::ImportFailed, "Detect found no master"))?;
         let source = detected.path.to_path_buf().map_err(step(ProcessReason::ImportFailed))?;
         let expected = detected.sha256.clone();
-        let root =
-            calibration_root(self.library).await.map_err(step(ProcessReason::ImportFailed))?;
+        let root = calibration_root(self.library, process.id, ProcessReason::ImportFailed).await?;
         let target = if process.import_staging.is_some() || process.import_installed.is_some() {
             // Staging has started: the journaled target is fixed. A changed
             // naming template never moves it, or forgets an install already
@@ -730,7 +763,8 @@ impl ProcessEffects for Effects<'_> {
             })?
             .to_path_buf()
             .map_err(&failed)?;
-        let location = calibration_root(self.library).await.map_err(&failed)?;
+        let location =
+            calibration_root(self.library, process.id, ProcessReason::RegisterFailed).await?;
         let (Some(expected), Some(identity)) =
             (process.stored_sha256.clone(), process.stored_fingerprint.clone())
         else {
@@ -887,11 +921,18 @@ impl Effects<'_> {
                 .map_err(step(ProcessReason::ImportFailed))?
         };
         let frame_type = master_type(process.kind);
-        let resolution = self
-            .library
-            .resolve_naming(frame_type, &naming_metadata(&header, frame_type))
-            .await
-            .map_err(step(ProcessReason::ImportFailed))?;
+        // A failed catalog read is a store error, never Import failing
+        // (review 12, blocker 1); a refused template is.
+        #[cfg(feature = "test-pacing")]
+        super::pacing::refuse_read(process.id, "naming overrides").map_err(StepFailure::Store)?;
+        let overrides =
+            self.library.catalog().naming_overrides().await.map_err(StepFailure::Store)?;
+        let resolution = crate::naming::resolve_with(
+            frame_type,
+            &overrides,
+            &naming_metadata(&header, frame_type),
+        )
+        .map_err(step(ProcessReason::ImportFailed))?;
         let mut target = root.path.clone();
         for segment in resolution.relative_path.split('/').filter(|part| !part.is_empty()) {
             target.push(segment);
@@ -1014,22 +1055,42 @@ fn journaled_target(
     Ok(target)
 }
 
-async fn calibration_location(library: &Library) -> Result<crate::Location, LibraryError> {
-    library
+/// The active Calibration location of process `id`'s step, its folder
+/// checked. Reading the locations is a catalog read: its failure is a store
+/// error, returned up the call chain, never the step failing as `reason`
+/// (review 12, blocker 1). No such location, or a folder that is not it, is
+/// the step's failure.
+async fn calibration_root(
+    library: &Library,
+    id: Uuid,
+    reason: ProcessReason,
+) -> Result<CalibrationRoot, StepFailure> {
+    #[cfg(feature = "test-pacing")]
+    super::pacing::refuse_read(
+        id,
+        if reason == ProcessReason::ImportFailed {
+            "import locations"
+        } else {
+            "register locations"
+        },
+    )
+    .map_err(StepFailure::Store)?;
+    #[cfg(not(feature = "test-pacing"))]
+    let _ = id;
+    let location = library
         .catalog()
         .list_locations()
-        .await?
+        .await
+        .map_err(StepFailure::Store)?
         .into_iter()
         .find(|location| {
             location.role == LocationRole::Calibration
                 && location.lifecycle == LocationLifecycle::Active
         })
-        .ok_or_else(|| LibraryError::NotFound("no active Calibration location".into()))
-}
-
-async fn calibration_root(library: &Library) -> Result<CalibrationRoot, LibraryError> {
-    let location = calibration_location(library).await?;
-    blocking(move || CalibrationRoot::checked(location)).await
+        .ok_or_else(|| StepError::new(reason, "no active Calibration location"))?;
+    blocking(move || CalibrationRoot::checked(location))
+        .await
+        .map_err(|error| step(reason)(error).into())
 }
 
 /// The active Calibration location and its folder, which every step that
@@ -1065,13 +1126,78 @@ fn io(what: &'static str) -> impl Fn(std::io::Error) -> LibraryError {
 /// an application not proven read-only receives.
 const WORKING_COPIES: &str = "PlateVault inputs";
 
+/// A file's identity: device and inode on Unix, the volume serial and file
+/// index on Windows.
+type CopyId = (u64, u64);
+
 /// What one Stack attempt made before its launch: the attempt folder, the
-/// working-copies folder, and each copy's name, tracked as made.
+/// working-copies folder, and each copy's name with the identity of the file
+/// the attempt created there, recorded as it is created (review 12,
+/// blocker 4).
 #[derive(Default)]
 struct Made {
     folder: bool,
     copies: bool,
-    names: Vec<std::ffi::OsString>,
+    names: Vec<(std::ffi::OsString, CopyId)>,
+}
+
+/// The identity of the file `file` holds.
+fn copy_id(file: &fs::File) -> std::io::Result<CopyId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let information = winapi_util::file::information(file)?;
+        Ok((information.volume_serial_number(), information.file_index()))
+    }
+}
+
+/// Create `name` new in the working-copies folder `dir` (`O_EXCL`, no link
+/// followed): an entry already there is refused, never replaced.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn create_new_at(dir: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH;
+    Ok(fs::File::from(rustix::fs::openat(dir, name, flags, mode)?))
+}
+
+/// The identity of the object `path` names, without following a link;
+/// `None` once it is gone.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn named_copy_id(path: &Path) -> std::io::Result<Option<CopyId>> {
+    #[cfg(windows)]
+    let opened = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .and_then(|file| copy_id(&file))
+    };
+    #[cfg(not(windows))]
+    let opened = fs::symlink_metadata(path).map(|metadata| {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    });
+    match opened {
+        Ok(id) => Ok(Some(id)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn not_ours(name: &std::ffi::OsStr) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{} is no longer the working copy PlateVault made; it is left in place",
+        Path::new(name).display()
+    ))
 }
 
 /// Make the attempt `folder`, new and empty, and with `copies` the working
@@ -1092,11 +1218,25 @@ fn prepare_attempt(
     let Some(copies) = copies else { return Ok(()) };
     fs::create_dir(copies).map_err(io("working copies"))?;
     made.copies = true;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let dir = open_dir(rustix::fs::CWD, copies).map_err(io("working copies"))?;
     for (original, copy, sha256) in originals {
-        // Tracked before the copy starts: a partial copy is ours too.
-        made.names.push(copy.file_name().map(ToOwned::to_owned).unwrap_or_default());
-        fs::copy(&original, &copy).map_err(io("working copy"))?;
-        if sha256_of(&copy).as_deref() != Some(sha256.as_str()) {
+        let name = copy
+            .file_name()
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| LibraryError::invalid_field("raws", "a working copy names no file"))?;
+        // Created new in the fresh folder, never over an entry already there,
+        // and recorded by identity before it is filled: a partial copy is
+        // ours too, a replaced one is not (review 12, blocker 4).
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let created = create_new_at(&dir, &name);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let created = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&copy);
+        let mut file = created.map_err(io("working copy"))?;
+        made.names.push((name, copy_id(&file).map_err(io("working copy"))?));
+        let mut source = fs::File::open(&original).map_err(io("raw frame"))?;
+        std::io::copy(&mut source, &mut file).map_err(io("working copy"))?;
+        if sha256_of_file(&file).map_err(io("working copy"))? != sha256 {
             return Err(LibraryError::IdentityConflict(format!(
                 "{} changed while PlateVault copied it for the application",
                 original.display()
@@ -1106,9 +1246,12 @@ fn prepare_attempt(
     Ok(())
 }
 
-/// Remove what a refused attempt made in `folder`, by tracked name through
-/// the folder's own handle, then the folder. A copy never made (`NotFound`)
-/// is not an error; any other failure stops and keeps the rest.
+/// Remove what a refused attempt made in `folder`, through the folder's own
+/// handle, then the folder. Each copy goes only while its entry is still the
+/// file the attempt created (review 12, blocker 4); a copy already gone
+/// (`NotFound`) is not an error. Another object at a name stays, the other
+/// copies still go, and the folder is kept with an error; any other failure
+/// stops and keeps the rest.
 fn remove_attempt(folder: &Path, made: &Made) -> std::io::Result<()> {
     if !made.folder {
         return Ok(());
@@ -1120,11 +1263,27 @@ fn remove_attempt(folder: &Path, made: &Made) -> std::io::Result<()> {
     if made.copies {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use rustix::fs::{unlinkat, AtFlags, CWD};
+            use rustix::fs::{openat, unlinkat, AtFlags, Mode, OFlags, CWD};
             let attempt = open_dir(CWD, folder)?;
             let copies = open_dir(&attempt, WORKING_COPIES)?;
-            for name in &made.names {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let mut foreign = None;
+            for (name, id) in &made.names {
+                // shortcut: the identity check and the unlink are two calls,
+                // not one atomic step; a swap between them is not caught.
+                let entry = match openat(&copies, name.as_os_str(), flags, Mode::empty()) {
+                    Err(rustix::io::Errno::NOENT) => continue,
+                    Err(error) => return Err(error.into()),
+                    Ok(entry) => fs::File::from(entry),
+                };
+                if copy_id(&entry)? != *id {
+                    foreign = Some(name);
+                    continue;
+                }
                 gone(unlinkat(&copies, name.as_os_str(), AtFlags::empty()).map_err(Into::into))?;
+            }
+            if let Some(name) = foreign {
+                return Err(not_ours(name));
             }
             drop(copies);
             unlinkat(&attempt, WORKING_COPIES, AtFlags::REMOVEDIR)?;
@@ -1132,8 +1291,17 @@ fn remove_attempt(folder: &Path, made: &Made) -> std::io::Result<()> {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let copies = folder.join(WORKING_COPIES);
-            for name in &made.names {
-                gone(fs::remove_file(copies.join(name)))?;
+            let mut foreign = None;
+            for (name, id) in &made.names {
+                let path = copies.join(name);
+                match named_copy_id(&path)? {
+                    None => {}
+                    Some(named) if named != *id => foreign = Some(name),
+                    Some(_) => gone(fs::remove_file(path))?,
+                }
+            }
+            if let Some(name) = foreign {
+                return Err(not_ours(name));
             }
             fs::remove_dir(&copies)?;
         }
@@ -1262,7 +1430,9 @@ fn settled_master(
         if !after.equivalent(&before) {
             continue;
         }
-        let Ok(header) = read_header(snapshot.path()) else { continue };
+        // A header that cannot be read, like a snapshot, stops selection: it
+        // may be the one master beside another (review 12, blocker 2).
+        let header = read_header(snapshot.path()).map_err(|error| unreadable(&path, &error))?;
         let relative = NativePath::from_path(Path::new(entry.file_name().as_os_str()));
         let Some(class) = Rules.classify(&header, &relative) else { continue };
         // The name is never master evidence: only a stack count or a master
@@ -1273,9 +1443,10 @@ fn settled_master(
             continue;
         }
         // A set frozen without every criterion takes no master.
-        if identity_fields(kind).iter().any(|field| !set.contains_key(&key(*field)))
-            || !complete_image(snapshot.path(), container)
-        {
+        if identity_fields(kind).iter().any(|field| !set.contains_key(&key(*field))) {
+            continue;
+        }
+        if !complete_image(snapshot.path(), container).map_err(|error| unreadable(&path, &error))? {
             continue;
         }
         let master_identity = identity(kind, &header);
@@ -1291,7 +1462,8 @@ fn settled_master(
     }
     if found.len() > 1 {
         return Err(LibraryError::InvalidInput(format!(
-            "{} holds {} finished masters of the set's kind; remove all but one",
+            "{} holds {} finished masters of the set's kind; remove all but one; the process \
+             needs attention",
             folder.display(),
             found.len()
         )));
@@ -1336,11 +1508,28 @@ fn container_of(path: &Path) -> Option<platevault_pixels::Container> {
     }
 }
 
-/// The file decodes as one whole FITS or XISF image.
-fn complete_image(path: &Path, container: platevault_pixels::Container) -> bool {
-    let Ok(file) = fs::File::open(path) else { return false };
-    let mut reader = std::io::BufReader::new(file);
-    platevault_pixels::decode::decode(container, &mut reader, &AtomicBool::new(false)).is_ok()
+/// Whether the file decodes as one whole FITS or XISF image. Truncated or
+/// malformed data is an incomplete image (`false`); a failed open or read is
+/// an error, never an incomplete image (review 12, blocker 2).
+fn complete_image(path: &Path, container: platevault_pixels::Container) -> std::io::Result<bool> {
+    let file = fs::File::open(path)?;
+    decodes_whole(container, &mut std::io::BufReader::new(file))
+}
+
+/// Whether `reader` decodes as one whole image: a read failure is an error;
+/// truncated or malformed data reads `false`.
+fn decodes_whole(
+    container: platevault_pixels::Container,
+    reader: &mut dyn std::io::Read,
+) -> std::io::Result<bool> {
+    use platevault_pixels::PixelError;
+    match platevault_pixels::decode::decode(container, reader, &AtomicBool::new(false)) {
+        Ok(_) => Ok(true),
+        Err(PixelError::Io(error)) if error.kind() != std::io::ErrorKind::UnexpectedEof => {
+            Err(error)
+        }
+        Err(_) => Ok(false),
+    }
 }
 
 /// `path` is a regular file whose real path lies below `root`'s.
@@ -2736,6 +2925,69 @@ mod tests {
         FAIL_REMOVAL.set(true);
         assert!(remove_attempt(&folder, &made).is_err(), "a failed removal is reported");
         assert!(folder.is_dir(), "the folder stays for attention");
+    }
+
+    /// Review 12, blocker 4: a working copy is created new; a destination
+    /// already taken is refused, never written over, and cleanup removes only
+    /// the copy this attempt created.
+    #[test]
+    fn a_working_copy_never_replaces_an_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("attempt");
+        let copies = folder.join(WORKING_COPIES);
+        let (first, second) = (temp.path().join("a.fits"), temp.path().join("b.fits"));
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let originals = vec![
+            (first.clone(), copies.join("x.fits"), sha256_of(&first).unwrap()),
+            (second.clone(), copies.join("x.fits"), sha256_of(&second).unwrap()),
+        ];
+        let mut made = Made::default();
+        assert!(prepare_attempt(&folder, Some(&copies), originals, &mut made).is_err());
+        assert_eq!(fs::read(copies.join("x.fits")).unwrap(), b"first", "not written over");
+        assert_eq!(made.names.len(), 1, "only the created copy is recorded");
+        remove_attempt(&folder, &made).unwrap();
+        assert!(!folder.exists());
+    }
+
+    /// Review 12, blocker 4: a copy replaced after it was made is not
+    /// the attempt's: cleanup leaves it, removes the rest and keeps the folder.
+    #[test]
+    fn a_replaced_working_copy_is_left_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("attempt");
+        let copies = folder.join(WORKING_COPIES);
+        let mut originals = Vec::new();
+        for name in ["a.fits", "b.fits"] {
+            let original = temp.path().join(name);
+            fs::write(&original, name.as_bytes()).unwrap();
+            let sha = sha256_of(&original).unwrap();
+            originals.push((original, copies.join(name), sha));
+        }
+        let mut made = Made::default();
+        prepare_attempt(&folder, Some(&copies), originals, &mut made).unwrap();
+        fs::remove_file(copies.join("a.fits")).unwrap();
+        fs::write(copies.join("a.fits"), b"someone else's").unwrap();
+        assert!(remove_attempt(&folder, &made).is_err(), "a replaced copy needs attention");
+        assert_eq!(fs::read(copies.join("a.fits")).unwrap(), b"someone else's");
+        assert!(!copies.join("b.fits").exists(), "PlateVault's own copy goes");
+    }
+
+    /// Review 12, blocker 2: a failed reopen or pixel read is an error, never
+    /// an incomplete image; truncated data is incomplete.
+    #[test]
+    fn a_failed_pixel_read_is_not_an_incomplete_image() {
+        struct Failing;
+        impl std::io::Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            }
+        }
+        let fits = platevault_pixels::Container::Fits;
+        assert!(decodes_whole(fits, &mut Failing).is_err(), "a read failure");
+        assert!(!decodes_whole(fits, &mut &b"SIMPLE  =                    T"[..]).unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        assert!(complete_image(&temp.path().join("gone.fits"), fits).is_err(), "a reopen");
     }
 
     /// Review 11, blocker 3: a parent sync that fails after its mkdirat is
