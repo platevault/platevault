@@ -1326,7 +1326,7 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     };
     let channel = goal.goal.channel();
     for frame in frames {
-        if frame.light == Some(false) || frame.channel.as_deref() != channel {
+        if frame.light == Some(false) || !channel_matches(channel, frame.channel.as_deref()) {
             continue;
         }
         let mut held = frame.holdings.iter().filter(|holding| {
@@ -1351,6 +1351,13 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     }
     progress.met = goal.goal.met_by(&progress.in_project);
     progress
+}
+
+/// Whether a frame's channel serves a goal's channel. A frame with no FILTER
+/// is an unfiltered one-shot-colour light, so it serves the broadband "OSC"
+/// goal and no other (a missing FILTER is not dual-band, nor a named filter).
+fn channel_matches(goal: Option<&str>, frame: Option<&str>) -> bool {
+    frame == goal || (goal == Some("OSC") && frame.is_none())
 }
 
 /// Whether every bar admits `frame`; `None` when none refuses it and one cannot
@@ -1767,6 +1774,51 @@ mod tests {
             decision_revision: 0,
             state: AssociationState::Confirmed,
             provenance: Provenance::User,
+        }
+    }
+
+    /// An applied OSC broadband template counts an unfiltered light (no
+    /// FILTER), but a Dual-band goal and a named-filter goal do not.
+    #[test]
+    fn the_osc_goal_counts_an_unfiltered_light_and_no_other_channel_does() {
+        use platevault_model::{
+            ApplicableQuality, GoalSpec, Microseconds, ProjectGoal, QualityCriterion,
+        };
+        use std::collections::BTreeSet;
+
+        let subject = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let frames = [super::Frame {
+            light: Some(true),
+            channel: None,
+            exposure: Microseconds::from_seconds(300.0),
+            quality: ApplicableQuality::Usable,
+            fwhm_arcsec: None,
+            candidate_of: BTreeSet::new(),
+            holdings: vec![super::Holding {
+                subject_id: Some(subject),
+                group_id: group,
+                counts: true,
+            }],
+        }];
+        let progress = |channel: &str| {
+            let goal = ProjectGoal {
+                id: Uuid::new_v4(),
+                subject_id: subject,
+                group_id: None,
+                goal: GoalSpec::Integration {
+                    channel: Some(channel.to_owned()),
+                    goal_seconds: 3600,
+                    quality_bars: vec![QualityCriterion::UsableOnly],
+                },
+            };
+            super::goal_progress(&goal, &frames)
+        };
+        let osc = progress("OSC");
+        assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
+        for other in ["Dual-band", "Ha"] {
+            let none = progress(other);
+            assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "{other}");
         }
     }
 

@@ -32,8 +32,9 @@ import { goalTemplatesQuery, settingsWrite } from "./queries"
 function specText(m: Messages, spec: GoalSpec): string {
   const fwhm = (spec.qualityBars ?? []).find((c) => c.criterion === "max_fwhm_median")
   const limit = fwhm?.criterion === "max_fwhm_median" && fwhm.maxArcsec !== null ? m.domain_quality_max_fwhm({ arcsec: numberText(fwhm.maxArcsec) }) : null
+  const usable = (spec.qualityBars ?? []).some((c) => c.criterion === "usable_only") ? m.status_usable() : null
   const amount = spec.kind === "integration" ? formatHours(spec.goalSeconds) : m.target_goal_frames({ count: formatCount(spec.goalFrames) })
-  return m.domain_goal_line({ channel: spec.channel ?? "–", amounts: [amount, limit].filter((part): part is string => part !== null).join(" · ") })
+  return m.domain_goal_line({ channel: spec.channel ?? "–", amounts: [amount, usable, limit].filter((part): part is string => part !== null).join(" · ") })
 }
 
 function columns(m: Messages): Column<GoalTemplate>[] {

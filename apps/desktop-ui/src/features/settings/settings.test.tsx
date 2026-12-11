@@ -2836,7 +2836,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
 })
 
 describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
-  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: null, goalSeconds: 36_000 }] }
+  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "OSC", goalSeconds: 36_000, qualityBars: [{ criterion: "usable_only" }] }] }
   const TWO_HA: GoalTemplate = {
     id: "tpl-ha",
     name: "Ha twice",
@@ -2858,11 +2858,11 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
   }
 
   it(
-    "duplicating the OSC template shows its no-filter goal with its FWHM field",
+    "duplicating the OSC template shows its OSC goal with its FWHM field",
     async () => {
       const dialog = await duplicate(OSC)
-      const row = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: m.palette_session_no_filter() }) })
-      expect(within(row).getByRole("spinbutton", { name: m.goal_hours() })).toHaveValue(10)
+      const row = within(dialog).getByRole("group", { name: m.goal_channel_goal({ channel: "OSC" }) })
+      expect(within(row).getByRole("spinbutton", { name: m.goal_usable_hours() })).toHaveValue(10)
       expect(within(row).getByRole("spinbutton", { name: m.goal_fwhm_max() })).toBeInTheDocument()
       expect(within(dialog).queryByText(m.projects_no_goals())).toBeNull()
     },
@@ -2879,6 +2879,28 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
       expect(within(frames).getByRole("spinbutton", { name: m.goal_frames() })).toHaveValue(40)
       expect(within(hours).getByRole("button", { name: m.goal_remove_goal({ channel: m.goal_channel_hours({ channel: "Ha" }) }) })).toBeInTheDocument()
       expect(within(frames).getByRole("button", { name: m.goal_remove_goal({ channel: m.goal_channel_frames({ channel: "Ha" }) }) })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "lists the Usable bar and the FWHM limit of each built-in goal",
+    async () => {
+      const LRGB: GoalTemplate = {
+        id: "builtin:lrgb",
+        name: "LRGB",
+        builtin: true,
+        revision: 1,
+        goals: [
+          { kind: "integration", channel: "L", goalSeconds: 21_600, qualityBars: [{ criterion: "usable_only" }, { criterion: "max_fwhm_median", maxArcsec: 3 }] },
+          { kind: "integration", channel: "R", goalSeconds: 7200, qualityBars: [{ criterion: "usable_only" }] },
+        ],
+      }
+      serve(catalog({ templates: [LRGB] }))
+      renderAt("/settings/goal-templates")
+      const row = (await screen.findByRole("rowheader", { name: "LRGB" })).closest("tr") as HTMLElement
+      const usable = m.status_usable()
+      expect(within(row).getByText(new RegExp(`L .*${usable} · ${m.domain_quality_max_fwhm({ arcsec: "3" })}.*R .*${usable}$`))).toBeInTheDocument()
     },
     TEST_MS,
   )
