@@ -348,8 +348,31 @@ pub async fn set_overrides(
     exposure_s: Option<f64>,
     binning: Option<&str>,
 ) -> DbResult<bool> {
-    use uuid::Uuid;
+    set_overrides_conn(
+        pool.acquire().await?.as_mut(),
+        inbox_item_id,
+        relative_file_path,
+        frame_type,
+        filter,
+        exposure_s,
+        binning,
+    )
+    .await
+}
 
+/// Connection-level variant of [`set_overrides`], for a caller's transaction.
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn set_overrides_conn(
+    conn: &mut SqliteConnection,
+    inbox_item_id: &str,
+    relative_file_path: &str,
+    frame_type: Option<&str>,
+    filter: Option<&str>,
+    exposure_s: Option<f64>,
+    binning: Option<&str>,
+) -> DbResult<bool> {
     // Step 1: update manual_override + reset override_stale on the evidence row.
     let rows = sqlx::query(
         "UPDATE inbox_classification_evidence
@@ -361,7 +384,7 @@ pub async fn set_overrides(
     .bind(frame_type)
     .bind(inbox_item_id)
     .bind(relative_file_path)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?
     .rows_affected();
 
@@ -377,7 +400,7 @@ pub async fn set_overrides(
              FROM inbox_items WHERE id = ?",
         )
         .bind(inbox_item_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
 
         match row {
@@ -398,13 +421,13 @@ pub async fn set_overrides(
                 .bind(&relative_path)
                 .bind(&discovered_at)
                 .bind(&now)
-                .execute(pool)
+                .execute(&mut *conn)
                 .await?;
 
                 sqlx::query("UPDATE inbox_items SET source_group_id = ? WHERE id = ?")
                     .bind(&new_sg_id)
                     .bind(inbox_item_id)
-                    .execute(pool)
+                    .execute(&mut *conn)
                     .await?;
 
                 new_sg_id
@@ -421,46 +444,47 @@ pub async fn set_overrides(
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned());
 
-    // Helper: upsert a single property_key/value pair.
-    // Uses INSERT OR REPLACE so subsequent set_overrides calls overwrite.
-    let upsert_override = |key: &'static str, val: String| {
-        let id = Uuid::new_v4().to_string();
-        let sg = sg_id.clone();
-        let rfp = relative_file_path.to_owned();
-        let ts = now.clone();
-        async move {
-            sqlx::query(
-                "INSERT INTO inbox_file_overrides \
-                 (id, source_group_id, relative_file_path, property_key, value, \
-                  override_stale, set_at) \
-                 VALUES (?, ?, ?, ?, ?, 0, ?) \
-                 ON CONFLICT(source_group_id, relative_file_path, property_key) \
-                 DO UPDATE SET value = excluded.value, \
-                               override_stale = 0, \
-                               set_at = excluded.set_at",
-            )
-            .bind(id)
-            .bind(sg)
-            .bind(rfp)
-            .bind(key)
-            .bind(val)
-            .bind(ts)
-            .execute(pool)
-            .await
-        }
-    };
-
     if let Some(f) = filter {
-        upsert_override("filter", f.to_owned()).await?;
+        upsert_override(conn, sg_id, relative_file_path, "filter", f.to_owned(), &now).await?;
     }
     if let Some(e) = exposure_s {
-        upsert_override("exposureS", e.to_string()).await?;
+        upsert_override(conn, sg_id, relative_file_path, "exposureS", e.to_string(), &now).await?;
     }
     if let Some(b) = binning {
-        upsert_override("binning", b.to_owned()).await?;
+        upsert_override(conn, sg_id, relative_file_path, "binning", b.to_owned(), &now).await?;
     }
 
     Ok(rows > 0)
+}
+
+/// Upsert one `inbox_file_overrides` property for [`set_overrides_conn`];
+/// a later call for the same key overwrites it.
+async fn upsert_override(
+    conn: &mut SqliteConnection,
+    sg_id: &str,
+    relative_file_path: &str,
+    key: &str,
+    val: String,
+    now: &str,
+) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO inbox_file_overrides \
+         (id, source_group_id, relative_file_path, property_key, value, \
+          override_stale, set_at) \
+         VALUES (?, ?, ?, ?, ?, 0, ?) \
+         ON CONFLICT(source_group_id, relative_file_path, property_key) \
+         DO UPDATE SET value = excluded.value, \
+                       override_stale = 0, \
+                       set_at = excluded.set_at",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(sg_id)
+    .bind(relative_file_path)
+    .bind(key)
+    .bind(val)
+    .bind(now)
+    .execute(&mut *conn)
+    .await
 }
 
 /// Write (upsert) a single arbitrary property override for one file in a source
@@ -704,6 +728,19 @@ pub async fn mark_override_stale(
     inbox_item_id: &str,
     relative_file_path: &str,
 ) -> DbResult<()> {
+    mark_override_stale_conn(pool.acquire().await?.as_mut(), inbox_item_id, relative_file_path)
+        .await
+}
+
+/// Connection-level variant of [`mark_override_stale`].
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn mark_override_stale_conn(
+    conn: &mut SqliteConnection,
+    inbox_item_id: &str,
+    relative_file_path: &str,
+) -> DbResult<()> {
     sqlx::query(
         "UPDATE inbox_classification_evidence
          SET override_stale = 1
@@ -711,7 +748,7 @@ pub async fn mark_override_stale(
     )
     .bind(inbox_item_id)
     .bind(relative_file_path)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
@@ -731,6 +768,23 @@ pub async fn mark_file_override_stale(
     source_group_id: &str,
     relative_file_path: &str,
 ) -> DbResult<()> {
+    mark_file_override_stale_conn(
+        pool.acquire().await?.as_mut(),
+        source_group_id,
+        relative_file_path,
+    )
+    .await
+}
+
+/// Connection-level variant of [`mark_file_override_stale`].
+///
+/// # Errors
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn mark_file_override_stale_conn(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+    relative_file_path: &str,
+) -> DbResult<()> {
     sqlx::query(
         "UPDATE inbox_file_overrides
          SET override_stale = 1
@@ -738,7 +792,7 @@ pub async fn mark_file_override_stale(
     )
     .bind(source_group_id)
     .bind(relative_file_path)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }

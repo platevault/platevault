@@ -500,7 +500,7 @@ pub async fn reclassify_v2(
         &file_paths,
         &file_records,
     )
-    .await;
+    .await?;
 
     // ── 9. Read back the re-materialized sub-items and build response ──────────
 

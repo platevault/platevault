@@ -27,20 +27,20 @@ mod tests;
 pub use classification::{
     delete_evidence_for_item_conn, delete_evidence_for_items, get_classification, insert_evidence,
     insert_evidence_batch, insert_evidence_conn, list_evidence, list_file_override_paths_conn,
-    list_file_overrides_for_group, mark_file_override_stale, mark_override_stale,
-    rekey_file_overrides_conn, set_file_override, set_overrides, upsert_classification,
-    upsert_classification_batch, upsert_classification_conn, FileOverrideRow,
-    InboxClassificationRow, InboxEvidenceRow, InsertEvidence, UpsertClassification,
-    UpsertClassificationRow,
+    list_file_overrides_for_group, mark_file_override_stale, mark_file_override_stale_conn,
+    mark_override_stale, mark_override_stale_conn, rekey_file_overrides_conn, set_file_override,
+    set_overrides, set_overrides_conn, upsert_classification, upsert_classification_batch,
+    upsert_classification_conn, FileOverrideRow, InboxClassificationRow, InboxEvidenceRow,
+    InsertEvidence, UpsertClassification, UpsertClassificationRow,
 };
 pub use items::{
     delete_stale_old_text_master_conn, delete_sub_item_if_unlinked_conn,
     delete_unconfirmed_master_item_at_folder_conn, delete_unconfirmed_master_rows_conn,
-    get_inbox_item, get_source_group_id_for_item, insert_inbox_item, list_inbox_sub_items,
-    list_inbox_sub_items_conn, list_item_ids_for_source_group, reset_inbox_item_to_unconfirmed,
-    update_inbox_item_scan_conn, update_inbox_item_state, update_inbox_item_state_conn,
-    upsert_inbox_sub_item, upsert_inbox_sub_item_conn, InboxItemRow, InsertInboxItem,
-    UpsertInboxSubItem,
+    get_inbox_item, get_inbox_item_conn, get_source_group_id_for_item, insert_inbox_item,
+    list_inbox_sub_items, list_inbox_sub_items_conn, list_item_ids_for_source_group,
+    reset_inbox_item_to_unconfirmed, update_inbox_item_scan_conn, update_inbox_item_state,
+    update_inbox_item_state_conn, upsert_inbox_sub_item, upsert_inbox_sub_item_conn, InboxItemRow,
+    InsertInboxItem, UpsertInboxSubItem,
 };
 pub use list_snapshot::{read_inbox_list_snapshot, InboxListSnapshot};
 pub use metadata::{

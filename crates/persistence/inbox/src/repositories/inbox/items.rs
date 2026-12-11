@@ -84,9 +84,18 @@ pub async fn insert_inbox_item(pool: &SqlitePool, item: &InsertInboxItem<'_>) ->
 /// # Errors
 /// Returns [`DbError::NotFound`] or `persistence_core::DbError::Database`.
 pub async fn get_inbox_item(pool: &SqlitePool, id: &str) -> DbResult<InboxItemRow> {
+    get_inbox_item_conn(pool.acquire().await?.as_mut(), id).await
+}
+
+/// Connection-level variant of [`get_inbox_item`], for a read inside the
+/// caller's transaction.
+///
+/// # Errors
+/// Returns [`DbError::NotFound`] or `persistence_core::DbError::Database`.
+pub async fn get_inbox_item_conn(conn: &mut SqliteConnection, id: &str) -> DbResult<InboxItemRow> {
     sqlx::query_as::<_, InboxItemRow>("SELECT * FROM inbox_items WHERE id = ?")
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| DbError::NotFound(format!("InboxItem not found: {id}")))
 }
