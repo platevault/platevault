@@ -2114,6 +2114,26 @@ export const commands = {
 	 */
 	manifestRevealInOs: (request: ManifestRevealRequest) => typedError<null, string>(__TAURI_INVOKE("manifest_reveal_in_os", { request })),
 	/**
+	 *  `project.manifest.export_copy` — copy a manifest file into a folder.
+	 * 
+	 *  Every attempt records one `manifest.export.copy` audit event with
+	 *  `outcome` `success` or `failure` (FR-005). Never overwrites.
+	 * 
+	 *  # Errors
+	 *  `"manifest.not_found"`, `"manifest.export_exists"`,
+	 *  `"manifest.export_failed"` or `"internal"`.
+	 */
+	manifestExportCopy: (request: ManifestExportRequest) => typedError<ManifestExportResponse, ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_export_copy", { request })),
+	/**
+	 *  `project.manifest.detect_existing` — list manifest files already in the
+	 *  folder a new project will use, as `notes/manifest-*.md` paths (FR-006).
+	 * 
+	 *  # Errors
+	 *  `"path.invalid"` when the path cannot be anchored; `"internal"` when the
+	 *  `notes/` folder cannot be listed.
+	 */
+	manifestDetectExisting: (request: ManifestDetectRequest) => typedError<string[], ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_detect_existing", { request })),
+	/**
 	 *  `preparedview.list` — list all prepared source views for a project.
 	 * 
 	 *  # Errors
@@ -6948,6 +6968,25 @@ export type ManifestDto_Serialize = {
 	path: string,
 	version: number,
 	body: ManifestBodyDto_Serialize,
+};
+
+/**  Request for `project.manifest.detect_existing`. */
+export type ManifestDetectRequest = {
+	/**  The project path exactly as the wizard sends it to `projects.create`. */
+	path: string,
+};
+
+/**  Request for `project.manifest.export_copy`. */
+export type ManifestExportRequest = {
+	manifestId: string,
+	/**  Absolute folder the copy is written into, keeping the manifest's name. */
+	destinationDir: string,
+};
+
+/**  Result of `project.manifest.export_copy`. */
+export type ManifestExportResponse = {
+	/**  Absolute path of the written copy. */
+	path: string,
 };
 
 /**  Thin request wrapper for `project.manifest.get`. */

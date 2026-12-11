@@ -10,6 +10,9 @@
 //! - `project.note.get`              — fetch the current notes body for a project.
 //! - `project.note.update`           — replace the project's free-text notes.
 //! - `project.manifest.reveal_in_os` — open the manifest file in the OS file manager.
+//! - `project.manifest.export_copy`  — copy a manifest into a chosen folder, audited (FR-005).
+//! - `project.manifest.detect_existing` — list `notes/manifest-*.md` already in a
+//!   folder about to be onboarded (FR-006).
 
 use app_core::{project_manifests, project_notes};
 use contracts_core::manifests::{
@@ -141,4 +144,74 @@ pub async fn manifest_reveal_in_os(
         entity_id: None,
     };
     reveal_with_audit(&app, &state, &reveal_request).await.map(|_| ()).map_err(|e| e.message)
+}
+
+// ── project.manifest.export_copy ─────────────────────────────────────────────
+
+/// Request for `project.manifest.export_copy`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestExportRequest {
+    pub manifest_id: String,
+    /// Absolute folder the copy is written into, keeping the manifest's name.
+    pub destination_dir: String,
+}
+
+/// Result of `project.manifest.export_copy`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestExportResponse {
+    /// Absolute path of the written copy.
+    pub path: String,
+}
+
+/// `project.manifest.export_copy` — copy a manifest file into a folder.
+///
+/// Every attempt records one `manifest.export.copy` audit event with
+/// `outcome` `success` or `failure` (FR-005). Never overwrites.
+///
+/// # Errors
+/// `"manifest.not_found"`, `"manifest.export_exists"`,
+/// `"manifest.export_failed"` or `"internal"`.
+#[tauri::command]
+#[specta::specta]
+pub async fn manifest_export_copy(
+    state: State<'_, AppState>,
+    request: ManifestExportRequest,
+) -> Result<ManifestExportResponse, ManifestOpError> {
+    tracing::debug!("project.manifest.export_copy id={}", request.manifest_id);
+    project_manifests::export_copy(
+        state.repo.pool(),
+        &state.bus,
+        &request.manifest_id,
+        std::path::Path::new(&request.destination_dir),
+    )
+    .await
+    .map(|path| ManifestExportResponse { path })
+}
+
+// ── project.manifest.detect_existing ─────────────────────────────────────────
+
+/// Request for `project.manifest.detect_existing`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestDetectRequest {
+    /// The project path exactly as the wizard sends it to `projects.create`.
+    pub path: String,
+}
+
+/// `project.manifest.detect_existing` — list manifest files already in the
+/// folder a new project will use, as `notes/manifest-*.md` paths (FR-006).
+///
+/// # Errors
+/// `"path.invalid"` when the path cannot be anchored; `"internal"` when the
+/// `notes/` folder cannot be listed.
+#[tauri::command]
+#[specta::specta]
+pub async fn manifest_detect_existing(
+    state: State<'_, AppState>,
+    request: ManifestDetectRequest,
+) -> Result<Vec<String>, ManifestOpError> {
+    tracing::debug!("project.manifest.detect_existing path={}", request.path);
+    project_manifests::detect_existing(state.repo.pool(), &request.path).await
 }

@@ -274,6 +274,142 @@ pub async fn write(
     Ok(relative_path)
 }
 
+// ── export_copy (FR-005) ──────────────────────────────────────────────────────
+
+/// Audit topic recorded once per export attempt, with `outcome` set to
+/// `"success"` or `"failure"` (FR-005).
+pub const TOPIC_MANIFEST_EXPORT_COPY: &str = "manifest.export.copy";
+
+/// Copy a manifest's file into `dest_dir` and record the outcome in the audit
+/// log as one `manifest.export.copy` event, success or failure (FR-005).
+///
+/// The copy keeps the manifest's file name and never overwrites a file that
+/// already exists at the destination (Constitution II).
+///
+/// Returns the absolute path of the copy.
+///
+/// # Errors
+/// `"manifest.not_found"` for an unknown manifest, `"manifest.export_exists"`
+/// when the destination file exists, `"manifest.export_failed"` on any other
+/// read or write failure, `"internal"` on database failure.
+pub async fn export_copy(
+    pool: &SqlitePool,
+    bus: &EventBus,
+    manifest_id: &str,
+    dest_dir: &Path,
+) -> Result<String, ManifestOpError> {
+    let result = export_copy_inner(pool, manifest_id, dest_dir).await;
+    let payload = match &result {
+        Ok((project_id, dest)) => serde_json::json!({
+            "manifestId": manifest_id,
+            "projectId": project_id,
+            "destination": dest,
+            "outcome": "success",
+        }),
+        Err(e) => serde_json::json!({
+            "manifestId": manifest_id,
+            "destination": dest_dir.to_string_lossy(),
+            "outcome": "failure",
+            "code": e.code,
+            "error": e.message,
+        }),
+    };
+    if let Err(e) = bus.publish(TOPIC_MANIFEST_EXPORT_COPY, Source::User, payload).await {
+        tracing::warn!(manifest_id, error = %e, "manifest export audit event not recorded");
+    }
+    result.map(|(_, dest)| dest)
+}
+
+async fn export_copy_inner(
+    pool: &SqlitePool,
+    manifest_id: &str,
+    dest_dir: &Path,
+) -> Result<(String, String), ManifestOpError> {
+    let row = get_manifest(pool, manifest_id).await.map_err(|e| {
+        if matches!(e, persistence_core::DbError::NotFound(_)) {
+            manifest_op_error("manifest.not_found", &format!("manifest {manifest_id} not found"))
+        } else {
+            manifest_op_error("internal", &format!("DB error: {e}"))
+        }
+    })?;
+    let project = persistence_plans::repositories::projects::get_project(pool, &row.project_id)
+        .await
+        .map_err(|e| manifest_op_error("internal", &format!("DB error: {e}")))?;
+
+    let source = Path::new(&project.path).join(&row.path);
+    let file_name = source
+        .file_name()
+        .ok_or_else(|| manifest_op_error("manifest.export_failed", "manifest has no file name"))?;
+    let dest = dest_dir.join(file_name);
+    let failed = |e: std::io::Error| {
+        manifest_op_error("manifest.export_failed", &format!("{}: {e}", dest.display()))
+    };
+
+    let bytes = tokio::fs::read(&source).await.map_err(|e| {
+        manifest_op_error("manifest.export_failed", &format!("{}: {e}", source.display()))
+    })?;
+    // `create_new` refuses an existing file atomically: never overwrite.
+    let mut file =
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&dest).await {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(manifest_op_error(
+                    "manifest.export_exists",
+                    &format!("{} already exists", dest.display()),
+                ));
+            }
+            Err(e) => return Err(failed(e)),
+        };
+    tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await.map_err(failed)?;
+    tokio::io::AsyncWriteExt::flush(&mut file).await.map_err(failed)?;
+
+    Ok((row.project_id, dest.to_string_lossy().into_owned()))
+}
+
+// ── detect_existing (FR-006) ──────────────────────────────────────────────────
+
+/// List `notes/manifest-*.md` files already in a project folder before it is
+/// onboarded, as project-relative paths sorted by name (FR-006).
+///
+/// `raw_path` is the path the wizard sends to `projects.create`; it is
+/// anchored the same way. A missing folder or `notes/` folder yields an empty
+/// list. Nothing is read beyond the directory listing.
+///
+/// # Errors
+/// `"path.invalid"` when the path cannot be anchored; `"internal"` when the
+/// `notes/` folder exists but cannot be listed.
+pub async fn detect_existing(
+    pool: &SqlitePool,
+    raw_path: &str,
+) -> Result<Vec<String>, ManifestOpError> {
+    let root = crate::project_setup::anchor_project_path(pool, raw_path)
+        .await
+        .map_err(|e| manifest_op_error("path.invalid", &e.message))?;
+    let notes = Path::new(&root).join("notes");
+    let mut entries = match tokio::fs::read_dir(&notes).await {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => {
+            return Err(manifest_op_error("internal", &format!("{}: {e}", notes.display())));
+        }
+    };
+    let mut found = Vec::new();
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|e| manifest_op_error("internal", &format!("{}: {e}", notes.display())))?
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("manifest-")
+            && Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        {
+            found.push(format!("notes/{name}"));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 // ── Source-map / calibration snapshot (#740) ───────────────────────────────────
 
 /// Build the `source_map`/`calibration` snapshot for a manifest body from the
@@ -1061,5 +1197,156 @@ mod tests {
         .unwrap();
         assert_eq!(resp2.manifests.len(), 5);
         assert!(resp2.next_cursor.is_none());
+    }
+
+    // ── FR-005: export copy is audited ────────────────────────────────────────
+
+    async fn insert_project_at(pool: &SqlitePool, id: &str, root: &Path) {
+        sqlx::query(
+            "INSERT INTO projects (id, name, tool, lifecycle, path, notes, channel_drift, created_at, updated_at) \
+             VALUES (?,?,?,?,?,?,?,?,?)",
+        )
+        .bind(id)
+        .bind("Export")
+        .bind("PixInsight")
+        .bind("ready")
+        .bind(root.to_string_lossy().into_owned())
+        .bind::<Option<String>>(None)
+        .bind(false)
+        .bind("2026-01-01T00:00:00Z")
+        .bind("2026-01-01T00:00:00Z")
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn export_events(pool: &SqlitePool) -> Vec<serde_json::Value> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT payload FROM events WHERE topic = ? ORDER BY rowid")
+                .bind(TOPIC_MANIFEST_EXPORT_COPY)
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        rows.into_iter().map(|(p,)| serde_json::from_str(&p).unwrap()).collect()
+    }
+
+    async fn written_manifest(pool: &SqlitePool, bus: &EventBus, root: &Path) -> String {
+        insert_project_at(pool, "proj-exp", root).await;
+        write(
+            pool,
+            bus,
+            WriteManifestParams {
+                project_id: "proj-exp",
+                reason: DtoManifestReason::Created,
+                project_root: root,
+                lifecycle_state: "ready",
+                source_map: None,
+                calibration: None,
+                workflow_profile: None,
+            },
+        )
+        .await
+        .unwrap();
+        let (rows, _) = list_manifests_for_project(pool, "proj-exp", None, 10).await.unwrap();
+        rows[0].id.clone()
+    }
+
+    #[tokio::test]
+    async fn export_copy_writes_file_and_records_success() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let id = written_manifest(&pool, &bus, root.path()).await;
+
+        let out = export_copy(&pool, &bus, &id, dest.path()).await.unwrap();
+
+        let copied = std::path::PathBuf::from(&out);
+        assert_eq!(copied.parent(), Some(dest.path()));
+        assert!(copied.file_name().unwrap().to_string_lossy().starts_with("manifest-"));
+        assert!(std::fs::read_to_string(&copied).unwrap().contains("proj-exp"));
+        let events = export_events(&pool).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["outcome"], "success");
+        assert_eq!(events[0]["manifestId"], id.as_str());
+        assert_eq!(events[0]["destination"], out.as_str());
+    }
+
+    #[tokio::test]
+    async fn export_copy_to_missing_folder_records_failure() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let root = tempfile::tempdir().unwrap();
+        let id = written_manifest(&pool, &bus, root.path()).await;
+        let missing = root.path().join("no-such-folder");
+
+        let err = export_copy(&pool, &bus, &id, &missing).await.unwrap_err();
+
+        assert_eq!(err.code, "manifest.export_failed");
+        let events = export_events(&pool).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["outcome"], "failure");
+        assert!(events[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn export_copy_never_overwrites_and_records_failure() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let id = written_manifest(&pool, &bus, root.path()).await;
+        let first = export_copy(&pool, &bus, &id, dest.path()).await.unwrap();
+        std::fs::write(&first, "edited by hand").unwrap();
+
+        let err = export_copy(&pool, &bus, &id, dest.path()).await.unwrap_err();
+
+        assert_eq!(err.code, "manifest.export_exists");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "edited by hand");
+        let outcomes: Vec<_> =
+            export_events(&pool).await.iter().map(|e| e["outcome"].clone()).collect();
+        assert_eq!(outcomes, vec!["success", "failure"]);
+    }
+
+    #[tokio::test]
+    async fn export_copy_of_unknown_manifest_records_failure() {
+        let pool = setup().await;
+        let bus = make_bus(&pool);
+        let dest = tempfile::tempdir().unwrap();
+
+        let err = export_copy(&pool, &bus, "nope", dest.path()).await.unwrap_err();
+
+        assert_eq!(err.code, "manifest.not_found");
+        let events = export_events(&pool).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["outcome"], "failure");
+    }
+
+    // ── FR-006: onboarding detects existing manifests ─────────────────────────
+
+    #[tokio::test]
+    async fn detect_existing_lists_only_manifest_markdown_in_notes() {
+        let pool = setup().await;
+        let root = tempfile::tempdir().unwrap();
+        let notes = root.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        for f in ["manifest-b.md", "manifest-a.md", "notes.md", "manifest-c.txt"] {
+            std::fs::write(notes.join(f), "x").unwrap();
+        }
+
+        let found = detect_existing(&pool, &root.path().to_string_lossy()).await.unwrap();
+
+        assert_eq!(found, vec!["notes/manifest-a.md", "notes/manifest-b.md"]);
+    }
+
+    #[tokio::test]
+    async fn detect_existing_is_empty_for_a_new_folder() {
+        let pool = setup().await;
+        let root = tempfile::tempdir().unwrap();
+
+        let found =
+            detect_existing(&pool, &root.path().join("fresh").to_string_lossy()).await.unwrap();
+
+        assert_eq!(found, Vec::<String>::new());
     }
 }
