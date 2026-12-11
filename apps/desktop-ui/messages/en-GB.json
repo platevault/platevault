@@ -6853,8 +6853,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{n} patched copy",
-        "countPlural=*": "{n} patched copies"
+        "countPlural=one": "{n} corrected value written to patched copies",
+        "countPlural=*": "{n} corrected values written to patched copies"
       }
     }
   ],
