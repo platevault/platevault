@@ -294,7 +294,7 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
     .bind(to_json(&[ReasonCode::TrashUnsupported])?)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter().map(|row| counted(row, ActivityKind::Import)).collect()
+    rows.iter().map(|row| counted(row, ActivityKind::Import, land_counts(row)?, &[])).collect()
 }
 
 // A transfer item: a copy that verified landed, and so did a Move whose volume
@@ -306,14 +306,39 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
 // Move item that settled before that table existed with a reason a step
 // gives both before and after verification (`storage_undecided_copies`):
 // whether its copy verified is unknown.
+//
+// An archive that keeps originals journals a Copy whose items settle Copied
+// before the archive moves each record and link (D-W174), so its files are
+// read from `archive_moves` too: a file still moving counts in no class and
+// keeps the transfer Running; one the archive refused after its copy
+// verified, or whose link it could not repair, counts as such with the
+// move's reason. A transfer whose journal settled stays Running until every
+// archive move settled. A plain Copy and a Move keep their journal reading.
 async fn transfer_rows(
     conn: &mut SqliteConnection,
     ids: &[Uuid],
 ) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(concat!(
-        "SELECT o.id, o.state, o.created_at, o.updated_at AS ended_at, ",
+        "SELECT o.id, CASE WHEN o.state = 'settled' AND EXISTS (SELECT 1 FROM archive_moves m \
+          WHERE m.storage_operation_id = o.id AND m.outcome IS NULL) THEN 'running' \
+          ELSE o.state END AS state, o.created_at, o.updated_at AS ended_at, ",
         class_counts!(),
+        ", COUNT(CASE k.class WHEN 'archive_blocked' THEN 1 END) AS archive_blocked, \
+         COUNT(CASE k.class WHEN 'links_unrepaired' THEN 1 END) AS links_unrepaired, \
+         (SELECT json_group_array(code) FROM (SELECT DISTINCT \
+           json_extract(CASE WHEN json_valid(m.reason) THEN m.reason END, '$.code') AS code \
+           FROM archive_moves m \
+           JOIN storage_items s ON s.op_id = m.storage_operation_id AND s.seq = m.seq \
+           WHERE m.storage_operation_id = o.id AND s.outcome = 'copied' \
+           AND m.outcome IN ('blocked', 'uncertain', 'source_retained') \
+           AND json_extract(CASE WHEN json_valid(m.reason) THEN m.reason END, '$.code') \
+           IS NOT NULL ORDER BY code)) AS archive_codes",
         " FROM storage_operations o LEFT JOIN (SELECT i.op_id, CASE \
+          WHEN i.outcome = 'copied' AND i.archive_outcome IN ('blocked', 'uncertain') \
+           THEN 'archive_blocked' \
+          WHEN i.outcome = 'copied' AND i.archive_outcome = 'source_retained' \
+           THEN 'links_unrepaired' \
+          WHEN i.outcome = 'copied' AND i.archived AND i.archive_outcome IS NULL THEN NULL \
           WHEN i.outcome IN ('copied', 'moved') THEN 'landed' \
           WHEN i.outcome = 'source_kept' AND i.code IN (SELECT value FROM json_each(?2)) \
            THEN 'unverified' \
@@ -329,18 +354,51 @@ async fn transfer_rows(
           EXISTS (SELECT 1 FROM storage_verified_copies v \
            WHERE v.op_id = s.op_id AND v.seq = s.seq) AS verified, \
           EXISTS (SELECT 1 FROM storage_undecided_copies u \
-           WHERE u.op_id = s.op_id AND u.seq = s.seq) AS undecided \
-          FROM storage_items s) i) k ON k.op_id = o.id \
+           WHERE u.op_id = s.op_id AND u.seq = s.seq) AS undecided, \
+          m.storage_operation_id IS NOT NULL AS archived, m.outcome AS archive_outcome \
+          FROM storage_items s LEFT JOIN archive_moves m \
+           ON m.storage_operation_id = s.op_id AND m.seq = s.seq) i) k ON k.op_id = o.id \
          WHERE o.id IN (SELECT value FROM json_each(?1)) GROUP BY o.id"
     ))
     .bind(id_list(ids)?)
     .bind(to_json(&ReasonCode::VERIFICATION)?)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter().map(|row| counted(row, ActivityKind::Transfer)).collect()
+    rows.iter()
+        .map(|row| {
+            let counts = LandCounts {
+                archive_blocked: count(row, "archive_blocked")?,
+                links_unrepaired: count(row, "links_unrepaired")?,
+                ..land_counts(row)?
+            };
+            // A code this build does not know is left out, not guessed.
+            let codes: Vec<serde_json::Value> =
+                serde_json::from_str(&row.try_get::<String, _>("archive_codes")?)
+                    .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+            let codes: Vec<ReasonCode> =
+                codes.into_iter().filter_map(|code| serde_json::from_value(code).ok()).collect();
+            counted(row, ActivityKind::Transfer, counts, &codes)
+        })
+        .collect()
 }
 
-fn counted(row: &SqliteRow, kind: ActivityKind) -> Result<ActivityOperation> {
+fn land_counts(row: &SqliteRow) -> Result<LandCounts> {
+    Ok(LandCounts {
+        landed: count(row, "landed")?,
+        unverified: count(row, "unverified")?,
+        not_landed: count(row, "not_landed")?,
+        source_failed: count(row, "source_failed")?,
+        source_uncertain: count(row, "source_uncertain")?,
+        ..LandCounts::default()
+    })
+}
+
+fn counted(
+    row: &SqliteRow,
+    kind: ActivityKind,
+    counts: LandCounts,
+    archive_reasons: &[ReasonCode],
+) -> Result<ActivityOperation> {
     let state = match row.try_get::<String, _>("state")?.as_str() {
         "settled" => CountedState::Settled,
         "interrupted" => CountedState::Interrupted,
@@ -350,13 +408,8 @@ fn counted(row: &SqliteRow, kind: ActivityKind) -> Result<ActivityOperation> {
         parse_uuid(&row.try_get::<String, _>("id")?)?,
         kind,
         state,
-        LandCounts {
-            landed: count(row, "landed")?,
-            unverified: count(row, "unverified")?,
-            not_landed: count(row, "not_landed")?,
-            source_failed: count(row, "source_failed")?,
-            source_uncertain: count(row, "source_uncertain")?,
-        },
+        counts,
+        archive_reasons,
         row.try_get("created_at")?,
         row.try_get("ended_at")?,
     ))

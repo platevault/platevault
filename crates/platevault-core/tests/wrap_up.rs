@@ -1033,6 +1033,80 @@ async fn archive_keeping_originals_leaves_each_original_in_place() {
     }
 }
 
+/// D-W174: a Keep archive journals a Copy, which settles once each copy
+/// verifies, before the archive moves the file's record. Activity reads the
+/// archive too: the transfer stays Running while a file is still moving, and
+/// a destination refused after its copy verified is reported with its
+/// reason, never as a success. The original stays catalogued and in place.
+#[tokio::test]
+async fn a_keep_archive_refused_after_its_copy_verified_reports_it_in_activity() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all_with(&world, &archive, &review, ArchiveOriginals::Keep).await;
+    // Stops with three files archived and the last copy not yet verified.
+    let stop = StopAfter(AtomicUsize::new(21));
+    let report = world.library.close_project(&request, trash.dyn_trash(), &stop).await.unwrap();
+    let progress = report.archive.unwrap();
+    let storage = progress.storage_operation_id;
+    let last = progress.moves.last().unwrap().clone();
+    assert_eq!(last.outcome, None, "{progress:#?}");
+    assert!(!last.repointed);
+    // The last copy verifies: the journal settles, its record has not moved.
+    let operation = loop {
+        let operation =
+            world.library.step_storage_operation(storage, trash.dyn_trash()).await.unwrap();
+        if operation.state == StorageOperationState::Settled {
+            break operation;
+        }
+    };
+    assert!(operation.items.iter().all(|item| item.outcome == Some(ItemOutcome::Copied)));
+    let running = activity_row(&world, storage).await;
+    assert_eq!(running.status, OperationStatus::Running, "{running:#?}");
+    assert_eq!(running.settled_at, None);
+
+    // The archive disk is replaced before the record moves to the copy.
+    replace_folder(&archive_root);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    assert!(progress.settled, "{progress:#?}");
+    let (last, archived) = progress.moves.split_last().unwrap();
+    assert!(archived.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)));
+    assert_eq!(last.outcome, Some(ArchiveMoveOutcome::Blocked), "{last:#?}");
+    assert_eq!(
+        last.reason.as_ref().map(|reason| reason.code),
+        Some(ReasonCode::DestinationChanged)
+    );
+    assert!(!last.repointed);
+    assert!(catalogued_at_source(&world, last.file.asset_id).await, "the record stays");
+    assert!(last.file.from.to_path_buf().unwrap().exists(), "the original stays");
+    assert!(trash.moved().is_empty(), "no original went to the OS Trash");
+
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert!(row.settled_at.is_some());
+    assert_eq!(
+        row.reasons,
+        vec![
+            "1 of 4 items were copied and verified, but the archive did not take them: their \
+             record stays on the original"
+                .to_string(),
+            "The archive stopped because the archive folder changed or is not connected"
+                .to_string(),
+        ]
+    );
+}
+
+/// The Activity row of the storage operation `id`.
+async fn activity_row(world: &World, id: Uuid) -> ActivityOperation {
+    let rows = world.catalog().activity_operations(None, 0, 100).await.unwrap();
+    rows.into_iter().find(|row| row.id == id).expect("the operation is listed")
+}
+
 /// D-W174: a request without `originals` trashes them, as before.
 #[test]
 fn an_archive_selection_without_originals_trashes_them() {
