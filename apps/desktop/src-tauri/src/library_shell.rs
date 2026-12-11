@@ -402,6 +402,13 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
+            // updates (spec 051 US10): the check at start, a manual check, and the offer
+            crate::commands::library_update::library_update_status,
+            crate::commands::library_update::library_update_offer,
+            crate::commands::library_update::library_update_check_on_startup,
+            crate::commands::library_update::library_update_check,
+            crate::commands::library_update::library_update_install_now,
+            crate::commands::library_update::library_update_install_on_quit,
         ]
     };
 }
@@ -1074,6 +1081,12 @@ mod registry {
             "project_dismiss_processing_master",
             "project_processing_masters_list",
             "project_restore_processing_master",
+            "library_update_check",
+            "library_update_check_on_startup",
+            "library_update_install_now",
+            "library_update_install_on_quit",
+            "library_update_offer",
+            "library_update_status",
         ] {
             assert!(registered.contains(exposed), "the library client lacks {exposed}");
         }

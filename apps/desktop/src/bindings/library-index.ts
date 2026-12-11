@@ -2345,6 +2345,57 @@ export const commands = {
 	 *  The request was already answered or never made.
 	 */
 	libraryNativeQuitAnswer: (requestId: string, confirmed: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_native_quit_answer", { requestId, confirmed })),
+	/**
+	 *  `library_update_status` — the update status to show now; changes arrive as
+	 *  `update:status` events.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateStatus: () => typedError<UpdateStatus, ErrorResponse>(__TAURI_INVOKE("library_update_status")),
+	/**
+	 *  `library_update_offer` — where the offer for the release the last check found was
+	 *  made; changes arrive as `update:offer` events.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateOffer: () => typedError<UpdateOffer, ErrorResponse>(__TAURI_INVOKE("library_update_offer")),
+	/**
+	 *  `library_update_check_on_startup` — the check at app start, once per process, only
+	 *  when `automatic` is on.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateCheckOnStartup: (automatic: boolean, includeCandidates: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_check_on_startup", { automatic, includeCandidates })),
+	/**
+	 *  `library_update_check` — a manual check. Never downloads.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateCheck: (includeCandidates: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_check", { includeCandidates })),
+	/**
+	 *  `library_update_install_now` — download, verify, install, relaunch.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateInstallNow: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_install_now")),
+	/**
+	 *  `library_update_install_on_quit` — download and verify now, install at quit.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateInstallOnQuit: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_install_on_quit")),
 };
 
 /* Constants */
@@ -7266,6 +7317,33 @@ export type ObservingWindow_Serialize = {
 };
 
 /**
+ *  Where the Install now and Install on quit offer for a release is made
+ *  (astro-plan-c72oo).
+ */
+export type OfferChannel = 
+/**
+ *  A system notification with both buttons is outstanding that stays on
+ *  screen until the user answers it, for a bounded time: on macOS, the
+ *  Alert notification style, unless it was presented while the app was
+ *  frontmost, which shows it as a banner. A Focus may send even an alert
+ *  unseen to Notification Center, which the app cannot read, so after
+ *  that time the in-app notice offers the update too. Elsewhere the
+ *  notification is only a heads-up beside the in-app notice.
+ */
+"system" | 
+/**
+ *  The in-app notice carries them: the notification is a heads-up that
+ *  may leave the screen unanswered (a macOS banner, including any
+ *  notification presented while the app is frontmost, a Windows toast, a
+ *  freedesktop notification), a notification that stays on screen went
+ *  unanswered for that bounded time, notification permission was
+ *  denied, the notification system shows no buttons, the notification
+ *  could not be shown or was not accepted in time, or the user answered
+ *  or closed it, or it was withdrawn.
+ */
+"in-app";
+
+/**
  *  One running, waiting or failed process for Home's Open work (PRJ-FR-17
  *  §3), with the Projects whose sessions are pinned to its raw session.
  */
@@ -11233,6 +11311,83 @@ export type UpcomingReminder_Serialize = {
 	timeZone: string,
 	night: string,
 	leadMinutes: number,
+};
+
+/**
+ *  Why the last update step failed. The UI words it in the user's language;
+ *  the English detail goes to the log only.
+ */
+export type UpdateFailure = 
+/**
+ *  The update server could not be reached or answered with an error, or
+ *  the download stalled, ran out of time or was larger than an update can
+ *  be.
+ */
+{ code: "network" } | 
+/**
+ *  The update information is malformed, has nothing for this platform, or
+ *  points at a file that is not this platform's package.
+ */
+{ code: "manifest" } | 
+/**
+ *  The update's signature is missing, does not verify, or was made for
+ *  another version.
+ */
+{ code: "signature" } | 
+/**  The new macOS app is not signed by the identity of the installed one. */
+{ code: "identity" } | 
+/**
+ *  The macOS app was moved or replaced after it was launched, so nothing
+ *  was installed; a restart launches what is there now. What the install
+ *  found in the app's place and could not put back is kept at `kept_at`
+ *  instead of being deleted; empty when nothing was.
+ */
+{ code: "app-replaced"; keptAt: string[] } | 
+/**  Permission to install was refused or not given. */
+{ code: "permission" } | 
+/**  The install step failed. */
+{ code: "install" } | 
+/**  The update's files could not be written or read. */
+{ code: "file-system" } | 
+/**
+ *  This copy cannot update itself: no release package installed it, or
+ *  no update endpoint is configured.
+ */
+{ code: "unsupported" } | 
+/**
+ *  The install failed and the previous macOS app could not be put back.
+ *  It was kept at `kept_at` instead of being deleted.
+ */
+{ code: "previous-app-not-restored"; keptAt: string };
+
+/**  Where the offer for the release the last check found stands. */
+export type UpdateOffer = {
+	/**  The release offered; `None` until a check has found one. */
+	version: string | null,
+	channel: OfferChannel,
+};
+
+/**  Where the update flow stands. */
+export type UpdatePhase = 
+/**  No check has run in this session. */
+"idle" | "checking" | "up-to-date" | "check-failed" | 
+/**
+ *  A newer release exists. Nothing is installed until the user chooses
+ *  Install now or Install on quit.
+ */
+"available" | "downloading" | "download-failed" | "installing" | "install-failed" | 
+/**  Downloaded and signature-verified; installs when the app quits. */
+"install-on-quit";
+
+/**  The update state the UI shows. */
+export type UpdateStatus = {
+	phase: UpdatePhase,
+	/**  The release version, from the phase a check found it in onwards. */
+	version: string | null,
+	/**  The release notes, when the release has any. */
+	body: string | null,
+	/**  Why the last step failed, in the `*-failed` phases. */
+	error: UpdateFailure | null,
 };
 
 /**  Fields of an explicit user-defined target. */
