@@ -1,5 +1,7 @@
 # Feature Specification: First-Run Source Setup
 
+> **Status: Superseded** by spec 063 D-W172, D-W173 and D-W175 (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **⚠ Partial supersession (2026-06-18)**: the "Download Catalogs" wizard step (backed by spec 014's
 > `catalog.manifest.fetch` / `catalog.download`) is superseded by [Spec 035 — SIMBAD Target Resolution](../035-simbad-target-resolution/spec.md).
 > Under 035 there is no catalog download at first run; if a catalog/resolver step remains it becomes a
