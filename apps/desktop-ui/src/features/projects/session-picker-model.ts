@@ -126,7 +126,7 @@ export function captureInstant(raw: string | null | undefined): number {
   const p = HEADER_TIME.exec(v)
   if (!p) return Number.NaN
   const [y, mo, d, h, mi, s] = [p[1], p[2], p[3], p[4], p[5], p[6] ?? "0"].map(Number) as [number, number, number, number, number, number]
-  const ms = p[7] ? Number(`0.${p[7]}`) * 1000 : 0
+  const ms = p[7] ? Number(p[7].slice(0, 3).padEnd(3, "0")) : 0
   const zone = p[9] ? (p[9] === "-" ? -1 : 1) * (Number(p[10]) * 60 + Number(p[11])) : 0
   const clock = new Date(0)
   clock.setUTCFullYear(y, mo - 1, d)

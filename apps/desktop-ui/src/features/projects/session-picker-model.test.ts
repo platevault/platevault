@@ -106,6 +106,7 @@ describe("filters and selection (VSEL-FR-05/06)", () => {
     expect(captureInstant("2026-09-18")).toBeNaN()
     expect(captureInstant(" '2026-09-18 21:00:00' ")).toBe(Date.parse("2026-09-18T21:00:00Z"))
     expect(captureInstant("2026-09-18T21:00:00.250-0130")).toBe(Date.parse("2026-09-18T22:30:00.250Z"))
+    expect(captureInstant("2026-09-18T23:59:59.99999999999999999Z")).toBe(Date.parse("2026-09-18T23:59:59.999Z"))
     for (const bad of ["2026-09-18 24:00:00", "2026-09-18T21:00:60", "2026-02-30T21:00:00", "2026-09-18T21:00:00+24:00", "2026-09-18T21:00:00 junk"]) expect(captureInstant(bad)).toBeNaN()
     const spaced = row({ id: "spaced", assets: [asset("s", "available", { dateObs: "2026-09-18 21:00:00Z" })], qualities: ["usable"] })
     expect(filterRows([spaced], { startFrom: "2026-09-18T20:00:00.000Z" }, "").map((r) => r.sessionId)).toEqual(["spaced"])
