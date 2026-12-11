@@ -1649,3 +1649,197 @@ async fn a_refused_launch_that_cannot_clean_up_names_its_folder() {
     assert_eq!(still.output_folder, after.output_folder);
     assert!(fx.raws_untouched(), "the raws are unchanged");
 }
+
+// ── Copy installs through the catalog (review 2240-1, finding 3) ─────────────
+
+/// Stack the dark set, write its master with `mode`, and watch with a
+/// calibration volume that has neither a no-replace rename nor hard links,
+/// stopped at `point` as a crash there would stop it (astro_plan-ih7r5).
+/// Returns the process as the catalog saved it, the master's bytes and the
+/// journaled target.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+async fn copy_stopped(
+    fx: &Fixture,
+    point: &'static str,
+    mode: u32,
+) -> (CalibrationProcess, Vec<u8>, PathBuf) {
+    use platevault_core::calibration_process::pacing;
+    use std::os::unix::fs::PermissionsExt;
+    let id = fx.stack().await.id;
+    fx.write_master().await;
+    let folder = fx.dark_process().await.output_folder.unwrap().to_path_buf().unwrap();
+    let master = folder.join("master_dark_300s.fits");
+    let bytes = fs::read(&master).unwrap();
+    fs::set_permissions(&master, fs::Permissions::from_mode(mode)).unwrap();
+    let root = fx.world.calibration.path.to_path_buf().unwrap();
+    pacing::set_volume_lacks(&root, 2);
+    pacing::stop_copy_at(&root, point);
+    assert!(fx.library().calibration_watch(&fx.host, false).await.is_err(), "{point}: stopped");
+    let saved = fx.library().catalog().calibration_process(id).await.unwrap();
+    assert_eq!(saved.steps.import.state, StepState::Running, "{point}: {:?}", saved.steps);
+    assert!(saved.import_copy.is_some(), "{point}: the copy mark is saved");
+    let target = saved.import_target.clone().unwrap().to_path_buf().unwrap();
+    (saved, bytes, target)
+}
+
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Recover on a library opened again over the same catalog, as a relaunch.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+async fn relaunched(fx: &Fixture, id: Uuid) -> CalibrationProcess {
+    let reopened = Library::open(&fx.world.db, None).await.unwrap();
+    let _ = reopened.calibration_watch(&fx.host, true).await;
+    reopened.catalog().calibration_process(id).await.unwrap()
+}
+
+/// The copy's Import needs attention and the catalog holds no receipt.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+fn copy_needs_attention(process: &CalibrationProcess) {
+    let failure = process.failure().expect("Import needs attention");
+    assert_eq!(failure.step, ProcessStep::Import, "{:?}", process.steps);
+    let detail = process.steps.import.detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("attention"), "{detail}");
+    assert!(process.import_installed.is_none(), "no receipt is saved");
+    assert!(process.master_id.is_none(), "nothing is registered");
+}
+
+/// A copy stopped before its claim, after its bytes or before its receipt
+/// recovers on a reopened catalog: one install, the master's bytes and
+/// permission bits, the receipt naming the journaled claim.
+#[cfg(all(feature = "test-pacing", target_os = "linux"))]
+#[tokio::test]
+async fn a_copy_install_resumes_from_each_stop_on_a_reopened_catalog() {
+    for point in ["marked", "written", "filled"] {
+        let fx = fixture().await;
+        let (saved, bytes, target) = copy_stopped(&fx, point, 0o640).await;
+        let copy = saved.import_copy.clone().unwrap();
+        assert_eq!(copy.mode, 0o640, "{point}");
+        match point {
+            "marked" => assert!(copy.claimed.is_none() && !target.exists(), "{point}: no claim"),
+            "written" => assert_eq!(mode_of(&target), 0o600, "{point}: private until set"),
+            _ => assert_eq!(mode_of(&target), 0o640, "{point}: set before the receipt"),
+        }
+        assert!(saved.import_installed.is_none(), "{point}: no receipt yet");
+        let done = relaunched(&fx, saved.id).await;
+        assert_eq!(done.status(), ProcessStatus::Done, "{point}: {:?}", done.steps);
+        let stored = done.stored.clone().unwrap().to_path_buf().unwrap();
+        assert_eq!(stored, target, "{point}: the journaled target");
+        assert_eq!(fs::read(&stored).unwrap(), bytes, "{point}: the master's bytes");
+        assert_eq!(mode_of(&stored), 0o640, "{point}: the master's mode");
+        let claimed = done.import_copy.as_ref().and_then(|copy| copy.claimed.clone());
+        let installed = done.import_installed.as_ref().map(|installed| installed.identity.clone());
+        assert!(claimed.is_some() && claimed == installed, "{point}: the receipt is the claim");
+        platevault_core::calibration_process::pacing::set_volume_lacks(
+            &fx.world.calibration.path.to_path_buf().unwrap(),
+            0,
+        );
+    }
+}
+
+/// An empty claim of a read-only master, its stop between the claim's commit
+/// and the first byte, is never filled by a recovery: it needs attention,
+/// and the claim, the stage and the master all stay.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn an_empty_claim_of_a_read_only_master_needs_attention() {
+    let fx = fixture().await;
+    let (saved, bytes, target) = copy_stopped(&fx, "claimed", 0o444).await;
+    assert!(saved.import_copy.as_ref().unwrap().claimed.is_some(), "the claim is journaled");
+    assert_eq!(fs::read(&target).unwrap(), b"", "the claim is empty");
+    let stage = saved.import_staging.clone().unwrap().to_path_buf().unwrap();
+    let after = relaunched(&fx, saved.id).await;
+    copy_needs_attention(&after);
+    assert_eq!(after.import_copy, saved.import_copy, "the journaled claim stays");
+    assert_eq!(fs::read(&target).unwrap(), b"", "the claim stays empty");
+    assert_eq!(mode_of(&target), 0o600, "the claim keeps its own bits");
+    assert_eq!(fs::read(&stage).unwrap(), bytes, "the stage stays");
+    platevault_core::calibration_process::pacing::set_volume_lacks(
+        &fx.world.calibration.path.to_path_buf().unwrap(),
+        0,
+    );
+}
+
+/// A claim journaled on another volume with the same local file ID is not
+/// the claim on this one: recovery needs attention before it sets any
+/// permission bit, and the file stays as the stop left it.
+#[cfg(all(feature = "test-pacing", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn a_claim_journaled_on_another_volume_needs_attention() {
+    let fx = fixture().await;
+    let (mut saved, bytes, target) = copy_stopped(&fx, "written", 0o644).await;
+    let claimed = saved.import_copy.as_mut().unwrap().claimed.as_mut().unwrap();
+    claimed.volume.stable_id = Some("another-volume".into());
+    let journaled = saved.import_copy.clone();
+    fx.library().catalog().save_calibration_process(&mut saved).await.unwrap();
+    let after = relaunched(&fx, saved.id).await;
+    copy_needs_attention(&after);
+    assert_eq!(after.import_copy, journaled, "the journal stays");
+    assert_eq!(fs::read(&target).unwrap(), bytes, "the file's bytes stay");
+    assert_eq!(mode_of(&target), 0o600, "no permission bit was set");
+    platevault_core::calibration_process::pacing::set_volume_lacks(
+        &fx.world.calibration.path.to_path_buf().unwrap(),
+        0,
+    );
+}
+
+/// Review 2240-1, finding 1: a recovery whose caller is dropped while its
+/// worker is about to set the claim's permission bits keeps the process
+/// fenced, so a second recovery stays busy until that worker has returned.
+#[cfg(all(feature = "test-pacing", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_recovery_keeps_its_worker_fenced() {
+    use platevault_core::calibration_process::pacing;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    let _serial = REGISTER_HOOKS.lock().await;
+    let fx = fixture().await;
+    let (saved, bytes, target) = copy_stopped(&fx, "written", 0o644).await;
+    let (reached_tx, reached) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let (reached_tx, release_rx) = (Mutex::new(reached_tx), Mutex::new(release_rx));
+    let first = AtomicBool::new(true);
+    let hook_target = target.clone();
+    pacing::set_before_copy_chmod(Some(Arc::new(move |path: &Path| {
+        if path != hook_target || !first.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        reached_tx.lock().unwrap().send(()).unwrap();
+        let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(30));
+    })));
+    let reopened = Arc::new(Library::open(&fx.world.db, None).await.unwrap());
+    let (library, host) = (Arc::clone(&reopened), fx.host.clone());
+    let caller = tokio::spawn(async move { library.calibration_watch(&host, true).await });
+    tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("the first recovery reached the chmod");
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled(), "the caller was dropped");
+    // The worker still waits before its chmod: a second recovery is busy.
+    let _ = reopened.calibration_watch(&fx.host, true).await;
+    let busy = reopened.catalog().calibration_process(saved.id).await.unwrap();
+    let retried = reopened.calibration_retry(saved.id, &fx.host).await;
+    release.send(()).unwrap();
+    pacing::set_before_copy_chmod(None);
+    assert!(busy.import_installed.is_none(), "no second recovery committed: {:?}", busy.steps);
+    assert!(retried.is_err(), "a retry is refused while the worker runs");
+    assert_eq!(busy.steps.import.state, StepState::Running, "{:?}", busy.steps);
+    // Once it has returned, the next recovery finishes the install.
+    let mut done = busy;
+    for _ in 0..100 {
+        let _ = reopened.calibration_watch(&fx.host, true).await;
+        done = reopened.catalog().calibration_process(saved.id).await.unwrap();
+        if done.status() == ProcessStatus::Done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(done.status(), ProcessStatus::Done, "{:?}", done.steps);
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert_eq!(mode_of(&target), 0o644);
+    pacing::set_volume_lacks(&fx.world.calibration.path.to_path_buf().unwrap(), 0);
+}

@@ -729,9 +729,24 @@ impl ProcessEffects for Effects<'_> {
         let installed = process.import_installed.clone();
         let linking = process.import_linking;
         let copy = process.import_copy.clone();
+        // A resumed copy may set permission bits and flush its claim, so its
+        // worker holds the copy fence from before it starts until the
+        // receipt commits: a dropped caller never frees the process for a
+        // second recovery while that worker still runs (astro_plan-ih7r5).
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut fence = match copy {
+            Some(_) => Some(Copying::take(process.id).ok_or_else(|| {
+                import_error("another operation on the process is copying its master")
+            })?),
+            None => None,
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let resume_fence = fence.clone();
         let (resume_root, resume_target) = (root.clone(), target.clone());
         let (resume_staging, resume_staged) = (staging.clone(), staged.clone());
         let resumed = blocking(move || {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let _fence = resume_fence;
             // An outstanding copy claim takes precedence over
             // `installed.or(staged)` (astro_plan-ih7r5).
             if let Some(copy) = copy.as_ref() {
@@ -757,6 +772,11 @@ impl ProcessEffects for Effects<'_> {
         })
         .await
         .map_err(step(ProcessReason::ImportFailed))??;
+        // Only a claim the copy goes on with keeps the fence.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !matches!(resumed, Resume::Claim | Resume::Claimed(_)) {
+            drop(fence.take());
+        }
         let staged = match resumed {
             Resume::Installed(sha256, fingerprint) => {
                 drop_stage(staging.as_deref(), staged.as_ref());
@@ -779,6 +799,7 @@ impl ProcessEffects for Effects<'_> {
                         &target,
                         (stage_path.clone(), stage_fp.clone()),
                         file,
+                        fence.take(),
                     )
                     .await?;
                 drop_stage(Some(&stage_path), Some(&stage_fp));
@@ -1097,7 +1118,7 @@ impl Effects<'_> {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if process.import_copy.is_some() && process.import_installed.is_none() {
-            return self.finish_copy(process, &root, &target, staged, None).await;
+            return self.finish_copy(process, &root, &target, staged, None, None).await;
         }
         let installed = process
             .import_installed
@@ -1125,16 +1146,31 @@ impl Effects<'_> {
         target: &Path,
         staged: (PathBuf, crate::ObservationFingerprint),
         file: Option<fs::File>,
+        fence: Option<Arc<Copying>>,
     ) -> Result<(String, crate::ObservationFingerprint), StepFailure> {
-        let fence = Copying::take(process.id).ok_or_else(|| {
-            import_error("another operation on the process is copying its master")
-        })?;
+        let fence = match fence {
+            Some(fence) => fence,
+            None => Copying::take(process.id).ok_or_else(|| {
+                import_error("another operation on the process is copying its master")
+            })?,
+        };
         let catalog = self.library.catalog_shared();
         let (staging, staged_fp) = staged;
+        #[cfg(feature = "test-pacing")]
+        let stopped = |point: &'static str| {
+            if super::pacing::copy_stop(target, point) || super::pacing::take_stopped(target) {
+                return Err(StepFailure::Store(LibraryError::PersistenceFailure(format!(
+                    "a test stopped the copy at {point}"
+                ))));
+            }
+            Ok(())
+        };
         #[allow(clippy::single_match_else)] // the claim arm is the long one
         let file = match file {
             Some(file) => file,
             None => {
+                #[cfg(feature = "test-pacing")]
+                stopped("marked")?;
                 let claim_fence = Arc::clone(&fence);
                 let (claim_root, claim_target, claim_staging, claim_staged) =
                     (root.clone(), target.to_path_buf(), staging.clone(), staged_fp.clone());
@@ -1156,6 +1192,8 @@ impl Effects<'_> {
                     .map_err(StepFailure::Store)?;
                 *process = saved;
                 let file = claimed?;
+                #[cfg(feature = "test-pacing")]
+                stopped("claimed")?;
                 let copy = process
                     .import_copy
                     .clone()
@@ -1163,7 +1201,7 @@ impl Effects<'_> {
                 let fill_fence = Arc::clone(&fence);
                 let (fill_root, fill_target, fill_staging, fill_staged) =
                     (root.clone(), target.to_path_buf(), staging.clone(), staged_fp.clone());
-                blocking(move || {
+                let filled = blocking(move || {
                     let _fence = fill_fence;
                     Ok(fill_copy(
                         &fill_root,
@@ -1175,7 +1213,10 @@ impl Effects<'_> {
                     ))
                 })
                 .await
-                .map_err(step(ProcessReason::ImportFailed))??
+                .map_err(step(ProcessReason::ImportFailed))?;
+                #[cfg(feature = "test-pacing")]
+                stopped("filled")?;
+                filled?
             }
         };
         let (receipt_root, receipt_target, receipt_staged) =
@@ -2178,6 +2219,11 @@ fn fill_copy(
             target.display()
         )));
     }
+    #[cfg(feature = "test-pacing")]
+    if super::pacing::copy_stop(target, "written") {
+        super::pacing::record_stop(target);
+        return Err(import_error("a test stopped the copy"));
+    }
     rustix::fs::fchmod(&claim, rustix::fs::Mode::from_raw_mode((copy.mode & 0o7777) as _))
         .map_err(|error| import_error(std::io::Error::from(error)))?;
     if claim.metadata().map_err(import_error)?.mode() & 0o7777 != copy.mode {
@@ -2286,6 +2332,11 @@ fn resume_copied(
         copy_attention(format!("{} was being installed by a copy: {why}", target.display()))
     };
     let Some(staged) = staged else { return Err(attention("its stage record is gone")) };
+    // A file ID is volume-local: the same number on another volume is
+    // another file, so no bit of it is touched (review 2240-1, finding 3).
+    if claimed.volume != staged.identity.volume {
+        return Err(attention("its claim is journaled on another volume"));
+    }
     if !tells_reuse_apart(claimed.file_id.as_deref()) {
         return Err(attention("its file ID can't tell a reused number apart"));
     }
@@ -2311,6 +2362,8 @@ fn resume_copied(
         }
         // Through the proven read-only handle: a `0444` master needs no
         // write-open of its target.
+        #[cfg(feature = "test-pacing")]
+        super::pacing::before_copy_chmod(target);
         rustix::fs::fchmod(&handle, rustix::fs::Mode::from_raw_mode((copy.mode & 0o7777) as _))
             .map_err(|error| import_error(std::io::Error::from(error)))?;
     }
@@ -2661,7 +2714,9 @@ impl InstallFolder {
         self.verify().map_err(|error| std::io::Error::other(error.detail))?;
         #[cfg(test)]
         let lacks = tests::volume_lacks();
-        #[cfg(not(test))]
+        #[cfg(all(not(test), feature = "test-pacing"))]
+        let lacks = super::pacing::volume_lacks(&self.chain.last().expect("the root is there").0);
+        #[cfg(all(not(test), not(feature = "test-pacing")))]
         let lacks = 0_u8;
         let unsupported = || {
             std::io::Error::new(
@@ -4216,24 +4271,65 @@ mod tests {
     }
 
     /// Point 5: a read-only master finishes, the final flush needing no
-    /// write-open, from a fresh copy and from a recovery after the stop.
+    /// write-open, from a fresh copy and from a recovery after the stop. A
+    /// fresh install needs only the handle it holds; a recovery needs a file
+    /// ID that tells a reused number apart, which Linux has from its kernel
+    /// file handle and macOS lacks (review 2240-1, finding 2).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_read_only_master_finishes() {
         use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let set = copy_setup(temp.path(), 0o444);
-        let (claimed, file) = set.claim();
-        let file = set.fill(&claimed, file);
-        drop(file);
-        assert_eq!(fs::metadata(&set.target).unwrap().permissions().mode() & 0o7777, 0o444);
-        let Resume::Claimed(handle) = set.resume(&claimed).expect("a complete 0444 claim resumes")
-        else {
-            panic!("the claim is recovered")
+        let read_only = |temp: &Path| {
+            let set = copy_setup(temp, 0o444);
+            let (claimed, file) = set.claim();
+            let file = set.fill(&claimed, file);
+            assert_eq!(fs::metadata(&set.target).unwrap().permissions().mode() & 0o7777, 0o444);
+            (set, claimed, file)
         };
-        let (receipt, _) =
-            receipt_copy(&set.root, &set.target, &set.staged, handle, &claimed).unwrap();
-        finish_install(&set.root, &set.target, receipt.import_installed.as_ref().unwrap()).unwrap();
+        // Fresh: the receipt is taken through the handle that filled it,
+        // whatever the file ID can tell.
+        for inode_only in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let fresh = || {
+                let (set, claimed, file) = read_only(temp.path());
+                let (receipt, _) =
+                    receipt_copy(&set.root, &set.target, &set.staged, file, &claimed).unwrap();
+                finish_install(&set.root, &set.target, receipt.import_installed.as_ref().unwrap())
+                    .unwrap();
+            };
+            if inode_only {
+                crate::inventory::with_inode_only_ids(fresh);
+            } else {
+                fresh();
+            }
+        }
+        // Resumed with an inode-only ID, as on macOS: refused, and every
+        // file stays as it was.
+        let temp = tempfile::tempdir().unwrap();
+        crate::inventory::with_inode_only_ids(|| {
+            let (set, claimed, file) = read_only(temp.path());
+            drop(file);
+            let error = set.resume(&claimed).err().expect("an inode-only claim is not recovered");
+            assert!(error.detail.contains("reused number"), "{}", error.detail);
+            assert_eq!(fs::read(&set.target).unwrap(), b"master bytes", "the claim stays");
+            assert_eq!(fs::read(&set.staging).unwrap(), b"master bytes", "the stage stays");
+        });
+        // Resumed with a kernel file handle, as on Linux: recovered.
+        #[cfg(target_os = "linux")]
+        {
+            let temp = tempfile::tempdir().unwrap();
+            let (set, claimed, file) = read_only(temp.path());
+            drop(file);
+            let Resume::Claimed(handle) =
+                set.resume(&claimed).expect("a complete 0444 claim resumes")
+            else {
+                panic!("the claim is recovered")
+            };
+            let (receipt, _) =
+                receipt_copy(&set.root, &set.target, &set.staged, handle, &claimed).unwrap();
+            finish_install(&set.root, &set.target, receipt.import_installed.as_ref().unwrap())
+                .unwrap();
+        }
     }
 
     /// Recovery never writes: a partial claim, a claim holding other bytes
