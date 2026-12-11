@@ -52,18 +52,7 @@ describe("walk stops", () => {
     const steps = walkStops(m, () => true, (to) => visited.push(to))
     for (const step of steps) step.onEnter?.()
     expect(steps.map((s) => s.id)).toEqual(visited)
-  })
-})
-
-describe("walk over the Import sheet", () => {
-  it("draws its scrim and card above the sheet's layer, so Next takes the click", async () => {
-    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
-    const { createElement } = await import("react")
-    const { render } = await import("@testing-library/react")
-    const { CoachWalk } = await import("@/components/app/walk")
-    const { container } = render(createElement(CoachWalk, { steps: [{ id: "a", title: "A", body: "b", anchors: ["body"] }], onEnd: () => undefined, waitFrames: 1 }))
-    const root = container.querySelector("[data-coach-walk]") ?? document.querySelector("[data-coach-walk]")
-    const z = /z-\[(\d+)\]/.exec(root?.className ?? "")
-    expect(Number(z?.[1])).toBeGreaterThan(50)
+    // Only the Import stop lifts its card over a layer; the click tests are in e2e/walk-layers.spec.ts.
+    expect(steps.filter((s) => s.raised).map((s) => s.id)).toEqual(["/import"])
   })
 })

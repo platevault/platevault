@@ -32,6 +32,8 @@ export interface CoachStep {
   anchors: string[]
   /** Runs when the step opens, before its anchor is looked for: the host goes to the anchor's route. */
   onEnter?: () => void
+  /** The stop opens a layer at the overlay level (the Import sheet): the card rises above it, and the rest of the walk lets clicks through, so toasts keep theirs. */
+  raised?: boolean
 }
 
 export type CoachWalkEnd = "done" | "skipped"
@@ -197,8 +199,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const titleId = `${uid}-title`
   const bodyId = `${uid}-body`
   return (
-    // shortcut: no z token above --z-overlay (50, the Import sheet and its backdrop); 51 keeps Next clickable over the sheet. Add a token if a third layer needs it.
-    <div className="fixed inset-0 z-[51]" data-coach-walk={step.id} onKeyDown={onKeyDown}>
+    <div className={cn("fixed inset-0", step.raised ? "pointer-events-none z-[51]" : "z-overlay")} data-coach-walk={step.id} onKeyDown={onKeyDown}>
       <svg aria-hidden="true" className="absolute inset-0 size-full" data-coach-scrim="">
         <defs>
           <mask id={`${uid}-mask`}>
@@ -219,7 +220,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
           aria-modal="true"
           aria-labelledby={titleId}
           aria-describedby={bodyId}
-          className={cn("absolute left-1/2 flex w-80 max-w-dialog-sm -translate-x-1/2 flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10", below ? "bottom-12" : "top-14")}
+          className={cn("pointer-events-auto absolute left-1/2 flex w-80 max-w-dialog-sm -translate-x-1/2 flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10", below ? "bottom-12" : "top-14")}
           data-coach-mark={step.id}
         >
           <div className="flex items-baseline justify-between gap-2">
