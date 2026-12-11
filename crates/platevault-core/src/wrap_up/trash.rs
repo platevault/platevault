@@ -113,7 +113,8 @@ impl Library {
     ///
     /// # Errors
     /// `Conflict` when an offered item of a ticked row moved since the user
-    /// saw it, or for a damaged digest;
+    /// saw it (the response names every such item and nothing moves), or
+    /// for a damaged digest;
     /// `InvalidInput` while Wrap up doesn't open or before Clean up is
     /// recorded; journal and catalog failures.
     pub async fn wrap_up_trash(
@@ -145,6 +146,9 @@ impl Library {
         };
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
+        // Every refused approved item is collected before anything is
+        // journaled: one refusal moves nothing, and names all of them.
+        let mut refused = Vec::new();
         for group in TrashGroup::ORDER.into_iter().filter(|group| ticked.contains(group)) {
             let Some(offer) = consent.get(&group) else {
                 return Err(conflict(plan.desired_revision));
@@ -152,16 +156,16 @@ impl Library {
             // Each approved item is checked on its own: a refused or
             // unoffered item, changed or gone, stales nothing.
             let mut current = BTreeMap::new();
+            let mut present = BTreeSet::new();
             for planned in plan.rows.remove(&group).unwrap_or_default() {
+                present.extend(planned.candidate.files.iter().filter_map(|f| f.to_path_buf().ok()));
                 current.insert(row_hash(group, &planned)?, planned);
             }
             for token in offer.approved() {
                 let (hash, relative) = split_token(token);
                 let Some(planned) = current.remove(hash) else {
-                    if let Some(relative) = relative {
-                        tracing::warn!(path = %relative.display(), "trash: an approved Processing file is gone or changed since review");
-                    }
-                    return Err(conflict(plan.desired_revision));
+                    refused.push(refusal(plan.processing.as_deref(), &present, relative));
+                    continue;
                 };
                 // A copy the rejected-frames row moves isn't moved again.
                 items.extend(
@@ -171,6 +175,16 @@ impl Library {
                         .filter(|item| seen.insert(item.draft.source.path.clone())),
                 );
             }
+        }
+        if !refused.is_empty() {
+            for item in &refused {
+                tracing::warn!(path = ?item.path, reason = ?item.reason.code, "trash: an approved item is gone or changed since review");
+            }
+            return Err(LibraryError::ApprovalRefused {
+                id: project_id,
+                current: plan.desired_revision,
+                refused: refused.into(),
+            });
         }
         if items.is_empty() {
             let offered = consent.values().any(|offer| offer.approved().next().is_some());
@@ -650,6 +664,39 @@ fn reached_as_itself(project: &Path, relative: &Path) -> bool {
         folder.push(part);
         real(&folder)
     })
+}
+
+/// The refusal of one approved item that no longer matches its review.
+/// A `Processing/` file's token names it: gone when nothing now sits at its
+/// path, changed when something does. A library copy's token carries only
+/// a hash, so it is named by the Project folder.
+// shortcut: no per-copy path in the digest token; add one if the caller
+// must point at a refused library copy.
+fn refusal(
+    processing: Option<&Path>,
+    present: &BTreeSet<PathBuf>,
+    relative: Option<PathBuf>,
+) -> TrashRefusal {
+    let (path, code, detail) = match relative {
+        Some(relative) => {
+            let full = processing.map_or_else(|| relative.clone(), |root| root.join(&relative));
+            if present.contains(&full) {
+                (full, ReasonCode::SourceDrift, "changed since its review")
+            } else {
+                (full, ReasonCode::SourceUnavailable, "gone since its review")
+            }
+        }
+        None => (
+            processing.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
+            ReasonCode::SourceDrift,
+            "changed or gone since its review",
+        ),
+    };
+    TrashRefusal {
+        id: None,
+        path: NativePath::from_path(&path),
+        reason: ItemReason::new(code, detail.to_string()),
+    }
 }
 
 /// A digest token: its item hash and, for a `Processing/` row, the file's

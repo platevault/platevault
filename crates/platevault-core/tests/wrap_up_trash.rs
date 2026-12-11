@@ -645,6 +645,50 @@ async fn a_processing_file_rewritten_since_review_stales_the_consent() {
     assert_eq!(trash.moved(), Vec::<PathBuf>::new());
 }
 
+/// Every approved `Processing/` file that changed or went is named in the
+/// refusal with its path and why, and nothing moves, not even the sibling
+/// that did not change.
+#[tokio::test]
+async fn every_approved_file_changed_or_gone_is_named_and_nothing_moves() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let first = write(&world, "Processing/WBPP/a.xisf", b"first run");
+    let second = write(&world, "Processing/WBPP/b.xisf", b"second run");
+    let gone = write(&world, "Processing/WBPP/c.xisf", b"third run");
+    let kept = write(&world, "Processing/WBPP/d.xisf", b"fourth run");
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    fs::write(&first, b"first run, rewritten").unwrap();
+    fs::write(&second, b"second run, rewritten").unwrap();
+    fs::remove_file(&gone).unwrap();
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::ProcessingFiles],
+    };
+    let error = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap_err();
+
+    let response = error.response(None, None);
+    assert_eq!(response.code, LibraryErrorCode::Conflict);
+    let named: BTreeMap<PathBuf, ReasonCode> = response
+        .refused
+        .iter()
+        .map(|item| (item.path.to_path_buf().unwrap(), item.reason.code))
+        .collect();
+    assert_eq!(
+        named,
+        BTreeMap::from([
+            (first.clone(), ReasonCode::SourceDrift),
+            (second.clone(), ReasonCode::SourceDrift),
+            (gone, ReasonCode::SourceUnavailable),
+        ])
+    );
+    assert!(kept.exists());
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+}
+
 /// STO-FR-04/15: the consent covers only the ticked rows. A `Processing/`
 /// file rewritten in place, size and mtime kept, after the review stales
 /// nothing when only the rejected frames were ticked: they all move.
