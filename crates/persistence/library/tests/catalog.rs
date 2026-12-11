@@ -3476,3 +3476,87 @@ async fn activity_running_scan_reads_running_with_its_failure() {
     assert_eq!(row.settled_at, None);
     assert_eq!(item_reasons(&row), one_denied(&location));
 }
+
+/// J19 S10 / LIB-FR-20: a confirmation keeps the association the library had
+/// recorded before it, apart from the current one: unresolved → confirmed,
+/// same detected rig → confirmed, and changed rig → confirmed.
+#[tokio::test]
+async fn confirmation_keeps_the_recorded_association_apart_from_the_current_one() {
+    let fx = Fixture::new();
+    fx.write("Ha_001.fits", b"OBJECT = 'NGC 7000'");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &["Ha_001.fits"]).await;
+    let mut seed = target("NGC 7000", "ngc 7000");
+    seed.provenance = Provenance::Seed { dataset: "bundled-seed".into() };
+    catalog.record_seed_target(&seed).await.unwrap();
+    let detected = saved_equipment(&catalog).await;
+    let other = {
+        let mut rig = detected.clone();
+        rig.id = Uuid::new_v4();
+        rig.name = "ASI2600MM on EdgeHD".into();
+        catalog.save_equipment(&rig, None).await.unwrap()
+    };
+    let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+    let assessed = assessment(&catalog, session.id).await;
+    let qualified = vec![
+        EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
+        EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+    ];
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            kind: AssociationKind::Equipment,
+            subject_id: Some(detected.id),
+            state: AssociationState::Suggested,
+            evidence: qualified.clone(),
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+        }])
+        .await
+        .unwrap();
+    let current = |kind| {
+        let catalog = &catalog;
+        async move {
+            catalog
+                .session(session.id)
+                .await
+                .unwrap()
+                .associations
+                .into_iter()
+                .find(|a| a.kind == kind)
+        }
+    };
+    let live = || async { catalog.session(session.id).await.unwrap().summary.session };
+
+    // Detected, not yet confirmed: the record is the association itself.
+    let before = current(AssociationKind::Equipment).await.unwrap();
+    assert!(before.recorded.is_none());
+
+    // Unresolved → confirmed.
+    catalog.associate_target(&[expected_session(&live().await)], seed.id).await.unwrap();
+    let target_row = current(AssociationKind::Target).await.unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(seed.id));
+    let recorded = target_row.recorded.expect("recorded kept");
+    assert_eq!((recorded.state, recorded.subject_id), (AssociationState::Unresolved, None));
+
+    // Same detected rig → confirmed: recorded and current subject agree.
+    catalog.confirm_equipment(&[expected_session(&live().await)], detected.id).await.unwrap();
+    let same = current(AssociationKind::Equipment).await.unwrap();
+    let recorded = same.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, same.subject_id);
+    assert_eq!(recorded.state, AssociationState::Suggested);
+    assert_eq!(recorded.evidence, qualified);
+
+    // Changed rig → confirmed; the first record survives the second confirmation.
+    catalog.confirm_equipment(&[expected_session(&live().await)], other.id).await.unwrap();
+    let changed = current(AssociationKind::Equipment).await.unwrap();
+    assert_eq!(changed.subject_id, Some(other.id));
+    let recorded = changed.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, Some(detected.id));
+    assert_eq!(recorded.state, AssociationState::Suggested);
+}

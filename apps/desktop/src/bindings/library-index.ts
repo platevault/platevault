@@ -3332,6 +3332,14 @@ export type Association_Deserialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Deserialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones.
+	 */
+	recorded?: RecordedAssociation | null,
 };
 
 export type Association_Serialize = {
@@ -3343,6 +3351,14 @@ export type Association_Serialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Serialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones.
+	 */
+	recorded: RecordedAssociation | null,
 };
 
 export type Availability = "available" | "offline" | "missing" | "unreadable" | "identity_conflict" | 
@@ -8750,6 +8766,14 @@ export type ReasonCode =
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
+
+/**  An association as it was recorded before the user confirmed one (LIB-FR-20). */
+export type RecordedAssociation = {
+	subjectId: string | null,
+	state: AssociationState,
+	evidence: EvidenceItem[],
+	provenance: Provenance,
+};
 
 /**  What a blocked subscription offers. */
 export type RecoveryAction = 

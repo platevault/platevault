@@ -1448,6 +1448,24 @@ pub struct Association {
     pub provenance: Provenance,
     pub observation_basis: BTreeMap<Uuid, ObservationFingerprint>,
     pub decision_revision: Revision,
+    /// What the library had recorded before the user's confirmation replaced
+    /// it: the automatic subject and state, or Unresolved with no subject when
+    /// nothing was recorded. `None` while the row is still the automatic
+    /// record, and for a confirmation made before this was kept. The first
+    /// confirmation's snapshot stays through later ones.
+    #[serde(default)]
+    pub recorded: Option<RecordedAssociation>,
+}
+
+/// An association as it was recorded before the user confirmed one (LIB-FR-20).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RecordedAssociation {
+    pub subject_id: Option<Uuid>,
+    pub state: AssociationState,
+    pub evidence: Vec<EvidenceItem>,
+    pub provenance: Provenance,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
