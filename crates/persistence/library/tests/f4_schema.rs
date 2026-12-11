@@ -445,7 +445,8 @@ async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::Pa
         .find(|row| row.kind == InputKind::Flat)
         .and_then(|row| row.input.input())
         .expect("the scanned flat is an input");
-    let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
+    let generation =
+        catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     catalog
         .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
         .await
@@ -495,15 +496,16 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
         let catalog = &f4.world.catalog;
         let (flats, root) = pin_scanned_flat(&f4).await;
         let queued = || async {
-            let queue = catalog.needs_calibration().await.unwrap();
-            let count = catalog.session_filter_counts().await.unwrap().needs_calibration;
+            let queue = catalog.needs_calibration(DiskProbe).await.unwrap();
+            let count = catalog.session_filter_counts(DiskProbe).await.unwrap().needs_calibration;
             assert_eq!(count, queue.len() as u64, "{drift:?}: count matches the queue");
             (queue.iter().any(|row| row.session_id == session), count)
         };
         let modified = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
         let original_copy = root.join("recorded-copy.bin");
         std::fs::copy(root.join(FLAT), &original_copy).unwrap();
-        let pinned_before = catalog.session_calibration(session).await.unwrap().calibration.flat;
+        let pinned_before =
+            catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.flat;
         assert!(matches!(pinned_before, PinState::Pinned { .. }));
         let (listed, settled_count) = queued().await;
         assert!(!listed, "{drift:?}: a settled session with a healthy pin is not queued");
@@ -515,7 +517,7 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
             std::fs::rename(root.join(FLAT), root.join("away.fits")).unwrap();
             calibration_support::scan_frames(catalog, &flats, Vec::new()).await;
         }
-        let status = catalog.session_calibration(session).await.unwrap();
+        let status = catalog.session_calibration(session, DiskProbe).await.unwrap();
         assert_eq!(status.calibration.flat, pinned_before, "{drift:?}: the same flat stays pinned");
         assert_eq!(status.health.flat, drift);
         let (listed, count) = queued().await;
@@ -533,9 +535,15 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
         // The queue and its count resolve the restored pin themselves, before
         // anything reads the session's details; each one leads in one case.
         let in_queue = || async {
-            catalog.needs_calibration().await.unwrap().iter().any(|row| row.session_id == session)
+            catalog
+                .needs_calibration(DiskProbe)
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| row.session_id == session)
         };
-        let count = || async { catalog.session_filter_counts().await.unwrap().needs_calibration };
+        let count =
+            || async { catalog.session_filter_counts(DiskProbe).await.unwrap().needs_calibration };
         let (listed, counted) = if drift == PinHealth::Changed {
             let listed = in_queue().await;
             (listed, count().await)
@@ -545,7 +553,7 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
         };
         assert!(!listed, "{drift:?}: the session leaves the queue");
         assert_eq!(counted, settled_count, "{drift:?}: and its count");
-        let status = catalog.session_calibration(session).await.unwrap();
+        let status = catalog.session_calibration(session, DiskProbe).await.unwrap();
         assert_eq!(
             status.calibration.flat, pinned_before,
             "{drift:?}: the original flat is pinned"
@@ -573,7 +581,10 @@ async fn a_restored_pin_swapped_for_an_equal_stat_file_keeps_no_digest() {
     let recorded = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"rewritten in place").unwrap();
     calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
-    assert_eq!(catalog.session_calibration(session).await.unwrap().health.flat, PinHealth::Changed);
+    assert_eq!(
+        catalog.session_calibration(session, DiskProbe).await.unwrap().health.flat,
+        PinHealth::Changed
+    );
 
     std::fs::remove_file(&path).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -602,15 +613,196 @@ async fn a_restored_pin_swapped_for_an_equal_stat_file_keeps_no_digest() {
         "the swap is another file"
     );
 
-    let queue = catalog.needs_calibration().await.unwrap();
+    let queue = catalog.needs_calibration(DiskProbe).await.unwrap();
     assert!(queue.iter().any(|row| row.session_id == session), "no digest of the swapped file");
-    let status = catalog.session_calibration(session).await.unwrap();
+    let status = catalog.session_calibration(session, DiskProbe).await.unwrap();
     assert_eq!(status.health.flat, PinHealth::Changed, "the swapped file proves nothing");
 
     calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
-    let queue = catalog.needs_calibration().await.unwrap();
+    let queue = catalog.needs_calibration(DiskProbe).await.unwrap();
     assert!(!queue.iter().any(|row| row.session_id == session), "a scan of it lets it be hashed");
-    assert_eq!(catalog.session_calibration(session).await.unwrap().health.flat, PinHealth::Intact);
+    assert_eq!(
+        catalog.session_calibration(session, DiskProbe).await.unwrap().health.flat,
+        PinHealth::Intact
+    );
+}
+
+/// A drive without stable file ids (exFAT): every file and the root report
+/// the volume named `0`, and no file id binds a handle to its file.
+#[derive(Clone)]
+struct ExfatDrive(&'static str);
+
+impl ExfatDrive {
+    fn volume(&self) -> platevault_model::VolumeIdentity {
+        platevault_model::VolumeIdentity {
+            filesystem: "exfat".into(),
+            stable_id: Some(self.0.into()),
+            file_ids_stable: false,
+            ..support::volume()
+        }
+    }
+
+    fn file(&self, mut file: platevault_model::ScanFile) -> platevault_model::ScanFile {
+        file.fingerprint.identity.volume = self.volume();
+        file
+    }
+}
+
+impl persistence_library::SourceProbe for ExfatDrive {
+    fn fingerprint(
+        &self,
+        path: &Path,
+    ) -> Result<platevault_model::ObservationFingerprint, platevault_model::LibraryError> {
+        let mut fingerprint = support::file_fingerprint(path)?;
+        fingerprint.identity.volume = self.volume();
+        Ok(fingerprint)
+    }
+    fn root_identity(
+        &self,
+        location: &platevault_model::Location,
+    ) -> Result<platevault_model::FileIdentity, platevault_model::LibraryError> {
+        let mut identity = support::folder_identity(&location.path.to_path_buf()?)?;
+        identity.volume = self.volume();
+        Ok(identity)
+    }
+}
+
+/// One completed scan of `files` on `drive`.
+async fn scan_on(
+    catalog: &Catalog,
+    location: &platevault_model::Location,
+    files: Vec<platevault_model::ScanFile>,
+    drive: &ExfatDrive,
+) {
+    use persistence_library::SourceProbe as _;
+    let files: Vec<_> = files.into_iter().map(|file| drive.file(file)).collect();
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    let root = drive.root_identity(location).unwrap();
+    let progress = platevault_model::ScanProgress {
+        discovered: files.len() as u64,
+        metadata_read: files.len() as u64,
+        ..platevault_model::ScanProgress::default()
+    };
+    let batch = platevault_model::ScanBatch {
+        files: files.clone(),
+        issues: Vec::new(),
+        progress: progress.clone(),
+    };
+    let grouping = calibration_support::group_by_night;
+    catalog.apply_scan_batch(operation.id, &root, &batch, grouping).await.unwrap();
+    let observation = platevault_model::ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        incomplete_scopes: Vec::new(),
+        files,
+        issues: Vec::new(),
+        complete_scopes: vec![support::root_scope()],
+        progress,
+        state: platevault_model::ScanState::Completed,
+    };
+    catalog
+        .finish_scan(operation.id, &observation, |location| drive.root_identity(location), grouping)
+        .await
+        .unwrap();
+}
+
+/// LIB-AC-33, D19: the pinned flat lives on a drive without stable file ids.
+/// Its recorded bytes return as a new file, and before any read hashes it
+/// another drive with the same folders, names, sizes and mtimes but another
+/// volume id is mounted at the root. The handle checks cannot tell the two
+/// drives apart, so the live root is checked around the read: no digest is
+/// kept and the pin stays queued until the recorded drive is back.
+#[tokio::test]
+async fn a_restored_pin_read_from_another_drive_keeps_no_digest() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let recorded_drive = ExfatDrive("0A1B-RECORDED");
+    let root = f4.world.fx.temp.path().join("Backup/Calibration");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut identity = support::folder_identity(&root).unwrap();
+    identity.volume = recorded_drive.volume();
+    let flats = catalog
+        .register_location(&persistence_library::LocationRegistration {
+            name: "Backup/Calibration".into(),
+            path: platevault_model::NativePath::from_path(&root),
+            role: LocationRole::Calibration,
+            identity,
+            volume_kind: platevault_model::VolumeKind::Local,
+        })
+        .await
+        .unwrap();
+    scan_on(catalog, &flats, vec![pinned_flat(&root)], &recorded_drive).await;
+    let rules = calibration_support::TestRules;
+    let inputs = catalog.calibration_inputs(&InputQuery::default(), &rules).await.unwrap();
+    let input = inputs
+        .iter()
+        .find(|row| row.kind == InputKind::Flat)
+        .and_then(|row| row.input.input())
+        .expect("the scanned flat is an input");
+    let generation = catalog
+        .session_calibration(session, recorded_drive.clone())
+        .await
+        .unwrap()
+        .calibration
+        .generation;
+    catalog
+        .reassign_calibration(
+            session,
+            InputKind::Flat,
+            input,
+            generation,
+            &rules,
+            recorded_drive.clone(),
+        )
+        .await
+        .unwrap();
+
+    let path = root.join(FLAT);
+    let recorded = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"rewritten in place").unwrap();
+    scan_on(catalog, &flats, vec![pinned_flat(&root)], &recorded_drive).await;
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, &recorded).unwrap();
+    scan_on(catalog, &flats, vec![pinned_flat(&root)], &recorded_drive).await;
+
+    let digest_unset = || async {
+        let mut conn = calibration_support::raw(&f4.world.fx.db).await;
+        let unset: Vec<bool> = sqlx::query_scalar(
+            "SELECT json_extract(fingerprint, '$.contentSha256') IS NULL \
+             FROM assets WHERE location_id = ?1",
+        )
+        .bind(flats.id.to_string())
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+        assert_eq!(unset.len(), 1, "one flat on the drive");
+        unset[0]
+    };
+    assert!(digest_unset().await, "the restored file is not hashed yet");
+
+    // Another drive is mounted at the root: same files, stats and paths.
+    let other_drive = ExfatDrive("9F8E-OTHER");
+    let queue = catalog.needs_calibration(other_drive.clone()).await.unwrap();
+    assert!(queue.iter().any(|row| row.session_id == session), "the pin stays queued");
+    assert!(digest_unset().await, "no digest is read from the other drive");
+    let count = catalog.session_filter_counts(other_drive.clone()).await.unwrap();
+    assert_eq!(count.needs_calibration, queue.len() as u64);
+    let status = catalog.session_calibration(session, other_drive).await.unwrap();
+    assert_eq!(status.health.flat, PinHealth::Changed, "the other drive proves nothing");
+    assert!(digest_unset().await, "nor through the session's details");
+
+    // The recorded drive is back: its bytes are hashed and the pin is intact.
+    let queue = catalog.needs_calibration(recorded_drive.clone()).await.unwrap();
+    assert!(!queue.iter().any(|row| row.session_id == session), "the pin leaves the queue");
+    assert!(!digest_unset().await, "the recorded drive's bytes are hashed");
+    assert_eq!(
+        catalog.session_calibration(session, recorded_drive).await.unwrap().health.flat,
+        PinHealth::Intact
+    );
 }
 
 /// The same rule in SQL: each refusal while one condition is missing, then

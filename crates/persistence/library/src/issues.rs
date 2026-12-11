@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use super::{
     admission, calibration, from_text, listed_sessions, now, parse_uuid, session_filters, Catalog,
-    Members, Result,
+    Members, Result, SourceProbe,
 };
 
 /// The longest fingerprint a dismissal records; a real one is far shorter.
@@ -112,11 +112,15 @@ impl Catalog {
     /// session's changed frames, listing the default Sessions scope once in
     /// one snapshot, after the Needs calibration sessions' drifted pins are
     /// hashed ([`Catalog::hash_queued_drift`]); nothing else is written.
+    /// `probe` revalidates the live root around each read.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn session_issue_sources(&self) -> Result<SessionIssueSources> {
-        self.hash_queued_drift().await?;
+    pub async fn session_issue_sources<P: SourceProbe>(
+        &self,
+        probe: P,
+    ) -> Result<SessionIssueSources> {
+        self.hash_queued_drift(probe).await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;

@@ -117,8 +117,8 @@ impl Catalog {
     /// interrupted pass keeps the files it finished and a later read hashes
     /// none of them again. A file that can't be read, or whose identity
     /// changed while hashed, keeps no digest and is tried again on the next
-    /// read.
-    async fn hash_drifted_pins(&self, sessions: &[Uuid]) -> Result<()> {
+    /// read. `probe` revalidates each live root around its read.
+    async fn hash_drifted_pins<P: SourceProbe>(&self, sessions: &[Uuid], probe: P) -> Result<()> {
         let work = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
@@ -134,10 +134,13 @@ impl Catalog {
             snapshot.rollback().await?;
             work
         };
+        let probe = std::sync::Arc::new(probe);
         for (frame, revision) in work {
             let FrameWork { asset_id, root, relative, fingerprint } = frame;
             let hashed = fingerprint.clone();
-            let Ok(sha256) = blocking(move || hash_recorded(&root, &relative, &hashed)).await
+            let probe = std::sync::Arc::clone(&probe);
+            let Ok(sha256) =
+                blocking(move || hash_recorded(&root, &relative, &hashed, &*probe)).await
             else {
                 continue;
             };
@@ -152,7 +155,7 @@ impl Catalog {
     /// Needs calibration would list, and only theirs, so a pin whose recorded
     /// bytes returned as a new file leaves the queue and its count without
     /// its details being read (LIB-AC-33).
-    pub(crate) async fn hash_queued_drift(&self) -> Result<()> {
+    pub(crate) async fn hash_queued_drift<P: SourceProbe>(&self, probe: P) -> Result<()> {
         let queued: Vec<Uuid> = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
@@ -161,18 +164,23 @@ impl Catalog {
             snapshot.rollback().await?;
             queue.into_iter().map(|row| row.session_id).collect()
         };
-        self.hash_drifted_pins(&queued).await
+        self.hash_drifted_pins(&queued, probe).await
     }
 
     /// One session's calibration with each pin's health and why it waits in
     /// Needs calibration. A pinned file that drifted without a digest is
     /// hashed first and its digest recorded, so recorded bytes that returned
     /// as a new file read intact (LIB-AC-33); nothing else is written.
+    /// `probe` revalidates the live root around each read.
     ///
     /// # Errors
     /// `NotFound` for an unknown session.
-    pub async fn session_calibration(&self, session_id: Uuid) -> Result<SessionCalibrationStatus> {
-        self.hash_drifted_pins(&[session_id]).await?;
+    pub async fn session_calibration<P: SourceProbe>(
+        &self,
+        session_id: Uuid,
+        probe: P,
+    ) -> Result<SessionCalibrationStatus> {
+        self.hash_drifted_pins(&[session_id], probe).await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         load_session_row(&mut snapshot, session_id).await?;
@@ -188,12 +196,13 @@ impl Catalog {
     /// and unreviewed ones included, and every one with a pinned file that
     /// changed or went missing. The drifted pins of the sessions it lists are
     /// hashed first and their digests recorded ([`Self::hash_queued_drift`]);
-    /// nothing else is written.
+    /// nothing else is written. `probe` revalidates the live root around each
+    /// read.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable or corrupt catalog.
-    pub async fn needs_calibration(&self) -> Result<Vec<SessionNeeds>> {
-        self.hash_queued_drift().await?;
+    pub async fn needs_calibration<P: SourceProbe>(&self, probe: P) -> Result<Vec<SessionNeeds>> {
+        self.hash_queued_drift(probe).await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;

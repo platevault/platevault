@@ -28,7 +28,7 @@ use super::projects::{commit_revision, insert_project, load_project, require_pro
 use super::{
     calibration, check_expected_sessions, from_json, from_text, lineage_successors,
     listed_sessions, load_equipment, load_session_row, load_target, parse_uuid, Catalog, Members,
-    Result, SessionFilter,
+    Result, SessionFilter, SourceProbe,
 };
 
 /// Every session's Target row naming a Target; [`counts_as_confirmed`]
@@ -45,12 +45,16 @@ impl Catalog {
     /// The lengths of the "Needs a Target", "Not in any Project" and "Needs
     /// calibration" lists over the default Sessions scope, from one catalog
     /// snapshot, after the Needs calibration sessions' drifted pins are hashed
-    /// ([`Catalog::hash_queued_drift`]); nothing else is written.
+    /// ([`Catalog::hash_queued_drift`]); nothing else is written. `probe`
+    /// revalidates the live root around each read.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn session_filter_counts(&self) -> Result<SessionFilterCounts> {
-        self.hash_queued_drift().await?;
+    pub async fn session_filter_counts<P: SourceProbe>(
+        &self,
+        probe: P,
+    ) -> Result<SessionFilterCounts> {
+        self.hash_queued_drift(probe).await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;

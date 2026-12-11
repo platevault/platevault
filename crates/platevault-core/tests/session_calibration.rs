@@ -303,7 +303,10 @@ impl World {
     }
 
     async fn status(&self) -> SessionCalibrationStatus {
-        self.catalog().session_calibration(self.light().await.id).await.unwrap()
+        self.catalog()
+            .session_calibration(self.light().await.id, InventoryProbe::default())
+            .await
+            .unwrap()
     }
 
     async fn confirm_rig(&self) {
@@ -339,7 +342,8 @@ async fn ingestion_records_light_calibration_and_matching_pins_it_once_the_rig_i
         [InputKind::Bias, InputKind::Dark, InputKind::Flat]
     );
     let dark = world.raw_set(DARKS[0]).await;
-    let raw_dark = world.catalog().session_calibration(dark.id()).await.unwrap();
+    let raw_dark =
+        world.catalog().session_calibration(dark.id(), InventoryProbe::default()).await.unwrap();
     assert_eq!(raw_dark.calibration.generation, 0, "a calibration session has no record");
 
     let light = world.light().await.id;
@@ -451,13 +455,15 @@ async fn opening_the_library_matches_what_a_crash_left_pending() {
     let World { _temp, db, library, .. } = world;
     drop(library);
     let reopened = Library::open(&db, None).await.unwrap();
-    let status = reopened.catalog().session_calibration(light).await.unwrap();
+    let status =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
     assert!(!status.calibration.matching_pending, "matched on restart");
     assert!(pinned(&status.calibration.dark).is_some());
     let generation = status.calibration.generation;
     drop(reopened);
     let again = Library::open(&db, None).await.unwrap();
-    let status = again.catalog().session_calibration(light).await.unwrap();
+    let status =
+        again.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
     assert_eq!(status.calibration.generation, generation, "a second start changes nothing");
 }
 
@@ -551,7 +557,7 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     world.confirm_rig().await;
     world.library.match_pending_calibration().await.unwrap();
     let light = world.light().await.id;
-    assert_eq!(world.catalog().needs_calibration().await.unwrap(), []);
+    assert_eq!(world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap(), []);
     let pinned_flat = world.status().await.calibration.flat;
     assert!(pinned(&pinned_flat).is_some());
 
@@ -567,7 +573,7 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     let drifted = world.status().await;
     assert_eq!(drifted.calibration.flat, pinned_flat, "the pin stays");
     assert_eq!(drifted.health.flat, PinHealth::Changed);
-    let queue = world.catalog().needs_calibration().await.unwrap();
+    let queue = world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap();
     assert_eq!(
         queue,
         [SessionNeeds {
@@ -578,7 +584,7 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
             }],
         }]
     );
-    let counts = world.catalog().session_filter_counts().await.unwrap();
+    let counts = world.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap();
     assert_eq!(counts.needs_calibration, 1);
 }
 
@@ -641,7 +647,7 @@ async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_is_intact() {
         }
     }
     assert_eq!(kept, Some(true), "the restored flat keeps its digest");
-    let queue = world.catalog().needs_calibration().await.unwrap();
+    let queue = world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap();
     assert!(queue.iter().all(|row| row.session_id != light), "{queue:?}");
 }
 
@@ -680,7 +686,8 @@ async fn a_reassignment_shows_on_the_applied_project_and_writes_nothing_into_it(
     let catalog = world.catalog();
     assert_eq!(catalog.calibration_changes(world.project).await.unwrap(), []);
     let ha = world.session_of(&world.captures, apply_support::HA[0]).await.id;
-    let before = catalog.session_calibration(ha).await.unwrap().calibration;
+    let before =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
     let revision = || async {
         let mut conn = world.conn().await;
         sqlx::query_scalar::<_, i64>("SELECT revision FROM projects WHERE id = ?1")
@@ -817,7 +824,7 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
         Some((&pinned.input, &pinned.files)),
         "its revision and files stay: the new frame is not pinned"
     );
-    let needs = world.catalog().needs_calibration().await.unwrap();
+    let needs = world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap();
     assert!(
         needs.iter().all(|queued| queued
             .needs

@@ -25,6 +25,7 @@ use apply_support::{
 use metadata_core::MetadataExtractor;
 use platevault_core::apply::{ApplyControl, Unattended};
 use platevault_core::custody::trash::OsTrash;
+use platevault_core::library::InventoryProbe;
 use platevault_core::*;
 use serde_json::{json, Value};
 
@@ -274,8 +275,13 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
     let flats = world.session_of(&world.calibration, FRESH[0]).await;
     let input =
         InputRef::RawSet { session_id: flats.id, grouping_revision: flats.grouping_revision };
-    let generation =
-        world.catalog().session_calibration(session).await.unwrap().calibration.generation;
+    let generation = world
+        .catalog()
+        .session_calibration(session, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .generation;
     world.library.reassign_calibration(session, InputKind::Flat, input, generation).await.unwrap();
     let reassigned = world.preview().await;
     assert!(
