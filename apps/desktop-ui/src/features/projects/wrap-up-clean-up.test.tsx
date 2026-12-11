@@ -37,6 +37,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }
 

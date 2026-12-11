@@ -2776,6 +2776,21 @@ export type ApplyPreview_Deserialize = {
 	 *  The old View stays until the swap, so Copies needs room for both.
 	 */
 	footprint: ViewFootprint,
+	/**
+	 *  The installed View's footprint, zero before the first Apply. It stays
+	 *  until the swap, so a Copies Apply needs room for both Views (J25 S5).
+	 */
+	installedFootprint: ViewFootprint,
+	/**
+	 *  Free bytes on the processing location's volume; `None` when no
+	 *  location is chosen or its volume can't be read.
+	 */
+	freeBytes: number | null,
+	/**
+	 *  A processing location is chosen but its free space could not be read;
+	 *  the shortfall check is unknown, not passing.
+	 */
+	freeUnreadable: boolean,
 	foreign: ForeignFile_Deserialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`
@@ -2814,6 +2829,21 @@ export type ApplyPreview_Serialize = {
 	 *  The old View stays until the swap, so Copies needs room for both.
 	 */
 	footprint: ViewFootprint,
+	/**
+	 *  The installed View's footprint, zero before the first Apply. It stays
+	 *  until the swap, so a Copies Apply needs room for both Views (J25 S5).
+	 */
+	installedFootprint: ViewFootprint,
+	/**
+	 *  Free bytes on the processing location's volume; `None` when no
+	 *  location is chosen or its volume can't be read.
+	 */
+	freeBytes: number | null,
+	/**
+	 *  A processing location is chosen but its free space could not be read;
+	 *  the shortfall check is unknown, not passing.
+	 */
+	freeUnreadable: boolean,
 	foreign: ForeignFile_Serialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`
@@ -5391,6 +5421,26 @@ export type GroupName = string;
  *  recomputation never changes a user group.
  */
 export type GroupOrigin = "framing" | "user";
+
+/**  One copy a Project holds and whether it resolves to a live frame. */
+export type HeldFrame = {
+	captureKey: string,
+	assetId: string,
+	state: HeldFrameState,
+};
+
+/**
+ *  Whether a held copy still stands for a frame in the Library. Typed so the
+ *  Project reads it without parsing prose (J28 S13, astro_plan-d3t9w).
+ */
+export type HeldFrameState = 
+/**  The copy is live: not Retired and not Trashed. */
+"resolved" | 
+/**
+ *  The copy is history only (its location retired, or it was Trashed). The
+ *  Project keeps holding it by name; no decision transfers to a new copy.
+ */
+"unresolved";
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
@@ -8305,6 +8355,8 @@ export type ProjectInputs_Deserialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**
@@ -8320,6 +8372,8 @@ export type ProjectInputs_Serialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**  Where a Project is in its life. */

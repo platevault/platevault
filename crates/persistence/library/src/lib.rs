@@ -318,6 +318,13 @@ pub use issues::SessionIssueSources;
 // A Project's inputs: whole-session membership through the admission rule,
 // groups, frame choices, View settings, pending changes and suggestions
 // (project_inputs.sql).
+mod held_frames;
+// Snapshot-level reads, exposed only so tests can interpose a second
+// connection between them (astro_plan-d3t9w).
+#[doc(hidden)]
+pub use held_frames::read_held_frames;
+#[doc(hidden)]
+pub use project_inputs::read_desired;
 mod project_inputs;
 pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.

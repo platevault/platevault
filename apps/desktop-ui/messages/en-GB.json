@@ -7603,6 +7603,7 @@
   "apply_sheet_corrected_none": "No corrected values",
   "apply_sheet_delivery": "Delivery",
   "apply_sheet_delivery_patched": "Isolated patched copies",
+  "apply_sheet_peak_space": "Peak space",
   "apply_field_binning_x": "Binning X",
   "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Recorded",
