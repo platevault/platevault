@@ -45,12 +45,12 @@ use crate::inventory::RootRefusal;
 use crate::layout::VIEW_FOLDER;
 use crate::library::{blocking, Library};
 use crate::{
-    inventory, ArchiveFile, ArchiveMoveOutcome, ArchiveProgress, ArchiveReview, ArchiveSelection,
-    ArchiveSessionOffer, Availability, CloseReport, CloseRequest, EntryEvidence, EntryKind,
-    FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError,
-    Location, MeasurementMethod, NamingFallback, NativePath, ObservationFingerprint, ReasonCode,
-    Revision, StorageItem, StorageItemDraft, StorageOperationState, TransferDestination,
-    Writability,
+    inventory, ArchiveDestinationCheck, ArchiveFile, ArchiveMoveOutcome, ArchiveProgress,
+    ArchiveReview, ArchiveSelection, ArchiveSessionOffer, Availability, CloseReport, CloseRequest,
+    EntryEvidence, EntryKind, FileIdentity, ItemChange, ItemOutcome, ItemPhase, ItemReason,
+    KeptViewLink, LibraryError, Location, MeasurementMethod, NamingFallback, NativePath,
+    ObservationFingerprint, ReasonCode, Revision, StorageItem, StorageItemDraft,
+    StorageOperationState, TransferDestination, Writability,
 };
 
 /// What an archive asks while it runs.
@@ -222,6 +222,9 @@ impl Library {
                 successors: Vec::new(),
             });
         }
+        if let Some(refusal) = &plan.review.destination_refusal {
+            return Err(LibraryError::InvalidInput(refusal.detail.clone()));
+        }
         let mut drafts = Vec::new();
         for session in &selection.sessions {
             let Some(session_drafts) = plan.drafts.remove(session) else {
@@ -278,9 +281,9 @@ impl Library {
             .into_iter()
             .map(|location| (location.id, location))
             .collect();
-        let destination_refusal = {
+        let (probe, destination_refusal) = {
             let destination = destination.clone();
-            blocking(move || Ok(write_refusal(&destination))).await?
+            blocking(move || Ok(probe_destination(&destination))).await?
         };
         let mut layouts = BTreeMap::new();
         for asset in &assets {
@@ -337,8 +340,6 @@ impl Library {
                         ReasonCode::SourceDrift,
                         format!("{} has no recorded digest", from.display()),
                     ))
-                } else if let Some(refusal) = &destination_refusal {
-                    Some((refusal.code, refusal.detail.clone()))
                 } else if fs::symlink_metadata(&to).is_ok() || !claimed.insert(to.clone()) {
                     Some((ReasonCode::DestinationOccupied, format!("{} is taken", to.display())))
                 } else {
@@ -382,7 +383,11 @@ impl Library {
                     },
                 });
             }
-            if kept_by.is_empty() && hold.is_none() && !session_drafts.is_empty() {
+            if kept_by.is_empty()
+                && hold.is_none()
+                && !session_drafts.is_empty()
+                && destination_refusal.is_none()
+            {
                 drafts.insert(*session, session_drafts);
             }
             offers.push(ArchiveSessionOffer { session_id: *session, files, kept_by, hold });
@@ -396,9 +401,16 @@ impl Library {
                 })
             })
             .collect();
+        let destination_check = ArchiveDestinationCheck {
+            volume: destination.identity.volume.clone(),
+            identity_matches: probe.identity_matches,
+            free_bytes: probe.free_bytes,
+            writability: probe.writability,
+        };
         let digest = {
-            let encoded = serde_json::to_vec(&(&offers, &review_links, destination_id))
-                .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+            let encoded =
+                serde_json::to_vec(&(&offers, &review_links, destination_id, &destination_refusal))
+                    .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
             hex::encode(Sha256::digest(encoded))
         };
         Ok(Plan {
@@ -407,6 +419,8 @@ impl Library {
                 destination: destination_id,
                 sessions: offers,
                 links: review_links,
+                destination_check,
+                destination_refusal,
                 digest,
             },
             drafts,
@@ -771,30 +785,64 @@ fn absolute_link(record: &KeptLinkRecord) -> Option<NativePath> {
     ))
 }
 
-/// Why `location` can't receive an archive now: not online, not the folder
-/// it was registered as, or not writable; `None` when it can.
-fn write_refusal(location: &Location) -> Option<ItemReason> {
+/// The destination as an archive review reads it, without writing.
+struct DestinationProbe {
+    identity_matches: Option<bool>,
+    free_bytes: Option<u64>,
+    writability: Writability,
+}
+
+/// Probe `location` (STO-FR-06/07) and name its own refusal: offline, not
+/// the registered folder on the registered volume, or not writable.
+fn probe_destination(location: &Location) -> (DestinationProbe, Option<ItemReason>) {
     let offline = || {
         ItemReason::new(
             ReasonCode::WriteFailed,
             format!("location '{}' is not online and writable", location.name),
         )
     };
+    let unprobed = |identity_matches, detail: &str| DestinationProbe {
+        identity_matches,
+        free_bytes: None,
+        writability: Writability::Unknown { detail: detail.to_owned() },
+    };
     if location.availability != Availability::Available {
-        return Some(offline());
+        return (unprobed(None, "not online"), Some(offline()));
     }
-    if let Err(reason) = root_refusal(location) {
-        return Some(reason);
+    if let Err(refusal) = inventory::check_location_root(location) {
+        let identity = matches!(refusal, RootRefusal::Mismatch(_)).then_some(false);
+        return (unprobed(identity, "not checked"), Some(root_reason(location, refusal)));
     }
-    let root = location.path.to_path_buf().ok()?;
-    (writability(&root) != Writability::Writable).then(offline)
+    let Ok(root) = location.path.to_path_buf() else {
+        return (unprobed(Some(true), "not checked"), Some(offline()));
+    };
+    let writability = writability(&root);
+    let refusal = match &writability {
+        Writability::Writable => None,
+        Writability::NotWritable { detail } | Writability::Unknown { detail } => {
+            Some(ItemReason::new(
+                ReasonCode::WriteFailed,
+                format!("location '{}' is not writable: {detail}", location.name),
+            ))
+        }
+    };
+    let probe = DestinationProbe {
+        identity_matches: Some(true),
+        free_bytes: fs4::available_space(&root).ok(),
+        writability,
+    };
+    (probe, refusal)
 }
 
 /// Refuse `location` unless its root is still the registered folder on the
 /// registered volume (STO-FR-06/07): a folder replaced or remounted at the
 /// same path receives nothing.
 fn root_refusal(location: &Location) -> Result<(), ItemReason> {
-    inventory::check_location_root(location).map_err(|refusal| match refusal {
+    inventory::check_location_root(location).map_err(|refusal| root_reason(location, refusal))
+}
+
+fn root_reason(location: &Location, refusal: RootRefusal) -> ItemReason {
+    match refusal {
         RootRefusal::Mismatch(error) => {
             tracing::info!(location = %location.id, %error, "archive: destination root is not the registered folder");
             ItemReason::new(
@@ -813,7 +861,7 @@ fn root_refusal(location: &Location) -> Result<(), ItemReason> {
                 format!("location '{}' is not online", location.name),
             )
         }
-    })
+    }
 }
 
 /// [`root_refusal`] off the async runtime, immediately before an archive

@@ -904,7 +904,22 @@
   "sessions_group": "Group",
   "sessions_group_none": "No grouping",
   "sessions_group_night": "By night",
-  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} session", "countPlural=*": "{night} · {count} sessions"}}],
+  "sessions_group_night_count": [
+    {
+      "declarations": [
+        "input count",
+        "input night",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{night} · {count} session",
+        "countPlural=*": "{night} · {count} sessions"
+      }
+    }
+  ],
   "session_started": "Started",
   "session_ended": "Ended",
   "session_frame_type": "Frame type",
@@ -1565,6 +1580,7 @@
   "plan_unknown_target": "Unknown Target",
   "tonight_no_coordinates": "No catalogued coordinates",
   "plan_site": "Planning site",
+  "plan_calendar_band": "Band",
   "tonight_best": "Best",
   "tonight_zero_hours": "0h",
   "plan_moon_away": "Moon {separation}° away",
@@ -1719,6 +1735,7 @@
     }
   ],
   "tonight_curve_default": "Default {value}",
+  "moon_limits_cell": "{band} · {field}",
   "tonight_curve_incomplete": "{band}: enter both values",
   "domain_grade_badge": "{band} {grade}",
   "domain_grade_good": "good",
@@ -5414,7 +5431,6 @@
     }
   ],
   "location_list_title": "Registered folders",
-  "location_default_archive": "Default archive",
   "duplicates_moving": [
     {
       "declarations": [
@@ -6600,7 +6616,6 @@
   "calibration_choices_set_no_action": "No calibration",
   "calibration_choices_empty": "No sessions to calibrate",
   "calibration_diagram_lights": "Lights",
-  "calibration_diagram_in_night": "In the night folder",
   "calibration_diagram_mixed_darks": "Mixed dark versions",
   "calibration_diagram_mixed_bias": "Mixed bias versions",
   "calibration_diagram_offline": [
@@ -6944,8 +6959,6 @@
   "view_tree_of": "New View of {name}",
   "view_your_tool": "your tool",
   "view_edit_settings": "Edit View settings",
-  "calibrate_layout_title": "Folder names",
-  "calibrate_mixed_parts": "Mixed settings in folder names",
   "apply_refused_no_symlinks": "{name} can't hold symlinks: choose another processing location",
   "project_pending_with_source": "{change} ({source})",
   "project_pending_added": "Added",
@@ -7638,6 +7651,7 @@
   "output_source": "File to copy",
   "calibrate_master_dated": "Master · {date} (revision {revision})",
   "calibrate_master_revision": "Master (revision {revision})",
+  "calibrate_dark_revision": "Revision {revision}",
   "calibrate_declined": "None: declined",
   "calibrate_source": "Source",
   "calibrate_master": "Master",
@@ -7651,6 +7665,7 @@
   "project_use_unusable": "Use Unusable frames",
   "view_open_unavailable": "PlateVault can't open the View in an application yet",
   "wrapup_closing_state": "Closing: the archive finishes, or resumes when PlateVault next starts",
+  "wrapup_close_title": "Close",
   "project_edit_unavailable": "Editing this isn't available yet",
   "project_reason_write_failed": "Couldn't write it there: nothing was replaced",
   "project_record_failed": "The Project's details couldn't be read",
@@ -7729,6 +7744,7 @@
   "settings_retire_files": "Files on disk",
   "settings_symlinks_in": "Symlinks in {name}",
   "settings_developer_mode_check": "Check now",
+  "settings_developer_mode_setting": "Setting",
   "settings_template_required": "Enter a template",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
@@ -7784,6 +7800,14 @@
   "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_destination_refused": "{name} can't take the archive: {reason}",
   "wrapup_destination_not_online": "it isn't connected",
+  "wrapup_volume": "Volume",
+  "wrapup_volume_identity": "Volume identity",
+  "wrapup_identity_matches": "Matches",
+  "wrapup_identity_differs": "Different volume",
+  "wrapup_free_needed": "{free} free · {needed} needed",
+  "wrapup_writable_unknown": "Unknown",
+  "wrapup_destination_other_volume": "a different volume is at its path",
+  "wrapup_destination_not_writable": "it isn't writable: {detail}",
   "wrapup_link_updates": "View references to repoint",
   "wrapup_link_current": "Current target",
   "wrapup_link_proposed": "Proposed target",
@@ -7880,6 +7904,26 @@
   "import_move_trashes_sources": "Source files to Trash: {count}",
   "project_goals_unsaved_lost": "Unsaved edits will be lost",
   "equipment_matches_example": "Ha, SII",
+  "equipment_unknown_filter": [
+    {
+      "declarations": [
+        "input count",
+        "input value",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Unknown FILTER “{value}” · {n} session",
+        "countPlural=*": "Unknown FILTER “{value}” · {n} sessions"
+      }
+    }
+  ],
+  "equipment_not_now": "Not now",
+  "equipment_hidden": "Hidden",
+  "equipment_show": "Show",
   "targets_planned_empty": "Nothing planned",
   "targets_planned_windows": "Planned windows",
   "targets_export_plan_title": "Export the plan's calendar",

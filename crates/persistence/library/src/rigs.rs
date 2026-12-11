@@ -10,6 +10,7 @@
 //! connection-level functions run inside other units' transactions.
 
 pub mod cameras;
+mod hidden;
 mod inventory;
 pub mod versions;
 

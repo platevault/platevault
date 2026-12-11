@@ -22,9 +22,9 @@ use crate::{
     CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EnableReminders, ExportSelection,
     HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
     ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview, PlanCriteria,
-    PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus,
-    ReminderSubscription, Revision, SiteInput, SiteSaved, SubscriptionState, UnavailableReason,
-    WindowQuery, WindowSet,
+    PlanNight, PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview,
+    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteSaved, SubscriptionState,
+    UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -531,10 +531,49 @@ impl Library {
             plans.iter().collect::<Vec<_>>(),
             &snapshots,
         ))?));
-        let site = self.catalog().site(query.site_id).await?.name;
+        let site_record = self.catalog().site(query.site_id).await?;
+        let mut moon_separations = Vec::new();
+        for snapshot in &snapshots {
+            let target = self.catalog().target(snapshot.target_id).await?;
+            for window in &snapshot.windows {
+                let middle = window.start_utc + (window.end_utc - window.start_utc) / 2;
+                if let Some(deg) = planning::moon_separation_deg(&target, &site_record, middle)? {
+                    moon_separations
+                        .push(WindowMoonSeparation { key: window.key, moon_separation_deg: deg });
+                }
+            }
+        }
+        let (first_night, count, level) =
+            (query.first_night, query.nights, query.criteria.darkness);
+        let night_site = site_record.clone();
+        let nights = blocking(move || {
+            let mut listed = Vec::new();
+            let mut night = first_night;
+            for index in 0..count {
+                if index > 0 {
+                    night = night.next_day().ok_or_else(|| {
+                        LibraryError::InvalidInput(format!(
+                            "night after {night} is outside the supported calendar"
+                        ))
+                    })?;
+                }
+                let darkness = planning::night_sky(&night_site, night, level)?.darkness;
+                listed.push(PlanNight { night, darkness });
+            }
+            Ok(listed)
+        })
+        .await?;
+        let site = site_record.name;
         let suggested_file_name =
             format!("Plan-{}-{}-to-{}.ics", slug(&site), query.first_night, last);
-        Ok(PlanCalendarReview { planned, snapshots, snapshot_digest, suggested_file_name })
+        Ok(PlanCalendarReview {
+            planned,
+            snapshots,
+            snapshot_digest,
+            suggested_file_name,
+            nights,
+            moon_separations,
+        })
     }
 
     /// Recompute the reviewed plan export and render it as one calendar,
@@ -549,19 +588,20 @@ impl Library {
         digest: &str,
     ) -> Result<PreparedCalendar, LibraryError> {
         let review = self.review_plan_calendar_export(query).await?;
+        // The digest first: a plan cleared after review is a stale review,
+        // so the dialog refreshes, not a refused export.
+        if review.snapshot_digest != digest {
+            let (id, current) = review
+                .snapshots
+                .first()
+                .map_or((Uuid::nil(), 0), |first| (first.target_id, first.target_revision));
+            return Err(LibraryError::Conflict { id, current, successors: Vec::new() });
+        }
         if review.snapshots.is_empty() {
             return Err(LibraryError::invalid_field(
                 "query",
                 "query: no Planned Target has a window in these nights",
             ));
-        }
-        if review.snapshot_digest != digest {
-            let first = &review.snapshots[0];
-            return Err(LibraryError::Conflict {
-                id: first.target_id,
-                current: first.target_revision,
-                successors: Vec::new(),
-            });
         }
         let stamp = self.now().await;
         let first = &review.snapshots[0];

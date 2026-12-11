@@ -958,7 +958,22 @@
   "sessions_group": "Agrupar",
   "sessions_group_none": "Sem agrupamento",
   "sessions_group_night": "Por noite",
-  "sessions_group_night_count": [{"declarations": ["input count", "input night", "local countPlural = count: plural"], "selectors": ["countPlural"], "match": {"countPlural=one": "{night} · {count} sessão", "countPlural=*": "{night} · {count} sessões"}}],
+  "sessions_group_night_count": [
+    {
+      "declarations": [
+        "input count",
+        "input night",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{night} · {count} sessão",
+        "countPlural=*": "{night} · {count} sessões"
+      }
+    }
+  ],
   "session_started": "Início",
   "session_ended": "Fim",
   "session_frame_type": "Tipo de frame",
@@ -1689,6 +1704,7 @@
   "plan_unknown_target": "Alvo desconhecido",
   "tonight_no_coordinates": "Sem coordenadas catalogadas",
   "plan_site": "Local de planejamento",
+  "plan_calendar_band": "Banda",
   "tonight_best": "Melhor",
   "tonight_zero_hours": "0h",
   "plan_moon_away": "Lua a {separation}°",
@@ -1853,6 +1869,7 @@
     }
   ],
   "tonight_curve_default": "Padrão {value}",
+  "moon_limits_cell": "{band} · {field}",
   "tonight_curve_incomplete": "{band}: preencha os dois valores",
   "domain_grade_badge": "{band} {grade}",
   "domain_grade_good": "bom",
@@ -5798,7 +5815,6 @@
     }
   ],
   "location_list_title": "Pastas registradas",
-  "location_default_archive": "Arquivo padrão",
   "duplicates_moving": [
     {
       "declarations": [
@@ -7064,7 +7080,6 @@
   "calibration_choices_set_no_action": "Sem calibração",
   "calibration_choices_empty": "Nenhuma sessão para calibrar",
   "calibration_diagram_lights": "Lights",
-  "calibration_diagram_in_night": "Na pasta da noite",
   "calibration_diagram_mixed_darks": "Versões de darks misturadas",
   "calibration_diagram_mixed_bias": "Versões de bias misturadas",
   "calibration_diagram_offline": [
@@ -7434,8 +7449,6 @@
   "view_tree_of": "Nova View de {name}",
   "view_your_tool": "sua ferramenta",
   "view_edit_settings": "Editar as configurações da View",
-  "calibrate_layout_title": "Nomes das pastas",
-  "calibrate_mixed_parts": "Configurações mistas nos nomes das pastas",
   "apply_refused_no_symlinks": "{name} não aceita links simbólicos: escolha outro local de processamento",
   "project_pending_with_source": "{change} ({source})",
   "project_pending_added": "Adicionada",
@@ -8170,6 +8183,7 @@
   "output_source": "Arquivo a copiar",
   "calibrate_master_dated": "Master · {date} (revisão {revision})",
   "calibrate_master_revision": "Master (revisão {revision})",
+  "calibrate_dark_revision": "Revisão {revision}",
   "calibrate_declined": "Nenhum: recusado",
   "calibrate_source": "Origem",
   "calibrate_master": "Master",
@@ -8197,6 +8211,7 @@
   "project_use_unusable": "Usar quadros Inutilizáveis",
   "view_open_unavailable": "O PlateVault ainda não abre a View em um aplicativo",
   "wrapup_closing_state": "Encerrando: o arquivamento termina ou é retomado na próxima abertura do PlateVault",
+  "wrapup_close_title": "Encerrar",
   "project_edit_unavailable": "A edição disto ainda não está disponível",
   "project_reason_write_failed": "Não foi possível gravar lá: nada foi substituído",
   "project_record_failed": "Não foi possível ler os detalhes do Projeto",
@@ -8275,6 +8290,7 @@
   "settings_retire_files": "Arquivos no disco",
   "settings_symlinks_in": "Symlinks em {name}",
   "settings_developer_mode_check": "Verificar agora",
+  "settings_developer_mode_setting": "Configuração",
   "settings_template_required": "Digite um modelo",
   "settings_unit_arcmin": "′",
   "settings_unit_percent": "%",
@@ -8330,6 +8346,14 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
   "wrapup_destination_not_online": "não está conectado",
+  "wrapup_volume": "Volume",
+  "wrapup_volume_identity": "Identidade do volume",
+  "wrapup_identity_matches": "Confere",
+  "wrapup_identity_differs": "Outro volume",
+  "wrapup_free_needed": "{free} livres · {needed} necessários",
+  "wrapup_writable_unknown": "Desconhecido",
+  "wrapup_destination_other_volume": "há outro volume no caminho",
+  "wrapup_destination_not_writable": "não é gravável: {detail}",
   "wrapup_link_updates": "Referências da View a reapontar",
   "wrapup_link_current": "Alvo atual",
   "wrapup_link_proposed": "Alvo proposto",
@@ -8428,6 +8452,26 @@
   "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
   "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
   "equipment_matches_example": "Ha, SII",
+  "equipment_unknown_filter": [
+    {
+      "declarations": [
+        "input count",
+        "input value",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "FILTER desconhecido “{value}” · {n} sessão",
+        "countPlural=*": "FILTER desconhecido “{value}” · {n} sessões"
+      }
+    }
+  ],
+  "equipment_not_now": "Agora não",
+  "equipment_hidden": "Ocultos",
+  "equipment_show": "Mostrar",
   "targets_planned_empty": "Nada planejado",
   "targets_planned_windows": "Janelas planejadas",
   "targets_export_plan_title": "Exportar o calendário do plano",

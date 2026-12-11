@@ -44,7 +44,7 @@ After import, the user resolves Target and rig associations, reviews new session
 - **Do:** Read the status bar. Open its ℹ counter, read its menu and choose `Sessions · 9`, then return and choose its ⚠ counter.
 - **Expect:** The status bar shows the ⚠ warnings and ℹ info counters and no ⛔ errors counter. No counter opens a list of issues. The ℹ counter opens a menu naming `Sessions · 9` (`9 not in a Project`), which opens Sessions filtered to **Not in any Project**, and `Calibration · <n>` (`<n> to stack`) for the raw calibration processes that J19/S7a and J31/S6 left awaiting Stack. The ⚠ counter reads 1 and opens a menu naming `Sessions · 1`, which opens Sessions filtered to **Needs a Target**. The filters read All 10, Needs a Target 1, Needs calibration 0, Not in any Project 9 and Trashed 0, and Needs a Target lists exactly `4 Oct Ha`.
 - **Expect (negative):** Choosing a counter changes no session, Target, rig or Project. Neither `2 Oct Ha` nor `2 Oct OIII` is listed under Needs a Target, because their Targets were confirmed at import.
-- **Trace:** LIB-FR-17, LIB-FR-23, PRJ-FR-17 · D-W92, D-W105
+- **Trace:** LIB-FR-17 (primary), LIB-FR-23, PRJ-FR-17 · D-W92, D-W105
 
 ### S2 — Read Home's Pending work {#S2}
 
@@ -69,7 +69,7 @@ After import, the user resolves Target and rig associations, reviews new session
 - **Do:** In Sessions, choose **Not in any Project**. Right-click `2 Oct OIII` and choose **Confirm rig**. In the Rig box, choose `RedCat` and click **Confirm rig**. Open its intake Review step, select all six frames with **⌘A** (Ctrl+A off macOS), press **P**, read the confirmation and confirm it, then choose **Finish review**.
 - **Expect:** Before confirmation, the `2 Oct OIII` row reads `Rig needs review`, its Rig box reads `Unsettled`, and its Target box reads NGC 7000 Confirmed from import. Afterwards, the Rig box reads `RedCat` Confirmed. **P** on the ⌘A selection opens the bulk confirmation `Mark 6 frames Usable?`. After confirming, the six frames read Picked, and **Finish review** makes the session Ready; its settled calibration allows it to be suggested to Projects listing its Target and rig.
 - **Expect (negative):** Confirming changes no frame count, header or file, and no move is offered. No frame changes before the bulk confirmation is accepted. `2 Oct OIII` joins no Project.
-- **Trace:** LIB-FR-05, LIB-FR-20, LIB-FR-23, PRJ-FR-09 · PIX-FR-14, PIX-AC-21 · D-W78, D-W104, D-W105, D-W118
+- **Trace:** LIB-FR-05 (primary), LIB-FR-20, LIB-FR-23, PRJ-FR-09 · PIX-FR-14, PIX-AC-21 · D-W78, D-W104, D-W105, D-W118
 
 ### S5 — Read the pointing evidence of a session indexed in place {#S5}
 
@@ -132,7 +132,7 @@ After import, the user resolves Target and rig associations, reviews new session
 - **Do:** Outside PlateVault, recompute the P5 manifest.
 - **Expect:** Every path, size and SHA-256 matches P5, including the 12 `4 Oct Ha` lights under `unclassified/Ha/2026-10-04/light/`.
 - **Expect (negative):** Confirming Targets and rigs, marking frames, creating the Project and adding sessions wrote, moved or trashed no file. No file is missing, duplicated or in the OS Trash, and the 3 Unusable frames are still on disk.
-- **Trace:** root SC-002 · LIB-AC-02
+- **Trace:** STO-FR-03 · root SC-002 · LIB-AC-02
 
 ## Success criteria
 

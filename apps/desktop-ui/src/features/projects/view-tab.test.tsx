@@ -16,8 +16,8 @@ import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
-import { inputsQuery } from "./queries"
-import { kindText } from "./words"
+import { applyPreviewQuery, inputsQuery } from "./queries"
+import { kindText, modeText } from "./words"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -91,7 +91,9 @@ function host(answers: Record<string, Answer> = {}) {
 function renderView(search = "stage=view") {
   // The app's own route table: it hands the Project page Settings' Developer Mode row.
   const history = createMemoryHistory({ initialEntries: [`/projects/${P}?${search}`] })
-  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+  const client = createQueryClient()
+  render(<AppRoot router={createAppRouter(history)} client={client} />)
+  return client
 }
 
 /** The View settings section's More menu. */
@@ -402,6 +404,88 @@ describe("Apply sheet: symlinks need Windows Developer Mode", { timeout: TEST_MS
     expect(within(dialog).queryByRole("button", { name: m.project_use_copies() })).not.toBeInTheDocument()
   })
 
+  it("clears the refusal after Off, Open Windows settings, On, Check again, from the preview read again, with no folder probe (J24 S1a)", async () => {
+    const user = userEvent.setup()
+    let on = false
+    let reads = 0
+    const { sent } = host({
+      // The host's own read decides: the refusal clears only when the preview says so.
+      project_apply_preview: () => (++reads, on ? { ...refused, blockers: [] } : refused),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_developer_mode: () => on,
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    expect(await within(dialog).findByText(m.status_off())).toBeInTheDocument()
+    // One owner: the row offers Open Windows settings, the notice does not offer it again.
+    expect(within(dialog).getAllByRole("button", { name: m.settings_open_windows_settings() })).toHaveLength(1)
+    await user.click(within(dialog).getByRole("button", { name: m.settings_open_windows_settings() }))
+    await waitFor(() => expect(sent("library_open_developer_settings")).toHaveLength(1))
+    on = true
+    const before = reads
+    await user.click(within(dialog).getByRole("button", { name: m.apps_check_again() }))
+    await waitFor(() => expect(within(dialog).queryByText(m.view_developer_mode_off())).not.toBeInTheDocument())
+    expect(reads).toBeGreaterThan(before)
+    expect(sent("library_developer_mode").length).toBeGreaterThanOrEqual(2)
+    expect(sent("library_check_symlinks")).toHaveLength(0)
+  })
+
+  it("keeps the refusal after Check again reads On while the preview still refuses: the registry bit alone never clears it", async () => {
+    const user = userEvent.setup()
+    let on = false
+    let reads = 0
+    host({
+      project_apply_preview: () => (++reads, refused),
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_developer_mode: () => on,
+    })
+    renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.status_off())).toBeInTheDocument()
+    on = true
+    const before = reads
+    await user.click(within(dialog).getByRole("button", { name: m.apps_check_again() }))
+    expect(await within(dialog).findByText(m.status_on())).toBeInTheDocument()
+    await waitFor(() => expect(reads).toBeGreaterThan(before))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    // A current registry On: the settings page has nothing left to offer.
+    expect(within(dialog).queryByRole("button", { name: m.settings_open_windows_settings() })).not.toBeInTheDocument()
+  })
+
+  it("keeps the reviewed refusal when Check again fails after a background refresh read no blocker", async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    host({
+      // Open: refused. Background refresh: no blocker. Check again: the read fails.
+      project_apply_preview: () => {
+        reads += 1
+        if (reads === 1) return refused
+        if (reads === 2) return { ...refused, blockers: [] }
+        throw { code: "persistence_failure", retry: "retry", successors: [] }
+      },
+      prepare_profiles: () => [generic],
+      project_inputs: () => inputs(PROFILE),
+      library_developer_mode: () => true,
+    })
+    const client = renderView("stage=view&apply=open")
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText(m.view_developer_mode_off())).toBeInTheDocument()
+    // A background refresh never replaces the reviewed plan.
+    await act(() => client.invalidateQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    await waitFor(() => expect(reads).toBe(2))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.apps_check_again() }))
+    await waitFor(() => expect(reads).toBe(3))
+    // The failed read still carries the background data; it must not stand in for a fresh read.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(dialog).getByText(m.view_developer_mode_off())).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAttribute("aria-disabled", "true")
+  })
+
   it("keeps an Off check on screen while a delayed preview reads the same refusal again", async () => {
     const user = userEvent.setup()
     let reads = 0
@@ -473,43 +557,46 @@ describe("Pending changes: Discard where the Project made the change (J25 S4)", 
   const rejected = () => m.project_change_frames_rejected({ frames: m.project_frames_count({ count: 2, n: 2 }), session: "–" })
   const rowMenu = async (user: ReturnType<typeof userEvent.setup>, name: string) => user.click(await screen.findByRole("button", { name: m.actions_for({ name }) }))
 
-  it("discards an added session by removing it at the read revision", async () => {
+  it("discards an added session by sending its change at the read revision", async () => {
     const user = userEvent.setup()
-    const { sent } = host({ project_inputs: () => pendingInputs(), project_remove_sessions: () => pendingInputs().desired })
+    const { sent } = host({ project_inputs: () => pendingInputs(), project_discard_change: () => pendingInputs().desired })
     renderView()
     await rowMenu(user, added())
     await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
-    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
-    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S1] })
+    await waitFor(() => expect(sent("project_discard_change")).toHaveLength(1))
+    expect(sent("project_discard_change")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, change: { change: "session_added", sessionId: S1, groupId: G1 } })
+    expect(sent("project_remove_sessions")).toHaveLength(0)
   })
 
-  it("offers no Discard on a group move: the library cannot put back where the session was placed", async () => {
+  it("discards a group move with the library's own discard, never a move back", async () => {
     const user = userEvent.setup()
-    const { sent } = host({ project_inputs: () => pendingInputs() })
+    const { sent } = host({ project_inputs: () => pendingInputs(), project_discard_change: () => pendingInputs().desired })
     renderView()
     await rowMenu(user, moved())
-    expect(await screen.findByRole("menuitem", { name: m.project_open_session() })).toBeInTheDocument()
-    expect(screen.queryByRole("menuitem", { name: m.project_discard() })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
+    await waitFor(() => expect(sent("project_discard_change")).toHaveLength(1))
+    expect(sent("project_discard_change")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, change: { change: "session_moved", sessionId: S2, fromGroup: G1, toGroup: G2 } })
     expect(sent("project_move_sessions")).toHaveLength(0)
   })
 
-  it("discards a session added then moved by removing it: the library lists it as added in its last group", async () => {
+  it("offers Discard on every row the Project made", async () => {
     const user = userEvent.setup()
-    // project_inputs emits one session_added in the final group for a pending addition, never a move row.
-    const addedThenMoved = () => {
+    const own = () => {
       const base = pendingInputs()
-      base.desired.sessions = base.desired.sessions.map((s) => (s.sessionId === S1 ? { ...s, groupId: G2, placement: "user" as const } : s))
-      base.pending = [{ change: "session_added", sessionId: S1, groupId: G2 }]
+      base.pending = [
+        { change: "group_renamed", groupId: G2, from: "Rig · Framing 2", to: "Rig · 2" },
+        { change: "mode_switched", from: "symlinks", to: "copies" },
+      ]
       return base
     }
-    const { sent } = host({ project_inputs: addedThenMoved, project_remove_sessions: () => addedThenMoved().desired })
+    const { sent } = host({ project_inputs: own, project_discard_change: () => own().desired })
     renderView()
-    await rowMenu(user, m.pending_session_added({ session: "–", group: "Rig · 2" }))
-    expect(await screen.findAllByRole("menuitem", { name: m.project_discard() })).toHaveLength(1)
-    await user.click(screen.getByRole("menuitem", { name: m.project_discard() }))
-    await waitFor(() => expect(sent("project_remove_sessions")).toHaveLength(1))
-    expect(sent("project_remove_sessions")[0]!.args).toEqual({ projectId: P, expectedRevision: 4, sessions: [S1] })
-    expect(sent("project_move_sessions")).toHaveLength(0)
+    await rowMenu(user, m.project_change_group_renamed({ from: "Rig · Framing 2", to: "Rig · 2" }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
+    await rowMenu(user, m.project_change_mode({ mode: modeText(m, "copies") }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_discard() }))
+    await waitFor(() => expect(sent("project_discard_change")).toHaveLength(2))
+    expect(sent("project_discard_change").map((call) => (call.args as { change: { change: string } }).change.change)).toEqual(["group_renamed", "mode_switched"])
   })
 
   it("offers no Discard on a calibration reassignment: it links the session and offers Remove from Project", async () => {

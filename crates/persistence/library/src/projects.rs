@@ -109,8 +109,8 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `NotFound` for an unknown Project or
-    /// equipment; `InvalidInput` for an empty or repeated rig list, or for
-    /// removing a rig a group of the Project is on.
+    /// equipment; `InvalidInput` for a repeated rig, or for removing a rig a
+    /// group of the Project is on. An empty list is accepted (J20 S9).
     pub async fn set_project_rigs(
         &self,
         id: Uuid,

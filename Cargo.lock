@@ -1575,6 +1575,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "winreg 0.56.0",
  "workflow_artifacts",
  "workflow_profiles",
 ]
@@ -4732,6 +4733,7 @@ dependencies = [
  "audit",
  "audit_types",
  "domain_core",
+ "futures-util",
  "patterns",
  "persistence_core",
  "persistence_inbox",

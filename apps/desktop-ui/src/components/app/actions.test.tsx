@@ -16,6 +16,21 @@ const ITEMS: MenuItem[] = [
 const TRASH_CONFIRM: ConfirmSpec = { title: "Move 3 files to Trash?", confirm: { label: "Move", kind: "destructive" } }
 
 describe("ActionMenu", () => {
+  it("keeps a disabled item hoverable for its reason and never runs it", async () => {
+    const user = userEvent.setup()
+    const run = vi.fn()
+    const items: MenuItem[] = [{ id: "add", label: "Add", run, unavailable: { action: "Can't add", reason: "Pick a subject", blockers: [] } }]
+    render(<ActionMenu label="Run" items={items} />)
+    await user.click(screen.getByRole("button", { name: "Run" }))
+    const item = await screen.findByRole("menuitem", { name: "Add" })
+    // jsdom has no layout: a disabled item sets pointer-events:none in CSS, so assert the class that undoes it on the trigger.
+    expect(item.className).toContain("data-disabled:pointer-events-auto")
+    await user.click(item)
+    item.focus()
+    await user.keyboard("{Enter}")
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it.each(["{Enter}", "{ArrowDown}"])("opens on %s and returns focus to its trigger on Escape", async (key) => {
     const user = userEvent.setup()
     render(<ActionMenu label="Run" items={ITEMS} />)

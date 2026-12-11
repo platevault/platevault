@@ -124,14 +124,13 @@ impl SubjectInput {
     }
 }
 
-/// Validate a full subject list: at least one subject, each Target once.
+/// Validate a full subject list: each Target once. An empty list is valid:
+/// a Project may hold none while it is edited (J20 S9); creating, Apply and
+/// suggestions need one ([`require_subjects_and_rigs`]).
 ///
 /// # Errors
-/// `InvalidInput` for an empty list, a repeated Target or an invalid subject.
+/// `InvalidInput` for a repeated Target or an invalid subject.
 pub fn validate_subjects(subjects: &[SubjectInput]) -> Result<(), LibraryError> {
-    if subjects.is_empty() {
-        return Err(invalid("a Project needs at least one subject".into()));
-    }
     let mut targets = BTreeSet::new();
     for (index, subject) in subjects.iter().enumerate() {
         subject.validate().map_err(|error| error.within_field(&index.to_string()))?;
@@ -145,14 +144,12 @@ pub fn validate_subjects(subjects: &[SubjectInput]) -> Result<(), LibraryError> 
     Ok(())
 }
 
-/// Validate a full rig list: at least one rig, each once.
+/// Validate a full rig list: each rig once. An empty list is valid while a
+/// Project is edited; see [`validate_subjects`].
 ///
 /// # Errors
-/// `InvalidInput` for an empty list or a repeated rig.
+/// `InvalidInput` for a repeated rig.
 pub fn validate_rigs(rig_ids: &[Uuid]) -> Result<(), LibraryError> {
-    if rig_ids.is_empty() {
-        return Err(invalid("a Project needs at least one rig".into()));
-    }
     let mut seen = BTreeSet::new();
     if let Some(index) = rig_ids.iter().position(|id| !seen.insert(*id)) {
         return Err(LibraryError::invalid_field(
@@ -161,6 +158,19 @@ pub fn validate_rigs(rig_ids: &[Uuid]) -> Result<(), LibraryError> {
         ));
     }
     Ok(())
+}
+
+/// A Project needs a subject and a rig to Apply or to suggest sessions.
+///
+/// # Errors
+/// `InvalidInput` naming what is missing.
+pub fn require_subjects_and_rigs(subjects: usize, rigs: usize) -> Result<(), LibraryError> {
+    match (subjects, rigs) {
+        (0, 0) => Err(invalid("the Project has no subject and no rig".into())),
+        (0, _) => Err(invalid("the Project has no subject".into())),
+        (_, 0) => Err(invalid("the Project has no rig".into())),
+        _ => Ok(()),
+    }
 }
 
 /// The one criterion a quality bar names. A member without the measurement the
@@ -410,7 +420,16 @@ impl ProjectInput {
     pub fn validate(&self) -> Result<(), LibraryError> {
         validate_project_name(&self.name)?;
         validate_subjects(&self.subjects).map_err(|error| error.within_field("subjects"))?;
+        if self.subjects.is_empty() {
+            return Err(LibraryError::invalid_field(
+                "subjects",
+                "a Project needs at least one subject",
+            ));
+        }
         validate_rigs(&self.rig_ids).map_err(|error| error.within_field("rigIds"))?;
+        if self.rig_ids.is_empty() {
+            return Err(LibraryError::invalid_field("rigIds", "a Project needs at least one rig"));
+        }
         validate_goals(&self.goals).map_err(|error| error.within_field("goals"))
     }
 }

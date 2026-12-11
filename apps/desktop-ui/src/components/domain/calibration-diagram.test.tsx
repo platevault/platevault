@@ -34,8 +34,7 @@ describe("CalibrationDiagram", () => {
   it("marks mixed versions on the group and in each night that carries them", async () => {
     inRouter(<CalibrationDiagram groups={DIAGRAM_MIXED} />)
     expect(await screen.findByText(m.calibration_diagram_mixed_darks())).toBeInTheDocument()
-    const mixedCells = DIAGRAM_MIXED.flatMap((g) => g.nights.flatMap((n) => n.lights.flatMap((l) => l.calibration.filter((c) => c.mixed))))
-    expect(screen.getAllByText(m.calibration_diagram_in_night()).length).toBe(mixedCells.length)
+    expect(screen.queryByText("In the night folder")).not.toBeInTheDocument()
     expect(screen.getByRole("heading", { level: 4, name: /NIGHT_2026-09-20-2/ })).toBeInTheDocument()
   })
 

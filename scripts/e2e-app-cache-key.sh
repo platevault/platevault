@@ -23,6 +23,7 @@
 #   - Cargo.lock (dependency versions)
 #   - tauri.conf.json + capabilities/** (baked into the binary)
 #   - crates/**/migrations/** (embedded via sqlx::migrate!)
+#   - assets/seed/seed.json + seed-e2e.json (include_bytes! in targeting/resolver seed.rs)
 #
 # Deliberately NOT hashed, because they cannot change the binary:
 #   - tests/, benches/, examples/ inside closure crates (separate compilation units)
@@ -87,6 +88,9 @@ extra_files() {
     git ls-files 'apps/desktop/src-tauri/tauri.conf.json' \
                  'apps/desktop/src-tauri/capabilities/*' \
                  'crates/**/migrations/*'
+    # Embedded by crates/targeting/resolver/src/seed.rs via include_bytes!.
+    echo assets/seed/seed.json
+    echo assets/seed/seed-e2e.json
   } 2>/dev/null
 }
 
@@ -142,14 +146,30 @@ fi
 # Two directions, both required. A key that never changes is as broken as one
 # that always changes; only checking one direction would miss the failure that
 # actually matters (stale binary reused after a real change).
+#
+# Every mutating probe runs in a throwaway detached worktree of HEAD, never in
+# the caller's working tree: restoring files in place would overwrite any edit
+# another writer makes meanwhile (e.g. to assets/seed/seed.json). On exit only
+# that worktree and its temp directory are removed. The key logic under test
+# is this script's; the tree it hashes is HEAD.
+scratch=$(mktemp -d)
+probe_tree="$scratch/tree"
+cleanup() {
+  cd "$repo_root"
+  git worktree remove --force "$probe_tree" >/dev/null 2>&1 || true
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+git worktree add --quiet --detach "$probe_tree" HEAD
+cd "$probe_tree"
+
 fail=0
 base=$(compute_key)
 echo "  baseline key: $base"
 
 probe_in_closure="crates/app/core/src/__cache_key_probe.rs"
 probe_outside="crates/e2e-tests/tests/__cache_key_probe.rs"
-cleanup() { rm -f "$probe_in_closure" "$probe_outside"; }
-trap cleanup EXIT
+seed_files="assets/seed/seed.json assets/seed/seed-e2e.json"
 
 : > "$probe_in_closure"
 k=$(compute_key)
@@ -173,12 +193,41 @@ else
 fi
 rm -f "$probe_outside"
 
+# Embedded seed inputs must move both the precise key and the forced
+# fallback key (stale-binary direction).
+fallback_base=$(fallback_key)
+for f in $seed_files; do
+  printf ' ' >> "$f"
+  k=$(compute_key)
+  if [ "$k" = "$base" ]; then
+    echo "  FAIL: key did NOT change when $f was edited (embedded via include_bytes!)"
+    fail=1
+  else
+    echo "  ok: key changes for $f"
+  fi
+  k=$(fallback_key)
+  if [ "$k" = "$fallback_base" ]; then
+    echo "  FAIL: fallback key did NOT change when $f was edited"
+    fail=1
+  else
+    echo "  ok: fallback key changes for $f"
+  fi
+  git checkout --quiet -- "$f"
+done
+
 k=$(compute_key)
 if [ "$k" != "$base" ]; then
   echo "  FAIL: key is not reproducible — got $k, expected $base"
   fail=1
 else
   echo "  ok: key is reproducible"
+fi
+k=$(fallback_key)
+if [ "$k" != "$fallback_base" ]; then
+  echo "  FAIL: fallback key is not reproducible — got $k, expected $fallback_base"
+  fail=1
+else
+  echo "  ok: fallback key is reproducible"
 fi
 
 [ "$fail" = 0 ] && echo "  self-test passed" || echo "  self-test FAILED"

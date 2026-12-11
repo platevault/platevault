@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::library::Library;
 use crate::{
     Band, ColorKind, Equipment, FieldOfView, LibraryError, Revision, Rig, RigFilter,
-    RigFilterValues, RigFilters,
+    RigFilterValues, RigFilters, RigHiddenFilter,
 };
 
 /// Bands a rig captures: R, G and B without a filter on an OSC camera, plus
@@ -122,5 +122,28 @@ impl Library {
             }
         }
         Ok(unknown)
+    }
+
+    /// FILTER values a rig's Not now hid from Settings → Equipment, every rig.
+    /// A hidden value stays unknown on its sessions.
+    ///
+    /// # Errors
+    /// Persistence failures.
+    pub async fn rig_hidden_filters(&self) -> Result<Vec<RigHiddenFilter>, LibraryError> {
+        self.catalog().rig_hidden_filters().await
+    }
+
+    /// Not now (`hidden`) or Show for one FILTER value on a rig. Writes no
+    /// filter list, session or observation.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an empty value; `NotFound` for an unknown rig.
+    pub async fn set_rig_filter_hidden(
+        &self,
+        equipment_id: Uuid,
+        value: &str,
+        hidden: bool,
+    ) -> Result<(), LibraryError> {
+        self.catalog().set_rig_filter_hidden(equipment_id, value, hidden).await
     }
 }

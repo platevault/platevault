@@ -1074,9 +1074,34 @@ pub struct PlanCalendarReview {
     pub snapshots: Vec<CalendarSnapshot>,
     pub snapshot_digest: String,
     pub suggested_file_name: String,
+    /// Each night of the range, in order, with its darkness at the query's
+    /// site and darkness level: where the Planned view draws each window.
+    pub nights: Vec<PlanNight>,
+    /// Each window's separation from the Moon at its midpoint, by key.
+    pub moon_separations: Vec<WindowMoonSeparation>,
 }
 
-/// The synced calendar file an export wrote.
+/// One night of a [`PlanCalendarReview`]'s range.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlanNight {
+    /// The site-local evening date.
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub night: Date,
+    /// Absent on a night never dark at the criteria's level.
+    pub darkness: Option<DarknessWindow>,
+}
+
+/// A planned window's separation from the Moon at the window's midpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct WindowMoonSeparation {
+    pub key: WindowKey,
+    pub moon_separation_deg: f64,
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
