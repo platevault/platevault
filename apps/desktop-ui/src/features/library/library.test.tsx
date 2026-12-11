@@ -1101,6 +1101,35 @@ async function openArchive() {
   return { user, dialog: await screen.findByRole("dialog") }
 }
 
+describe("Sessions › issues (063 FR-032, J38 S5a)", () => {
+  const issue = (id: string) => ({ id, kind: "needs-calibration", severity: "warning", count: 2, bytes: null, name: null, owner: { kind: "session", id: SESSION_ID }, page: { kind: "sessions" }, dismissable: true, fingerprint: `fp-${id}` })
+  it("shows the issue on its row and offers Dismiss, then Restore under Show dismissed", async () => {
+    const summary = librarySession().detail.summary
+    const dismissed: unknown[] = []
+    let live = [issue("i1")]
+    let gone: ReturnType<typeof issue>[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "library_issues") return { issues: live, dismissed: gone, counts: { danger: 0, warning: live.length, info: 0 }, pages: [] }
+      if (command === "library_dismiss_issue") {
+        dismissed.push(args)
+        gone = live
+        live = []
+        return null
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(/need calibration|needs calibration/i)).toBeInTheDocument()
+    await user.click(within(row).getAllByRole("button").at(-1) as HTMLElement)
+    await user.click(await screen.findByRole("menuitem", { name: /^Dismiss issue/ }))
+    await waitFor(() => expect(dismissed).toEqual([{ fingerprint: "fp-i1" }]))
+    await user.click(within((await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement).getAllByRole("button").at(-1) as HTMLElement)
+    expect(await screen.findByRole("menuitem", { name: /^Restore issue/ })).toBeInTheDocument()
+  })
+})
+
 describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
   it("reviews the session for the preselected Default, then archives at the review's digest to the destination picked", async () => {
     const summary = librarySession().detail.summary

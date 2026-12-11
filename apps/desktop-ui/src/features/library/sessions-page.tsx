@@ -24,13 +24,16 @@ import type { Column, Facet } from "@/components/app/contracts"
 import { EmptyState } from "@/components/app/feedback"
 import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
+import { type IssueFilter, issuesFacet, matchesIssueFilter, parseIssueFilter, withIssueItems } from "@/components/app/issue-actions"
+import { issueCopy } from "@/components/app/issue-copy"
+import { useRowIssues } from "@/app/row-issues"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
-import { filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
+import { filterCountsQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -84,7 +87,8 @@ export function SessionsPage() {
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as Search
   const filter = filterOf(search.filter)
-  const withIssues = search.issues === "with-issues"
+  const issueFilter: IssueFilter | "" = parseIssueFilter(search.issues)
+  const withIssues = issueFilter !== ""
   const query = search.q ?? ""
   const [selected, setSelected] = useState<string[]>([])
   const [archiving, setArchiving] = useState<string[] | null>(null)
@@ -95,13 +99,13 @@ export function SessionsPage() {
   const sessions = useQuery(sessionsQuery(filter === "all" || filter === "needs-review" ? null : FILTERS[filter]))
   const queue = useReviewQueue(useQueryClient(), filter === "needs-review")
   const counts = useQuery(filterCountsQuery())
-  const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
+  const issues = useRowIssues()
+  const issuesOf = (s: SessionSummary) => issues.of({ kind: "session", id: s.session.id })
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
 
-  const withIssue = new Set((issues.data?.issues ?? []).flatMap((issue) => (issue.owner.kind === "session" ? [issue.owner.id] : [])))
   const needle = query.trim().toLowerCase()
-  const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
+  const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && matchesIssueFilter(issuesOf(s), issueFilter) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
   const count = (f: FilterParam): number | undefined => {
     const c = counts.data
     if (f === "needs-review") return filter === "needs-review" && !queue.pending && !queue.error ? queue.ids.length : undefined
@@ -116,7 +120,7 @@ export function SessionsPage() {
       value: filter === "all" ? "" : filter,
       options: (["needs-review", "needs-target", "not-in-project", "needs-calibration", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: count(f) })),
     },
-    { id: "issues", label: m.issues_title(), kind: "single", value: withIssues ? "with-issues" : "", options: [{ value: "with-issues", label: m.issues_filter_with_issues() }] },
+    issuesFacet(m, (sessions.data ?? []).map(issuesOf), issueFilter),
   ]
   const night = (s: SessionSummary) => keyParts(s.session.key).night
   const columns: Column<SessionSummary>[] = [
@@ -131,6 +135,17 @@ export function SessionsPage() {
       sortValue: (s) => s.availability,
       // Offline is not absence: the session stays listed, read as its last observation.
       cell: (s) => <StatusBadge kind="availability" value={s.availability === "available" ? "online" : s.availability === "retired" ? "retired" : s.availability === "missing" ? "absent" : s.availability === "offline" ? "offline" : "unreadable"} />,
+    },
+    {
+      id: "issues",
+      header: m.issues_title(),
+      truncate: true,
+      sortValue: (s) => issuesOf(s).live.length,
+      // Each issue on its row with its action; the action's link is the row menu's.
+      cell: (s) => {
+        const own = issuesOf(s)
+        return [...own.live.map((issue) => `${issueCopy(m, issue).text} · ${issueCopy(m, issue).action}`), ...own.dismissed.map((issue) => `${issueCopy(m, issue).text} (${m.issues_filter_dismissed()})`)].join("; ")
+      },
     },
     { id: "provisional", header: m.status_provisional(), hideable: true, defaultHidden: true, sortValue: (s) => (s.provisional ? 1 : 0), cell: (s) => (s.provisional ? m.status_provisional() : "") },
   ]
@@ -151,11 +166,17 @@ export function SessionsPage() {
         columnsId: "sessions",
         getRowId: (s) => s.session.id,
         rowLabel: (s) => sessionLabel(m, s.session),
-        rowActions: (s) => [
-          { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
-          { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
-          { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
-        ],
+        rowActions: (s) =>
+          withIssueItems(
+            m,
+            [
+              { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
+              { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
+              { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
+            ],
+            issuesOf(s),
+            issues.callbacks,
+          ),
         selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
         batchActions: (ids) => [{ id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
         onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
@@ -175,7 +196,7 @@ export function SessionsPage() {
             onChange: (patch) => {
               const next: Partial<Search> = {}
               if ("filter" in patch) next.filter = typeof patch.filter === "string" ? patch.filter : ""
-              if ("issues" in patch) next.issues = typeof patch.issues === "string" ? patch.issues : ""
+              if ("issues" in patch) next.issues = parseIssueFilter(patch.issues)
               setParams(next)
             },
           },
