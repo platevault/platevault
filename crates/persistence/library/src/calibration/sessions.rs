@@ -1430,6 +1430,11 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
             }
         }
     };
+    Ok(judge_pin(observed))
+}
+
+/// A pin's health from each pinned file's observed copy.
+fn judge_pin(observed: Vec<(Option<Asset>, &PinnedFile)>) -> PinHealth {
     let mut health = PinHealth::Intact;
     for (asset, file) in observed {
         let file_health = match asset {
@@ -1455,7 +1460,79 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
             (PinHealth::Intact, PinHealth::Intact) => PinHealth::Intact,
         };
     }
-    Ok(health)
+    health
+}
+
+/// [`session_needs`] for each listed session, reading the calibration
+/// records, the pinned raw-set copies and each pinned master once for all of
+/// them.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn sessions_needs(
+    conn: &mut SqliteConnection,
+    session_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<CalibrationNeed>>> {
+    let calibrations = crate::admission::read_calibrations(conn, session_ids).await?;
+    let pins = || {
+        calibrations.values().flat_map(|calibration| {
+            KINDS.into_iter().filter_map(move |kind| match calibration.kind(kind) {
+                PinState::Pinned { target, .. } => Some(target),
+                _ => None,
+            })
+        })
+    };
+    let mut raw_ids = BTreeSet::new();
+    let mut masters = BTreeSet::new();
+    for target in pins() {
+        match target.input {
+            InputRef::RawSet { .. } => {
+                raw_ids.extend(target.files.iter().filter_map(|file| file.asset_id));
+            }
+            InputRef::Master { master_id, .. } => {
+                masters.insert(master_id);
+            }
+        }
+    }
+    let assets: HashMap<Uuid, Asset> =
+        load_assets(conn, &raw_ids).await?.into_iter().map(|asset| (asset.id, asset)).collect();
+    let mut copies = HashMap::with_capacity(masters.len());
+    for master_id in masters {
+        copies.insert(master_id, master_copy(conn, master_id).await?);
+    }
+    let health_of = |target: &PinTarget| match target.input {
+        InputRef::RawSet { .. } => judge_pin(
+            target
+                .files
+                .iter()
+                .map(|file| (file.asset_id.and_then(|id| assets.get(&id).cloned()), file))
+                .collect(),
+        ),
+        InputRef::Master { master_id, .. } => {
+            match (copies.get(&master_id), target.files.first()) {
+                (None | Some(None), _) | (_, None) => PinHealth::Missing,
+                (Some(Some(Some(asset))), Some(file)) => {
+                    judge_pin(vec![(Some(asset.clone()), file)])
+                }
+                (Some(Some(None)), Some(_)) => PinHealth::Intact,
+            }
+        }
+    };
+    let mut needs = HashMap::with_capacity(calibrations.len());
+    for (id, calibration) in &calibrations {
+        let mut health = CalibrationHealth::INTACT;
+        for kind in KINDS {
+            let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
+            let observed = health_of(target);
+            match kind {
+                InputKind::Bias => health.bias = observed,
+                InputKind::Dark => health.dark = observed,
+                InputKind::Flat => health.flat = observed,
+            }
+        }
+        needs.insert(*id, calibration.needs(|kind| health.kind(kind)));
+    }
+    Ok(needs)
 }
 
 /// A pinned master's library copy as a scan last observed it: `None` when

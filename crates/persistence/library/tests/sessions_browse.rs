@@ -239,6 +239,10 @@ async fn an_unknown_rig_id_is_ignored() {
     let browse = w.browse(SessionBrowseQuery { rig: rigs, ..Default::default() }).await;
 
     assert_eq!(w.indexes(&browse), [9, 8, 7]);
+
+    let stale = Some(only(&[Uuid::new_v4()]));
+    let browse = w.browse(SessionBrowseQuery { rig: stale, ..Default::default() }).await;
+    assert_eq!(browse.total, 12, "only unknown ids do not narrow");
 }
 
 #[tokio::test]
@@ -352,6 +356,15 @@ async fn search_matches_key_values_and_the_rig_name_and_narrows_every_count() {
     let by_key =
         w.browse(SessionBrowseQuery { search: Some("asi533".into()), ..Default::default() }).await;
     assert_eq!(w.indexes(&by_key), [11, 10, 9, 8, 7]);
+
+    let by_raw_key = w
+        .browse(SessionBrowseQuery { search: Some("filter=ha".into()), ..Default::default() })
+        .await;
+    assert_eq!(by_raw_key.total, 12);
+    let across = w
+        .browse(SessionBrowseQuery { search: Some("esprit 100 ha".into()), ..Default::default() })
+        .await;
+    assert_eq!(across.total, 0, "a search never spans two fields");
 
     let blank = w.browse(SessionBrowseQuery { search: Some("  ".into()), ..Default::default() });
     assert_eq!(blank.await.total, 12);

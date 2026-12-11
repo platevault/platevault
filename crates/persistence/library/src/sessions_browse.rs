@@ -203,8 +203,20 @@ where
     let trashed =
         listed_sessions(&mut tx, query.include_superseded, query.location_id, Members::Trashed)
             .await?;
-    let facts = Facts::read(&mut tx, &live, &trashed).await?;
-    let rig = query.rig.clone().filter(RigFacet::narrows);
+    // Core derives session issues over the default scope only.
+    let issue_scope = if !query.include_superseded && query.location_id.is_none() {
+        live.clone()
+    } else {
+        listed_sessions(&mut tx, false, None, Members::Live).await?
+    };
+    let facts = Facts::read(&mut tx, &live, &trashed, &issue_scope).await?;
+    // An unknown rig id is ignored (EQB-FR-07); a facet of only unknown ids
+    // does not narrow.
+    let rig = query.rig.clone().map(|mut rig| {
+        rig.equipment_ids.retain(|id| facts.rigs.iter().any(|(known, _)| known == id));
+        rig
+    });
+    let rig = rig.filter(RigFacet::narrows);
     let search = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let search = search.map(str::to_lowercase);
     let narrow = Narrowing { rig: rig.as_ref(), with_issues: query.with_issues, search };
@@ -372,7 +384,14 @@ struct Facts {
 }
 
 impl Facts {
-    async fn read(conn: &mut SqliteConnection, live: &[Uuid], trashed: &[Uuid]) -> Result<Self> {
+    /// `issue_scope` is the default Sessions listing core derives session
+    /// issues over (`Catalog::session_issue_sources`).
+    async fn read(
+        conn: &mut SqliteConnection,
+        live: &[Uuid],
+        trashed: &[Uuid],
+        issue_scope: &[Uuid],
+    ) -> Result<Self> {
         let rigs: Vec<(Uuid, String)> = {
             let rows = sqlx::query("SELECT id, name FROM equipment ORDER BY name, id")
                 .fetch_all(&mut *conn)
@@ -399,31 +418,30 @@ impl Facts {
             let framing: Option<String> = row.try_get("framing")?;
             let framing: Option<SessionFraming> = framing.as_deref().map(from_json).transpose()?;
             let parts = KeyParts::of(&key, framing.as_ref());
-            let mut haystack = parts.values.join(" ");
-            if let Some(label) = framing_label(framing.as_ref()) {
-                haystack.push(' ');
-                haystack.push_str(&label);
-            }
-            if let Some(rig) = rig_of.get(&id) {
-                haystack.push(' ');
-                haystack.push_str(&rig.name);
-            }
+            // Fields apart, so a search never matches across two of them.
+            let mut fields = vec![key.0.clone()];
+            fields.extend(parts.values.iter().cloned());
+            fields.extend(framing_label(framing.as_ref()));
+            fields.extend(rig_of.get(&id).map(|rig| rig.name.clone()));
+            let haystack = fields.join("\u{1f}");
             text.insert(id, haystack.to_lowercase());
             key_of.insert(id, parts);
         }
         let dismissed = issues::dismissals(conn).await?;
-        let mut needs_calibration = HashSet::new();
+        let scoped: BTreeSet<Uuid> = live.iter().chain(issue_scope).copied().collect();
+        let scoped: Vec<Uuid> = scoped.into_iter().collect();
+        let needs_of = calibration::sessions_needs(conn, &scoped).await?;
+        let needs_calibration: HashSet<Uuid> =
+            live.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
+        let changed_of = admission::changed_frames(conn, issue_scope).await?;
         let mut issued = HashSet::new();
-        for &id in live {
-            let needs = calibration::session_needs(conn, id).await?;
-            if !needs.is_empty() {
-                needs_calibration.insert(id);
-            }
+        for &id in issue_scope {
+            let needs = &needs_of[&id];
             let pins = needs
                 .iter()
                 .filter(|need| matches!(need, CalibrationNeed::PinDrift { .. }))
                 .count();
-            let changed = admission::read_intake(conn, id).await?.changed_frames;
+            let changed = changed_of.get(&id).copied().unwrap_or(0);
             let open = |kind, count: u64| {
                 count > 0 && !dismissed.contains(&session_issue(kind, id, count).fingerprint)
             };
@@ -590,14 +608,17 @@ impl SortKeys<'_> {
                 ordering
             }
         };
+        let d = sort.descending;
         let (pa, pb) = (self.parts(a), self.parts(b));
         let filter = |p: Option<&KeyParts>| p.and_then(|p| p.filter.clone());
         let exposure = |p: Option<&KeyParts>| p.and_then(|p| p.exposure);
         let summary = |id| self.summaries.get(&id);
         match sort.column {
-            SessionSortColumn::Night => flip(self.night(a).cmp(&self.night(b))),
-            SessionSortColumn::Filter => flip(filter(pa).cmp(&filter(pb))),
-            SessionSortColumn::Exposure => flip(exposure(pa).total_cmp_opt(exposure(pb))),
+            SessionSortColumn::Night => last_none(self.night(a), self.night(b), d),
+            SessionSortColumn::Filter => last_none(filter(pa), filter(pb), d),
+            SessionSortColumn::Exposure => {
+                last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d)
+            }
             SessionSortColumn::Session => flip(
                 self.night(a)
                     .cmp(&self.night(b))
@@ -631,6 +652,24 @@ fn last_none<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> std::cmp::
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
+    }
+}
+
+/// An `f64` ordered by `total_cmp`.
+#[derive(PartialEq)]
+struct OrdF64(f64);
+
+impl Eq for OrdF64 {}
+
+impl PartialOrd for OrdF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdF64 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
     }
 }
 
@@ -748,5 +787,153 @@ mod tests {
              SELECT ?2, '2026-12-10T00:00:00Z' WHERE ?1 IS NOT NULL",
         )
         .await;
+    }
+
+    fn facts_of(keys: &[(Uuid, &str)]) -> Facts {
+        Facts {
+            rigs: Vec::new(),
+            rig_of: HashMap::new(),
+            key_of: keys
+                .iter()
+                .map(|(id, key)| (*id, KeyParts::of(&CaptureKey((*key).into()), None)))
+                .collect(),
+            text: HashMap::new(),
+            needs_calibration: HashSet::new(),
+            issued: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn an_unknown_night_filter_or_exposure_sorts_last_both_ways() {
+        let (known, unknown) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let facts = facts_of(&[
+            (known, "light|filter=Ha|exposure_s=300|night=2026-09-01"),
+            (unknown, "light"),
+        ]);
+        let (order, summaries) = (HashMap::new(), HashMap::new());
+        let keys = SortKeys { facts: &facts, order: &order, summaries: &summaries };
+        for column in
+            [SessionSortColumn::Night, SessionSortColumn::Filter, SessionSortColumn::Exposure]
+        {
+            for descending in [false, true] {
+                let sort = SessionSort { column, descending };
+                let mut ids = vec![unknown, known];
+                ids.sort_by(|a, b| keys.compare(SessionGroup::None, sort, *a, *b));
+                assert_eq!(ids, [known, unknown], "{column:?} descending {descending}");
+            }
+        }
+    }
+
+    /// Core derives session issues over the default scope only
+    /// (`session_issue_sources`), so a superseded session the browse lists
+    /// carries no issue.
+    #[tokio::test]
+    async fn a_superseded_session_carries_no_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 2).await;
+        let listed = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+        let s = listed[0].session.id;
+        {
+            let mut writer = catalog.writer().await.unwrap();
+            sqlx::query(
+                "UPDATE assets SET quality = 'usable', quality_basis = NULL WHERE session_id = ?1",
+            )
+            .bind(s.to_string())
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+            drop(writer);
+        }
+        let issued = catalog.sessions_browse(&SessionBrowseQuery::default()).await.unwrap();
+        assert_eq!(issued.facets.with_issues, 1);
+        {
+            let mut writer = catalog.writer().await.unwrap();
+            let lineage: i64 = sqlx::query_scalar(
+                "INSERT INTO session_lineage (correction_id, cause, grouping_revision, \
+                 predecessors, successors, moved_assets, created_at) VALUES \
+                 ('c', 'correction', 1, '[]', '[]', '[]', '2026-12-10T00:00:00Z') RETURNING id",
+            )
+            .fetch_one(&mut *writer)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE sessions SET superseded_by = ?1 WHERE id = ?2")
+                .bind(lineage)
+                .bind(s.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        }
+        let sources = catalog.session_issue_sources().await.unwrap();
+        assert!(sources.changed_frames.is_empty(), "core raises no issue for it");
+        let query = SessionBrowseQuery { include_superseded: true, ..Default::default() };
+        let all = catalog.sessions_browse(&query).await.unwrap();
+        assert_eq!(all.total, 2, "the superseded session is listed");
+        assert_eq!(all.facets.with_issues, 0);
+        let issued = SessionBrowseQuery { with_issues: true, ..query };
+        assert_eq!(catalog.sessions_browse(&issued).await.unwrap().total, 0);
+    }
+
+    /// EQB-SC-01: 5 000 light sessions over 6 rigs; one read with a rig
+    /// facet, a search and Group by Rig returns one page in under 500 ms.
+    /// The budget is for a release build; a debug build takes about 0.7 s.
+    #[tokio::test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "EQB-SC-01 times a release build: cargo test --release -p persistence_library five_thousand"
+    )]
+    async fn five_thousand_sessions_browse_within_500_ms() {
+        use platevault_model::{AssociationState, Equipment, Provenance};
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 5000).await;
+        let mut listed = Vec::new();
+        for offset in (0..5000).step_by(1000) {
+            let page = SessionQuery { offset, limit: 1000, ..Default::default() };
+            listed.extend(catalog.list_sessions(&page).await.unwrap());
+        }
+        assert_eq!(listed.len(), 5000);
+        let mut rigs = Vec::new();
+        for index in 0..6 {
+            let rig = Equipment {
+                id: Uuid::new_v4(),
+                name: format!("Rig {index}"),
+                camera: None,
+                telescope: None,
+                focal_length_mm: None,
+                pixel_size_um: None,
+                sensor_width_px: None,
+                sensor_height_px: None,
+                color_kind: None,
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            };
+            rigs.push(catalog.save_equipment(&rig, None).await.unwrap().id);
+        }
+        for (index, chunk) in listed.chunks(5000 / 6 + 1).enumerate() {
+            let expected: Vec<crate::ExpectedSession> = chunk
+                .iter()
+                .map(|s| crate::ExpectedSession {
+                    session_id: s.session.id,
+                    grouping_revision: s.session.grouping_revision,
+                    decision_revision: s.session.decision_revision,
+                })
+                .collect();
+            catalog.confirm_equipment(&expected, rigs[index]).await.unwrap();
+        }
+        let query = SessionBrowseQuery {
+            rig: Some(RigFacet { equipment_ids: rigs[..3].to_vec(), include_no_rig: true }),
+            search: Some("f1".into()),
+            group: SessionGroup::Rig,
+            limit: 100,
+            ..Default::default()
+        };
+        catalog.sessions_browse(&query).await.unwrap();
+        let started = std::time::Instant::now();
+        let browse = catalog.sessions_browse(&query).await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(browse.rows.len(), 100);
+        assert!(browse.total > 100);
+        assert!(elapsed.as_millis() < 500, "browse took {elapsed:?}");
     }
 }
