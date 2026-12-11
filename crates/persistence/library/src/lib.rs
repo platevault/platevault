@@ -231,6 +231,11 @@ pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCap
 mod activity_feed;
 mod import;
 mod session_filters;
+mod sessions_browse;
+pub use sessions_browse::{
+    GroupTotal, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets, SessionGroup,
+    SessionRig, SessionSort, SessionSortColumn, StatusCounts,
+};
 mod storage;
 mod storage_overview;
 pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
@@ -430,6 +435,9 @@ pub struct SessionSummary {
     pub provisional: bool,
     /// Successor sessions when this record was superseded by a regroup.
     pub successors: Vec<Uuid>,
+    /// The confirmed rig as named now; `None` is No rig (EQB-FR-05).
+    #[serde(default)]
+    pub rig: Option<SessionRig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -4693,8 +4701,10 @@ where
     let associations = load_associations(&mut tx, id).await?;
     let lineage = session_lineage(&mut tx, id).await?;
     let successors = successors_of(&mut tx, &row).await?;
+    let rig = sessions_browse::session_rig(&mut tx, id).await?;
     tx.commit().await?;
-    let summary = view.summary(row, &assets, successors, Members::Live);
+    let mut summary = view.summary(row, &assets, successors, Members::Live);
+    summary.rig = rig;
     Ok(SessionDetail { summary, assets, members, associations, lineage })
 }
 
@@ -5468,7 +5478,9 @@ async fn summarize_rows(
     let mut summaries = Vec::with_capacity(rows.len());
     for (row, span) in rows.into_iter().zip(spans) {
         let successors = successors_of(conn, &row).await?;
-        summaries.push(view.summary(row, &all[span], successors, members));
+        let mut summary = view.summary(row, &all[span], successors, members);
+        summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
+        summaries.push(summary);
     }
     Ok(summaries)
 }
@@ -6596,6 +6608,7 @@ impl<T: CaptureCopy> CaptureView<T> {
             successors,
             location_ids: location_ids.into_iter().collect(),
             session: row.session,
+            rig: None,
         }
     }
 }
@@ -8422,7 +8435,7 @@ mod tests {
     }
 
     /// Two locations on their own volumes with `sessions` single-frame sessions each.
-    async fn indexed_catalog(dir: &Path, sessions: usize) -> Catalog {
+    pub async fn indexed_catalog(dir: &Path, sessions: usize) -> Catalog {
         let catalog = Catalog::open(&dir.join("catalog.sqlite")).await.unwrap();
         for index in 0..2 {
             let root = dir.join(format!("root{index}"));

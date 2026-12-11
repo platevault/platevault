@@ -1,0 +1,450 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Sessions browse read (spec 073 EQB-FR-03..07, -10, -11, -16,
+//! EQB-AC-01..05, -13, -15): one page with the matched-set total, group
+//! totals over the whole matched set and every facet count, each facet
+//! leaving out only its own narrowing. Fixture files are real and only read.
+#![cfg(unix)]
+
+#[path = "support/calibration.rs"]
+mod calibration_support;
+mod support;
+
+use std::collections::BTreeMap;
+
+use calibration_support::{calibration_frame, frame, raw, scan_frames};
+use persistence_library::{
+    Catalog, GroupTotal, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionGroup,
+    SessionQuery, SessionSort, SessionSortColumn, StatusCounts, SuggestedAssociation,
+};
+use platevault_model::{
+    AssociationKind, AssociationState, Equipment, EvidenceItem, Issue, IssueKind, IssueOwner,
+    Location, Provenance, Session,
+};
+use support::*;
+use uuid::Uuid;
+
+const NIGHTS: usize = 12;
+
+/// Night `index` (0 is the oldest).
+fn night(index: usize) -> String {
+    format!("2026-09-{:02}", index + 1)
+}
+
+fn rig(name: &str) -> Equipment {
+    Equipment {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        camera: None,
+        telescope: None,
+        focal_length_mm: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
+        color_kind: None,
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    }
+}
+
+/// Twelve Ha sessions, one a night: nights 0-6 on `RedCat 51`, 7-9 on `Esprit
+/// 100`, 10 with no rig and 11 with only a suggested Esprit row. A third rig,
+/// Askar, holds no session.
+#[allow(dead_code)]
+struct World {
+    fx: Fixture,
+    catalog: Catalog,
+    location: Location,
+    sessions: Vec<Session>,
+    redcat: Equipment,
+    esprit: Equipment,
+    askar: Equipment,
+}
+
+async fn world() -> World {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let files = (0..NIGHTS)
+        .map(|i| {
+            let mut metadata = calibration_frame("LIGHT", Some("Ha"), 300.0, &night(i));
+            metadata.camera = Some(if i < 7 { "ASI2600MM" } else { "ASI533MC" }.into());
+            frame(&fx.root, &format!("n{i:02}/Ha_001.fits"), metadata)
+        })
+        .collect();
+    scan_frames(&catalog, &location, files).await;
+    let listed = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    let sessions = (0..NIGHTS)
+        .map(|i| {
+            let tag = format!("night={}", night(i));
+            listed.iter().find(|s| s.session.key.0.contains(&tag)).unwrap().session.clone()
+        })
+        .collect();
+    let redcat = catalog.save_equipment(&rig("RedCat 51"), None).await.unwrap();
+    let esprit = catalog.save_equipment(&rig("Esprit 100"), None).await.unwrap();
+    let askar = catalog.save_equipment(&rig("Askar 103"), None).await.unwrap();
+    let world = World { fx, catalog, location, sessions, redcat, esprit, askar };
+    for i in 0..10 {
+        let rig = if i < 7 { world.redcat.id } else { world.esprit.id };
+        world.confirm_rig(i, rig).await;
+    }
+    world.suggest_rig(11, world.esprit.id).await;
+    world
+}
+
+impl World {
+    fn id(&self, index: usize) -> Uuid {
+        self.sessions[index].id
+    }
+
+    async fn fresh(&self, index: usize) -> Session {
+        self.catalog.session(self.id(index)).await.unwrap().summary.session
+    }
+
+    async fn confirm_rig(&self, index: usize, rig: Uuid) {
+        let session = self.fresh(index).await;
+        self.catalog.confirm_equipment(&[expected_session(&session)], rig).await.unwrap();
+    }
+
+    async fn suggest_rig(&self, index: usize, rig: Uuid) {
+        let session = self.fresh(index).await;
+        let assets = self.catalog.session(session.id).await.unwrap().assets;
+        let suggestion = SuggestedAssociation {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            kind: AssociationKind::Equipment,
+            subject_id: Some(rig),
+            state: AssociationState::Suggested,
+            evidence: vec![EvidenceItem::Unknown { field: "telescop".into() }],
+            provenance: Provenance::Inferred { rule: "rig-headers".into() },
+            expected_observations: assets.iter().map(|a| (a.id, a.fingerprint.clone())).collect(),
+            expected_decisions: assets.iter().map(|a| (a.id, a.decision_revision)).collect(),
+            expected_observation_revisions: assets
+                .iter()
+                .map(|a| (a.id, a.observation_revision))
+                .collect(),
+        };
+        self.catalog.record_suggestions(&[suggestion]).await.unwrap();
+    }
+
+    async fn confirm_target(&self, index: usize, name: &str) {
+        let candidate = target(name, &name.to_lowercase());
+        let target = self.catalog.save_target(&candidate, None).await.unwrap();
+        let session = self.fresh(index).await;
+        let expected = [expected_session(&session)];
+        self.catalog.associate_target(&expected, target.candidate.id).await.unwrap();
+    }
+
+    /// Store the session's frame as a reviewed decision whose bytes changed
+    /// (Changed content), the session issue the browse derives.
+    async fn change_content(&self, index: usize) {
+        let mut conn = raw(&self.fx.db).await;
+        sqlx::query(
+            "UPDATE assets SET quality = 'usable', quality_basis = NULL WHERE session_id = ?1",
+        )
+        .bind(self.id(index).to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::Connection::close(conn).await.unwrap();
+    }
+
+    /// Store the session's frame as moved to the OS Trash.
+    async fn trash(&self, index: usize) {
+        let mut conn = raw(&self.fx.db).await;
+        sqlx::query("UPDATE assets SET availability = 'trashed' WHERE session_id = ?1")
+            .bind(self.id(index).to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::Connection::close(conn).await.unwrap();
+    }
+
+    async fn browse(&self, query: SessionBrowseQuery) -> SessionBrowse {
+        self.catalog.sessions_browse(&query).await.unwrap()
+    }
+
+    fn indexes(&self, browse: &SessionBrowse) -> Vec<usize> {
+        browse
+            .rows
+            .iter()
+            .map(|row| self.sessions.iter().position(|s| s.id == row.session.id).unwrap())
+            .collect()
+    }
+
+    fn rig_counts(browse: &SessionBrowse) -> Vec<(Option<String>, u64)> {
+        browse.facets.rig.iter().map(|c| (c.name.clone(), c.count)).collect()
+    }
+}
+
+fn only(rigs: &[Uuid]) -> RigFacet {
+    RigFacet { equipment_ids: rigs.to_vec(), include_no_rig: false }
+}
+
+fn no_rig() -> RigFacet {
+    RigFacet { equipment_ids: Vec::new(), include_no_rig: true }
+}
+
+/// Every saved rig by name with 7 `RedCat`, 3 `Esprit` and 2 No rig.
+fn seven_three_two() -> Vec<(Option<String>, u64)> {
+    vec![
+        (Some("Askar 103".into()), 0),
+        (Some("Esprit 100".into()), 3),
+        (Some("RedCat 51".into()), 7),
+        (None, 2),
+    ]
+}
+
+#[tokio::test]
+async fn a_rig_lists_its_sessions_and_the_facet_counts_every_rig() {
+    let w = world().await;
+    let browse =
+        w.browse(SessionBrowseQuery { rig: Some(only(&[w.redcat.id])), ..Default::default() });
+    let browse = browse.await;
+
+    assert_eq!(w.indexes(&browse), [6, 5, 4, 3, 2, 1, 0]);
+    assert_eq!(browse.total, 7);
+    assert_eq!(World::rig_counts(&browse), seven_three_two());
+    assert_eq!(browse.facets.rig[0].equipment_id, Some(w.askar.id));
+    let rigs: Vec<_> = browse.rows.iter().map(|row| row.rig.clone().unwrap().name).collect();
+    assert_eq!(rigs, ["RedCat 51"; 7]);
+}
+
+#[tokio::test]
+async fn two_rigs_list_both_and_the_facet_keeps_each_count() {
+    let w = world().await;
+    let rigs = Some(only(&[w.redcat.id, w.esprit.id]));
+    let browse = w.browse(SessionBrowseQuery { rig: rigs, ..Default::default() }).await;
+
+    assert_eq!(browse.total, 10);
+    assert_eq!(w.indexes(&browse), [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+    assert_eq!(World::rig_counts(&browse), seven_three_two());
+}
+
+#[tokio::test]
+async fn no_rig_holds_sessions_whose_rig_is_not_confirmed() {
+    let w = world().await;
+    let browse = w.browse(SessionBrowseQuery { rig: Some(no_rig()), ..Default::default() }).await;
+
+    assert_eq!(w.indexes(&browse), [11, 10]);
+    assert!(browse.rows.iter().all(|row| row.rig.is_none()));
+}
+
+#[tokio::test]
+async fn an_unknown_rig_id_is_ignored() {
+    let w = world().await;
+    let rigs = Some(only(&[w.esprit.id, Uuid::new_v4()]));
+    let browse = w.browse(SessionBrowseQuery { rig: rigs, ..Default::default() }).await;
+
+    assert_eq!(w.indexes(&browse), [9, 8, 7]);
+}
+
+#[tokio::test]
+async fn status_counts_keep_the_rig_and_rig_counts_keep_the_status() {
+    let w = world().await;
+    // Needs a Target: every session but 0 (RedCat) and 8 (Esprit).
+    w.confirm_target(0, "NGC 7000").await;
+    w.confirm_target(8, "M 81").await;
+    let browse = w
+        .browse(SessionBrowseQuery {
+            status: Some(persistence_library::SessionFilter::NeedsTarget),
+            rig: Some(only(&[w.redcat.id])),
+            ..Default::default()
+        })
+        .await;
+
+    assert_eq!(w.indexes(&browse), [6, 5, 4, 3, 2, 1]);
+    assert_eq!(browse.facets.status.all, 7);
+    assert_eq!(browse.facets.status.needs_target, 6);
+    assert_eq!(browse.facets.status.trashed, 0);
+    assert_eq!(
+        World::rig_counts(&browse),
+        [
+            (Some("Askar 103".into()), 0),
+            (Some("Esprit 100".into()), 2),
+            (Some("RedCat 51".into()), 6),
+            (None, 2),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn trashed_counts_its_own_members_whatever_status_is_selected() {
+    let w = world().await;
+    w.trash(3).await;
+    w.trash(8).await;
+
+    let live = w.browse(SessionBrowseQuery::default()).await;
+    assert_eq!(live.facets.status.trashed, 2);
+    assert_eq!(live.facets.status.all, 10);
+    assert_eq!(live.total, 10);
+
+    let trashed = w
+        .browse(SessionBrowseQuery {
+            status: Some(persistence_library::SessionFilter::Trashed),
+            rig: Some(only(&[w.redcat.id])),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(w.indexes(&trashed), [3]);
+    assert_eq!(trashed.facets.status.trashed, 1);
+    assert_eq!(trashed.facets.status.all, 6);
+    let counts: BTreeMap<_, _> = World::rig_counts(&trashed).into_iter().collect();
+    assert_eq!(counts[&Some("RedCat 51".into())], 1);
+    assert_eq!(counts[&Some("Esprit 100".into())], 1);
+}
+
+#[tokio::test]
+async fn the_page_is_cut_after_every_narrowing() {
+    let w = world().await;
+    // The three Esprit sessions sit behind the four newest sessions.
+    let query = SessionBrowseQuery { limit: 4, ..Default::default() };
+    assert_eq!(w.indexes(&w.browse(query.clone()).await), [11, 10, 9, 8]);
+
+    let esprit = SessionBrowseQuery { rig: Some(only(&[w.esprit.id])), limit: 2, ..query.clone() };
+    let first = w.browse(esprit.clone()).await;
+    assert_eq!(w.indexes(&first), [9, 8]);
+    assert_eq!(first.total, 3);
+    let second = w.browse(SessionBrowseQuery { offset: 2, ..esprit }).await;
+    assert_eq!(w.indexes(&second), [7]);
+}
+
+#[tokio::test]
+async fn with_issues_finds_an_old_session_and_leaves_out_a_dismissed_one() {
+    let w = world().await;
+    w.change_content(0).await;
+    w.change_content(1).await;
+    let query = SessionBrowseQuery { with_issues: true, limit: 1, ..Default::default() };
+    let browse = w.browse(query.clone()).await;
+    assert_eq!(w.indexes(&browse), [1]);
+    assert_eq!(browse.total, 2);
+    assert_eq!(browse.facets.with_issues, 2);
+
+    let issue = Issue::new(
+        IssueKind::Drift,
+        IssueOwner::Session { id: w.id(1) },
+        Some(w.id(1)),
+        1,
+        None,
+        None,
+    );
+    w.catalog.dismiss_issue(&issue.fingerprint).await.unwrap();
+    let browse = w.browse(query).await;
+    assert_eq!(w.indexes(&browse), [0]);
+    assert_eq!(browse.facets.with_issues, 1);
+    assert_eq!(browse.facets.status.all, 1);
+}
+
+#[tokio::test]
+async fn search_matches_key_values_and_the_rig_name_and_narrows_every_count() {
+    let w = world().await;
+    let by_rig = w
+        .browse(SessionBrowseQuery { search: Some("  esPRIT ".into()), ..Default::default() })
+        .await;
+    assert_eq!(w.indexes(&by_rig), [9, 8, 7]);
+    assert_eq!(by_rig.facets.status.all, 3);
+    let counts: BTreeMap<_, _> = World::rig_counts(&by_rig).into_iter().collect();
+    assert_eq!(counts[&Some("RedCat 51".into())], 0);
+    assert_eq!(counts[&None], 0);
+
+    let by_key =
+        w.browse(SessionBrowseQuery { search: Some("asi533".into()), ..Default::default() }).await;
+    assert_eq!(w.indexes(&by_key), [11, 10, 9, 8, 7]);
+
+    let blank = w.browse(SessionBrowseQuery { search: Some("  ".into()), ..Default::default() });
+    assert_eq!(blank.await.total, 12);
+}
+
+#[tokio::test]
+async fn a_rename_shows_on_the_next_read() {
+    let w = world().await;
+    let mut esprit = w.esprit.clone();
+    esprit.name = "Esprit 100 ED".into();
+    let revision = esprit.decision_revision;
+    w.catalog.save_equipment(&esprit, Some(revision)).await.unwrap();
+    let browse =
+        w.browse(SessionBrowseQuery { search: Some("100 ed".into()), ..Default::default() }).await;
+    assert_eq!(w.indexes(&browse), [9, 8, 7]);
+    assert_eq!(browse.rows[0].rig.as_ref().unwrap().name, "Esprit 100 ED");
+}
+
+#[tokio::test]
+async fn rig_groups_count_the_whole_matched_set_in_rig_order() {
+    let w = world().await;
+    let browse = w
+        .browse(SessionBrowseQuery { group: SessionGroup::Rig, limit: 2, ..Default::default() })
+        .await;
+
+    assert_eq!(w.indexes(&browse), [9, 8]);
+    assert_eq!(
+        browse.groups,
+        [
+            GroupTotal { key: Some(w.esprit.id.to_string()), count: 3 },
+            GroupTotal { key: Some(w.redcat.id.to_string()), count: 7 },
+            GroupTotal { key: None, count: 2 },
+        ]
+    );
+    assert_eq!(browse.groups.iter().map(|g| g.count).sum::<u64>(), browse.total);
+}
+
+#[tokio::test]
+async fn night_groups_and_the_rig_sort_put_no_rig_last() {
+    let w = world().await;
+    let nights = w.browse(SessionBrowseQuery { group: SessionGroup::Night, ..Default::default() });
+    let nights = nights.await;
+    assert_eq!(nights.groups.len(), NIGHTS);
+    assert_eq!(nights.groups[0], GroupTotal { key: Some(night(11)), count: 1 });
+
+    for descending in [false, true] {
+        let sort = SessionSort { column: SessionSortColumn::Rig, descending };
+        let browse = w.browse(SessionBrowseQuery { sort, ..Default::default() }).await;
+        let indexes = w.indexes(&browse);
+        assert_eq!(indexes[10..], [11, 10], "descending {descending}");
+        let first = if descending { "RedCat 51" } else { "Esprit 100" };
+        assert_eq!(browse.rows[0].rig.as_ref().unwrap().name, first);
+    }
+}
+
+#[tokio::test]
+async fn with_no_narrowing_the_counts_add_up_to_the_total() {
+    let w = world().await;
+    let browse = w.browse(SessionBrowseQuery::default()).await;
+    assert_eq!(browse.total, 12);
+    assert_eq!(browse.facets.rig.iter().map(|c: &RigCount| c.count).sum::<u64>(), 12);
+    assert_eq!(
+        browse.facets.status,
+        StatusCounts {
+            all: 12,
+            needs_target: 12,
+            not_in_any_project: 0,
+            needs_calibration: 12,
+            trashed: 0
+        }
+    );
+}
+
+#[tokio::test]
+async fn browsing_writes_nothing() {
+    let w = world().await;
+    w.change_content(2).await;
+    let tables = [
+        "sessions",
+        "associations",
+        "assets",
+        "session_rig_versions",
+        "issue_dismissals",
+        "measurement_runs",
+    ];
+    let before = calibration_support::dump_tables(&w.fx.db, &tables).await;
+    let query = SessionBrowseQuery {
+        rig: Some(only(&[w.redcat.id])),
+        with_issues: true,
+        search: Some("ha".into()),
+        group: SessionGroup::Rig,
+        ..Default::default()
+    };
+    w.browse(query).await;
+    assert_eq!(calibration_support::dump_tables(&w.fx.db, &tables).await, before);
+}

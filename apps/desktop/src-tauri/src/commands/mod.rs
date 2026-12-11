@@ -76,6 +76,7 @@ pub mod session_calibration;
 pub mod session_filters;
 pub mod sessions;
 pub mod sessions_archive;
+pub mod sessions_browse;
 pub mod settings;
 pub mod setup;
 pub mod status;
