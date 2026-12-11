@@ -377,5 +377,9 @@ async fn an_invalid_review_template_is_still_an_error() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
+    // The refusal names the template field it came from, not a bare input error.
+    assert!(
+        matches!(&refused, LibraryError::InvalidField { field, .. } if field.to_string().starts_with("template")),
+        "{refused:?}"
+    );
 }
