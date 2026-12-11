@@ -30,7 +30,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { CircleAlert, CircleCheck, HardDrive } from "lucide-react"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
+import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { StepLink } from "@/components/app/contracts"
 import { toast } from "@/components/app/feedback"
@@ -68,6 +68,9 @@ const RECENT_SCANS = 20
 export const ISSUES_QUERY = libraryQuery("libraryIssues")
 const LOCATIONS_QUERY = libraryQuery("libraryListLocations")
 const SCANS_QUERY = libraryQuery("libraryListOperations", null, 0, RECENT_SCANS)
+/** The transfers and archives running now: a bounded read of running rows only, read again every 3 s while the bar shows it (no event announces them). */
+const RUNNING_QUERY = { ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 }
+const isArchive = (op: ActivityOperation) => op.status === "running" && (op.kind === "project_archive" || op.kind === "transfer")
 
 const SEVERITY_ORDER: readonly IssueSeverity[] = ["danger", "warning", "info"]
 
@@ -247,13 +250,63 @@ function RunningScans({ running, inline, nameOf, group }: { running: ScanOperati
   )
 }
 
+/** One running archive: its name and a pulse, opening Activity; it has no Cancel (Stop belongs to Close). */
+function ArchiveItem({ op, expanded = false }: { op: ActivityOperation; expanded?: boolean }) {
+  const m = useMessages()
+  const title = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
+  return <StatusOperation id={op.id} title={title} href="/activity" value={null} word="" expanded={expanded} />
+}
+
 /** The running scans; shown once Activity, where each opens, is registered. */
-function RunningWork({ running, nameOf, wide, failed, onRetry }: { running: ScanOperation[]; nameOf: (scan: ScanOperation) => string; wide: boolean; failed: boolean; onRetry: () => void }) {
+function RunningWork({
+  running,
+  archives,
+  nameOf,
+  wide,
+  failed,
+  onRetry,
+  archivesFailed,
+  onRetryArchives,
+}: {
+  running: ScanOperation[]
+  archives: ActivityOperation[]
+  nameOf: (scan: ScanOperation) => string
+  wide: boolean
+  failed: boolean
+  onRetry: () => void
+  archivesFailed: boolean
+  onRetryArchives: () => void
+}) {
   const m = useMessages()
   const group = useRef<HTMLDivElement>(null)
-  if (failed) return <FailedRead text={m.status_bar_scans_failed()} onRetry={onRetry} data-status-work="failed" />
-  if (running.length === 0) return null
-  return <RunningScans running={running} inline={running.slice(0, wide ? 2 : 1)} nameOf={nameOf} group={group} />
+  if (failed || archivesFailed) {
+    // A failed read shows no archive: its state is unknown, and each read retries on its own.
+    return (
+      <FailedRead
+        text={m.status_bar_scans_failed()}
+        onRetry={() => {
+          if (failed) onRetry()
+          if (archivesFailed) onRetryArchives()
+        }}
+        data-status-work="failed"
+      />
+    )
+  }
+  if (running.length === 0 && archives.length === 0) return null
+  const shown = archives.slice(0, wide ? 2 : 1)
+  return (
+    <>
+      {running.length > 0 ? <RunningScans running={running} inline={running.slice(0, wide ? 2 : 1)} nameOf={nameOf} group={group} /> : null}
+      {archives.length > 0 ? (
+        <StatusGroup label={m.status_running()} layout="work" data-status-work="archive">
+          {shown.map((op) => (
+            <ArchiveItem key={op.id} op={op} />
+          ))}
+          {archives.length > shown.length ? <StatusText>{`+${archives.length - shown.length}`}</StatusText> : null}
+        </StatusGroup>
+      ) : null}
+    </>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -353,7 +406,9 @@ export function StatusBar() {
   // Running work opens Activity: until that page is registered the bar neither reads nor announces it.
   const activity = routable("/activity")
   const scans = useQuery({ ...SCANS_QUERY, enabled: activity })
+  const feed = useQuery({ ...RUNNING_QUERY, enabled: activity })
   const running = activity ? (scans.data ?? []).filter((scan) => scan.state === "running") : []
+  const archives = activity ? (feed.data ?? []).filter(isArchive) : []
   const names = new Map((locations.data ?? []).map(({ location }) => [location.id, location.name]))
   const nameOf = (scan: ScanOperation) => names.get(scan.locationId) ?? m.common_locations()
   const announcement = useStatusAnnouncement({
@@ -361,7 +416,7 @@ export function StatusBar() {
     failures: [
       ...(issues.isError ? [m.status_bar_issues_failed()] : []),
       ...(locations.isError ? [m.status_bar_locations_failed()] : []),
-      ...(activity && scans.isError ? [m.status_bar_scans_failed()] : []),
+      ...(activity && (scans.isError || feed.isError) ? [m.status_bar_scans_failed()] : []),
     ],
     running: activity && scans.data ? new Map(running.map((scan) => [scan.id, nameOf(scan)])) : null,
   })
@@ -375,7 +430,7 @@ export function StatusBar() {
           <SelectionItem />
         </>
       }
-      middle={activity ? <RunningWork running={running} nameOf={nameOf} wide={wide} failed={scans.isError} onRetry={() => void scans.refetch()} /> : null}
+      middle={activity ? <RunningWork running={running} archives={archives} nameOf={nameOf} wide={wide} failed={scans.isError} onRetry={() => void scans.refetch()} archivesFailed={feed.isError} onRetryArchives={() => void feed.refetch()} /> : null}
       end={<IssueCounters />}
     />
   )

@@ -467,7 +467,13 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return []
       case "pix_list_measurement_runs":
       case "calibration_list_adoptions":
+      case "activity_list_operations":
+      case "activity_running_operations":
         return []
+      case "planning_reminder_lead_time":
+        return { leadMinutes: 720, revision: 0 }
+      case "planning_reminder_status":
+        return { schedulerRunning: false, permission: { state: "not_determined" }, appClosedDelivery: { available: false, reason: "no_installed_scheduler" }, subscriptions: [], upcoming: [], deliveries: [] }
       default:
         return null
     }
