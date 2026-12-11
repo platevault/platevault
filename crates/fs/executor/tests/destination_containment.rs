@@ -37,8 +37,8 @@ impl ExecutorCallbacks for RecordingCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        Box::pin(async { true })
     }
 
     fn on_item_progress(

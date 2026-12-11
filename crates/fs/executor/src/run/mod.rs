@@ -46,6 +46,10 @@ mod loop_;
 mod tests;
 
 pub use loop_::execute_plan;
+
+/// Pause reason when [`ExecutorCallbacks::on_item_start`] could not commit the
+/// item's start claim. The item did not run.
+pub const CLAIM_FAILED_REASON: &str = "plan_apply.claim_failed";
 /// Test-only forward-pass item gate. Absent unless the `test-pacing` feature is
 /// on.
 #[cfg(feature = "test-pacing")]
@@ -144,11 +148,17 @@ pub enum ApplyOutcome {
 /// is an error description. The executor does NOT retry on callback failures —
 /// it logs them at `tracing::error!` level and continues.
 pub trait ExecutorCallbacks: Send + Sync {
-    /// Called when an item transitions to `applying`.
+    /// Called once before the executor touches the filesystem for an item on
+    /// the forward pass.
+    ///
+    /// Returns `true` when a committed `applying` row covers the item (the
+    /// durable start claim, astro_plan-x21gg I2). On `false` the executor does
+    /// not run the item: it pauses the run with [`CLAIM_FAILED_REASON`], so no
+    /// item reaches the filesystem without a durable record that it may have.
     fn on_item_start(
         &self,
         item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>;
 
     /// Called when an item resolves (succeeded, failed, skipped, stale).
     fn on_item_progress(
@@ -290,31 +300,72 @@ impl Default for CancellationToken {
 /// is no need for an async lock — the guard is never held across an `.await`.
 #[derive(Clone, Debug, Default)]
 pub struct SkipSet {
-    inner: Arc<Mutex<HashSet<String>>>,
+    inner: Arc<Mutex<SkipSetInner>>,
+}
+
+#[derive(Debug, Default)]
+struct SkipSetInner {
+    /// Ids the user asked to skip that the executor has not reached yet.
+    skipped: HashSet<String>,
+    /// Ids the executor has started this run. A skip can no longer stop them.
+    started: HashSet<String>,
 }
 
 impl SkipSet {
     #[must_use]
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(HashSet::new())) }
+        Self::default()
     }
 
-    /// Add an item id to the skip set.
+    /// Add an item id to the skip set, whether or not it has started.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned (only if another thread
     /// panicked while holding the lock — not reachable in normal operation).
     pub fn insert(&self, item_id: &str) {
-        self.inner.lock().expect("skip-set mutex poisoned").insert(item_id.to_owned());
+        self.inner.lock().expect("skip-set mutex poisoned").skipped.insert(item_id.to_owned());
     }
 
-    /// Remove and return true if the item was in the skip set.
+    /// Reserve a skip for an item the executor has not started, atomically
+    /// with [`SkipSet::take_or_start`]. Returns `false`, and records nothing,
+    /// when the item has already started: its outcome stands.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     #[must_use]
-    pub fn take(&self, item_id: &str) -> bool {
-        self.inner.lock().expect("skip-set mutex poisoned").remove(item_id)
+    pub fn try_skip(&self, item_id: &str) -> bool {
+        let mut inner = self.inner.lock().expect("skip-set mutex poisoned");
+        if inner.started.contains(item_id) {
+            return false;
+        }
+        inner.skipped.insert(item_id.to_owned());
+        true
+    }
+
+    /// Withdraw a reservation made by [`SkipSet::try_skip`]. Returns `false`
+    /// when the executor had already consumed it.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn withdraw(&self, item_id: &str) -> bool {
+        self.inner.lock().expect("skip-set mutex poisoned").skipped.remove(item_id)
+    }
+
+    /// The executor's check before it runs an item: `true` when the user
+    /// skipped it (the reservation is consumed), otherwise the item is marked
+    /// started, so a later [`SkipSet::try_skip`] refuses.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn take_or_start(&self, item_id: &str) -> bool {
+        let mut inner = self.inner.lock().expect("skip-set mutex poisoned");
+        if inner.skipped.remove(item_id) {
+            return true;
+        }
+        inner.started.insert(item_id.to_owned());
+        false
     }
 }
 

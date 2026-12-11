@@ -361,6 +361,12 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
         // before the outcome branches below read cumulative plan counters.
         callbacks.flush().await;
 
+        // Give back start claims the executor never used (a pause or cancel
+        // stopped it first), so they read `pending`, not maybe-started
+        // (astro_plan-x21gg PR-B). After the flush, so started items already
+        // hold their outcome.
+        callbacks.release_unstarted_claims().await;
+
         // Restore any retry accepted by this run but never executed (the
         // executor halted on cancel or pause before draining it). Runs BEFORE
         // the terminal handlers so their `cancel_orphaned_applying_items`

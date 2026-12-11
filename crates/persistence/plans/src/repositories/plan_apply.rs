@@ -447,8 +447,14 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
     Ok(ids)
 }
 
-/// Record a user's skip of one still-`pending` item, returning `false` when the
-/// row was no longer `pending`.
+/// Record a user's skip of one item that has not run, returning `false` when
+/// the row was neither `pending` nor `applying`.
+///
+/// An `applying` row here is one a start claim covers but the executor has not
+/// reached ([`claim_item_window`]), or a queued retry. The caller reserves the
+/// skip in the run's `SkipSet` first, which refuses once the executor has
+/// started the item, so this never marks a started item `skipped`
+/// (astro_plan-x21gg PR-B).
 ///
 /// Plan counters are deliberately untouched, and they can lag this row. The
 /// live executor's skip branch emits the item's terminal progress event, and
@@ -467,13 +473,105 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
 pub async fn skip_pending_item(pool: &SqlitePool, plan_id: &str, item_id: &str) -> DbResult<bool> {
     let rows = sqlx::query(
         "UPDATE plan_items SET item_state = 'skipped' \
-         WHERE id = ? AND plan_id = ? AND item_state = 'pending'",
+         WHERE id = ? AND plan_id = ? AND item_state IN ('pending', 'applying')",
     )
     .bind(item_id)
     .bind(plan_id)
     .execute(pool)
     .await?;
     Ok(rows.rows_affected() == 1)
+}
+
+/// Most items one start claim covers (astro_plan-x21gg §3.2): after a crash up
+/// to this many items read `applying` and need review, against one claim
+/// commit per window.
+pub const CLAIM_WINDOW: i64 = 32;
+
+/// Durable start claim (astro_plan-x21gg I2): in one tx, mark `applying` the
+/// `pending` items of `plan_id` whose index is in `[idx, idx + window)`, where
+/// `idx` is `item_id`'s index (nothing when `item_id` is not `pending`), then checkpoint the WAL as the apply-start
+/// intent does.
+///
+/// Returns the ids this call moved to `applying` and whether `item_id`'s row
+/// is `applying` afterwards (claimed now or earlier). The executor runs the
+/// item only on `true`. Plan counters are untouched: `items_pending` counts
+/// `pending` and `applying` alike (I5). A repeat claims nothing new.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn claim_item_window(
+    pool: &SqlitePool,
+    plan_id: &str,
+    item_id: &str,
+    window: i64,
+) -> DbResult<(Vec<String>, bool)> {
+    let mut tx = pool.begin().await?;
+    let claimed: Vec<String> = sqlx::query_scalar(
+        "UPDATE plan_items SET item_state = 'applying' \
+         WHERE plan_id = ?1 AND item_state = 'pending' \
+           AND item_index >= (SELECT item_index FROM plan_items \
+                              WHERE id = ?2 AND plan_id = ?1 AND item_state = 'pending') \
+           AND item_index < (SELECT item_index FROM plan_items \
+                             WHERE id = ?2 AND plan_id = ?1 AND item_state = 'pending') + ?3 \
+         RETURNING id",
+    )
+    .bind(plan_id)
+    .bind(item_id)
+    .bind(window)
+    .fetch_all(&mut *tx)
+    .await?;
+    let covered: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) > 0 FROM plan_items \
+         WHERE id = ? AND plan_id = ? AND item_state = 'applying'",
+    )
+    .bind(item_id)
+    .bind(plan_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if !claimed.is_empty() {
+        let mut conn = pool.acquire().await?;
+        if let Err(e) = checkpoint_intent(&mut conn).await {
+            tracing::warn!(error = %e, plan_id, "start-claim WAL checkpoint failed; the claim is committed to the WAL");
+        }
+    }
+    Ok((claimed, covered))
+}
+
+/// Give back start claims the run never used: put the listed items that are
+/// still `applying` back to `pending`, so a resume runs them and a cancel
+/// cancels them. Returns how many rows moved.
+///
+/// Call it only after the run's executor returned and its buffer flushed, with
+/// ids the run claimed but never started; those never reached the filesystem.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn release_item_claims(
+    pool: &SqlitePool,
+    plan_id: &str,
+    item_ids: &[String],
+) -> DbResult<u64> {
+    if item_ids.is_empty() {
+        return Ok(0);
+    }
+    let mut tx = pool.begin().await?;
+    let mut released = 0;
+    for id in item_ids {
+        released += sqlx::query(
+            "UPDATE plan_items SET item_state = 'pending' \
+             WHERE id = ? AND plan_id = ? AND item_state = 'applying'",
+        )
+        .bind(id)
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    }
+    tx.commit().await?;
+    Ok(released)
 }
 
 /// Batch-transition all `pending` items to `cancelled`; update plan counters.
@@ -713,14 +811,11 @@ pub struct BatchItemState<'a> {
 /// `delta_applied`, `delta_failed`, `delta_skipped` are the net counter
 /// changes for this batch.
 ///
-/// Returns the ids of the items whose row read `skipped` when their executor
-/// outcome arrived: a skip that landed after the executor had already started
-/// the item (it checks Skip once, before the operation). The executor's outcome
-/// wins, because the operation ran; the caller records the late skip in the
-/// item's event. Such a skip never touched the counters
-/// ([`skip_pending_item`]), so the batch's deltas stay correct.
-/// shortcut: a durable start claim (astro_plan-x21gg PR-B) makes a late skip
-/// impossible; until then the outcome overwrites it, as main did.
+/// A row that is already terminal is left as it is (I3). A skip cannot land
+/// on an item the executor has started: the start is claimed in the DB
+/// ([`claim_item_window`]) and in memory, where the Skip command's reservation
+/// races it atomically (`SkipSet::try_skip`), so an executor outcome never has
+/// a skip to override (astro_plan-x21gg PR-B).
 ///
 /// # Errors
 ///
@@ -732,17 +827,16 @@ pub async fn batch_flush_item_states(
     delta_applied: i64,
     delta_failed: i64,
     delta_skipped: i64,
-) -> DbResult<Vec<String>> {
-    let mut late_skips = Vec::new();
+) -> DbResult<()> {
     if states.is_empty() {
-        return Ok(late_skips);
+        return Ok(());
     }
 
     for item in states {
         // A terminal row is never overwritten (astro_plan-x21gg I3): boot
         // recovery may have marked an item interrupted, and a late flush must
         // not turn that into an outcome the executor did not record under the
-        // current owner. The one exception is a late skip, below. The counter
+        // current owner. The counter
         // deltas below are still the caller's; PR-C keys them on the rows this
         // loop changed.
         // 'refused' and 'stale' have no distinct item_state CHECK values —
@@ -766,12 +860,14 @@ pub async fn batch_flush_item_states(
         .await?
         .rows_affected();
         // The executor's own `skipped` outcome lands on the row the Skip
-        // command already wrote; only a real outcome overrides a late skip.
-        if changed == 0
-            && db_state != "skipped"
-            && override_late_skip(conn, item, db_state, stale_flag).await?
-        {
-            late_skips.push(item.item_id.to_owned());
+        // command already wrote, which is expected. Anything else is a stale
+        // flush onto a terminal row.
+        if changed == 0 && db_state != "skipped" {
+            tracing::warn!(
+                item_id = item.item_id,
+                new_state = db_state,
+                "flush found the item already terminal; row left unchanged"
+            );
         }
     }
 
@@ -793,38 +889,8 @@ pub async fn batch_flush_item_states(
     .execute(&mut *conn)
     .await?;
 
-    Ok(late_skips)
+    Ok(())
 }
-
-/// Write an executor outcome over a row a late Skip marked `skipped` (see
-/// [`batch_flush_item_states`]). Returns whether that row was `skipped`.
-async fn override_late_skip(
-    conn: &mut SqliteConnection,
-    item: &BatchItemState<'_>,
-    db_state: &str,
-    stale_flag: i64,
-) -> DbResult<bool> {
-    let overrode = sqlx::query(
-        "UPDATE plan_items SET item_state = ?, failure_reason = ?, item_stale = ? \
-         WHERE id = ? AND item_state = 'skipped'",
-    )
-    .bind(db_state)
-    .bind(item.failure_reason)
-    .bind(stale_flag)
-    .bind(item.item_id)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    Ok(overrode == 1)
-}
-
-/// Event failure code on the outcome event of an item whose Skip arrived after
-/// the executor had started it (see [`batch_flush_item_states`]).
-pub const SKIP_TOO_LATE_CODE: &str = "plan_apply.skip_too_late";
-
-/// Event message for [`SKIP_TOO_LATE_CODE`].
-pub const SKIP_TOO_LATE_MESSAGE: &str =
-    "the skip arrived after this item had started, so its outcome is recorded instead";
 
 /// Append a `plan_apply_events` row on an existing connection (for use inside
 /// a group-commit transaction).
@@ -1363,17 +1429,23 @@ mod tests {
         assert!(matches!(err, DbError::CasFailed(_)), "expected CasFailed, got {err:?}");
     }
 
+    /// I3: a flush onto a row that is already terminal changes no row. PR-A
+    /// let an outcome overwrite a late `skipped`; the start claim makes that
+    /// skip impossible, so the row is kept (astro_plan-x21gg PR-B).
     #[tokio::test]
-    async fn an_outcome_overrides_a_late_skip_and_is_reported() {
+    async fn stale_flush_after_terminal_changes_no_row() {
         let db = Database::in_memory().await.unwrap();
         db.migrate().await.unwrap();
         setup_with_approved_plan(&db, "p-ls", 2).await;
         cas_approved_to_applying(db.pool(), "p-ls", "run-ls", "test-token", 2, 2).await.unwrap();
         assert!(skip_pending_item(db.pool(), "p-ls", "p-ls-item-0").await.unwrap());
-        assert!(skip_pending_item(db.pool(), "p-ls", "p-ls-item-1").await.unwrap());
+        sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = 'p-ls-item-1'")
+            .execute(db.pool())
+            .await
+            .unwrap();
 
         let mut conn = db.pool().acquire().await.unwrap();
-        let late = batch_flush_item_states(
+        batch_flush_item_states(
             &mut conn,
             "p-ls",
             &[
@@ -1383,26 +1455,67 @@ mod tests {
                     failure_reason: None,
                     is_stale: false,
                 },
-                // The executor's own skip of a skipped row is no late skip.
                 BatchItemState {
                     item_id: "p-ls-item-1",
-                    new_state: "skipped",
+                    new_state: "succeeded",
                     failure_reason: None,
                     is_stale: false,
                 },
             ],
-            1,
+            2,
             0,
-            1,
+            0,
         )
         .await
         .unwrap();
         drop(conn);
 
-        assert_eq!(late, vec!["p-ls-item-0".to_owned()]);
         let items = plans_repo::list_plan_items(db.pool(), "p-ls").await.unwrap();
-        assert_eq!(items[0].item_state, "succeeded");
-        assert_eq!(items[1].item_state, "skipped");
+        assert_eq!(items[0].item_state, "skipped", "a terminal skip is never overwritten");
+        assert_eq!(items[1].item_state, "failed", "a terminal failure is never overwritten");
+    }
+
+    /// The claim marks `applying` at most `window` pending items, in index
+    /// order from the claimed item, and leaves terminal rows and earlier items
+    /// alone. A repeat claims nothing new.
+    #[tokio::test]
+    async fn claim_window_never_exceeds_32_and_is_index_ordered() {
+        let db = Database::in_memory().await.unwrap();
+        db.migrate().await.unwrap();
+        setup_with_approved_plan(&db, "p-cw", 40).await;
+        cas_approved_to_applying(db.pool(), "p-cw", "run-cw", "test-token", 40, 40).await.unwrap();
+        // item-4 is already skipped and must stay so.
+        assert!(skip_pending_item(db.pool(), "p-cw", "p-cw-item-4").await.unwrap());
+
+        let (claimed, covered) =
+            claim_item_window(db.pool(), "p-cw", "p-cw-item-2", CLAIM_WINDOW).await.unwrap();
+        assert!(covered);
+        let expected: Vec<String> =
+            (2..34).filter(|i| *i != 4).map(|i| format!("p-cw-item-{i}")).collect();
+        let mut got = claimed.clone();
+        got.sort_by_key(|id| id.rsplit('-').next().unwrap().parse::<u32>().unwrap());
+        assert_eq!(got, expected, "32 slots from the claimed index, minus the skipped one");
+
+        let items = plans_repo::list_plan_items(db.pool(), "p-cw").await.unwrap();
+        let applying = items.iter().filter(|i| i.item_state == "applying").count();
+        assert_eq!(applying, 31);
+        assert_eq!(items[0].item_state, "pending", "items before the window stay pending");
+        assert_eq!(items[4].item_state, "skipped");
+        assert_eq!(items[34].item_state, "pending", "items past the window stay pending");
+
+        let (again, covered) =
+            claim_item_window(db.pool(), "p-cw", "p-cw-item-2", CLAIM_WINDOW).await.unwrap();
+        assert!(covered, "the earlier claim still covers the item");
+        assert!(again.is_empty(), "a repeat claims nothing new");
+
+        let (_, skipped_covered) =
+            claim_item_window(db.pool(), "p-cw", "p-cw-item-4", CLAIM_WINDOW).await.unwrap();
+        assert!(!skipped_covered, "a skipped item is never covered");
+
+        let released = release_item_claims(db.pool(), "p-cw", &claimed).await.unwrap();
+        assert_eq!(released, 31);
+        let items = plans_repo::list_plan_items(db.pool(), "p-cw").await.unwrap();
+        assert!(items.iter().all(|i| i.item_state == "pending" || i.id == "p-cw-item-4"));
     }
 
     #[tokio::test]

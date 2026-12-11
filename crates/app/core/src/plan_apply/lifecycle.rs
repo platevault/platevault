@@ -620,7 +620,9 @@ pub async fn skip_plan_item(
         )
     })?;
 
-    if item.item_state != "pending" {
+    // `applying` is a start claim or a queued retry the executor may not have
+    // reached yet; the SkipSet reservation below decides (astro_plan-x21gg).
+    if !matches!(item.item_state.as_str(), "pending" | "applying") {
         return Err(ContractError::new(
             ErrorCode::ItemNotPending,
             format!("item {} is not pending; current state is '{}'", item_id, item.item_state),
@@ -655,14 +657,38 @@ pub async fn skip_plan_item(
         )
     })?;
 
-    // Commit the skip before the item stops being eligible to run. The
+    // Reserve the skip in memory first, atomically with the executor's start
+    // check: once the executor has started the item, the reservation is
+    // refused and its outcome stands. A skip can then never land on an item
+    // that ran (astro_plan-x21gg PR-B; this replaces PR-A's rule that the
+    // outcome overwrote a late skip).
+    if !skip_set.try_skip(item_id) {
+        return Err(ContractError::new(
+            ErrorCode::ItemNotPending,
+            format!("item {item_id} has already started; it was not skipped"),
+            ErrorSeverity::Blocking,
+            false,
+        ));
+    }
+
+    // Then commit the skip before the item stops being eligible to run. The
     // SkipSet is what stops the live executor, but it is process memory that
     // `resume_plan` rebuilds empty, so a pause or a crash between here and the
     // executor reaching the item would otherwise put a deliberately skipped
     // destructive item back on the forward pass. `resume_plan` and the
     // executor's forward loop both treat a `skipped` row as terminal.
-    let persisted = apply_repo::skip_pending_item(pool, plan_id, item_id).await.map_err(db_err)?;
-    if !persisted {
+    // If the write fails, withdraw the reservation. When the executor already
+    // consumed it, it records the item `skipped` itself, so the skip stands.
+    let persisted = match apply_repo::skip_pending_item(pool, plan_id, item_id).await {
+        Ok(persisted) => persisted,
+        Err(e) => {
+            if skip_set.withdraw(item_id) {
+                return Err(db_err(e));
+            }
+            true
+        }
+    };
+    if !persisted && skip_set.withdraw(item_id) {
         return Err(ContractError::new(
             ErrorCode::ItemNotPending,
             format!("item {item_id} is no longer pending; it was not skipped"),
@@ -670,8 +696,6 @@ pub async fn skip_plan_item(
             false,
         ));
     }
-
-    skip_set.insert(item_id);
 
     Ok(PlanItemSkipResponse { item_id: item_id.to_owned(), new_state: "skipped".to_owned() })
 }

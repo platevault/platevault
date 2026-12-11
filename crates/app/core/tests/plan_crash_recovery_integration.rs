@@ -64,6 +64,18 @@ async fn seed_running_plan(
     root_id: &str,
     items: &[Item<'_>],
 ) -> (Vec<String>, String) {
+    seed_plan(pool, plan_id, root_id, items, true).await
+}
+
+/// Insert an approved plan with `items`, as [`seed_running_plan`] does, and
+/// start its run only when `start_run` is set.
+async fn seed_plan(
+    pool: &SqlitePool,
+    plan_id: &str,
+    root_id: &str,
+    items: &[Item<'_>],
+    start_run: bool,
+) -> (Vec<String>, String) {
     plans_repo::insert_plan(
         pool,
         &plans_repo::InsertPlan {
@@ -109,6 +121,9 @@ async fn seed_running_plan(
     }
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review").await.expect("ready");
     support::set_approved(pool, plan_id, "2026-12-01T00:00:00Z", TOKEN).await.expect("approve");
+    if !start_run {
+        return (ids, String::new());
+    }
     let run_id = Uuid::new_v4().to_string();
     let n = i64::try_from(items.len()).expect("count");
     apply_repo::cas_approved_to_applying(pool, plan_id, &run_id, TOKEN, n, n)
@@ -578,4 +593,111 @@ async fn interrupted_message_warns_and_promises_no_unavailable_action() {
     .await
     .expect("the finished plan's failed items are retryable");
     assert_eq!(retry.items_total, 1, "the retry carries the interrupted item");
+}
+
+// ── PR-B: durable start claim (I2) ───────────────────────────────────────────
+
+/// A database on disk, so two runtimes (before and after the crash) can open it.
+async fn open_file_db(path: &Path) -> persistence_core::Database {
+    let url = format!("sqlite://{}?mode=rwc", path.to_str().expect("utf-8 db path"));
+    let db = persistence_core::Database::connect(&url).await.expect("open db");
+    db.migrate().await.expect("migrate");
+    db
+}
+
+/// Run `apply_plan` on its own runtime until `finished` moves are done on disk
+/// and the executor parks at the next item, then drop the runtime without a
+/// flush: what a crash leaves. Returns the item ids.
+fn apply_then_crash(db_path: &Path, dir: &Path, plan: &str, moves: usize) -> Vec<String> {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let ids = rt.block_on(async {
+        let db = open_file_db(db_path).await;
+        let bus = audit::bus::EventBus::with_pool(db.pool().clone());
+        let root = register_root(db.pool(), dir).await;
+        let names: Vec<(String, String)> =
+            (0..=moves).map(|i| (format!("raw/{i}.fits"), format!("out/{i}.fits"))).collect();
+        for (from, _) in &names {
+            write(&dir.join(from), from.as_bytes());
+        }
+        let items: Vec<Item<'_>> =
+            names.iter().map(|(f, t)| Item::new("move", f.as_str(), t.as_str())).collect();
+        let (ids, _) = seed_plan(db.pool(), plan, &root, &items, false).await;
+
+        let gate = fs_executor::run::pacing::ItemGate::install(plan);
+        // Let the first `moves` items through; the next one parks.
+        gate.release(moves);
+        app_core::plan_apply::apply_plan(db.pool(), &bus, plan, TOKEN, None).await.expect("apply");
+        for _ in 0..=moves {
+            gate.wait_for_arrival().await;
+        }
+        for (_, to) in names.iter().take(moves) {
+            assert!(dir.join(to).exists(), "move to {to} ran before the crash");
+        }
+        // The crash: the gate stays installed, so the executor stays parked
+        // until the runtime drops it, with its buffered outcomes unflushed.
+        std::mem::forget(gate);
+        ids
+    });
+    rt.shutdown_background();
+    ids
+}
+
+/// Crash after the move ran but before its outcome flushed. The start claim
+/// left the item `applying`, so recovery marks it interrupted. On main it read
+/// `pending`, as if it never started.
+#[test]
+fn item_in_flight_at_crash_is_interrupted_not_pending() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("crash.db");
+    let plan = Uuid::new_v4().to_string();
+    let ids = apply_then_crash(&db_path, dir.path(), &plan, 1);
+
+    tokio::runtime::Runtime::new().expect("runtime").block_on(async {
+        let db = open_file_db(&db_path).await;
+        boot(db.pool()).await;
+        assert_interrupted(db.pool(), &plan, &ids[0]).await;
+        assert_no_succeeded(db.pool(), &plan).await;
+        assert_eq!(plan_state(db.pool(), &plan).await, "paused");
+    });
+}
+
+/// Five moves done, none flushed, then a crash. Recovery marks all five
+/// interrupted and resume does not run them again: their sources are gone and
+/// their destinations stay as the moves left them. On main they read `pending`
+/// and resume re-ran them.
+#[test]
+fn finished_but_unflushed_items_are_interrupted_not_rerun() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("crash.db");
+    let plan = Uuid::new_v4().to_string();
+    let ids = apply_then_crash(&db_path, dir.path(), &plan, 5);
+
+    tokio::runtime::Runtime::new().expect("runtime").block_on(async {
+        let db = open_file_db(&db_path).await;
+        let bus = audit::bus::EventBus::with_pool(db.pool().clone());
+        boot(db.pool()).await;
+        for id in ids.iter().take(5) {
+            assert_interrupted(db.pool(), &plan, id).await;
+        }
+        let run_id = apply_repo::get_active_run(db.pool(), &plan)
+            .await
+            .expect("run")
+            .expect("an open run")
+            .id;
+        app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
+        support::wait_plan_terminal(db.pool(), &plan).await;
+
+        for (i, id) in ids.iter().take(5).enumerate() {
+            assert_eq!(item_row(db.pool(), id).await.0, "failed", "item {i} not re-run");
+            assert!(dir.path().join(format!("out/{i}.fits")).exists());
+        }
+        let reran = events(db.pool(), &plan)
+            .await
+            .into_iter()
+            .filter(|e| {
+                e.2 == "succeeded" && ids.iter().take(5).any(|id| e.0.as_deref() == Some(id))
+            })
+            .count();
+        assert_eq!(reran, 0, "resume wrote no outcome for an interrupted item");
+    });
 }

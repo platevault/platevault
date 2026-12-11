@@ -15,7 +15,7 @@ use crate::ops::path_gate;
 use super::dispatch::{execute_item, ResolvedItemPaths};
 use super::{
     ApplyOutcome, CancellationToken, ExecutorCallbacks, ExecutorItem, ExecutorItemAction,
-    ItemProgressEvent, RetryQueue, SkipSet, TerminalCounts,
+    ItemProgressEvent, RetryQueue, SkipSet, TerminalCounts, CLAIM_FAILED_REASON,
 };
 
 /// Execute an ordered list of items sequentially.
@@ -87,8 +87,9 @@ async fn drive_plan<C: ExecutorCallbacks>(
             break;
         }
 
-        // Check user-requested skip.
-        if skip_set.take(&item.id) {
+        // Check user-requested skip. Atomically with a late `try_skip`: once
+        // this marks the item started, a skip is refused (astro_plan-x21gg).
+        if skip_set.take_or_start(&item.id) {
             tracing::debug!(item_id = %item.id, "user-skipped item");
             callbacks
                 .on_item_progress(ItemProgressEvent::terminal(
@@ -115,7 +116,9 @@ async fn drive_plan<C: ExecutorCallbacks>(
         // every item — the same boundary already used for cancel/skip —
         // picks up a retry filed against ANY already-passed item, matching
         // this loop's "never mid-item" invariant.
-        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel).await {
+        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel, skip_set)
+            .await
+        {
             DrainOutcome::Continue => {}
             DrainOutcome::Cancelled => {
                 cancelled = true;
@@ -137,7 +140,9 @@ async fn drive_plan<C: ExecutorCallbacks>(
         if retry_queue.close_if_empty() {
             break;
         }
-        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel).await {
+        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel, skip_set)
+            .await
+        {
             DrainOutcome::Continue => {}
             DrainOutcome::Cancelled => return ApplyOutcome::Cancelled(counts),
             DrainOutcome::Pause(reason) => return ApplyOutcome::Paused { reason, counts },
@@ -222,6 +227,7 @@ async fn drain_retries<C: ExecutorCallbacks>(
     callbacks: &C,
     counts: &mut TerminalCounts,
     cancel: &CancellationToken,
+    skip_set: &SkipSet,
 ) -> DrainOutcome {
     let drained = retry_queue.drain_all();
     let mut remaining = drained.iter();
@@ -237,6 +243,20 @@ async fn drain_retries<C: ExecutorCallbacks>(
             retry_queue.orphan(std::iter::once(retry_id.clone()));
             continue;
         };
+        // A queued retry the user skipped before it ran is skipped, not run.
+        if skip_set.take_or_start(retry_id) {
+            callbacks
+                .on_item_progress(ItemProgressEvent::terminal(
+                    retry_id.clone(),
+                    "applying",
+                    "skipped",
+                    None,
+                    None,
+                ))
+                .await;
+            counts.skipped += 1;
+            continue;
+        }
         // `retry_plan_item` already transitioned the DB row `failed ->
         // applying` before queuing, so `on_item_start` (which would
         // double-decrement `items_pending`) must NOT run again, and the
@@ -383,6 +403,15 @@ pub mod pacing {
     }
 }
 
+/// Ask the callbacks for the item's durable start claim; log a refusal.
+async fn claim_start<C: ExecutorCallbacks>(callbacks: &C, item_id: &str) -> bool {
+    let claimed = callbacks.on_item_start(item_id).await;
+    if !claimed {
+        tracing::error!(item_id, "start claim not committed; pausing before the item runs");
+    }
+    claimed
+}
+
 /// Outcome of processing a single item through the gate/execute pipeline.
 enum ItemOutcome {
     /// Resolved (terminal or otherwise) — the caller should move on.
@@ -434,9 +463,11 @@ async fn process_single_item<C: ExecutorCallbacks>(
         return ItemOutcome::Continue;
     }
 
-    // Notify start.
-    if emit_start {
-        callbacks.on_item_start(&item.id).await;
+    // Durable start claim (astro_plan-x21gg I2): no item reaches the
+    // filesystem unless a committed `applying` row covers it. A retry's row is
+    // already `applying` (`retry_plan_item`).
+    if emit_start && !claim_start(callbacks, &item.id).await {
+        return ItemOutcome::Pause(CLAIM_FAILED_REASON.to_owned());
     }
 
     let resolved_paths = match resolve_item_paths(item) {

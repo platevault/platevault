@@ -2924,14 +2924,13 @@ async fn skip_and_retry_are_refused_while_recovery_holds_the_plan() {
     assert_eq!((failed_count, skipped, pending_count), (2, 0, 1), "recount from the rows");
 }
 
-/// A Skip that lands after the executor started an item (it checks Skip once,
-/// before the operation) must not leave a finished item reading `skipped`.
-/// The success flush wins, as on main, and the item's one event records that
-/// the skip came too late. The counters agree with the row.
-/// shortcut: PR-B's start claim closes this window; this keeps PR-A no worse
-/// than main.
+/// A Skip that arrives after the executor started an item is refused, so a
+/// finished item never reads `skipped` and needs no override (astro_plan-x21gg
+/// PR-B; this replaces PR-A's rule that the success flush overwrote a late
+/// skip). The start claim makes the row `applying` first; the success flush
+/// then moves it to `succeeded` with one plain event.
 #[tokio::test]
-async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
+async fn a_skip_after_the_start_is_refused_and_the_outcome_stands() {
     let (db, bus) = setup().await;
     let plan_id = "p-late-skip";
     let run_id = "run-late-skip";
@@ -2941,6 +2940,7 @@ async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
         .await
         .unwrap();
     register_fake_active_run(plan_id);
+    let skip_set = active_runs().get(plan_id).unwrap().skip_set.clone();
     let callbacks = PlanApplyCallbacks::new(
         db.pool().clone(),
         bus,
@@ -2948,12 +2948,17 @@ async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
         run_id.to_owned(),
         None,
     );
-    // The test owns the flush boundary: no auto-flush before the late Skip.
     callbacks.hold_auto_flush();
 
-    // The executor passed its Skip check and finished the move; the success
-    // is buffered, not yet flushed.
-    callbacks.on_item_start(item_id).await;
+    // The executor's start check, then the durable claim.
+    assert!(!skip_set.take_or_start(item_id), "not skipped, so started");
+    assert!(callbacks.on_item_start(item_id).await, "the claim is committed");
+    assert_eq!(item_state_and_reason(&db, item_id).await.0, "applying");
+
+    let err = skip_plan_item(db.pool(), plan_id, item_id).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::ItemNotPending, "a started item cannot be skipped");
+    assert_eq!(item_state_and_reason(&db, item_id).await.0, "applying", "the skip wrote nothing");
+
     callbacks
         .on_item_progress(ItemProgressEvent {
             item_id: item_id.to_owned(),
@@ -2968,8 +2973,6 @@ async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
         })
         .await;
     assert_eq!(callbacks.buffered_len(), 1, "the success is still buffered");
-    // The late Skip still finds the row `pending` and persists `skipped`.
-    skip_plan_item(db.pool(), plan_id, item_id).await.expect("the late skip is accepted");
     callbacks.flush().await;
     active_runs().remove(plan_id);
 
@@ -2981,16 +2984,57 @@ async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(
-        events,
-        vec![(
-            "skipped".to_owned(),
-            "succeeded".to_owned(),
-            Some(apply_repo::SKIP_TOO_LATE_CODE.to_owned())
-        )],
-        "one event, saying the skip came too late"
-    );
+    assert_eq!(events, vec![("pending".to_owned(), "succeeded".to_owned(), None)]);
     assert_eq!(plan_counters(&db, plan_id).await, (1, 0, 0, 0));
+}
+
+/// A skip of an item the run claimed but has not reached is accepted: the
+/// claimed row reads `applying`, and the executor consumes the reservation.
+#[tokio::test]
+async fn a_skip_of_a_claimed_but_unstarted_item_is_accepted() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-claimed-skip";
+    insert_approved_plan_with_items(&db, plan_id, 2).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, "run-cs", "test-token", 2, 2)
+        .await
+        .unwrap();
+    register_fake_active_run(plan_id);
+    let skip_set = active_runs().get(plan_id).unwrap().skip_set.clone();
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-cs".into(), None);
+    let first = format!("{plan_id}-item-0");
+    let second = format!("{plan_id}-item-1");
+    assert!(!skip_set.take_or_start(&first));
+    assert!(callbacks.on_item_start(&first).await);
+    assert_eq!(item_state_and_reason(&db, &second).await.0, "applying", "the window covers it");
+
+    let resp = skip_plan_item(db.pool(), plan_id, &second).await.expect("not started yet");
+    assert_eq!(resp.new_state, "skipped");
+    assert_eq!(item_state_and_reason(&db, &second).await.0, "skipped");
+    assert!(skip_set.take_or_start(&second), "the executor finds the reservation");
+    active_runs().remove(plan_id);
+}
+
+/// Claims the run did not use go back to `pending` after the run stops, so a
+/// resume runs them and a crash later does not report them interrupted.
+#[tokio::test]
+async fn unused_claims_are_released_to_pending() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-release";
+    insert_approved_plan_with_items(&db, plan_id, 3).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, "run-rel", "test-token", 3, 3)
+        .await
+        .unwrap();
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-rel".into(), None);
+    let first = format!("{plan_id}-item-0");
+    assert!(callbacks.on_item_start(&first).await);
+    callbacks.release_unstarted_claims().await;
+
+    assert_eq!(item_state_and_reason(&db, &first).await.0, "applying", "the started item stays");
+    for i in 1..3 {
+        assert_eq!(item_state_and_reason(&db, &format!("{plan_id}-item-{i}")).await.0, "pending");
+    }
 }
 
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────

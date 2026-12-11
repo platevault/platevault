@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -49,30 +50,13 @@ struct OpEventPayload {
     payload: serde_json::Value,
 }
 
-/// The prior state and failure detail an item's outcome event records. An item
-/// in `late_skips` was skipped after the executor had started it
-/// ([`apply_repo::batch_flush_item_states`]): its event reads `skipped` before
-/// the outcome, and an outcome with no failure of its own carries the
-/// skip-too-late note.
-fn outcome_event_detail<'a>(
-    item: &'a BufferedItem,
-    late_skips: &[String],
-) -> (&'a str, Option<apply_repo::EventFailure<'a>>) {
-    let own = item.failure_code.as_deref().map(|code| apply_repo::EventFailure {
+/// The failure detail an item's outcome event records.
+fn event_failure(item: &BufferedItem) -> Option<apply_repo::EventFailure<'_>> {
+    item.failure_code.as_deref().map(|code| apply_repo::EventFailure {
         code,
         message: item.failure_message.as_deref().unwrap_or(""),
         recoverable: item.failure_recoverable.unwrap_or(false),
-    });
-    if !late_skips.contains(&item.item_id) {
-        return (item.prior_state.as_str(), own);
-    }
-    tracing::warn!(item_id = %item.item_id, "a skip arrived after the item had started; its outcome is recorded");
-    let late = apply_repo::EventFailure {
-        code: apply_repo::SKIP_TOO_LATE_CODE,
-        message: apply_repo::SKIP_TOO_LATE_MESSAGE,
-        recoverable: false,
-    };
-    ("skipped", Some(own.unwrap_or(late)))
+    })
 }
 
 // ── Flush buffer ──────────────────────────────────────────────────────────────
@@ -105,6 +89,15 @@ pub(super) struct PlanApplyCallbacks {
     pub(super) op_emitter: Option<OpEventEmitter>,
     /// Buffered items awaiting the next flush transaction.
     buffer: Mutex<FlushBuffer>,
+    /// Start claims of this run (astro_plan-x21gg PR-B).
+    claims: Mutex<Claims>,
+}
+
+/// Which items this run's start claims cover, and which of them it started.
+#[derive(Default)]
+struct Claims {
+    claimed: HashSet<String>,
+    started: HashSet<String>,
 }
 
 impl PlanApplyCallbacks {
@@ -115,7 +108,65 @@ impl PlanApplyCallbacks {
         run_id: String,
         op_emitter: Option<OpEventEmitter>,
     ) -> Self {
-        Self { pool, bus, plan_id, run_id, op_emitter, buffer: Mutex::new(FlushBuffer::new()) }
+        Self {
+            pool,
+            bus,
+            plan_id,
+            run_id,
+            op_emitter,
+            buffer: Mutex::new(FlushBuffer::new()),
+            claims: Mutex::new(Claims::default()),
+        }
+    }
+
+    /// Put back to `pending` the items this run claimed but never started, so
+    /// a resume runs them and a cancel cancels them. Call after the executor
+    /// returned and [`Self::flush`] ran. A failure is logged: the items stay
+    /// `applying`, which a later recovery reports as interrupted.
+    pub(super) async fn release_unstarted_claims(&self) {
+        let unstarted: Vec<String> = {
+            let claims = self.claims.lock().expect("claims poisoned");
+            claims.claimed.difference(&claims.started).cloned().collect()
+        };
+        if let Err(e) = apply_repo::release_item_claims(&self.pool, &self.plan_id, &unstarted).await
+        {
+            tracing::error!(error = %e, plan_id = %self.plan_id, count = unstarted.len(), "could not release unused start claims; the items stay applying");
+        }
+    }
+
+    /// Claim the item's start window unless an earlier claim covers it.
+    async fn claim_start(&self, item_id: &str) -> bool {
+        {
+            let mut claims = self.claims.lock().expect("claims poisoned");
+            claims.started.insert(item_id.to_owned());
+            if claims.claimed.contains(item_id) {
+                return true;
+            }
+        }
+        match apply_repo::claim_item_window(
+            &self.pool,
+            &self.plan_id,
+            item_id,
+            apply_repo::CLAIM_WINDOW,
+        )
+        .await
+        {
+            Ok((claimed, covered)) => {
+                let mut claims = self.claims.lock().expect("claims poisoned");
+                claims.claimed.extend(claimed);
+                if covered {
+                    claims.claimed.insert(item_id.to_owned());
+                } else {
+                    claims.started.remove(item_id);
+                }
+                covered
+            }
+            Err(e) => {
+                tracing::error!(error = %e, item_id, "start claim failed");
+                self.claims.lock().expect("claims poisoned").started.remove(item_id);
+                false
+            }
+        }
     }
 
     /// Test-only flush boundary: hold the 250 ms auto-flush for an hour, so
@@ -207,7 +258,7 @@ impl PlanApplyCallbacks {
             }
         };
 
-        let late_skips = match apply_repo::batch_flush_item_states(
+        if let Err(e) = apply_repo::batch_flush_item_states(
             &mut tx,
             plan_id,
             &batch_states,
@@ -217,16 +268,13 @@ impl PlanApplyCallbacks {
         )
         .await
         {
-            Ok(late_skips) => late_skips,
-            Err(e) => {
-                tracing::error!(error = %e, "group-commit flush: batch_flush_item_states failed");
-                return;
-            }
-        };
+            tracing::error!(error = %e, "group-commit flush: batch_flush_item_states failed");
+            return;
+        }
 
         // plan_apply_events — one row per item.
         for item in &items {
-            let (prior_state, failure_ref) = outcome_event_detail(item, &late_skips);
+            let failure_ref = event_failure(item);
             let rollback_ref = item.rollback_attempted.then(|| apply_repo::EventRollback {
                 attempted: item.rollback_attempted,
                 outcome: item.rollback_outcome.as_str(),
@@ -239,7 +287,7 @@ impl PlanApplyCallbacks {
                 run_id,
                 plan_id,
                 Some(item.item_id.as_str()),
-                prior_state,
+                item.prior_state.as_str(),
                 item.new_state.as_str(),
                 item.at.as_str(),
                 failure_ref.as_ref(),
@@ -381,7 +429,7 @@ impl PlanApplyCallbacks {
 
         let mut tx = self.pool.begin().await?;
 
-        let late_skips = apply_repo::batch_flush_item_states(
+        apply_repo::batch_flush_item_states(
             &mut tx,
             plan_id,
             &batch_states,
@@ -393,7 +441,7 @@ impl PlanApplyCallbacks {
         .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
 
         for item in items {
-            let (prior_state, failure_ref) = outcome_event_detail(item, &late_skips);
+            let failure_ref = event_failure(item);
             let rollback_ref = item.rollback_attempted.then(|| apply_repo::EventRollback {
                 attempted: item.rollback_attempted,
                 outcome: item.rollback_outcome.as_str(),
@@ -405,7 +453,7 @@ impl PlanApplyCallbacks {
                 run_id,
                 plan_id,
                 Some(item.item_id.as_str()),
-                prior_state,
+                item.prior_state.as_str(),
                 item.new_state.as_str(),
                 item.at.as_str(),
                 failure_ref.as_ref(),
@@ -456,14 +504,14 @@ impl PlanApplyCallbacks {
 impl ExecutorCallbacks for PlanApplyCallbacks {
     fn on_item_start(
         &self,
-        _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        // The per-item 'applying' DB write (item_start_applying) is dropped in
-        // the group-commit design: items flush from pending → terminal in one
-        // batch tx. cancel_orphaned_applying_items is unaffected — it only
-        // targets items flipped to 'applying' by retry_plan_item, which writes
-        // directly via item_retry_applying (not buffered).
-        Box::pin(std::future::ready(()))
+        item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        // Durable start claim (astro_plan-x21gg I2): the first start in a
+        // window commits `applying` for up to CLAIM_WINDOW pending items, so a
+        // crash leaves every maybe-started item `applying` (recovery marks it
+        // interrupted), never `pending`. Terminal states still group-commit.
+        let item_id = item_id.to_owned();
+        Box::pin(async move { self.claim_start(&item_id).await })
     }
 
     fn on_item_progress(
