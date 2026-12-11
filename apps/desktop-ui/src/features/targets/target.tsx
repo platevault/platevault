@@ -30,7 +30,7 @@
  * shows, in My targets or not. Without a site or Home's criteria the planning
  * values read unknown with that reason; an unsaved Target reads as missing.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
 import { useState } from "react"
@@ -44,6 +44,7 @@ import {
   type NoWindowReason,
   type ProjectGaps,
   type RigSelection,
+  type SessionSummary,
   type SkyCoordinates,
   type TargetRow_Serialize,
   type TargetsBasis_Serialize,
@@ -61,14 +62,16 @@ import { DarkLine, MoonLine } from "@/components/domain/sky-lines"
 import { type GradeBadge, GradeBadges } from "@/components/domain/grade-badges"
 import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
+import { libraryQuery } from "@/api/query"
+import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
 import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
-import { channelCoverageText, coverageByChannel } from "./coverage"
+import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
-import { gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
+import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
 import { bandGrades, capturedText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
@@ -139,6 +142,8 @@ function TargetBody({
   const projects = useQuery(openProjectsQuery())
   const open = openProjects(projects.data)
   const channels = coverageByChannel(coverage.data)
+  const sessionRows = sessionRowsOf(coverage.data)
+  const summaries = useSessionSummaries(sessionRows.map((r) => r.sessionId))
 
   const keys = windows.data?.nights.flatMap((n) => n.windows.map((w) => w.key)) ?? []
   const exportAction: Action = {
@@ -192,6 +197,7 @@ function TargetBody({
               ...channels.map((c) => ({ label: c.channel ?? m.palette_session_no_filter(), value: channelCoverageText(m, c) })),
             ]}
           />
+          {sessionRows.length > 0 ? <SessionRowsTable m={m} rows={sessionRows} summaries={summaries} /> : null}
           {coverage.error ? (
             <ActionError message={readFailure(m, coverage.error)} onRetry={() => void coverage.refetch()} />
           ) : coverage.isPending ? (
@@ -389,4 +395,42 @@ function coordinatesText(c: SkyCoordinates): string {
 function angularText(size: AngularSize): string | null {
   if (size.majorArcmin === null) return null
   return size.minorArcmin === null ? `${numberText(size.majorArcmin)}′` : `${numberText(size.majorArcmin)}′ × ${numberText(size.minorArcmin)}′`
+}
+
+interface SessionRow {
+  sessionId: string
+  channels: string[]
+  available: boolean
+}
+
+/** Each session the coverage names, once, with the channels it contributed to. */
+function sessionRowsOf(coverage: Parameters<typeof coverageSessions>[0]): SessionRow[] {
+  const channels = coverageByChannel(coverage)
+  return coverageSessions(coverage).map((s) => ({ ...s, channels: channels.filter((c) => c.sessionIds.includes(s.sessionId)).map((c) => c.channel ?? "–") }))
+}
+
+/** The Target's sessions by night, filter, rig and frames; a session or rig not read yet shows a dash. */
+function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRow[]; summaries: ReadonlyMap<string, SessionSummary> }) {
+  const equipment = useQuery(equipmentQuery())
+  // Same keys as useSessionSummaries, so these read the cache; only the confirmed rig association is kept.
+  const ids = [...new Set(rows.map((r) => r.sessionId))]
+  const reads = useQueries({ queries: ids.map((id) => libraryQuery("librarySession", id)) })
+  const rigIds = new Map<string, string>()
+  reads.forEach((read, i) => {
+    const rig = read.data?.detail.associations.find((a) => a.kind === "equipment" && a.state === "confirmed" && a.subjectId !== null)
+    if (rig) rigIds.set(ids[i]!, rig.subjectId!)
+  })
+  // A confirmed rig the equipment list doesn't hold stays unnamed.
+  const rigName = (r: SessionRow) => equipment.data?.find((e) => e.id === rigIds.get(r.sessionId))?.name ?? null
+  const night = (r: SessionRow) => {
+    const summary = summaries.get(r.sessionId)
+    return summary ? keyParts(summary.session.key).night : null
+  }
+  const columns: Column<SessionRow>[] = [
+    { id: "night", header: m.session_observing_night(), rowHeader: true, sortValue: night, cell: (r) => (night(r) ? formatNight(night(r)!, true) : "–") },
+    { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channels.join(", "), cell: (r) => [formatList(r.channels), ...(r.available ? [] : [m.status_offline()])].join(" · ") },
+    { id: "rig", header: m.sessions_column_rig(), sortValue: (r) => rigName(r) ?? "", cell: (r) => rigName(r) ?? "–" },
+    { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.captureCount ?? null, cell: (r) => (summaries.has(r.sessionId) ? formatCount(summaries.get(r.sessionId)!.captureCount) : "–") },
+  ]
+  return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.sessionId} empty={m.target_no_sessions()} />
 }
