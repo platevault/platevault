@@ -37,6 +37,9 @@ struct BufferedItem {
     rollback_outcome: RollbackOutcome,
     rollback_message: Option<String>,
     audit_entry: AuditLogEntry,
+    /// FR-007: a rollback attempt is its own audit event, carrying the
+    /// rollback's real outcome; `None` when no rollback was attempted.
+    rollback_audit_entry: Option<AuditLogEntry>,
     /// Pre-serialised `PlanItemProgress` payload for the events-table row.
     bus_payload_json: String,
     /// Data for the live long-op projection emit after the flush (best-effort,
@@ -257,6 +260,11 @@ impl PlanApplyCallbacks {
             {
                 tracing::error!(item_id = %item.item_id, error = %e, "group-commit flush: insert_audit_entry_conn failed");
             }
+            if let Some(rollback) = item.rollback_audit_entry.as_ref() {
+                if let Err(e) = audit_writes::insert_audit_entry_conn(&mut tx, rollback).await {
+                    tracing::error!(item_id = %item.item_id, error = %e, "group-commit flush: rollback audit insert failed");
+                }
+            }
         }
 
         // events — one row per item (the log forwarder wakes once per flush
@@ -412,6 +420,10 @@ impl PlanApplyCallbacks {
                 rollback_ref.as_ref(),
             )
             .await;
+            // FR-007: the rollback attempt keeps its own audit event on retry.
+            if let Some(rollback) = item.rollback_audit_entry.as_ref() {
+                let _ = audit_writes::insert_audit_entry_conn(&mut tx, rollback).await;
+            }
         }
 
         tx.commit().await
@@ -519,6 +531,17 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
                 audit_entry = audit_entry.with_reason_code(reason);
             }
 
+            let rollback_audit_entry = event.rollback_attempted.then(|| {
+                rollback_audit_entry(
+                    &self.plan_id,
+                    &self.run_id,
+                    &item_id,
+                    event.failure.as_ref().map(|f| f.code.as_str()),
+                    event.rollback_outcome,
+                    event.rollback_message.as_deref(),
+                )
+            });
+
             let op_event = self.op_emitter.as_ref().map(|_| {
                 let event_type = match event.new_state.as_str() {
                     "succeeded" => OperationEventType::ItemApplied,
@@ -553,6 +576,7 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
                 rollback_outcome: event.rollback_outcome,
                 rollback_message: event.rollback_message,
                 audit_entry,
+                rollback_audit_entry,
                 bus_payload_json,
                 op_event,
             };
@@ -568,6 +592,42 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
             }
         })
     }
+}
+
+/// The FR-007 audit event for one rollback attempt. Its outcome is the
+/// rollback's own result (`applied` only when the copy was removed), so a
+/// rollback is never assumed to succeed.
+fn rollback_audit_entry(
+    plan_id: &str,
+    run_id: &str,
+    item_id: &str,
+    failure_code: Option<&str>,
+    rollback_outcome: RollbackOutcome,
+    rollback_message: Option<&str>,
+) -> AuditLogEntry {
+    let outcome = if rollback_outcome == RollbackOutcome::Succeeded {
+        Outcome::Applied
+    } else {
+        Outcome::Failed
+    };
+    AuditLogEntry::new(
+        EntityType::FilesystemPlan,
+        deterministic_entity_id("plan_apply.rollback", item_id),
+        "plan_item.rollback",
+        "system",
+        outcome,
+        Severity::Workflow,
+        domain_core::ids::EntityId::new(),
+    )
+    .with_reason_code(format!("rollback.{}", rollback_outcome.as_str()))
+    .with_payload(json!({
+        "planId": plan_id,
+        "runId": run_id,
+        "itemId": item_id,
+        "failureCode": failure_code,
+        "rollbackOutcome": rollback_outcome.as_str(),
+        "rollbackMessage": rollback_message,
+    }))
 }
 
 /// Emit both a `plan_apply_events` row and a durable `audit_log_entry` row for
