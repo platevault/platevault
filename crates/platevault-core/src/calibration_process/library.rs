@@ -3631,6 +3631,7 @@ mod tests {
     }
 
     /// What happens to one name of a linked install before the resume.
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, Debug)]
     enum Lost {
         StageMissing,
@@ -3815,6 +3816,7 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"master bytes");
     }
 
+    #[cfg(target_os = "linux")]
     thread_local! {
         /// The stage name the test sync changes after it flushes, and how.
         static LATE_CHANGE: RefCell<Option<(PathBuf, Lost)>> = const { RefCell::new(None) };
@@ -3822,6 +3824,7 @@ mod tests {
 
     /// [`sync_install`], then the change [`LATE_CHANGE`] holds: the window
     /// after the both-name check and before the attempt is accepted.
+    #[cfg(target_os = "linux")]
     fn sync_then_change_stage(held: &fs::File, file: &Path) -> Result<(), StepError> {
         sync_install(held, file)?;
         if let Some((staging, lost)) = LATE_CHANGE.take() {
