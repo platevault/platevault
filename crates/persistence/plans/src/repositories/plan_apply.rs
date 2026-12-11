@@ -729,6 +729,11 @@ pub async fn batch_flush_item_states(
     }
 
     for item in states {
+        // A terminal row is never overwritten (astro_plan-x21gg I3): boot
+        // recovery may have marked an item interrupted, and a late flush must
+        // not turn that into an outcome the executor did not record under the
+        // current owner. The counter deltas below are still the caller's; PR-C
+        // keys them on the rows this loop changed.
         // 'refused' and 'stale' have no distinct item_state CHECK values —
         // both persist as 'failed'; item_stale=1 distinguishes stale items.
         let db_state =
@@ -739,7 +744,8 @@ pub async fn batch_flush_item_states(
         // skip source re-validation on resume.
         let stale_flag = i64::from(item.is_stale);
         sqlx::query(
-            "UPDATE plan_items SET item_state = ?, failure_reason = ?, item_stale = ? WHERE id = ?",
+            "UPDATE plan_items SET item_state = ?, failure_reason = ?, item_stale = ? \
+             WHERE id = ? AND item_state IN ('pending', 'applying')",
         )
         .bind(db_state)
         .bind(item.failure_reason)
@@ -822,59 +828,204 @@ pub async fn append_event_conn(
     Ok(())
 }
 
-// ── Startup sweep ─────────────────────────────────────────────────────────────
+// ── Boot crash recovery ───────────────────────────────────────────────────────
 
-/// At startup, flip every plan in state `applying` to `paused` with
-/// `pause_reason = 'crash'`, and mark its open run row as paused.
-///
-/// A plan left in `applying` with no live executor (i.e. after a hard crash)
-/// can never progress: the `active_runs` registry is empty at boot, so
-/// `resume_plan` would immediately fail the live-run check. Flipping these
-/// plans to `paused` makes `resume_plan` available and sets a clear reason in
-/// the audit trail.
-///
-/// Returns the ids of the plans that were transitioned.
+/// `failure_reason` prefix and event failure code of an item that was
+/// `applying` when the app stopped (astro_plan-x21gg). Such an item may or may
+/// not have reached the filesystem, so recovery records neither outcome: it is
+/// `failed`, recoverable, and the user retries or skips it. The executor then
+/// judges it with its own gates.
+pub const INTERRUPTED_CODE: &str = "plan_apply.interrupted";
+
+const INTERRUPTED_REASON: &str = "plan_apply.interrupted: the app stopped while this item was in \
+                                  progress; check it, then retry or skip it";
+
+/// Ids of the plans left `applying`: the candidates for boot recovery.
 ///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn sweep_crashed_applying_plans(pool: &SqlitePool) -> DbResult<Vec<String>> {
+pub async fn list_applying_plan_ids(pool: &SqlitePool) -> DbResult<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT id FROM plans WHERE state = 'applying' ORDER BY id ASC")
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Recover one crashed plan in one transaction: pause it with
+/// `pause_reason = 'crash'`, mark every `applying` item `failed` with the
+/// [`INTERRUPTED_CODE`] reason and one event each, and recompute the plan and
+/// run counters from the item rows.
+///
+/// Reads no path and writes no `succeeded`: an outcome is never inferred from
+/// the filesystem. `pending` items never started and stay `pending` for
+/// resume. The caller must own the plan (its `active_runs` entry) for the call.
+///
+/// Returns `false`, writing nothing, when the plan is no longer `applying`, so
+/// a second call is a no-op. After the commit it checkpoints the WAL, as
+/// `resume_run` does.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure; the
+/// transaction is then rolled back whole.
+pub async fn recover_crashed_plan(pool: &SqlitePool, plan_id: &str, at: &str) -> DbResult<bool> {
     let mut tx = pool.begin().await?;
 
-    let ids: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM plans WHERE state = 'applying' ORDER BY id ASC")
-            .fetch_all(&mut *tx)
-            .await?;
-
-    if !ids.is_empty() {
-        sqlx::query("UPDATE plans SET state = 'paused' WHERE state = 'applying'")
+    let paused =
+        sqlx::query("UPDATE plans SET state = 'paused' WHERE id = ? AND state = 'applying'")
+            .bind(plan_id)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected();
+    if paused == 0 {
+        return Ok(false);
+    }
 
-        // Mark each plan's open run (terminal_state IS NULL or 'paused' covers
-        // in-progress runs; a brand-new 'applying' run has terminal_state = NULL).
+    // The open run links the item events. A plan with no run row still
+    // records its events; the run linkage is then empty, as before.
+    let run_id: String = sqlx::query_scalar(
+        "SELECT id FROM plan_apply_runs WHERE plan_id = ? \
+         AND (terminal_state IS NULL OR terminal_state = 'applying') \
+         ORDER BY started_at DESC LIMIT 1",
+    )
+    .bind(plan_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or_default();
+    sqlx::query(
+        "UPDATE plan_apply_runs SET terminal_state = 'paused', pause_reason = 'crash' \
+         WHERE plan_id = ? AND (terminal_state IS NULL OR terminal_state = 'applying')",
+    )
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await?;
+
+    interrupt_applying_items(&mut tx, plan_id, &run_id, at).await?;
+    recompute_counters(&mut tx, plan_id, &run_id).await?;
+    tx.commit().await?;
+
+    // Make the recovery durable before any command reaches the plan.
+    // Best-effort, as for resume: the transaction is in the WAL either way.
+    let mut conn = pool.acquire().await?;
+    if let Err(error) = checkpoint_intent(&mut conn).await {
+        tracing::warn!(
+            %error,
+            plan_id,
+            "boot recovery checkpoint failed; the recovery remains durable in the WAL"
+        );
+    }
+    Ok(true)
+}
+
+/// Mark every `applying` item of `plan_id` interrupted, with one event each.
+async fn interrupt_applying_items(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+    run_id: &str,
+    at: &str,
+) -> DbResult<()> {
+    let interrupted: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM plan_items WHERE plan_id = ? AND item_state = 'applying' \
+         ORDER BY item_index ASC",
+    )
+    .bind(plan_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let failure =
+        EventFailure { code: INTERRUPTED_CODE, message: INTERRUPTED_REASON, recoverable: true };
+    for item_id in &interrupted {
         sqlx::query(
-            "UPDATE plan_apply_runs \
-             SET terminal_state = 'paused', pause_reason = 'crash' \
-             WHERE plan_id IN \
-               (SELECT value FROM json_each(?)) \
-             AND (terminal_state IS NULL OR terminal_state = 'applying')",
+            "UPDATE plan_items SET item_state = 'failed', failure_reason = ?, item_stale = 0 \
+             WHERE id = ? AND item_state = 'applying'",
         )
-        .bind(serde_json::to_string(&ids).unwrap_or_default())
-        .execute(&mut *tx)
+        .bind(INTERRUPTED_REASON)
+        .bind(item_id)
+        .execute(&mut *conn)
+        .await?;
+        append_event_conn(
+            conn,
+            &domain_core::ids::new_id(),
+            run_id,
+            plan_id,
+            Some(item_id),
+            "applying",
+            "failed",
+            at,
+            Some(&failure),
+            None,
+        )
         .await?;
     }
 
-    tx.commit().await?;
-    Ok(ids)
+    Ok(())
+}
+
+/// Set the plan's counters, and its run's, to the counts of its item rows.
+/// `items_pending` counts `pending` and `applying` items: both still need an
+/// outcome.
+async fn recompute_counters(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+    run_id: &str,
+) -> DbResult<()> {
+    macro_rules! counts_from_items {
+        () => {
+            "items_applied = (SELECT COUNT(*) FROM plan_items \
+                 WHERE plan_id = ?1 AND item_state = 'succeeded'), \
+             items_failed = (SELECT COUNT(*) FROM plan_items \
+                 WHERE plan_id = ?1 AND item_state = 'failed'), \
+             items_skipped = (SELECT COUNT(*) FROM plan_items \
+                 WHERE plan_id = ?1 AND item_state = 'skipped'), \
+             items_cancelled = (SELECT COUNT(*) FROM plan_items \
+                 WHERE plan_id = ?1 AND item_state = 'cancelled'), \
+             items_pending = (SELECT COUNT(*) FROM plan_items \
+                 WHERE plan_id = ?1 AND item_state IN ('pending', 'applying'))"
+        };
+    }
+    sqlx::query(concat!("UPDATE plans SET ", counts_from_items!(), " WHERE id = ?1"))
+        .bind(plan_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(concat!("UPDATE plan_apply_runs SET ", counts_from_items!(), " WHERE id = ?2"))
+        .bind(plan_id)
+        .bind(run_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Per plan, the items boot recovery left `pending` and the items it marked
+/// interrupted: `(plan_id, pending, interrupted)`, for the recovery report.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn count_recovered_items(
+    pool: &SqlitePool,
+    plan_ids: &[String],
+) -> DbResult<Vec<(String, i64, i64)>> {
+    if plan_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(
+        "SELECT plan_id, \
+                SUM(item_state = 'pending'), \
+                SUM(item_state = 'failed' AND failure_reason LIKE ?) \
+         FROM plan_items WHERE plan_id IN (SELECT value FROM json_each(?)) \
+         GROUP BY plan_id ORDER BY plan_id ASC",
+    )
+    .bind(format!("{INTERRUPTED_CODE}%"))
+    .bind(serde_json::to_string(plan_ids).unwrap_or_default())
+    .fetch_all(pool)
+    .await?)
 }
 
 /// List the plan ids interrupted by an unclean shutdown, for the recovery
-/// prompt. A plan qualifies when it is still `applying` (the boot sweep has not
-/// yet run) or already `paused` with `pause_reason = 'crash'` (the sweep ran).
-/// This is order-independent with respect to the async startup sweep, so the
+/// prompt. A plan qualifies when it is still `applying` (boot recovery has not
+/// yet reached it) or already `paused` with `pause_reason = 'crash'` (it has).
+/// This is order-independent with respect to the async boot recovery, so the
 /// recovery command returns the same set whether it is queried before or after
-/// the sweep completes.
+/// recovery completes.
 ///
 /// # Errors
 ///
@@ -890,158 +1041,6 @@ pub async fn list_crash_interrupted_plans(pool: &SqlitePool) -> DbResult<Vec<Str
     )
     .fetch_all(pool)
     .await?)
-}
-
-// ── Boot reconciliation ───────────────────────────────────────────────────────
-
-/// A non-terminal plan item awaiting boot reconciliation against the filesystem.
-///
-/// After [`sweep_crashed_applying_plans`] flips a crashed `applying` plan to
-/// `paused`, its items may still be `pending` (never reached — the group-commit
-/// design drops the per-item `applying` write) or `applying` (a mid-run retry).
-/// Each such row is an intent whose outcome may have been rewound under
-/// `synchronous = NORMAL`; the caller probes the filesystem to classify it.
-#[derive(Clone, Debug)]
-pub struct UnreconciledItem {
-    pub id: String,
-    pub plan_id: String,
-    pub action: String,
-    pub from_root_id: Option<String>,
-    pub from_relative_path: String,
-    pub to_root_id: Option<String>,
-    pub to_relative_path: String,
-    pub archive_path: Option<String>,
-}
-
-/// List the non-terminal items of the given plans (typically the ids returned
-/// by [`sweep_crashed_applying_plans`]) so the caller can probe filesystem
-/// reality and reconcile each intent's outcome.
-///
-/// Returns only `pending`/`applying` items — terminal items already recorded
-/// their outcome and need no reconciliation.
-///
-/// # Errors
-///
-/// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn list_unreconciled_items(
-    pool: &SqlitePool,
-    plan_ids: &[String],
-) -> DbResult<Vec<UnreconciledItem>> {
-    if plan_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query_as::<
-        _,
-        (String, String, String, Option<String>, String, Option<String>, String, Option<String>),
-    >(
-        "SELECT id, plan_id, action, from_root_id, from_relative_path, \
-                to_root_id, to_relative_path, archive_path \
-         FROM plan_items \
-         WHERE plan_id IN (SELECT value FROM json_each(?)) \
-           AND item_state IN ('pending', 'applying') \
-         ORDER BY plan_id ASC, item_index ASC",
-    )
-    .bind(serde_json::to_string(plan_ids).unwrap_or_default())
-    .fetch_all(pool)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                id,
-                plan_id,
-                action,
-                from_root_id,
-                from_relative_path,
-                to_root_id,
-                to_relative_path,
-                archive_path,
-            )| {
-                UnreconciledItem {
-                    id,
-                    plan_id,
-                    action,
-                    from_root_id,
-                    from_relative_path,
-                    to_root_id,
-                    to_relative_path,
-                    archive_path,
-                }
-            },
-        )
-        .collect())
-}
-
-/// Persist the healed outcome of a boot-reconciled item.
-///
-/// `new_state` is a terminal `plan_items.item_state` (`succeeded` or `failed`);
-/// `failure_reason` carries the reconciliation verdict for ambiguous items. The
-/// per-plan counter is adjusted and an append-only `plan_apply_events` row is
-/// written recording the `prior_state -> new_state` transition with source
-/// `boot.reconcile`, so the audit trail shows recovery healed the row rather
-/// than the executor. `run_id` links the event to the crashed run.
-///
-/// # Errors
-///
-/// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn record_reconciled_outcome(
-    pool: &SqlitePool,
-    item: &UnreconciledItem,
-    prior_state: &str,
-    new_state: &str,
-    run_id: &str,
-    failure_reason: Option<&str>,
-    at: &str,
-    event_id: &str,
-) -> DbResult<()> {
-    let mut tx = pool.begin().await?;
-
-    sqlx::query("UPDATE plan_items SET item_state = ?, failure_reason = ? WHERE id = ?")
-        .bind(new_state)
-        .bind(failure_reason)
-        .bind(&item.id)
-        .execute(&mut *tx)
-        .await?;
-
-    let (d_applied, d_failed) = match new_state {
-        "succeeded" => (1_i64, 0_i64),
-        _ => (0, 1),
-    };
-    sqlx::query(
-        "UPDATE plans SET \
-           items_applied = items_applied + ?, \
-           items_failed  = items_failed  + ?, \
-           items_pending = MAX(0, items_pending - 1) \
-         WHERE id = ?",
-    )
-    .bind(d_applied)
-    .bind(d_failed)
-    .bind(&item.plan_id)
-    .execute(&mut *tx)
-    .await?;
-
-    let failure = failure_reason.map(|reason| EventFailure {
-        code: "reconcile.ambiguous",
-        message: reason,
-        recoverable: true,
-    });
-    append_event_conn(
-        &mut tx,
-        event_id,
-        run_id,
-        &item.plan_id,
-        Some(&item.id),
-        prior_state,
-        new_state,
-        at,
-        failure.as_ref(),
-        None,
-    )
-    .await?;
-
-    tx.commit().await?;
-    Ok(())
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
@@ -1359,29 +1358,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sweep_crashed_applying_plans_transitions_to_paused() {
+    async fn recover_crashed_plan_pauses_and_interrupts_applying_items() {
         let db = Database::in_memory().await.unwrap();
         db.migrate().await.unwrap();
-        setup_with_approved_plan(&db, "pc1", 2).await;
+        setup_with_approved_plan(&db, "pc1", 3).await;
+        cas_approved_to_applying(db.pool(), "pc1", "run-c1", "test-token", 3, 3).await.unwrap();
+        sqlx::query("UPDATE plan_items SET item_state = 'applying' WHERE id = 'pc1-item-0'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(list_applying_plan_ids(db.pool()).await.unwrap(), vec!["pc1".to_owned()]);
 
-        // Drive into 'applying' (crash simulation: no executor runs).
-        cas_approved_to_applying(db.pool(), "pc1", "run-c1", "test-token", 2, 2).await.unwrap();
-        let plan = plans_repo::get_plan(db.pool(), "pc1", false).await.unwrap();
-        assert_eq!(plan.state, "applying");
-
-        let affected = sweep_crashed_applying_plans(db.pool()).await.unwrap();
-        assert_eq!(affected, vec!["pc1".to_owned()]);
+        assert!(recover_crashed_plan(db.pool(), "pc1", "2026-12-11T00:00:00Z").await.unwrap());
 
         let plan = plans_repo::get_plan(db.pool(), "pc1", false).await.unwrap();
         assert_eq!(plan.state, "paused", "crash-applying plan must become paused");
-
+        assert_eq!((plan.items_failed, plan.items_pending, plan.items_applied), (1, 2, 0));
         let run = get_active_run(db.pool(), "pc1").await.unwrap().expect("run should exist");
         assert_eq!(run.terminal_state, Some("paused".to_owned()));
         assert_eq!(run.pause_reason, Some("crash".to_owned()));
+        assert_eq!((run.items_failed, run.items_pending), (1, 2));
+
+        let (state, reason): (String, Option<String>) = sqlx::query_as(
+            "SELECT item_state, failure_reason FROM plan_items WHERE id = 'pc1-item-0'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(state, "failed");
+        assert!(reason.unwrap().starts_with(INTERRUPTED_CODE));
+        let events: Vec<(String, String, String, Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT item_id, prior_state, new_state, failure_code, failure_recoverable \
+             FROM plan_apply_events WHERE plan_id = 'pc1'",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![(
+                "pc1-item-0".to_owned(),
+                "applying".to_owned(),
+                "failed".to_owned(),
+                Some(INTERRUPTED_CODE.to_owned()),
+                Some(1)
+            )]
+        );
+        assert_eq!(
+            count_recovered_items(db.pool(), &["pc1".to_owned()]).await.unwrap(),
+            vec![("pc1".to_owned(), 2, 1)]
+        );
+
+        // A second call finds the plan paused and writes nothing.
+        assert!(!recover_crashed_plan(db.pool(), "pc1", "2026-12-11T00:00:01Z").await.unwrap());
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plan_apply_events")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
     }
 
     #[tokio::test]
-    async fn sweep_ignores_already_paused_and_terminal_plans() {
+    async fn recovery_ignores_already_paused_and_terminal_plans() {
         let db = Database::in_memory().await.unwrap();
         db.migrate().await.unwrap();
         // A plan in 'paused' state should not be affected.
@@ -1389,8 +1427,8 @@ mod tests {
         cas_approved_to_applying(db.pool(), "pp1", "run-pp1", "test-token", 1, 1).await.unwrap();
         pause_run(db.pool(), "pp1", "run-pp1", "item.stale", 0, 1, 0, 0, 0).await.unwrap();
 
-        let affected = sweep_crashed_applying_plans(db.pool()).await.unwrap();
-        assert!(affected.is_empty(), "paused plan must not be swept again");
+        assert_eq!(list_applying_plan_ids(db.pool()).await.unwrap(), Vec::<String>::new());
+        assert!(!recover_crashed_plan(db.pool(), "pp1", "2026-12-11T00:00:00Z").await.unwrap());
 
         let plan = plans_repo::get_plan(db.pool(), "pp1", false).await.unwrap();
         assert_eq!(plan.state, "paused");
@@ -1475,123 +1513,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_unreconciled_returns_only_non_terminal_items() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
-        setup_with_approved_plan(&db, "pr1", 3).await;
-        cas_approved_to_applying(db.pool(), "pr1", "run-r1", "test-token", 3, 3).await.unwrap();
-
-        // Flush one item to a terminal state; two remain pending.
-        let mut conn = db.pool().acquire().await.unwrap();
-        batch_flush_item_states(
-            &mut conn,
-            "pr1",
-            &[BatchItemState {
-                item_id: "pr1-item-0",
-                new_state: "succeeded",
-                failure_reason: None,
-                is_stale: false,
-            }],
-            1,
-            0,
-            0,
-        )
-        .await
-        .unwrap();
-        drop(conn);
-
-        let items = list_unreconciled_items(db.pool(), &["pr1".to_owned()]).await.unwrap();
-        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, vec!["pr1-item-1", "pr1-item-2"], "terminal items are excluded");
-        assert_eq!(items[0].action, "move");
-        assert_eq!(items[0].from_relative_path, "raw/file.fits");
-        assert_eq!(items[0].to_relative_path, "archive/file.fits");
-
-        // Empty plan-id list short-circuits to no rows.
-        assert!(list_unreconciled_items(db.pool(), &[]).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn record_reconciled_outcome_heals_and_appends_event() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
-        setup_with_approved_plan(&db, "pr2", 2).await;
-        cas_approved_to_applying(db.pool(), "pr2", "run-r2", "test-token", 2, 2).await.unwrap();
-        sweep_crashed_applying_plans(db.pool()).await.unwrap();
-
-        let items = list_unreconciled_items(db.pool(), &["pr2".to_owned()]).await.unwrap();
-        assert_eq!(items.len(), 2);
-
-        // Heal the first item (filesystem showed the move completed).
-        record_reconciled_outcome(
-            db.pool(),
-            &items[0],
-            "pending",
-            "succeeded",
-            "run-r2",
-            None,
-            "2026-07-25T00:00:00Z",
-            "evt-heal-1",
-        )
-        .await
-        .unwrap();
-
-        // Flag the second item ambiguous.
-        record_reconciled_outcome(
-            db.pool(),
-            &items[1],
-            "pending",
-            "failed",
-            "run-r2",
-            Some("filesystem state ambiguous at boot; needs user resume/repair"),
-            "2026-07-25T00:00:01Z",
-            "evt-amb-1",
-        )
-        .await
-        .unwrap();
-
-        let healed: String = sqlx::query_scalar("SELECT item_state FROM plan_items WHERE id = ?")
-            .bind(&items[0].id)
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-        assert_eq!(healed, "succeeded");
-
-        let flagged: (String, Option<String>) =
-            sqlx::query_as("SELECT item_state, failure_reason FROM plan_items WHERE id = ?")
-                .bind(&items[1].id)
-                .fetch_one(db.pool())
-                .await
-                .unwrap();
-        assert_eq!(flagged.0, "failed");
-        assert!(flagged.1.unwrap().contains("ambiguous"));
-
-        let plan = plans_repo::get_plan(db.pool(), "pr2", false).await.unwrap();
-        assert_eq!(plan.items_applied, 1);
-        assert_eq!(plan.items_failed, 1);
-
-        // A boot.reconcile event was appended per item with the transition.
-        let events: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM plan_apply_events WHERE plan_id = ? AND prior_state = 'pending'",
-        )
-        .bind("pr2")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-        assert_eq!(events, 2);
-
-        let ambiguous_code: Option<String> =
-            sqlx::query_scalar("SELECT failure_code FROM plan_apply_events WHERE id = 'evt-amb-1'")
-                .fetch_one(db.pool())
-                .await
-                .unwrap();
-        assert_eq!(ambiguous_code, Some("reconcile.ambiguous".to_owned()));
-    }
-
-    /// list_crash_interrupted_plans must return the same set before and after
-    /// the sweep runs (applying, then paused+crash), and exclude non-crash
-    /// paused plans.
-    #[tokio::test]
     async fn list_crash_interrupted_is_order_independent_with_sweep() {
         let db = Database::in_memory().await.unwrap();
         db.migrate().await.unwrap();
@@ -1611,8 +1532,8 @@ mod tests {
             "applying plan is interrupted; non-crash pause is not"
         );
 
-        // After the sweep: pc is 'paused' with reason 'crash' — still returned.
-        sweep_crashed_applying_plans(db.pool()).await.unwrap();
+        // After recovery: pc is 'paused' with reason 'crash' — still returned.
+        recover_crashed_plan(db.pool(), "pc", "2026-12-11T00:00:00Z").await.unwrap();
         let after = list_crash_interrupted_plans(db.pool()).await.unwrap();
         assert_eq!(
             after,

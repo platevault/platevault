@@ -1,242 +1,218 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Boot reconciliation of filesystem-mutation intents (constitution v1.1.0 §V).
+//! Boot recovery of plan applies the app did not finish (astro_plan-x21gg).
 //!
-//! Runs once at startup, after [`super::sweep_crashed_applying_plans`] has
-//! flipped crashed `applying` plans to `paused`. For every non-terminal item of
-//! those plans it resolves the source/destination paths (the same resolution
-//! the executor uses), probes filesystem reality via [`fs_executor::classify`],
-//! and persists the verdict:
+//! Runs once at startup, before any command can reach a plan. For each plan
+//! left `applying` it takes the plan's owner entry in `active_runs` (the same
+//! one an executor, a resume or a cancel holds), then in one transaction pauses
+//! the plan with `pause_reason = 'crash'`, marks every `applying` item `failed`
+//! with the `plan_apply.interrupted` code, writes one event per such item and
+//! recomputes the counters from the item rows
+//! (`apply_repo::recover_crashed_plan`).
 //!
-//! - **Completed** — the mutation is visible on disk; heal the record to
-//!   `succeeded` (unambiguous, re-derivable — auto-heal per constitution).
-//! - **NotStarted** — no effect on disk; leave the item for the user-approved
-//!   resume path to re-run.
-//! - **Ambiguous** — inconsistent or unresolvable; mark `failed` with a
-//!   `reconcile.ambiguous` reason so the unclean-shutdown prompt surfaces it for
-//!   an explicit user resume/repair decision.
+//! Recovery reads no path and infers no outcome from the disk. A presence probe
+//! cannot tell a finished move from an unrelated file at the destination, a
+//! finished delete from an offline volume or an unreadable directory, or a
+//! written manifest from another project's marker (review 6 of #2091). So:
 //!
-//! No new write-ahead journal is introduced: the intent is the existing plan
-//! `applying` state + `plan_apply_runs` row, and the outcome is the existing
-//! per-item `plan_items.item_state`. This pass only reads those and reconciles.
+//! - a `pending` item never started and stays `pending`; resume runs it, and
+//!   the executor's own gates decide it;
+//! - an `applying` item may or may not have reached the disk; it is `failed`
+//!   and recoverable, and the user retries or skips it, which again goes
+//!   through the executor's gates.
+//!
+//! Only the executor writes `succeeded`.
 
-use std::collections::{HashMap, HashSet};
-
-use camino::Utf8PathBuf;
-use domain_core::ids::{new_id, Timestamp};
+use domain_core::ids::Timestamp;
 use sqlx::SqlitePool;
 
-use super::{apply_repo, resolve_root_path};
-use fs_executor::{classify, MutationShape, ReconcileVerdict};
-use fs_pathsafe::contain::normalize_utf8;
+use super::{
+    apply_repo, check_overlap_and_register, ActiveRun, CancellationToken, PlanPathSet, RetryQueue,
+    SkipSet,
+};
 
-/// Outcome of the boot reconciliation pass, consumed by the unclean-shutdown
+/// What boot recovery did, for the startup log and the unclean-shutdown
 /// recovery prompt (kyo7.48).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReconcileReport {
-    /// Items healed to `succeeded` because the filesystem showed the mutation
-    /// completed.
+    /// Always 0: recovery infers no outcome from the disk, so it heals nothing.
+    /// Kept so the boot log reads the same fields.
     pub healed: usize,
-    /// Items left `pending`/`applying` for the user-approved resume path.
+    /// Items that never started and stay `pending` for resume.
     pub left_for_resume: usize,
-    /// Ids of plans holding at least one item that needs an explicit user
-    /// resume/repair decision (ambiguous filesystem state).
+    /// Ids of plans holding at least one item recovery marked interrupted.
+    /// Each needs the user's Retry or Skip for that item.
     pub ambiguous_plan_ids: Vec<String>,
 }
 
 impl ReconcileReport {
-    /// Whether any item requires the user's explicit resume/repair decision.
+    /// Whether any item needs the user's Retry or Skip decision.
     #[must_use]
     pub fn needs_user_review(&self) -> bool {
         !self.ambiguous_plan_ids.is_empty()
     }
 }
 
-/// Map the persistence-layer action string to the executor's filesystem-effect
-/// shape. `link`/`mkdir`/`write_manifest` create a destination entry; `move`/
-/// `archive` relocate; `delete`/`trash` remove; `catalogue`/unknown have no
-/// filesystem effect to probe.
-fn shape_for(action: &str) -> MutationShape {
-    match action {
-        "move" | "archive" => MutationShape::Relocate,
-        "delete" | "trash" => MutationShape::Remove,
-        "mkdir" | "link" | "write_manifest" => MutationShape::Create,
-        _ => MutationShape::None,
-    }
-}
-
-/// Reconcile the intents of the just-swept crashed plans against the filesystem.
+/// Recover every plan left `applying`, one plan at a time, and return the ids
+/// of the plans this call recovered.
 ///
-/// `plan_ids` is the list returned by [`super::sweep_crashed_applying_plans`].
-/// Returns a [`ReconcileReport`] summarising the classification.
+/// A plan that already has an owner in `active_runs` is skipped and logged:
+/// something live holds it, and recovery must not write under it. A plan that
+/// left `applying` before its transaction is skipped too. Calling this again
+/// recovers nothing.
 ///
 /// # Errors
 ///
-/// Returns [`persistence_core::DbError`] on connection failure. Path-resolution
-/// gaps for individual items are not fatal — they classify as ambiguous.
+/// Returns [`persistence_core::DbError`] when the plan list cannot be read. A
+/// failure on one plan is logged and does not stop the others.
+pub(super) async fn recover_crashed_plans(
+    pool: &SqlitePool,
+) -> Result<Vec<String>, persistence_core::DbError> {
+    let mut recovered = Vec::new();
+    for plan_id in apply_repo::list_applying_plan_ids(pool).await? {
+        if recover_one(pool, &plan_id).await {
+            recovered.push(plan_id);
+        }
+    }
+    Ok(recovered)
+}
+
+/// The owner entry boot recovery holds for a plan. It claims no paths, so it
+/// never refuses another plan as overlapping. Its retry queue is closed, so a
+/// retry that reaches the plan while recovery holds it is refused, not queued
+/// for an executor that does not exist.
+fn recovery_owner() -> ActiveRun {
+    let retry_queue = RetryQueue::new();
+    retry_queue.close();
+    ActiveRun {
+        cancel_token: CancellationToken::new(),
+        skip_set: SkipSet::new(),
+        retry_queue,
+        run_id: "boot-recovery".to_owned(),
+        path_set: PlanPathSet::new(),
+    }
+}
+
+/// Recover one plan under its owner entry. Returns whether this call
+/// recovered it; every other outcome is logged.
+async fn recover_one(pool: &SqlitePool, plan_id: &str) -> bool {
+    let guard = match check_overlap_and_register(plan_id, recovery_owner()) {
+        Ok(guard) => guard,
+        Err(error) => {
+            tracing::warn!(
+                plan_id,
+                reason = %error.message,
+                "boot recovery skipped a plan that already has an owner"
+            );
+            return false;
+        }
+    };
+    let at = Timestamp::now_iso();
+    let recovered = match apply_repo::recover_crashed_plan(pool, plan_id, &at).await {
+        Ok(recovered) => recovered,
+        Err(error) => {
+            tracing::error!(
+                plan_id, %error,
+                "boot recovery failed for a plan; it stays 'applying' and the next boot retries"
+            );
+            false
+        }
+    };
+    #[cfg(test)]
+    test_hook::hold(plan_id).await;
+    drop(guard);
+    recovered
+}
+
+/// Report what boot recovery left for each of `plan_ids`: the items still
+/// `pending` and the plans with interrupted items. Reads the database only.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError`] on connection failure.
 pub async fn reconcile_crashed_plans(
     pool: &SqlitePool,
     plan_ids: &[String],
 ) -> Result<ReconcileReport, persistence_core::DbError> {
-    let items = apply_repo::list_unreconciled_items(pool, plan_ids).await?;
-    if items.is_empty() {
-        return Ok(ReconcileReport::default());
-    }
-
-    // Resolve each referenced root once. A root that no longer resolves leaves
-    // its items' paths as None, which the classifier treats as ambiguous.
-    let (root_map, skipped_plans) = resolve_roots(pool, &items).await;
-
     let mut report = ReconcileReport::default();
-    let mut ambiguous: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-
-    for item in items.iter().filter(|i| !skipped_plans.contains(&i.plan_id)) {
-        let shape = shape_for(&item.action);
-        let source = resolve(&root_map, item.from_root_id.as_deref(), &item.from_relative_path);
-        // Archive stores its destination in `archive_path` (root-relative when a
-        // from_root is set, else absolute); other relocates/creates use
-        // `to_relative_path` against the destination root.
-        let destination = if item.action == "archive" {
-            resolve_archive(&root_map, item)
-        } else {
-            resolve(&root_map, item.to_root_id.as_deref(), &item.to_relative_path)
-        };
-
-        let verdict = classify(shape, source.as_deref(), destination.as_deref());
-        match verdict {
-            ReconcileVerdict::Completed => {
-                let run_id = active_run_id(pool, &item.plan_id).await;
-                apply_repo::record_reconciled_outcome(
-                    pool,
-                    item,
-                    "pending",
-                    "succeeded",
-                    &run_id,
-                    None,
-                    &Timestamp::now_iso(),
-                    &new_id(),
-                )
-                .await?;
-                report.healed += 1;
-            }
-            ReconcileVerdict::NotStarted => {
-                report.left_for_resume += 1;
-            }
-            ReconcileVerdict::Ambiguous => {
-                let run_id = active_run_id(pool, &item.plan_id).await;
-                apply_repo::record_reconciled_outcome(
-                    pool,
-                    item,
-                    "pending",
-                    "failed",
-                    &run_id,
-                    Some("filesystem state ambiguous at boot; needs user resume/repair"),
-                    &Timestamp::now_iso(),
-                    &new_id(),
-                )
-                .await?;
-                ambiguous.insert(item.plan_id.clone());
-            }
+    for (plan_id, pending, interrupted) in apply_repo::count_recovered_items(pool, plan_ids).await?
+    {
+        report.left_for_resume += usize::try_from(pending).unwrap_or(0);
+        if interrupted > 0 {
+            report.ambiguous_plan_ids.push(plan_id);
         }
     }
-
-    report.ambiguous_plan_ids = ambiguous.into_iter().collect();
     Ok(report)
 }
 
-/// Resolve a root-relative path to an absolute path, mirroring the executor's
-/// path resolution (`root.join(relative)` then lexical normalization). Returns
-/// `None` when the root is unresolved or the relative path is empty — either
-/// makes the item ambiguous.
-/// Resolve every root the items reference, once each. Returns the root map
-/// and the plans to skip.
-///
-/// astro-plan-2k9bh: a lookup that fails with a database error is not a miss.
-/// Every plan with an item on that root is skipped: it stays paused and its
-/// items are left as they are, while every other plan reconciles as usual.
-async fn resolve_roots(
-    pool: &SqlitePool,
-    items: &[apply_repo::UnreconciledItem],
-) -> (HashMap<String, Utf8PathBuf>, HashSet<String>) {
-    let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
-    let mut failed_roots: HashSet<&str> = HashSet::new();
-    for item in items {
-        for rid in [item.from_root_id.as_deref(), item.to_root_id.as_deref()].into_iter().flatten()
-        {
-            if root_map.contains_key(rid) || failed_roots.contains(rid) {
-                continue;
-            }
-            match resolve_root_path(pool, rid).await {
-                Ok(Some(path)) => {
-                    root_map.insert(rid.to_owned(), Utf8PathBuf::from(path));
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::error!(root_id = %rid, error = %e, "reconcile: root lookup failed");
-                    failed_roots.insert(rid);
-                }
-            }
+/// Lets a unit test hold boot recovery after it has written a plan's recovery
+/// and before it drops the plan's owner entry, to show the entry refuses a
+/// resume in that window.
+#[cfg(test)]
+pub(super) mod test_hook {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use tokio::sync::Semaphore;
+
+    struct Hold {
+        held: Semaphore,
+        release: Semaphore,
+    }
+
+    static HOLDS: Mutex<Option<HashMap<String, Arc<Hold>>>> = Mutex::new(None);
+
+    fn lookup(plan_id: &str) -> Option<Arc<Hold>> {
+        HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(plan_id).cloned()
+    }
+
+    pub(in crate::plan_apply) async fn hold(plan_id: &str) {
+        let Some(hold) = lookup(plan_id) else { return };
+        hold.held.add_permits(1);
+        let released = hold.release.acquire().await;
+        if let Ok(permit) = released {
+            permit.forget();
         }
     }
-    let skipped_plans = plans_to_skip(items, &failed_roots);
-    (root_map, skipped_plans)
-}
 
-/// The plans with at least one item on a root whose lookup failed. Each is
-/// logged once.
-fn plans_to_skip(
-    items: &[apply_repo::UnreconciledItem],
-    failed_roots: &HashSet<&str>,
-) -> HashSet<String> {
-    let skipped_plans: HashSet<String> = items
-        .iter()
-        .filter(|i| {
-            [i.from_root_id.as_deref(), i.to_root_id.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|rid| failed_roots.contains(rid))
-        })
-        .map(|i| i.plan_id.clone())
-        .collect();
-    for plan_id in &skipped_plans {
-        tracing::error!(%plan_id, "reconcile: skipping plan, a root lookup failed; it stays paused");
+    /// Holds recovery of one plan until released or dropped.
+    pub(in crate::plan_apply) struct HoldOwner {
+        plan_id: String,
+        hold: Arc<Hold>,
     }
-    skipped_plans
-}
 
-fn resolve(
-    root_map: &HashMap<String, Utf8PathBuf>,
-    root_id: Option<&str>,
-    relative: &str,
-) -> Option<Utf8PathBuf> {
-    if relative.is_empty() {
-        return None;
-    }
-    let root = root_id.and_then(|rid| root_map.get(rid))?;
-    Some(normalize_utf8(&root.join(relative)))
-}
+    impl HoldOwner {
+        pub(in crate::plan_apply) fn install(plan_id: &str) -> Self {
+            let hold = Arc::new(Hold { held: Semaphore::new(0), release: Semaphore::new(0) });
+            HOLDS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(HashMap::new)
+                .insert(plan_id.to_owned(), hold.clone());
+            Self { plan_id: plan_id.to_owned(), hold }
+        }
 
-/// Resolve an archive item's destination from `archive_path`. When
-/// `from_root_id` is set the stored path is root-relative; otherwise it is
-/// already absolute (matching `archive_generator`'s two storage modes).
-fn resolve_archive(
-    root_map: &HashMap<String, Utf8PathBuf>,
-    item: &apply_repo::UnreconciledItem,
-) -> Option<Utf8PathBuf> {
-    let archive = item.archive_path.as_deref()?;
-    if archive.is_empty() {
-        return None;
-    }
-    match item.from_root_id.as_deref().and_then(|rid| root_map.get(rid)) {
-        Some(root) => Some(normalize_utf8(&root.join(archive))),
-        None => Some(normalize_utf8(Utf8PathBuf::from(archive).as_path())),
-    }
-}
+        pub(in crate::plan_apply) async fn wait_held(&self) {
+            let permit =
+                tokio::time::timeout(std::time::Duration::from_secs(30), self.hold.held.acquire())
+                    .await
+                    .expect("recovery never reached the hold")
+                    .expect("hold semaphore closed");
+            permit.forget();
+        }
 
-/// The crashed run id for a plan, used to link the reconciliation event. Falls
-/// back to an empty string when no run row is found (the event still records
-/// the transition; the run linkage is best-effort).
-async fn active_run_id(pool: &SqlitePool, plan_id: &str) -> String {
-    apply_repo::get_active_run(pool, plan_id).await.ok().flatten().map(|r| r.id).unwrap_or_default()
+        pub(in crate::plan_apply) fn release(&self) {
+            self.hold.release.add_permits(1);
+        }
+    }
+
+    impl Drop for HoldOwner {
+        fn drop(&mut self) {
+            if let Some(map) = HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                map.remove(&self.plan_id);
+            }
+            self.hold.release.close();
+        }
+    }
 }

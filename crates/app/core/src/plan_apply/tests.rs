@@ -2715,129 +2715,109 @@ async fn gfd2_completed_path_sweeps_orphaned_applying_items() {
     );
 }
 
-/// Boot reconciliation classifies each crashed-plan item against filesystem
-/// reality: a completed move heals to `succeeded`, an untouched move is left
-/// for resume, and an ambiguous (both endpoints present) move is flagged for
-/// user review. Exercises the real `resolve_root_path` + fs-probe path.
-#[tokio::test]
-async fn reconcile_crashed_plans_classifies_all_three_verdicts() {
-    use contracts_core::first_run::{
-        OrganizationState, RegisterSourceRequest, ScanDepth, SourceKind,
-    };
+// ── x21gg hazard 1: boot recovery owns the plan it recovers ─────────────────
 
-    async fn item_state(db: &Database, id: &str) -> String {
-        sqlx::query_scalar::<_, String>("SELECT item_state FROM plan_items WHERE id = ?")
-            .bind(id)
-            .fetch_one(db.pool())
-            .await
-            .unwrap()
+/// A crashed plan with one `applying` item (index 1) and one `pending` move
+/// (index 2) whose source exists under `dir`.
+async fn seed_crashed_plan(
+    db: &Database,
+    plan_id: &str,
+    dir: &std::path::Path,
+) -> (String, String) {
+    insert_approved_plan_with_items_at(db, plan_id, dir.join(plan_id).to_str().unwrap(), 2).await;
+    for item in repo::list_plan_items(db.pool(), plan_id).await.unwrap() {
+        let p = std::path::Path::new(&item.from_relative_path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"x").unwrap();
     }
-
-    let (db, bus) = setup().await;
-    let root = tempfile::tempdir().unwrap();
-    let root_path = root.path().to_str().unwrap().to_owned();
-
-    let reg = crate::first_run::register_source(
-        db.pool(),
-        &bus,
-        &RegisterSourceRequest {
-            kind: SourceKind::Project,
-            path: root_path.clone(),
-            kind_subtype: None,
-            scan_depth: ScanDepth::Recursive,
-            organization_state: OrganizationState::Organized,
-        },
-    )
-    .await
-    .unwrap();
-    let root_id = reg.source_id;
-
-    repo::insert_plan(
-        db.pool(),
-        &repo::InsertPlan {
-            id: "prc",
-            title: "Recover",
-            origin: "cleanup",
-            origin_path: None,
-            plan_type: "cleanup",
-            destructive_destination: "archive",
-            parent_plan_id: None,
-            total_bytes_required: 0,
-        },
-    )
-    .await
-    .unwrap();
-
-    // Three move items rooted at the tempdir. src/dst are root-relative.
-    let cases = [
-        ("done", "raw/done.fits", "out/done.fits"),
-        ("todo", "raw/todo.fits", "out/todo.fits"),
-        ("ambig", "raw/ambig.fits", "out/ambig.fits"),
-    ];
-    for (i, (name, from, to)) in cases.iter().enumerate() {
-        repo::insert_plan_item(
-            db.pool(),
-            &repo::InsertPlanItem {
-                id: &format!("prc-{name}"),
-                plan_id: "prc",
-                item_index: i64::try_from(i + 1).unwrap(),
-                name: "f.fits",
-                action: "move",
-                from_root_id: Some(&root_id),
-                from_relative_path: from,
-                to_root_id: Some(&root_id),
-                to_relative_path: to,
-                reason: "test",
-                protection: "normal",
-                linked_entity: None,
-                provenance_json: None,
-                archive_path: None,
-                source_id: None,
-                category: None,
-            },
-        )
+    stamp_snapshots(db, plan_id).await;
+    let run_id = new_id();
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", 2, 2)
         .await
         .unwrap();
+    let claimed = format!("{plan_id}-item-0");
+    sqlx::query("UPDATE plan_items SET item_state = 'applying' WHERE id = ?")
+        .bind(&claimed)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    (run_id, claimed)
+}
+
+async fn item_events(db: &Database, item_id: &str) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT prior_state, new_state FROM plan_apply_events WHERE item_id = ? ORDER BY at, id",
+    )
+    .bind(item_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap()
+}
+
+/// A plan some live run already owns is not recovered: boot recovery skips
+/// it and writes nothing to it.
+#[tokio::test]
+async fn recovery_skips_a_plan_with_a_live_owner() {
+    let (db, _bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (_run_id, claimed) = seed_crashed_plan(&db, &plan_id, dir.path()).await;
+    let _owner = check_overlap_and_register(&plan_id, dummy_active_run()).unwrap();
+
+    let recovered = sweep_crashed_applying_plans(db.pool()).await.unwrap();
+
+    assert!(!recovered.contains(&plan_id), "an owned plan is not recovered: {recovered:?}");
+    let plan = repo::get_plan(db.pool(), &plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "applying", "the owner's plan is left as it is");
+    let items = repo::list_plan_items(db.pool(), &plan_id).await.unwrap();
+    let item = items.iter().find(|i| i.id == claimed).unwrap();
+    assert_eq!(item.item_state, "applying");
+    assert_eq!(item_events(&db, &claimed).await, Vec::<(String, String)>::new());
+}
+
+/// Boot recovery holds the plan's owner entry while it writes. A resume that
+/// lands in that window is refused, and after it each item has exactly one
+/// terminal event.
+#[tokio::test]
+async fn recovery_holds_owner_resume_during_recovery_is_refused() {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (run_id, claimed) = seed_crashed_plan(&db, &plan_id, dir.path()).await;
+    let pending = format!("{plan_id}-item-1");
+
+    let hold = super::reconcile::test_hook::HoldOwner::install(&plan_id);
+    let pool = db.pool().clone();
+    let recovery = tokio::spawn(async move { sweep_crashed_applying_plans(&pool).await });
+    hold.wait_held().await;
+
+    let err = resume_plan(db.pool(), &bus, &plan_id, &run_id)
+        .await
+        .expect_err("resume must not run while recovery owns the plan");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState, "{err:?}");
+
+    hold.release();
+    let recovered = recovery.await.unwrap().unwrap();
+    assert!(recovered.contains(&plan_id));
+
+    resume_plan(db.pool(), &bus, &plan_id, &run_id).await.expect("resume after recovery");
+    for _ in 0..400 {
+        let state = repo::get_plan(db.pool(), &plan_id, false).await.unwrap().state;
+        if state != "applying" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    repo::update_plan_state(db.pool(), "prc", "ready_for_review").await.unwrap();
-    repo::set_approved(db.pool(), "prc", "2026-06-01T00:00:00Z", "tok").await.unwrap();
-
-    // Drive to applying + simulate crash sweep.
-    let run_id = new_id();
-    apply_repo::cas_approved_to_applying(db.pool(), "prc", &run_id, "tok", 3, 3).await.unwrap();
-    let swept = sweep_crashed_applying_plans(db.pool()).await.unwrap();
-    assert_eq!(swept, vec!["prc".to_owned()]);
-
-    // Materialize filesystem states matching each verdict.
-    let mk = |rel: &str| {
-        let p = root.path().join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, b"x").unwrap();
-    };
-    // done: source gone, destination present -> Completed
-    mk("out/done.fits");
-    // todo: source present, destination absent -> NotStarted
-    mk("raw/todo.fits");
-    // ambig: both present -> Ambiguous
-    mk("raw/ambig.fits");
-    mk("out/ambig.fits");
-
-    let report = reconcile_crashed_plans(db.pool(), &swept).await.unwrap();
-    assert_eq!(report.healed, 1, "the completed move heals to succeeded");
-    assert_eq!(report.left_for_resume, 1, "the untouched move is left for resume");
-    assert_eq!(report.ambiguous_plan_ids, vec!["prc".to_owned()]);
-    assert!(report.needs_user_review());
-
-    assert_eq!(item_state(&db, "prc-done").await, "succeeded");
     assert_eq!(
-        item_state(&db, "prc-todo").await,
-        "pending",
-        "not-started item stays pending for resume"
+        item_events(&db, &claimed).await,
+        vec![("applying".to_owned(), "failed".to_owned())],
+        "the interrupted item has one event, from recovery only"
     );
+    let pending_events = item_events(&db, &pending).await;
+    assert_eq!(pending_events.len(), 1, "one event for the pending item: {pending_events:?}");
     assert_eq!(
-        item_state(&db, "prc-ambig").await,
-        "failed",
-        "ambiguous item is flagged failed for review"
+        pending_events[0].1, "succeeded",
+        "the pending item's one event comes from the resumed executor"
     );
 }
 

@@ -10,15 +10,17 @@ use super::{
 
 // ── startup sweep ────────────────────────────────────────────────────────────
 
-/// At boot, flip every plan left in state `applying` with no live executor to
-/// `paused` (with `pause_reason = 'crash'`), making `resume_plan` available.
+/// At boot, recover every plan left in state `applying`: pause it with
+/// `pause_reason = 'crash'` and mark its `applying` items interrupted, holding
+/// the plan's owner entry in `active_runs` while it writes
+/// (`reconcile::recover_crashed_plans`, astro_plan-x21gg). `resume_plan` is
+/// then available. Nothing is read from the disk.
 ///
-/// Called once from the desktop app's `boot()` function, before any webview
-/// command can be invoked. The `active_runs` registry is always empty at
-/// startup, so every `applying` plan qualifies: no live executor will ever
-/// advance them.
+/// Called once from the desktop app's `boot()` function. A plan that already
+/// has an owner is skipped, so a resume or cancel that races the boot task
+/// never shares the plan with it.
 ///
-/// Returns the plan ids that were transitioned.
+/// Returns the plan ids that were recovered.
 ///
 /// # Errors
 ///
@@ -27,7 +29,7 @@ use super::{
 pub async fn sweep_crashed_applying_plans(
     pool: &SqlitePool,
 ) -> Result<Vec<String>, persistence_core::DbError> {
-    apply_repo::sweep_crashed_applying_plans(pool).await
+    super::reconcile::recover_crashed_plans(pool).await
 }
 
 /// List plans interrupted by an unclean shutdown (still `applying`, or `paused`
