@@ -1,7 +1,7 @@
 ---
 id: J05
 title: Run a project from creation through tool launch and output tracking
-version: 7
+version: 8
 status: draft
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
@@ -41,23 +41,25 @@ safe-by-construction or was explicitly reviewed.
 ## Steps
 
 ### S1 — Create the project {#S1}
-- **Do:** Open the project creation flow, enter a name, optionally choose a
-  processing-tool profile, and proceed to create.
-- **Expect:** On success, a toast names the created project and its folder
-  outcome (folders created / folder creation failed / plan pending review);
-  the user returns to the projects list (the created project is not
-  auto-selected). The project's on-disk folder structure (e.g. `lights/`,
-  `darks/`, `flats/`) is created automatically inside the user's registered
-  project library root, never elsewhere.
-- **Expect (negative):** Entering a name that collides with an existing
-  project (case-insensitively) is rejected only when the user submits the
-  form — the wizard returns to the name step with an inline field error
-  naming the conflict; no project is created and no folders are written.
-- **Expect (negative):** If a plain file already occupies where a project
-  folder should go, creation still succeeds for the project record, but the
-  user is told which folder could not be created and that plan step remains
-  available for review rather than being silently dropped.
-- **Trace:** e2e-agentic-test/008-.../create-wizard-field-errors/scenario.md; e2e-agentic-test/008-.../project-mkdir-auto-apply/scenario.md; e2e-agentic-test/008-.../project-path-root-anchoring/scenario.md; correction — navigation target verified against `apps/desktop/src/features/projects/wizard/WizardPage.tsx` (`handleCreate` calls `navigate({ to: '/projects' })` with no `selected` search param) and `WizardPage.test.tsx` ("shows success toast and navigates to /projects after successful create"); duplicate-name-at-submit verified against the same `handleCreate` (`findDuplicateProjectName` runs inside `handleCreate`, not on keystroke), consistent with `docs/product/journeys/J05-project-lifecycle/deltas/2026-07-14-jval-docdrift.md`
+- **Do:** Open New Project (from Projects, or from a Target to prefill that
+  Target). Enter a name, add one or more subjects (Targets) and choose one or
+  more rigs. Optionally add goals directly or copy them from a template, add
+  notes, and choose Create.
+- **Expect:** Create stays unavailable and names what is missing until the name,
+  at least one subject and at least one rig are set. On success the user lands
+  on the new Project's page. The Project writes only catalog records; no file
+  changes until Apply.
+- **Expect (negative):** The library refuses a Project without a subject or a
+  rig, so the dialog names the missing field before it submits. A failed rig or
+  template read shows its own error with Retry and does not block the rest of
+  the dialog.
+- **Trace:** `specs/065-project-goals/spec.md:99` (PRJ-FR-01 subjects and rigs
+  required; PRJ-FR-05 no file changes until Apply);
+  `apps/desktop-ui/src/features/projects/new-project-dialog.tsx:57` (missing
+  name, subject or rig), `:73` (navigates to the new Project); `:78-104`
+  (subjects, rigs, goals, templates, notes). Replaces the legacy wizard flow
+  (processing-tool profile choice, folder-creation toast, duplicate-name error
+  on submit); folder creation is now Apply's work (PRJ-FR-05).
 
 ### S2 — Attach sources {#S2}
 - **Do:** On the project's Sessions step, choose Add sessions… and pick
@@ -76,24 +78,23 @@ safe-by-construction or was explicitly reviewed.
   Sessions step, not in Edit…); `apps/desktop-ui/src/features/projects/sessions-tab.tsx`;
   astro_plan-nezfu. The Add sessions picker is not yet built on main; see G3.
 
-### S3 — Review real per-channel numbers {#S3}
-- **Do:** Open the project detail view at the 1280×640 minimum window size,
-  then at a wide window.
-- **Expect:** The project detail is now unified onto the same shared
-  adaptive dock as other list pages (Sessions/Calibration/Archive/Targets):
-  a full-height, drag-resizable side panel on a wide window, a bottom dock
-  when narrow, fully usable at the 1280×640 minimum in bottom mode
-  (previously a bespoke side-and-bottom dual layout with no narrow
-  fallback). The per-channel (per-filter) breakdown shows actual sub-frame
-  counts and total integration time, computed from the currently attached
-  sessions and formatted as hours/minutes (e.g. "1h 30m" — the same grammar
-  Sessions and the setup wizard use for the identical quantity).
-- **Expect (negative):** No channel row shows a placeholder dash or a bare
-  `0` where the real value is simply unknown — a missing value is
-  distinguishable from a real zero. At the 1280×640 minimum, no part of the
-  detail's content is unreachable or clipped in bottom-dock mode.
-- **Trace:** e2e-agentic-test/008-.../per-channel-integration-time/scenario.md;
-  spec-054/FR-004, FR-011 (unified adaptive dock, minimum-size usability).
+### S3 — Review real goal numbers {#S3}
+- **Do:** Open the Project page at 1280×640 and at a wide window. Read the
+  Sessions tab.
+- **Expect:** The Project is a page with the tabs Sessions, Calibrate, View
+  and Output. It has no adaptive detail dock, side panel or bottom dock. Each
+  goal shows two labelled numbers, "in project" and "captured", computed from
+  the Project's own sessions, in hours and minutes for a time goal and as a
+  count for a frame goal. "in project" never exceeds "captured".
+- **Expect (negative):** A missing value is distinguishable from a real zero.
+  No part of the page is unreachable or clipped at the 1280×640 minimum.
+- **Trace:** `specs/063-clean-rebuild-contract/spec.md:165` (FR-022 Project
+  page steps; FR-023 "in project" and "captured");
+  `specs/065-project-goals/spec.md` PRJ-FR-04 (the two numbers);
+  `apps/desktop-ui/src/features/projects/project-page.tsx:130-151`
+  (`TabBody`, no dock), `:209-214` (tabs);
+  `apps/desktop-ui/src/features/projects/sessions-tab.tsx:437-455` (goal
+  line, `in-project` and `captured` columns).
 
 ### S4 — Track manifests and notes {#S4}
 - **Do:** Trigger any lifecycle-relevant change (creation, a source change,
@@ -148,16 +149,14 @@ safe-by-construction or was explicitly reviewed.
 - **Trace:** e2e-agentic-test/012-processing-artifact-observation/artifact-attribution/scenario.md
 
 ## Success criteria
-- SC1: Creating a project with a valid, unique name results in the project
-  appearing in the projects list with its registered-root folders existing
-  on disk (S1).
-- SC2: A duplicate name (any casing) never creates a project or folders;
-  the rejection is surfaced at the name field on submit, not as a generic
-  toast (S1).
+- SC1: Creating a project with a name, a subject and a rig results in the
+  project appearing in the projects list, with no file written (S1).
+- SC2: A project without a name, subject or rig is never created; Create names
+  the missing field (S1).
 - SC3: The last-remaining-source removal is always intercepted by a
   confirmation; every other removal is immediate (S2).
-- SC4: Per-channel counts and integration time in the detail view always
-  match the sum of the currently attached sessions' subs (S3).
+- SC4: A goal's "in project" and "captured" numbers always come from the
+  Project's own sessions, and "in project" never exceeds "captured" (S3).
 - SC5: The manifest list length only grows; it never shrinks or replaces an
   existing entry (S4).
 - SC6: A tool launch whose working directory falls outside all registered
@@ -174,6 +173,9 @@ safe-by-construction or was explicitly reviewed.
 - G3: The Sessions step has no "Add sessions…" picker on main yet (its actions
   add all eligible suggestions or one row). Tracked by bead astro_plan-e0r0d.
   S2's picker expectation stands as the spec states it; do not treat it as built.
+- G4: S5 and S6 still carry the pre-rebuild wording (tool profile, output
+  folder watcher); not reviewed here. Tracked by the rebuild journey drift
+  list, astro-plan-97mav.
 
 ## Delta log
 
@@ -217,3 +219,12 @@ safe-by-construction or was explicitly reviewed.
   source asks for confirmation. The Add sessions picker is not built yet (G3).
   Evidence: PR #2153 (astro_plan-nezfu); spec 065 PRJ-FR-07, PRJ-FR-08;
   spec 008 project.source.remove · by: agent (intent-gated)
+
+- **Δ8** 2026-12-11 · S1, S3, SC1, SC2, SC4 · behavior-change
+  S1: New Project takes a name, subjects and rigs (goals, notes optional) and
+  opens the new Project; folders are not created at creation. S3: the Project
+  is a tabbed page with no adaptive dock, and goals show "in project" and
+  "captured". The older wizard, folder-outcome toast, duplicate-name-on-submit
+  error and dock text are gone from S1 and S3. See G4.
+  Evidence: specs 063 FR-022/FR-023, 065 PRJ-FR-01; new-project-dialog.tsx:57,
+  project-page.tsx:130-151 · by: agent (intent-gated)
