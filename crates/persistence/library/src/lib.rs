@@ -5899,18 +5899,25 @@ fn same_expectations(reviewed: &[ExpectedAsset], supplied: &[ExpectedAsset]) -> 
         })
 }
 
-/// `error` from applying `corrections`, naming the first correction whose
-/// value alone is refused as `corrections.<index>.value` (063 FR-045).
-fn refused_value(error: LibraryError, corrections: &[CorrectionInput]) -> LibraryError {
-    if !matches!(error, LibraryError::InvalidInput(_)) {
+/// `error` from applying one asset's `corrections`, each with its position
+/// in the request, naming the correction whose value alone is refused as
+/// `corrections.<index>.value` (063 FR-045): the one refused for the same
+/// reason, else the first refused at all.
+fn refused_value(error: LibraryError, corrections: &[(usize, &CorrectionInput)]) -> LibraryError {
+    let LibraryError::InvalidInput(message) = &error else {
         return error;
-    }
-    let refused = corrections.iter().position(|correction| {
+    };
+    let alone = |correction: &CorrectionInput| {
         let alone = [(correction.field.clone(), correction.value.clone())];
-        apply_corrections(&CaptureMetadata::default(), &alone).is_err()
-    });
+        apply_corrections(&CaptureMetadata::default(), &alone).err()
+    };
+    let same = |refusal: &LibraryError| matches!(refusal, LibraryError::InvalidInput(other) if other == message);
+    let refused = corrections
+        .iter()
+        .find(|(_, correction)| alone(correction).is_some_and(|refusal| same(&refusal)))
+        .or_else(|| corrections.iter().find(|(_, correction)| alone(correction).is_some()));
     match refused {
-        Some(index) => error.within_field(&format!("corrections.{index}.value")),
+        Some((index, _)) => error.within_field(&format!("corrections.{index}.value")),
         None => error,
     }
 }
@@ -5977,15 +5984,15 @@ where
 {
     check_expected_assets(conn, expected).await?;
     let created_at = now()?;
-    let mut by_asset: BTreeMap<Uuid, Vec<&CorrectionInput>> = BTreeMap::new();
-    for correction in corrections {
-        by_asset.entry(correction.asset_id).or_default().push(correction);
+    let mut by_asset: BTreeMap<Uuid, Vec<(usize, &CorrectionInput)>> = BTreeMap::new();
+    for (index, correction) in corrections.iter().enumerate() {
+        by_asset.entry(correction.asset_id).or_default().push((index, correction));
     }
     let mut changed = BTreeSet::new();
     for (asset_id, items) in &by_asset {
         let asset = load_asset(conn, *asset_id).await?;
         let decision_revision = asset.decision_revision + 1;
-        for item in items {
+        for (_, item) in items {
             sqlx::query(
                 "INSERT INTO corrections (correction_id, asset_id, field, value, \
                  decision_revision, observation_basis, created_at) \
@@ -6003,7 +6010,7 @@ where
         }
         let effective = effective_metadata(conn, *asset_id, &asset.observed)
             .await
-            .map_err(|error| refused_value(error, corrections))?;
+            .map_err(|error| refused_value(error, items))?;
         sqlx::query("UPDATE assets SET effective = ?1, decision_revision = ?2 WHERE id = ?3")
             .bind(to_json(&effective)?)
             .bind(db_revision(decision_revision)?)

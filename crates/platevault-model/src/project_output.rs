@@ -20,10 +20,6 @@ use crate::{
     ObservationFingerprint,
 };
 
-fn invalid(message: String) -> LibraryError {
-    LibraryError::InvalidInput(message)
-}
-
 /// The folder under `Output/` that holds each panel's result.
 pub const OUTPUT_PANELS: &str = "Panels";
 
@@ -76,11 +72,13 @@ impl OutputKindArg {
     /// The Kind this names.
     ///
     /// # Errors
-    /// `InvalidInput` for a value that is not a known Kind.
+    /// `InvalidInput` naming the `kind` argument for a value that is not a
+    /// known Kind.
     pub fn decode(self) -> Result<OutputKind, LibraryError> {
         let shown = self.0.to_string();
-        serde_json::from_value(self.0)
-            .map_err(|error| invalid(format!("{shown} is not a known kind: {error}")))
+        serde_json::from_value(self.0).map_err(|error| {
+            LibraryError::invalid_field("kind", format!("{shown} is not a known kind: {error}"))
+        })
     }
 }
 

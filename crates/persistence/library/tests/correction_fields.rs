@@ -65,3 +65,36 @@ async fn a_refused_correction_names_the_failing_field_of_its_request() {
         (Some("Ha"), 0)
     );
 }
+
+/// Corrections apply asset by asset in asset-id order, so the value named is
+/// the one of the asset actually refused, at its position in the request.
+#[tokio::test]
+async fn a_batch_correction_names_the_value_of_the_asset_it_refused() {
+    let fx = Fixture::new();
+    fx.write("Ha_001.fits", b"Ha_001.fits");
+    fx.write("Ha_002.fits", b"Ha_002.fits");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &["Ha_001.fits", "Ha_002.fits"]).await;
+    let mut assets = catalog.location_assets(location.id).await.unwrap();
+    assets.sort_by_key(|asset| asset.id);
+    let (smaller, larger) = (&assets[0], &assets[1]);
+    let expected = [expected(smaller), expected(larger)];
+    let exposure =
+        |asset_id, value| CorrectionInput { asset_id, field: "exposureSeconds".into(), value };
+    let corrections = [
+        exposure(larger.id, serde_json::json!("long")),
+        exposure(smaller.id, serde_json::json!(-1.0)),
+    ];
+    let preview = catalog.preview_correction(&expected, &corrections, group).await.unwrap_err();
+    assert_eq!(named(&preview), "corrections.1.value", "{preview:?}");
+    assert!(preview.to_string().contains("negative"), "{preview}");
+    let apply =
+        catalog.apply_correction_and_regroup(&expected, &corrections, group).await.unwrap_err();
+    assert_eq!(named(&apply), "corrections.1.value", "{apply:?}");
+    assert_eq!(
+        apply.response(None, None).field.map(|field| field.to_string()).as_deref(),
+        Some("corrections.1.value"),
+        "the wire names the refused value"
+    );
+}

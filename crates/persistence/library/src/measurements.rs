@@ -993,16 +993,22 @@ impl Catalog {
 fn validate_review(review: &ImportReviewInput) -> Result<BTreeSet<Uuid>> {
     let invalid = |message: String| Err(LibraryError::InvalidInput(message));
     if review.scope.is_empty() {
-        return invalid("an import review needs a scope".into());
+        return Err(LibraryError::invalid_field("scope", "an import review needs a scope"));
     }
     let scope = unique(&review.scope)?;
     if review.source.sha256.trim().is_empty() {
-        return invalid("the import source needs its SHA-256".into());
+        return Err(LibraryError::invalid_field(
+            "source.sha256",
+            "the import source needs its SHA-256",
+        ));
     }
     let mut positions = BTreeSet::new();
-    for column in &review.columns {
+    for (index, column) in review.columns.iter().enumerate() {
         if !positions.insert(column.position) {
-            return invalid(format!("column position {} is listed twice", column.position));
+            return Err(LibraryError::invalid_field(
+                &format!("columns.{index}.position"),
+                format!("column position {} is listed twice", column.position),
+            ));
         }
     }
     for asset in review.bases.keys() {
