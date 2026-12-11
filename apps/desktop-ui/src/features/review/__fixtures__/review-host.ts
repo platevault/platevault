@@ -383,6 +383,13 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         return host.run ? [structuredClone(host.run)] : []
       case "pix_measurement_status":
         return structuredClone(host.run)
+      case "pix_prioritize_measurement": {
+        // The host moves the named frames of a Running run to the front of its queue (platevault-core prioritize).
+        const { assets } = args as { assets: string[] }
+        queued = [...assets.filter((id) => queued.includes(id)), ...queued.filter((id) => !assets.includes(id))]
+        host.run = { ...host.run!, revision: host.run!.revision + 1 }
+        return structuredClone(host.run)
+      }
       case "pix_cancel_measurement": {
         host.run = { ...host.run!, revision: host.run!.revision + 1, state: "canceled", finishedAt: "2026-10-13T08:16:00Z" }
         return structuredClone(host.run)

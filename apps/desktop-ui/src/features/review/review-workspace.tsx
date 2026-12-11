@@ -29,7 +29,7 @@
  */
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Expand, Filter, Grid3x3, ImageOff, Layers, Lock, Minimize, Rows3, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { failureOf, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
+import { failureOf, type MetricId, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
 import { getPreferences, useMessages } from "@/app/preferences"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { cancelGoSequence, goSequenceWouldClaim, isTyping, MOD_LABEL } from "@/app/shortcuts"
@@ -126,6 +126,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const [starsOn, setStarsOn] = useState(false)
   const [starPick, setStarPick] = useState<{ assetId: string; index: number } | null>(null)
   const [thresholdOpen, setThresholdOpen] = useState(false)
+  // The metric a plot's threshold button opened the dialog on; the toolbar opens it on the first metric.
+  const [thresholdMetric, setThresholdMetric] = useState<MetricId | undefined>(undefined)
   const [importOpen, setImportOpen] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   // The threshold the selection was made by: its line shows on its plot while that selection stands.
@@ -256,6 +258,21 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         ? m.measure_canceled_summary({ count: notMeasured })
         : `${run?.state === "interrupted" ? `${m.measure_interrupted_restart()} · ` : run?.state === "failed" ? `${m.status_failed()} · ` : ""}${leftLine}${unreadable > 0 ? ` ${m.measure_frames_unreadable({ count: unreadable })}` : ""}`
   const measureLabel = m.measure_frames_action()
+  // The current frame first, then the selected ones, among the frames still waiting for a value (PIX-FR-01).
+  const waiting = new Set(frames.filter((f) => f.state.state === "not_measured" || f.state.state === "pending").map((f) => f.asset.id))
+  function priorityIds(among: readonly string[]): string[] {
+    const inRun = new Set(among)
+    const ids = [...(currentId !== null ? [currentId] : []), ...frames.map((f) => f.asset.id).filter((id) => selection.ids.has(id))]
+    return [...new Set(ids)].filter((id) => inRun.has(id))
+  }
+  const selectedWaiting = priorityIds([...waiting]).filter((id) => selection.ids.has(id))
+  const prioritizeLabel = m.measure_selected_first()
+  const prioritizeAction: Action = {
+    id: "measure-prioritize",
+    label: prioritizeLabel,
+    unavailable: selectedWaiting.length === 0 ? { action: prioritizeLabel, reason: m.review_empty_none(), blockers: [] } : undefined,
+    run: () => measurement.prioritize(priorityIds([...waiting])),
+  }
   const measureAction: Action = {
     id: "measure-frames",
     label: measureLabel,
@@ -263,7 +280,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       toMeasure.length === 0 ? { action: measureLabel, reason: unreadable > 0 ? m.measure_failed_not_retried() : m.measure_all_have_value(), blockers: [] } : undefined,
     run: async () => {
       const assets = toMeasure.map((f) => f.asset.id)
-      const priority = currentId !== null && assets.includes(currentId) ? [currentId] : []
+      const priority = priorityIds(assets)
       const result = await measurement.start(assets, priority)
       if (result.ok) announce(priority.length > 0 ? m.measure_started({ count: assets.length }) : m.measure_started_count({ count: assets.length }))
       return result
@@ -383,7 +400,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     icon: Filter,
     opensDialog: true,
     unavailable: frames.length === 0 ? { action: thresholdLabel, reason: m.review_empty_none(), blockers: [] } : undefined,
-    run: () => setThresholdOpen(true),
+    run: () => {
+      setThresholdMetric(undefined)
+      setThresholdOpen(true)
+    },
   }
 
   const importLabel = m.review_import_measurements_ellipsis()
@@ -746,7 +766,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       {hiddenSelected > 0 ? ` (${m.review_hidden_count({ count: hiddenSelected })})` : null}
     </>,
     <span role="status">{measureLine}</span>,
-    <ActionButton action={measuring ? cancelAction : measureAction} runner={measureRunner} />,
+    ...(measuring && selectedWaiting.length > 0 ? [<ActionButton key="prioritize" action={prioritizeAction} runner={measureRunner} />] : []),
+    <ActionButton key="measure" action={measuring ? cancelAction : measureAction} runner={measureRunner} />,
     measureRunner.feedback,
     runner.feedback,
     inspectorOpen || !current ? null : <ActionButton action={{ id: "inspector", label: m.review_show_inspector(), shortcut: REVIEW_KEYS.inspector, run: toggleInspector }} />,
@@ -799,7 +820,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         onRowsPx={(px) => setReviewPrefs({ rowsHeightPx: px })}
         stage={panes}
         stageEmpty={<UnknownValue label={m.review_no_current_frame()} />}
-        strip={<SessionPlots series={series} count={frames.length} threshold={selection.origin === "threshold" ? threshold : null} activeId={currentId} selected={selection.ids} onSelect={(id) => {
+        strip={<SessionPlots series={series} onThreshold={(id) => {
+              setThresholdMetric(id as MetricId)
+              setThresholdOpen(true)
+            }} count={frames.length} threshold={selection.origin === "threshold" ? threshold : null} activeId={currentId} selected={selection.ids} onSelect={(id) => {
               // A plot point of a frame the filter hides does not become current.
               if (shownIds.has(id)) select(id)
             }}
@@ -844,7 +868,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       />
       {runner.dialog}
       {measureRunner.dialog}
-      <ThresholdDialog open={thresholdOpen} onOpenChange={setThresholdOpen} frames={frames} onSelect={selectByThreshold} />
+      <ThresholdDialog open={thresholdOpen} onOpenChange={setThresholdOpen} frames={frames} metric={thresholdMetric} onSelect={selectByThreshold} />
       <ImportMeasurementsDialog open={importOpen} onOpenChange={setImportOpen} frames={frames} writes={writes} />
     </>
   )
