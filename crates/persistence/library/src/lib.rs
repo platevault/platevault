@@ -278,10 +278,12 @@ mod activity_feed;
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
 mod session_filters;
+mod session_quality;
 mod sessions_browse;
+pub use session_quality::{MeasurementColumn, QualityCounts, SessionMeasurements};
 pub use sessions_browse::{
-    GroupTotal, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets, SessionGroup,
-    SessionRig, SessionSort, SessionSortColumn, StatusCounts,
+    GroupTotal, QualityFacet, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets,
+    SessionGroup, SessionRig, SessionSort, SessionSortColumn, StatusCounts,
 };
 mod storage;
 mod storage_overview;
@@ -494,6 +496,13 @@ pub struct SessionSummary {
     /// The confirmed rig as named now; `None` is No rig (EQB-FR-05).
     #[serde(default)]
     pub rig: Option<SessionRig>,
+    /// Captures in each recorded quality state (VSEL-FR-05).
+    #[serde(default)]
+    pub quality_counts: QualityCounts,
+    /// Median measurements of the session's frames; a column with no value
+    /// is Not measured (VSEL-FR-05).
+    #[serde(default)]
+    pub measurements: SessionMeasurements,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -5581,8 +5590,15 @@ async fn summarize_rows(
     let mut summaries = Vec::with_capacity(rows.len());
     for (row, span) in rows.into_iter().zip(spans) {
         let successors = successors_of(conn, &row).await?;
+        let counted: BTreeSet<Uuid> = all[span.clone()]
+            .iter()
+            .filter(|copy| copy.availability() != Availability::Retired)
+            .map(CaptureCopy::id)
+            .collect();
         let mut summary = view.summary(row, &all[span], successors, members);
         summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
+        summary.quality_counts = session_quality::quality_counts(conn, &counted).await?;
+        summary.measurements = session_quality::session_measurements(conn, &counted).await?;
         summaries.push(summary);
     }
     Ok(summaries)
@@ -6712,6 +6728,8 @@ impl<T: CaptureCopy> CaptureView<T> {
             location_ids: location_ids.into_iter().collect(),
             session: row.session,
             rig: None,
+            quality_counts: QualityCounts::default(),
+            measurements: SessionMeasurements::default(),
         }
     }
 }

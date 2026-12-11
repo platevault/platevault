@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use platevault_model::{CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, SessionFraming};
+use platevault_model::{
+    CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, Quality, SessionFraming,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -16,8 +18,8 @@ use uuid::Uuid;
 
 use super::{
     admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
-    session_filters, summarize_rows, Catalog, Members, Result, SessionFilter, SessionSummary,
-    MAX_PAGE,
+    session_filters, session_quality, summarize_rows, Catalog, Members, Result, SessionFilter,
+    SessionSummary, MAX_PAGE,
 };
 
 /// A session's confirmed rig, named as it is now (EQB-FR-11).
@@ -111,6 +113,9 @@ pub struct SessionBrowseQuery {
     pub rig: Option<RigFacet>,
     #[serde(default)]
     pub with_issues: bool,
+    /// Sessions holding a capture in this quality state (VSEL-FR-05).
+    #[serde(default)]
+    pub quality: Option<Quality>,
     #[serde(default)]
     pub search: Option<String>,
     #[serde(default)]
@@ -152,6 +157,16 @@ pub struct RigCount {
     pub count: u64,
 }
 
+/// The quality-state facet's counts: sessions holding a capture in each state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct QualityFacet {
+    pub unreviewed: u64,
+    pub usable: u64,
+    pub unusable: u64,
+}
+
 /// Every facet count; each leaves out only its own narrowing (EQB-FR-04).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +175,7 @@ pub struct SessionFacets {
     pub status: StatusCounts,
     pub rig: Vec<RigCount>,
     pub with_issues: u64,
+    pub quality: QualityFacet,
 }
 
 /// A Sessions browse page.
@@ -219,7 +235,13 @@ where
     let rig = rig.filter(RigFacet::narrows);
     let search = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let search = search.map(str::to_lowercase);
-    let narrow = Narrowing { rig: rig.as_ref(), with_issues: query.with_issues, search };
+    let narrow = Narrowing {
+        rig: rig.as_ref(),
+        with_issues: query.with_issues,
+        quality: query.quality,
+        trashed: query.status == Some(SessionFilter::Trashed),
+        search,
+    };
 
     let status = status_counts(&mut tx, &facts, &live, &trashed, &narrow).await?;
     let selected = match query.status {
@@ -246,6 +268,15 @@ where
     });
     let issued = Narrowing { with_issues: true, ..narrow.clone() };
     let with_issues = count(&members, |s| issued.holds(&facts, s));
+    let of_quality = |quality| {
+        let only = Narrowing { quality: Some(quality), ..narrow.clone() };
+        count(&members, |s| only.holds(&facts, s))
+    };
+    let quality = QualityFacet {
+        unreviewed: of_quality(Quality::Unreviewed),
+        usable: of_quality(Quality::Usable),
+        unusable: of_quality(Quality::Unusable),
+    };
 
     let order: HashMap<Uuid, usize> =
         selected.iter().enumerate().map(|(index, id)| (*id, index)).collect();
@@ -282,7 +313,7 @@ where
         rows,
         total,
         groups,
-        facets: SessionFacets { status, rig: rig_counts, with_issues },
+        facets: SessionFacets { status, rig: rig_counts, with_issues, quality },
     })
 }
 
@@ -299,8 +330,9 @@ async fn status_counts(
     narrow: &Narrowing<'_>,
 ) -> Result<StatusCounts> {
     let counted = |ids: Vec<Uuid>| count(&ids, |s| narrow.holds(facts, s));
+    let apart = Narrowing { trashed: true, ..narrow.clone() };
     let all = counted(live.to_vec());
-    let trashed = counted(trashed.to_vec());
+    let trashed = count(trashed, |s| apart.holds(facts, s));
     let needs_target =
         status_members(conn, facts, Some(SessionFilter::NeedsTarget), live.to_vec()).await?;
     let not_in_any_project =
@@ -350,6 +382,9 @@ async fn summarize(
 struct Narrowing<'a> {
     rig: Option<&'a RigFacet>,
     with_issues: bool,
+    quality: Option<Quality>,
+    /// Read the Trashed copies' quality states, not the live ones'.
+    trashed: bool,
     search: Option<String>,
 }
 
@@ -362,6 +397,12 @@ impl Narrowing<'_> {
         }
         if self.with_issues && !facts.issued.contains(&id) {
             return false;
+        }
+        if let Some(quality) = self.quality {
+            let held = if self.trashed { &facts.quality_trashed } else { &facts.quality_live };
+            if !held.get(&id).is_some_and(|states| states.contains(&quality)) {
+                return false;
+            }
         }
         match &self.search {
             Some(text) => facts
@@ -385,6 +426,9 @@ struct Facts {
     needs_calibration: HashSet<Uuid>,
     /// Sessions with a session issue that is not dismissed.
     issued: HashSet<Uuid>,
+    /// Each session's quality states over its live copies, and over its Trashed ones.
+    quality_live: HashMap<Uuid, HashSet<Quality>>,
+    quality_trashed: HashMap<Uuid, HashSet<Quality>>,
 }
 
 impl Facts {
@@ -454,7 +498,18 @@ impl Facts {
                 issued.insert(id);
             }
         }
-        Ok(Self { rigs, rig_of, key_of, text, needs_calibration, issued })
+        let quality_live = session_quality::session_qualities(conn, false).await?;
+        let quality_trashed = session_quality::session_qualities(conn, true).await?;
+        Ok(Self {
+            rigs,
+            rig_of,
+            key_of,
+            text,
+            needs_calibration,
+            issued,
+            quality_live,
+            quality_trashed,
+        })
     }
 
     fn rig(&self, id: Uuid) -> Option<&SessionRig> {
@@ -788,6 +843,8 @@ mod tests {
             text: HashMap::new(),
             needs_calibration: HashSet::new(),
             issued: HashSet::new(),
+            quality_live: HashMap::new(),
+            quality_trashed: HashMap::new(),
         }
     }
 
