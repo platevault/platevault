@@ -117,8 +117,10 @@ export function framingFootprint(f: { raDeg: number | null; decDeg: number | nul
  * A capture instant as the core reads DATE-OBS: an offsetless time is UTC, and a
  * date with no time is no instant. NaN when it doesn't parse.
  */
-export function captureInstant(v: string | null | undefined): number {
-  if (!v || !/T\d/.test(v)) return Number.NaN
+export function captureInstant(raw: string | null | undefined): number {
+  // As the core's header reader: FITS quotes and spaces trimmed, `T` or a space before the time.
+  const v = raw?.trim().replace(/^'+|'+$/g, "").trim().replace(/^(\d{4}-\d\d-\d\d) (?=\d)/, "$1T")
+  if (!v || !/^\d{4}-\d\d-\d\dT\d/.test(v)) return Number.NaN
   return Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(v) ? v : `${v}Z`)
 }
 
