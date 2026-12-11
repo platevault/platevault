@@ -167,7 +167,7 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
       </>
     )
   }
-  return <ApplyReportView report={run.result.data} dismiss={dismiss} retry={run.result.data.outcome === "failed" ? () => retryApply(client, projectId) : undefined} />
+  return <ApplyReportView report={run.result.data} dismiss={dismiss} retry={run.result.data.outcome === "failed" ? () => void retryApply(client, projectId, onReview) : undefined} />
 }
 
 /** How a build ended, from its report: applied with its footprint, or failed, canceled or interrupted with why and each file it names. */

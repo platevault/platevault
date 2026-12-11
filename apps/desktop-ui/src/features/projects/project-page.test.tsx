@@ -253,6 +253,52 @@ describe("Apply", { timeout: TEST_MS }, () => {
     expect(starts).toBeGreaterThan(0)
   })
 
+  /** Tick `keep`, Apply from the sheet and let the build fail; `after` is what the preview reads once the build ran. */
+  async function failedApplyWithTick(after: ApplyPreview_Serialize) {
+    const user = userEvent.setup()
+    const keep = path("notes/keep.txt")
+    let built = false
+    const { sent } = host({
+      project_apply_preview: () => (built ? after : preview({ foreign: [{ path: keep, evidence }] })),
+      project_apply: () => {
+        built = true
+        return running()
+      },
+      project_apply_status: () => settled({ outcome: "failed", stop: { code: "originals_unverified", count: 1 } }),
+    })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("checkbox", { name: /keep\.txt/ }))
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    await waitFor(() => expect(sent("project_apply")).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await user.click(await screen.findByRole("button", { name: m.verb_retry() }, POLLED))
+    return { sent, keep }
+  }
+
+  it("retries in place a ticked file the build left as the user reviewed it", async () => {
+    const keep = path("notes/keep.txt")
+    const { sent } = await failedApplyWithTick(preview({ foreign: [{ path: keep, evidence }] }))
+    await waitFor(() => expect(sent("project_apply")).toHaveLength(2))
+    expect(sent("project_apply")[1]!.args.request).toEqual({ projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [keep] })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("asks for a fresh review, never a retry, when a ticked file changed since it was reviewed", async () => {
+    const keep = path("notes/keep.txt")
+    const { sent } = await failedApplyWithTick(preview({ foreign: [{ path: keep, evidence: { ...evidence, sha256: "cd" } }] }))
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    expect(sent("project_apply")).toHaveLength(1)
+  })
+
+  it("asks for a fresh review, never a stale retry, when the failed build moved the basis", async () => {
+    const keep = path("notes/keep.txt")
+    const { sent } = await failedApplyWithTick(preview({ basisDigest: "digest-b", foreign: [{ path: keep, evidence }] }))
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    expect(sent("project_apply")).toHaveLength(1)
+  })
+
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
     const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })

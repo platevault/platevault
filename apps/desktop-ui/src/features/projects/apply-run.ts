@@ -21,10 +21,11 @@
  *   `failed`, `canceled` and every refusal (a stale sheet's `conflict`, a
  *   blocker) are reported as such, never as applied.
  */
-import type { QueryClient } from "@tanstack/react-query"
+import { hashKey, type QueryClient } from "@tanstack/react-query"
 import { useSyncExternalStore } from "react"
-import { type ActionResult, type ApplyProgress, type ApplyReport_Serialize, type ApplyRequest, type ApplyStatus_Serialize, type ApplyWaiting, type ErrorResponse, type LibraryFailure, library } from "@/api/ipc"
-import { invalidateProjectReads, projectWrite } from "./queries"
+import { type ActionResult, type ApplyProgress, type ApplyReport_Serialize, type ApplyRequest, type ApplyStatus_Serialize, type ApplyWaiting, type ErrorResponse, type ForeignFile_Serialize, type LibraryFailure, library } from "@/api/ipc"
+import { applyPreviewQuery, invalidateProjectReads, projectWrite } from "./queries"
+import { pathText } from "./words"
 
 export type ApplyRun =
   | { phase: "starting" }
@@ -38,7 +39,8 @@ export const APPLY_STATUS_POLL_MS = 1000
 const runs = new Map<string, ApplyRun>()
 const polls = new Map<string, ReturnType<typeof setTimeout>>()
 const clients = new Map<string, QueryClient>()
-const requests = new Map<string, ApplyRequest>()
+/** The request each Project last started, with the evidence of each ticked file as the user reviewed it. */
+const requests = new Map<string, { request: ApplyRequest; reviewed: ForeignFile_Serialize[] }>()
 const listeners = new Set<() => void>()
 
 function set(projectId: string, run: ApplyRun | null) {
@@ -96,12 +98,12 @@ async function refresh(projectId: string) {
   }
 }
 
-/** Start the Apply the sheet reviewed: its revision, basis digest and ticked files, exactly as the sheet read them. */
-export function startApply(client: QueryClient, request: ApplyRequest): void {
+/** Start the Apply the sheet reviewed: its revision, basis digest and ticked files, exactly as the sheet read them. `reviewed` is each ticked file as the sheet showed it. */
+export function startApply(client: QueryClient, request: ApplyRequest, reviewed: ForeignFile_Serialize[] = []): void {
   const projectId = request.projectId
   const current = runs.get(projectId)?.phase
   if (current === "starting" || current === "running") return
-  requests.set(projectId, request)
+  requests.set(projectId, { request, reviewed })
   set(projectId, { phase: "starting" })
   clients.set(projectId, client)
   void projectWrite(client, () => library.projectApply(request)).then((result) => {
@@ -113,12 +115,36 @@ export function startApply(client: QueryClient, request: ApplyRequest): void {
   })
 }
 
-/** Run the failed Apply again with the request this window last started (069 PREP-FR-09). The library refuses it as `conflict` when the reviewed basis went stale. */
-export function retryApply(client: QueryClient, projectId: string): void {
-  const request = requests.get(projectId)
-  if (!request || runs.get(projectId)?.phase !== "settled") return
+/**
+ * Run the failed Apply again (069 PREP-FR-09), in place only while it is
+ * still what the user reviewed: a fresh preview reads the same revision and
+ * basis digest, and every ticked file the same evidence. The library checks
+ * a ticked file against what it reads at the build, not what the user saw,
+ * and a failed build can move the basis itself (new names it reserved), so
+ * any difference calls `review` for a fresh review instead.
+ * shortcut: a moved basis always asks for review; a retry the library could
+ * rebase safely belongs to astro_plan-999sm.
+ */
+export async function retryApply(client: QueryClient, projectId: string, review: () => void): Promise<void> {
+  const last = requests.get(projectId)
+  const run = runs.get(projectId)
+  if (!last || run?.phase !== "settled") return
+  const fresh = await client.fetchQuery({ ...applyPreviewQuery(projectId), staleTime: 0 }).catch(() => null)
+  // A run dismissed or replaced meanwhile is left as it is.
+  if (runs.get(projectId) !== run) return
+  const { request, reviewed } = last
+  const now = new Map((fresh?.foreign ?? []).map((f) => [pathText(f.path), hashKey([f.evidence])]))
+  const unchanged =
+    fresh !== null &&
+    fresh.basisDigest === request.basisDigest &&
+    fresh.desiredRevision === request.desiredRevision &&
+    (request.ticked ?? []).every((path) => {
+      const seen = reviewed.find((f) => pathText(f.path) === pathText(path))
+      return seen !== undefined && now.get(pathText(path)) === hashKey([seen.evidence])
+    })
+  if (!unchanged) return review()
   set(projectId, null)
-  startApply(client, request)
+  startApply(client, request, reviewed)
 }
 
 /** A waiting event: the wait for a tool began or ended, so read the status again. */
