@@ -18,11 +18,10 @@ the reset.
 
 ## Baseline migration contract
 
-Pre-1.0 schema and data changes edit the baseline migration in place at version
-1. There is no `0002` or later, so there is no upgrade from a preceding migration
-to validate. Release validation covers the fresh-database path only (bead
-`adr-1`).
+The version 1 baseline shipped in the v0.7.0 release candidates and is frozen.
+Later schema changes are additive migrations (`0002` and later). Release
+validation covers the fresh-database path and the upgrade from each earlier
+version, starting with a database a release candidate created.
 
-Every baseline edit invalidates existing development databases, and the app does
-not back them up. See
+See
 [`docs/development/database-baseline-and-migrations.md`](../development/database-baseline-and-migrations.md).

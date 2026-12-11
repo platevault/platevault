@@ -866,3 +866,198 @@ async fn clearing_a_quality_mark_never_counts_against_the_pin() {
     assert_eq!(after.flat, pin.flat, "the pin stays");
     assert_eq!(after.flat.target().unwrap().files.len(), 2);
 }
+
+const MASTER_SOURCE: &str = "stacks/master_flat_Ha.fits";
+const MASTER_DESTINATION: &str = "masters/MasterFlat_Ha.fits";
+
+// Master adoption is refused off unix (`persistence_library` `require_supported`), so the
+// adoption helper and its test exist on unix only.
+#[cfg(unix)]
+/// Adopt a stacked Ha master flat of 2026-10-02 from a Results location into
+/// Calibration and index its copy there: a night from the lights of 1 and 3
+/// Oct, two nights from the raw flats of 1 Oct. Returns the master's id.
+async fn adopt_flat_master(world: &World) -> Uuid {
+    let mut master_meta = meta("FLAT", Some("Ha"), 2.0, "2026-10-02");
+    master_meta.stack_count = Some(30);
+    let stacks = world.captures.1.parent().unwrap().join("Stacks");
+    std::fs::create_dir_all(&stacks).unwrap();
+    let stacks = std::fs::canonicalize(stacks).unwrap();
+    let results = world
+        .library
+        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Results)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(stacks.join("stacks")).unwrap();
+    std::fs::write(stacks.join(MASTER_SOURCE), format!("{MASTER_SOURCE}{}", " ".repeat(64)))
+        .unwrap();
+    let source_frames = [(MASTER_SOURCE.to_owned(), master_meta.clone())];
+    index(&world.library, &results, &stacks, &source_frames, group_by_night).await;
+    let source = world
+        .catalog()
+        .location_assets(results.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display() == MASTER_SOURCE)
+        .unwrap();
+    std::fs::create_dir_all(world.calibration.1.join("masters")).unwrap();
+    let review = world
+        .library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: source.id,
+                expected: ExpectedAsset {
+                    asset_id: source.id,
+                    decision_revision: source.decision_revision,
+                    fingerprint: source.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: world.calibration.0.id,
+                relative_path: NativePath::from_path(Path::new(MASTER_DESTINATION)),
+            },
+        )
+        .await
+        .unwrap();
+    let master = world
+        .library
+        .calibration_adopt(review.id, review.revision)
+        .await
+        .unwrap()
+        .master_id
+        .expect("the adoption completed");
+    let mut indexed = calibration();
+    indexed.push((MASTER_DESTINATION.into(), master_meta));
+    index(&world.library, &world.calibration.0, &world.calibration.1, &indexed, group_by_night)
+        .await;
+    master
+}
+
+/// Every library-owned issue as its kind and count, in the order listed.
+fn library_counts(view: &IssueView) -> Vec<(IssueKind, u64)> {
+    view.issues
+        .iter()
+        .filter(|issue| matches!(issue.owner, IssueOwner::Library))
+        .map(|issue| (issue.kind, issue.count))
+        .collect()
+}
+
+#[cfg(unix)]
+/// Every issue row but Needs calibration, which a restore is allowed to change.
+fn issues_but_calibration(view: &IssueView) -> Vec<&Issue> {
+    view.issues.iter().filter(|issue| issue.kind != IssueKind::NeedsCalibration).collect()
+}
+
+/// LIB-AC-42, CAL-FR-16/19/25 (astro_plan-sydyp): Hide and Restore of a flat
+/// master. Restore matches the session that waits for a flat at once. The
+/// session pinned to the raw flats keeps its pin, gets the master as a better
+/// match, and enters neither Needs calibration nor any issue count. Hiding the
+/// master again takes the hint away.
+#[cfg(unix)]
+#[tokio::test]
+async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned() {
+    const WAITING: [&str; 2] = ["2026-10-03/Ha_001.fits", "2026-10-03/Ha_002.fits"];
+
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let pinned_light = world.light().await.id;
+    let raw_flats = world.raw_set(FLATS[0]).await;
+    let pin = world.status().await.calibration.flat;
+    assert_eq!(pinned(&pin).map(|(input, _)| input), Some(raw_flats), "P takes the raw flats");
+
+    let master = Box::pin(adopt_flat_master(&world)).await;
+
+    // Hide it before any session uses it; then the waiting lights arrive.
+    assert!(world.library.hide_master(master).await.unwrap().is_empty(), "no session used it yet");
+    let waiting_frames: Vec<_> = WAITING
+        .iter()
+        .map(|path| ((*path).into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-03")))
+        .collect();
+    let mut all_lights = lights();
+    all_lights.extend(waiting_frames);
+    world.ingest(false, &all_lights).await;
+    let waiting_asset = world.asset(false, WAITING[0]).await.id;
+    let waiting = world
+        .catalog()
+        .list_sessions(&SessionQuery::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|summary| summary.session)
+        .find(|session| session.asset_ids.contains(&waiting_asset))
+        .unwrap();
+    world.catalog().confirm_equipment(&[expected_session(&waiting)], world.rig.id).await.unwrap();
+    world.library.match_pending_calibration().await.unwrap();
+    let waiting_flat = || async {
+        world.catalog().session_calibration(waiting.id).await.unwrap().calibration.flat
+    };
+    assert_eq!(
+        suggested(&waiting_flat().await),
+        Some(raw_flats),
+        "the raw flats are two nights away: only suggested while the master is hidden"
+    );
+    assert_eq!(world.library.better_matches().await.unwrap(), [], "a hidden master is not offered");
+    assert_eq!(world.status().await.calibration.flat, pin, "P keeps its pin");
+
+    let hidden = world.library.issues().await.unwrap();
+    assert_eq!(
+        library_counts(&hidden),
+        [(IssueKind::NeedsTarget, 2), (IssueKind::NeedsCalibration, 1)],
+        "hidden: only the waiting session is Needs calibration, no NotInProject"
+    );
+    world.library.restore_master(master).await.unwrap();
+
+    let matched = waiting_flat().await;
+    assert!(
+        matches!(pinned(&matched), Some((InputRef::Master { master_id, .. }, _)) if master_id == master),
+        "Restore matched the waiting session to the master with no later call: {matched:?}"
+    );
+    assert_eq!(world.status().await.calibration.flat, pin, "F1 stays pinned to P");
+    let better = world.library.better_matches().await.unwrap();
+    assert_eq!(better.len(), 1, "{better:#?}");
+    assert_eq!((better[0].session_id, better[0].kind), (pinned_light, InputKind::Flat));
+    assert_eq!(better[0].pinned, raw_flats, "the hint names the pin it would replace");
+    assert!(
+        matches!(
+            better[0].better.iter().map(|offer| offer.target.input).collect::<Vec<_>>()[..],
+            [InputRef::Master { master_id, .. }] if master_id == master
+        ),
+        "F2 is the better match for P: {better:#?}"
+    );
+    let restored = world.library.issues().await.unwrap();
+    assert_eq!(
+        issues_but_calibration(&restored),
+        issues_but_calibration(&hidden),
+        "a restore changes no library count and no other issue row"
+    );
+    assert_eq!(
+        library_counts(&restored),
+        [(IssueKind::NeedsTarget, 2)],
+        "restore clears the waiting count and adds no library count"
+    );
+    assert_eq!(world.catalog().needs_calibration().await.unwrap(), [], "P is not waiting");
+    assert_eq!(world.catalog().session_filter_counts().await.unwrap().needs_calibration, 0);
+    assert!(
+        restored
+            .issues
+            .iter()
+            .all(|issue| !matches!(issue.owner, IssueOwner::Session { id } if id == pinned_light)),
+        "a better match is no issue on P: {restored:#?}"
+    );
+
+    assert_eq!(
+        world.library.hide_master(master).await.unwrap(),
+        [waiting.id],
+        "Hide releases the session that took the master"
+    );
+    assert_eq!(world.library.better_matches().await.unwrap(), [], "the hint for P is gone");
+    assert_eq!(world.status().await.calibration.flat, pin, "P still keeps its pin");
+    assert_eq!(
+        world.library.issues().await.unwrap(),
+        hidden,
+        "hiding again restores the issue view exactly as it was while hidden"
+    );
+}
