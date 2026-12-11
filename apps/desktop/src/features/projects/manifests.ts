@@ -12,6 +12,8 @@ import { commands } from '@/bindings/index';
 import { unwrap } from '@/api/ipc';
 import { m } from '@/lib/i18n';
 import type {
+  ManifestExportRequest,
+  ManifestExportResponse,
   ManifestGetRequest,
   ManifestRevealRequest,
   ManifestSummaryDto,
@@ -64,6 +66,13 @@ export async function revealManifestInOs(
   request: ManifestRevealRequest,
 ): Promise<void> {
   unwrap(await commands.manifestRevealInOs(request));
+}
+
+/** `project.manifest.export_copy` — copy a manifest into a user-chosen folder (spec 024 FR-005). */
+export async function exportManifestCopy(
+  request: ManifestExportRequest,
+): Promise<ManifestExportResponse> {
+  return unwrap(await commands.manifestExportCopy(request));
 }
 
 // ── Re-exports ────────────────────────────────────────────────────────────────
