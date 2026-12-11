@@ -5879,10 +5879,6 @@ fn validate_correction_request(
         if !targets.insert((correction.asset_id, correction.field.as_str())) {
             return refuse("field", "duplicate correction field".into());
         }
-        let alone = [(correction.field.clone(), correction.value.clone())];
-        if let Err(error) = apply_corrections(&CaptureMetadata::default(), &alone) {
-            return Err(error.within_field(&format!("corrections.{index}.value")));
-        }
     }
     Ok(())
 }
@@ -5901,6 +5897,22 @@ fn same_expectations(reviewed: &[ExpectedAsset], supplied: &[ExpectedAsset]) -> 
                 other == revision && fingerprint_matches(fingerprint, expected)
             })
         })
+}
+
+/// `error` from applying `corrections`, naming the first correction whose
+/// value alone is refused as `corrections.<index>.value` (063 FR-045).
+fn refused_value(error: LibraryError, corrections: &[CorrectionInput]) -> LibraryError {
+    if !matches!(error, LibraryError::InvalidInput(_)) {
+        return error;
+    }
+    let refused = corrections.iter().position(|correction| {
+        let alone = [(correction.field.clone(), correction.value.clone())];
+        apply_corrections(&CaptureMetadata::default(), &alone).is_err()
+    });
+    match refused {
+        Some(index) => error.within_field(&format!("corrections.{index}.value")),
+        None => error,
+    }
 }
 
 fn apply_corrections(
@@ -5989,7 +6001,9 @@ where
             .execute(&mut *conn)
             .await?;
         }
-        let effective = effective_metadata(conn, *asset_id, &asset.observed).await?;
+        let effective = effective_metadata(conn, *asset_id, &asset.observed)
+            .await
+            .map_err(|error| refused_value(error, corrections))?;
         sqlx::query("UPDATE assets SET effective = ?1, decision_revision = ?2 WHERE id = ?3")
             .bind(to_json(&effective)?)
             .bind(db_revision(decision_revision)?)
