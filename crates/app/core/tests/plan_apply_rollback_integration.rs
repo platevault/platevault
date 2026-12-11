@@ -63,12 +63,13 @@ async fn seed_approved_move(pool: &sqlx::SqlitePool, plan_id: &str, src: &str, d
         .expect("set_approved");
 }
 
-/// `(trigger, outcome, payload)` of every audit row for this plan's run.
+/// `(trigger, outcome, payload)` of every audit row for this plan's run, in
+/// insertion order.
 async fn plan_audit_rows(pool: &sqlx::SqlitePool, plan_id: &str) -> Vec<(String, String, String)> {
     sqlx::query_as(
         "SELECT trigger, outcome, payload FROM audit_log_entry \
          WHERE entity_type = 'filesystem_plan' AND json_extract(payload, '$.planId') = ? \
-         ORDER BY trigger",
+         ORDER BY rowid",
     )
     .bind(plan_id)
     .fetch_all(pool)
@@ -78,7 +79,7 @@ async fn plan_audit_rows(pool: &sqlx::SqlitePool, plan_id: &str) -> Vec<(String,
 
 async fn apply_with_fault(
     rollback: Rollback,
-) -> (Vec<(String, String, String)>, Utf8PathBuf, Utf8PathBuf) {
+) -> (Vec<(String, String, String)>, Utf8PathBuf, Utf8PathBuf, tempfile::TempDir) {
     let (db, _repo, bus) = support::setup().await;
     let plan_id = Uuid::new_v4().to_string();
     let dir = tempfile::tempdir().expect("tempdir");
@@ -95,21 +96,28 @@ async fn apply_with_fault(
     support::wait_plan_terminal(db.pool(), &plan_id).await;
 
     let rows = plan_audit_rows(db.pool(), &plan_id).await;
-    // Keep the tempdir alive until the paths are checked by the caller.
-    std::mem::forget(dir);
-    (rows, src, dst)
+    // The caller holds the tempdir until its paths are checked.
+    (rows, src, dst, dir)
 }
 
 fn rollback_row(rows: &[(String, String, String)]) -> (String, serde_json::Value) {
     let matching: Vec<_> = rows.iter().filter(|(t, _, _)| t == "plan_item.rollback").collect();
     assert_eq!(matching.len(), 1, "expected one rollback audit event, got rows {rows:?}");
+    let position = |trigger: &str| rows.iter().position(|(t, _, _)| t == trigger);
+    assert!(
+        matches!(
+            (position("plan_item.failed"), position("plan_item.rollback")),
+            (Some(failed), Some(rollback)) if failed < rollback
+        ),
+        "the item failure is written before its rollback: {rows:?}"
+    );
     let (_, outcome, payload) = matching[0];
     (outcome.clone(), serde_json::from_str(payload).expect("payload json"))
 }
 
 #[tokio::test]
 async fn rollback_that_succeeds_is_its_own_audit_event() {
-    let (rows, src, dst) = apply_with_fault(Rollback::Succeeds).await;
+    let (rows, src, dst, _dir) = apply_with_fault(Rollback::Succeeds).await;
 
     assert!(src.exists(), "a failed source delete leaves the source intact");
     assert!(!dst.exists(), "a successful rollback removes the copy");
@@ -126,7 +134,7 @@ async fn rollback_that_succeeds_is_its_own_audit_event() {
 
 #[tokio::test]
 async fn rollback_that_fails_is_recorded_as_failed() {
-    let (rows, src, dst) = apply_with_fault(Rollback::Fails).await;
+    let (rows, src, dst, _dir) = apply_with_fault(Rollback::Fails).await;
 
     assert!(src.exists(), "a failed source delete leaves the source intact");
     assert!(dst.exists(), "a failed rollback leaves the copy behind");

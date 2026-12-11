@@ -3649,3 +3649,110 @@ async fn partially_applied_view_generation_leaves_lifecycle_ready() {
         "a partial apply must not claim the project is prepared"
     );
 }
+
+// ── FR-007: rollback audit rows survive flush DB failures ────────────────────
+
+/// Callbacks for a one-item applying plan, with that item's failed rollback
+/// buffered and not yet flushed.
+async fn buffered_failed_rollback(
+    db: &Database,
+    bus: EventBus,
+    plan_id: &str,
+) -> PlanApplyCallbacks {
+    let run_id = format!("run-{plan_id}");
+    insert_approved_plan_with_items(db, plan_id, 1).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", 1, 1)
+        .await
+        .unwrap();
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), run_id, None);
+    callbacks.hold_auto_flush();
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: format!("{plan_id}-item-0"),
+            prior_state: "applying".to_owned(),
+            new_state: "failed".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: Some(PlanItemFailure::with_code(
+                FailureCode::CopySucceededDeleteFailedRollbackFailed,
+                "source delete failed; rollback delete failed",
+            )),
+            rollback_attempted: true,
+            rollback_outcome: RollbackOutcome::Failed,
+            rollback_message: Some("rollback delete failed".to_owned()),
+            audit_reason: None,
+        })
+        .await;
+    callbacks
+}
+
+/// Every audit trigger for this plan, in insertion order.
+async fn audit_triggers_in_order(db: &Database, plan_id: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT trigger FROM audit_log_entry \
+         WHERE json_extract(payload, '$.planId') = ? ORDER BY rowid",
+    )
+    .bind(plan_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap()
+}
+
+async fn item_state(db: &Database, plan_id: &str) -> String {
+    sqlx::query_scalar("SELECT item_state FROM plan_items WHERE plan_id = ?")
+        .bind(plan_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn commit_retry_writes_the_item_failure_then_its_rollback() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-flush-commit-retry";
+    let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
+    callbacks.faults.commits.store(1, std::sync::atomic::Ordering::SeqCst);
+
+    callbacks.flush().await;
+
+    assert_eq!(
+        audit_triggers_in_order(&db, plan_id).await,
+        ["plan_item.failed", "plan_item.rollback"],
+        "the retry replays both audit rows, item first"
+    );
+    assert_eq!(item_state(&db, plan_id).await, "failed");
+}
+
+#[tokio::test]
+async fn a_failed_rollback_audit_insert_aborts_and_the_retry_writes_both_rows() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-flush-audit-retry";
+    let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
+    callbacks.faults.rollback_audit_inserts.store(1, std::sync::atomic::Ordering::SeqCst);
+
+    callbacks.flush().await;
+
+    assert_eq!(
+        audit_triggers_in_order(&db, plan_id).await,
+        ["plan_item.failed", "plan_item.rollback"],
+        "a lost rollback row must not commit; the retry writes the whole trail"
+    );
+    assert_eq!(item_state(&db, plan_id).await, "failed");
+}
+
+#[tokio::test]
+async fn a_rollback_audit_insert_that_fails_twice_commits_nothing_and_records_divergence() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-flush-audit-twice";
+    let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
+    callbacks.faults.rollback_audit_inserts.store(2, std::sync::atomic::Ordering::SeqCst);
+
+    callbacks.flush().await;
+
+    assert_eq!(
+        audit_triggers_in_order(&db, plan_id).await,
+        ["plan_item.persist_divergence"],
+        "no partial trail commits; the item is marked for review"
+    );
+    assert_ne!(item_state(&db, plan_id).await, "failed", "the item state must not commit");
+}
