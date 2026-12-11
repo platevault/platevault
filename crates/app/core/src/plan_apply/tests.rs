@@ -11,6 +11,23 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use uuid::Uuid;
 
+/// Stamp the approval-time CAS snapshot these tests skip by calling
+/// `set_approved` directly (the executor refuses items without one,
+/// astro_plan-h1bjk). A source that is already gone gets placeholder values,
+/// so apply reports `SourceMissing`.
+async fn stamp_snapshots(db: &Database, plan_id: &str) {
+    for item in repo::list_plan_items(db.pool(), plan_id).await.unwrap() {
+        let snap = fs_executor::ops::cas_check::snapshot_from_metadata(camino::Utf8Path::new(
+            &item.from_relative_path,
+        ));
+        let (mtime, size) = match snap {
+            Some(s) => (s.approved_mtime, s.approved_size_bytes),
+            None => (Some("2026-01-01T00:00:00Z".to_owned()), Some(1)),
+        };
+        repo::update_item_fs_snapshot(db.pool(), &item.id, mtime.as_deref(), size).await.unwrap();
+    }
+}
+
 async fn setup() -> (Database, EventBus) {
     let db = Database::in_memory().await.expect("in-memory DB");
     db.migrate().await.expect("migrations");
@@ -1129,6 +1146,7 @@ async fn confirm_then_apply_executes_previously_refused_delete_item() {
 
     repo::update_plan_state(db.pool(), "p-e2e", "ready_for_review").await.unwrap();
     repo::set_approved(db.pool(), "p-e2e", "2026-06-01T00:00:00Z", "test-token").await.unwrap();
+    stamp_snapshots(&db, "p-e2e").await;
 
     apply_plan(db.pool(), &bus, "p-e2e", "test-token", None).await.unwrap();
     tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
@@ -1212,6 +1230,7 @@ async fn archive_action_item_with_trash_destination_really_trashes() {
     repo::set_approved(db.pool(), "p-trash-e2e", "2026-06-01T00:00:00Z", "test-token")
         .await
         .unwrap();
+    stamp_snapshots(&db, "p-trash-e2e").await;
 
     apply_plan(db.pool(), &bus, "p-trash-e2e", "test-token", None).await.unwrap();
     tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
@@ -1291,6 +1310,7 @@ async fn archive_action_item_with_archive_destination_stays_archived() {
     repo::set_approved(db.pool(), "p-archive-e2e", "2026-06-01T00:00:00Z", "test-token")
         .await
         .unwrap();
+    stamp_snapshots(&db, "p-archive-e2e").await;
 
     apply_plan(db.pool(), &bus, "p-archive-e2e", "test-token", None).await.unwrap();
     tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
@@ -2461,6 +2481,7 @@ async fn crash_window_recovery_produces_source_missing_not_double_apply() {
     .unwrap();
     repo::update_plan_state(db.pool(), plan_id, "ready_for_review").await.unwrap();
     repo::set_approved(db.pool(), plan_id, "2026-06-01T00:00:00Z", "test-token").await.unwrap();
+    stamp_snapshots(&db, plan_id).await;
 
     // Simulate the crash-window scenario: the fs op ran (rename succeeded)
     // but the flush tx never committed — move the file manually to represent

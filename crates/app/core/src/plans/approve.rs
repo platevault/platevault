@@ -72,12 +72,8 @@ pub async fn approve_plan(
     }
 
     // astro-plan-2k9bh: resolve the item roots BEFORE the plan is marked
-    // approved. A failed lookup refuses approval; it must never leave an
-    // approved plan without its stale-file snapshot (the executor accepts two
-    // absent snapshot fields).
-    let item_rows = repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
-    let item_refs: Vec<&repo::PlanItemRow> = item_rows.iter().collect();
-    let root_map = build_root_map(pool, &item_refs).await?;
+    // approved. A failed lookup refuses approval.
+    let snapshots = compute_item_snapshots(pool, plan_id).await?;
 
     let approved_at = Timestamp::now_iso();
 
@@ -85,37 +81,11 @@ pub async fn approve_plan(
     // For now: a stable UUID derived from plan_id + approved_at.
     let approval_token = format!("tok-{}-{}", plan_id, Uuid::new_v4());
 
-    // Persist state transition + token.
-    repo::set_approved(pool, plan_id, &approved_at, &approval_token).await.map_err(db_err)?;
-
-    // Snapshot per-item FS metadata (R-FS-1), so `check_cas` at apply time has
-    // a real baseline instead of silently skipping in permissive mode (#829:
-    // this call was documented but never wired, leaving stale/modified
-    // sources undetected for every plan type). Best-effort: a stat failure
-    // (source already gone, or a destination-only item with no source) just
-    // leaves the snapshot columns NULL — apply-time `SourceMissing` is the
-    // real backstop for a genuinely absent file.
-    for item in &item_rows {
-        if item.from_relative_path.is_empty() {
-            continue; // no source (e.g. mkdir) — nothing to snapshot
-        }
-        let abs_path = match item.from_root_id.as_deref().and_then(|rid| root_map.get(rid)) {
-            Some(root) => root.join(&item.from_relative_path),
-            None => Utf8PathBuf::from(&item.from_relative_path),
-        };
-        if let Some(snapshot) = snapshot_from_metadata(&abs_path) {
-            if let Err(e) = repo::update_item_fs_snapshot(
-                pool,
-                &item.id,
-                snapshot.approved_mtime.as_deref(),
-                snapshot.approved_size_bytes,
-            )
-            .await
-            {
-                tracing::error!(item_id = %item.id, error=%e, "failed to persist FS snapshot at approval");
-            }
-        }
-    }
+    // astro_plan-h1bjk: approval and snapshots commit together. A failed
+    // snapshot write fails the approval and leaves the plan `ready_for_review`.
+    repo::set_approved_with_snapshots(pool, plan_id, &approved_at, &approval_token, &snapshots)
+        .await
+        .map_err(db_err)?;
 
     // Emit audit event (T026, A7).
     bus.publish(
@@ -137,4 +107,37 @@ pub async fn approve_plan(
         approval_token,
         approved_at,
     })
+}
+
+/// Per-item FS snapshots (R-FS-1) for a plan, taken from disk now.
+///
+/// A stat failure (source gone, or a destination-only item) yields no entry;
+/// the fields stay NULL and apply refuses that item as stale.
+///
+/// # Errors
+///
+/// Returns `ContractError` when the plan's items or their roots cannot be read.
+#[doc(hidden)]
+pub async fn compute_item_snapshots(
+    pool: &SqlitePool,
+    plan_id: &str,
+) -> Result<Vec<repo::ItemSnapshot>, ContractError> {
+    let item_rows = repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
+    let item_refs: Vec<&repo::PlanItemRow> = item_rows.iter().collect();
+    let root_map = build_root_map(pool, &item_refs).await?;
+    Ok(item_rows
+        .iter()
+        .filter(|item| !item.from_relative_path.is_empty())
+        .filter_map(|item| {
+            let abs_path = match item.from_root_id.as_deref().and_then(|rid| root_map.get(rid)) {
+                Some(root) => root.join(&item.from_relative_path),
+                None => Utf8PathBuf::from(&item.from_relative_path),
+            };
+            snapshot_from_metadata(&abs_path).map(|s| repo::ItemSnapshot {
+                item_id: item.id.clone(),
+                approved_mtime: s.approved_mtime,
+                approved_size_bytes: s.approved_size_bytes,
+            })
+        })
+        .collect())
 }

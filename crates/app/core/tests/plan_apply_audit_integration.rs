@@ -79,7 +79,7 @@ async fn seed_approved_plan_with_real_files(
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review")
         .await
         .expect("update to ready_for_review");
-    plans_repo::set_approved(pool, plan_id, "2026-06-19T00:00:00Z", "tok-test-fixed")
+    support::set_approved(pool, plan_id, "2026-06-19T00:00:00Z", "tok-test-fixed")
         .await
         .expect("set_approved");
 }
@@ -263,7 +263,7 @@ async fn seed_approved_archive_plan(
     .expect("insert archive item");
 
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review").await.expect("ready");
-    plans_repo::set_approved(pool, plan_id, "2026-06-19T00:00:00Z", "tok-test-fixed")
+    support::set_approved(pool, plan_id, "2026-06-19T00:00:00Z", "tok-test-fixed")
         .await
         .expect("approve");
 }
@@ -370,7 +370,7 @@ async fn non_archive_plan_apply_leaves_project_lifecycle_untouched() {
     .await
     .expect("insert item");
     plans_repo::update_plan_state(db.pool(), &plan_id, "ready_for_review").await.unwrap();
-    plans_repo::set_approved(db.pool(), &plan_id, "2026-06-19T00:00:00Z", "tok-test-fixed")
+    support::set_approved(db.pool(), &plan_id, "2026-06-19T00:00:00Z", "tok-test-fixed")
         .await
         .unwrap();
 
@@ -447,7 +447,9 @@ async fn apply_plan_persists_source_missing_failure_code() {
     support::wait_plan_terminal(db.pool(), &plan_id).await;
 
     let (item_state, failure_code) = persisted_item_failure(db.pool(), &plan_id).await;
-    assert_eq!(item_state, "failed");
+    // The CAS gate catches the missing source before the mutation, so the item
+    // is marked stale (not failed) with the SourceMissing code.
+    assert_eq!(item_state, "stale");
     assert_eq!(failure_code.as_deref(), Some(FailureCode::SourceMissing.as_str()));
 }
 
@@ -605,7 +607,7 @@ async fn apply_resolves_root_id_from_registered_sources() {
     plans_repo::update_plan_state(db.pool(), &plan_id, "ready_for_review")
         .await
         .expect("ready_for_review");
-    plans_repo::set_approved(db.pool(), &plan_id, "2026-06-20T00:00:00Z", "tok-test-fixed")
+    support::set_approved(db.pool(), &plan_id, "2026-06-20T00:00:00Z", "tok-test-fixed")
         .await
         .expect("set_approved");
 

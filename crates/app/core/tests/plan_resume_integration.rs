@@ -152,7 +152,7 @@ async fn seed_rooted_approved_plan(
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review")
         .await
         .expect("update to ready_for_review");
-    plans_repo::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
+    support::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
         .await
         .expect("set_approved");
 
@@ -176,10 +176,14 @@ async fn resume_refused_while_item_still_stale() {
 
     // Force item 0 stale: recorded approval-time size does not match reality.
     let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
     plans_repo::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
-        None,
+        real_mtime.as_deref(),
         Some(real_size + 1),
     )
     .await
@@ -238,10 +242,14 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
     let (src1, dst1) = &paths[1];
 
     let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
     plans_repo::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
-        None,
+        real_mtime.as_deref(),
         Some(real_size + 1),
     )
     .await
@@ -263,7 +271,7 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
     plans_repo::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
-        None,
+        real_mtime.as_deref(),
         Some(real_size),
     )
     .await
@@ -664,9 +672,18 @@ async fn resume_then_retry_of_pre_pause_failed_item_reaches_terminal_state() {
 
     // Force item 0 stale, same as the other pause tests above.
     let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(real_size + 1))
-        .await
-        .expect("update_item_fs_snapshot");
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
+    plans_repo::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size + 1),
+    )
+    .await
+    .expect("update_item_fs_snapshot");
 
     app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
         .await
@@ -681,9 +698,14 @@ async fn resume_then_retry_of_pre_pause_failed_item_reaches_terminal_state() {
         .expect("a paused run must still have its run row");
 
     // Resolve the condition so resume succeeds.
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(real_size))
-        .await
-        .expect("update_item_fs_snapshot to resolve staleness");
+    plans_repo::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size),
+    )
+    .await
+    .expect("update_item_fs_snapshot to resolve staleness");
 
     // Scoped to this plan, so a test running concurrently in the same binary
     // cannot consume this gate's arrival or release permits. Installed after the
