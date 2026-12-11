@@ -1,0 +1,91 @@
+/**
+ * The route contract's validators on their own (spec 020 FR-005, FR-009):
+ * a route keeps only its declared keys, drops a value that does not parse,
+ * takes back a number or boolean the router parsed as text, and its links
+ * are typed by the destination route.
+ */
+import { describe, expect, expectTypeOf, it } from "vitest"
+import { INTAKE_STEPS } from "@/features/library/session-intake"
+import { PROJECT_TABS } from "@/features/projects/project-page"
+import { BUILTIN_PRESETS } from "@/features/targets/targets-model"
+import { INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeLink, routeSearch, searchValidator, stringSearch } from "./route-contract"
+
+describe("route search validators", () => {
+  it("drops a key the route does not declare and keeps a typed key", () => {
+    expect(routeSearch("/targets")({ q: "m31", unknown: "x" })).toEqual({ q: "m31" })
+  })
+
+  it("drops a value a typed key does not accept", () => {
+    expect(routeSearch("/sessions/$sessionId")({ step: "bogus" })).toEqual({})
+    expect(routeSearch("/targets")({ fav: "maybe", preset: "not_a_preset", view: "planned" })).toEqual({ view: "planned" })
+    expect(routeSearch("/sessions")({ issues: "some", q: "" })).toEqual({})
+  })
+
+  it("reads a number or boolean the router parsed as its text, and drops objects", () => {
+    expect(routeSearch("/targets")({ lookup: 1, q: 42, site: true, cat: { a: 1 } })).toEqual({ lookup: "1", q: "42", site: "true" })
+  })
+
+  it("keeps the Import sheet's keys on the root, and only those", () => {
+    expect(overlaySearch({ sheet: "import", importId: "i1", importStep: "run", importLocation: "l1", q: "x" })).toEqual({ sheet: "import", importId: "i1", importStep: "run", importLocation: "l1" })
+    expect(overlaySearch({ sheet: "other" })).toEqual({})
+  })
+
+  it("round-trips every declared key of every route", () => {
+    for (const [path, schema] of Object.entries(ROUTE_SEARCH)) {
+      const sample = Object.fromEntries(Object.keys(schema).map((key) => [key, sampleValue(path, key)]))
+      expect(searchValidator(schema)(sample), path).toEqual(sample)
+    }
+  })
+
+  it("carries a search on as plain strings", () => {
+    expect(stringSearch({ a: "x", b: 2, c: undefined, d: { e: 1 } })).toEqual({ a: "x", b: "2" })
+  })
+})
+
+describe("the contract's allow-lists follow the pages", () => {
+  it("names every intake step, Project tab and built-in preset", () => {
+    expect([...INTAKE_STEP_VALUES]).toEqual([...INTAKE_STEPS])
+    for (const tab of PROJECT_TABS) expect(PROJECT_STAGE_VALUES).toContain(tab)
+    for (const preset of BUILTIN_PRESETS) expect(routeSearch("/targets")({ preset })).toEqual({ preset })
+  })
+})
+
+describe("typed links", () => {
+  it("builds a link with params and a typed search", () => {
+    expect(routeLink("/sessions/$sessionId", { params: { sessionId: "s1" }, search: { step: "review" } })).toEqual({ to: "/sessions/$sessionId", params: { sessionId: "s1" }, search: { step: "review" } })
+    expect(routeLink("/targets", { search: { q: "m31", site: undefined } })).toEqual({ to: "/targets", search: { q: "m31" } })
+    expect(routeLink("/activity")).toEqual({ to: "/activity" })
+  })
+
+  it("types each route's keys", () => {
+    expectTypeOf<RouteSearch<"/sessions/$sessionId">>().toEqualTypeOf<{ step?: "target" | "rig" | "review" }>()
+    expectTypeOf<RouteSearch<"/settings/locations">>().toEqualTypeOf<{ locationId?: string; issues?: "with-issues" | "dismissed" }>()
+    // @ts-expect-error an unknown key does not compile
+    routeLink("/activity", { search: { q: "x" } })
+    // @ts-expect-error a value outside the allow-list does not compile
+    routeLink("/sessions/$sessionId", { params: { sessionId: "s1" }, search: { step: "bogus" } })
+    // @ts-expect-error a path with params needs them
+    routeLink("/projects/$projectId", { search: { stage: "view" } })
+  })
+})
+
+/** A value `key` of `path` accepts. */
+function sampleValue(path: string, key: string): string {
+  const enums: Record<string, string> = {
+    sheet: "import",
+    issues: "with-issues",
+    new: "open",
+    duplicate: "open",
+    apply: "open",
+    lookup: "1",
+    view: "planned",
+    mode: "browse",
+    fav: "yes",
+    preset: "fits_nicely",
+    group: "night",
+    filter: "needs-target",
+    stage: "view",
+    step: path === "/import" ? "run" : "review",
+  }
+  return enums[key] ?? `${key}-value`
+}
