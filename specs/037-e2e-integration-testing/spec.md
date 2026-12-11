@@ -328,10 +328,18 @@ to for a given change, and how to run it on their operating system.
   on macOS** (see FR-013 and the Assumptions). A macOS end-to-end failure therefore
   does not block merge, while a macOS integration failure does.
   *Amended by research D11 (2026-12-11)*: the full real-stack suite does **not**
-  run on every proposed change. Per change, the integration layer runs on all
-  three OSes but blocks merge only on Linux and Windows; the macOS leg is not a
-  required check. Its Rust tests cover only the crates a change affects, and
-  frontend unit tests run on Linux only. The end-to-end layer runs a
+  run on every proposed change. CI is change-filtered. The integration matrix
+  always publishes three checks, one per OS; only the Linux and Windows checks
+  block merge (`ci.yml:849-853`), and the macOS check is not required. Whether
+  those checks run tests depends on the files changed: `integration` runs when
+  Rust, frontend, script or spec-contract files change (`ci.yml:287-289`), and
+  otherwise `integration-idle` publishes the same checks without running tests
+  (`ci.yml:884-893`). Rust tests run only when Rust files change, and may run
+  no tests (an empty scoped set) or the whole workspace (a Rust file outside
+  every workspace member selects `ALL`, `scripts/ci-affected-crates.sh:79-84`;
+  `ALL` or an empty selection runs the workspace, `ci.yml:617-654`). Frontend
+  unit tests run on Linux only. D11 (research.md) is the single source for when
+  tests run and how crates are selected. The end-to-end layer runs a
   three-journey smoke on Linux only, and only for E2E-relevant changes; its
   required check passes without running the smoke for any other change. Every
   release candidate runs the full end-to-end suite on Linux and Windows
@@ -392,10 +400,14 @@ to for a given change, and how to run it on their operating system.
 - **SC-002**: The full real-stack suite runs automatically on Windows, Linux, and
   macOS for every proposed change, with zero changes able to merge while a
   required platform's suite is failing.
-  *Amended by research D11 (2026-12-11)*: per change, no change can merge while
-  its integration run fails on Linux or Windows; a macOS integration failure
-  does not block merge. No change with E2E-relevant files can merge while the
-  Linux end-to-end smoke fails. Per release candidate, no candidate can ship
+  *Amended by research D11 (2026-12-11)*: CI is change-filtered, so the claims
+  below hold for the checks CI publishes, not for a fixed test set. No change
+  can merge while its Linux or Windows integration check fails; the macOS
+  integration check does not block merge (`ci.yml:849-853`). Those checks may
+  run no tests (`integration-idle`, `ci.yml:884-893`), a scoped crate set, or
+  the whole workspace (`ci.yml:617-654`, `scripts/ci-affected-crates.sh:79-84`);
+  see D11. No change with E2E-relevant files can merge while the Linux
+  end-to-end smoke fails. Per release candidate, no candidate can ship
   while the full end-to-end suite fails on Linux or Windows.
 - **SC-003**: 100% of implemented top-level feature screens load without error in
   the end-to-end smoke suite on every platform where the end-to-end layer applies.
