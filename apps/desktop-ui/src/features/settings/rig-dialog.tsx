@@ -143,7 +143,10 @@ export function RigDialog({
   const pending = useRef<{ id: string; rigSaved: { id: string; draft: RigDraft; written: RigDraft } | null; unsettled?: RigVersion_Serialize } | null>(null)
   const optics = opticsOf(idOf(values.cameraId), idOf(values.telescopeId), values.focalLengthMm, idOf(values.reducerId))
   const picked = optics.cameraId !== null || optics.telescopeId !== null || optics.reducerId !== null
-  const addsVersion = current ? !sameOptics(optics, current.optics) : picked
+  // The optics as the dialog opened on the rig: a gap the rig had then from its version (a focal length saved elsewhere) is no edit, so a rename adds no version (PLAN-EQ-FR-07).
+  const [opened] = useState(() => draftOf(rig, current, components))
+  const unedited = sameOptics(optics, opticsOf(idOf(opened.cameraId), idOf(opened.telescopeId), opened.focalLengthMm, idOf(opened.reducerId)))
+  const addsVersion = current ? !unedited && !sameOptics(optics, current.optics) : picked
   const label = m.settings_save()
   // A version whose reply was lost is this Save's own: its date is no clash until it settles.
   const clash = addsVersion && (versions ?? []).some((version) => version.validFrom === values.validFrom && version.id !== pending.current?.unsettled?.id)

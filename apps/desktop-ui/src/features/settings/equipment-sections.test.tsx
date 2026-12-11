@@ -430,6 +430,16 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(saved.versions).toHaveLength(1))
       expect(saved.versions[0]?.optics).toMatchObject({ telescopeId: "tel-esprit", focalLengthMm: "550" })
+      // A rename later adds no version, though the rig's focal length differs from that version (PLAN-EQ-FR-07).
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      const again = await editRig(user)
+      const name = within(again).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "RedCat renamed")
+      await user.click(within(again).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+      expect(host.state.rigs[0]?.equipment.name).toBe("RedCat renamed")
+      expect(saved.versions).toHaveLength(1)
     },
     TEST_MS,
   )
