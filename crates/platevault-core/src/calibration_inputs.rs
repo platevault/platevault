@@ -40,16 +40,31 @@ impl Library {
         self.catalog().calibration_input(input, &Rules).await
     }
 
-    /// Durably review adopting a detected master; writes no file.
+    /// Durably review adopting a detected master, or a generated master a
+    /// Project's `Processing/` offered (CAL-FR-06/07); writes no file.
     ///
     /// # Errors
-    /// See [`persistence_library::Catalog::review_adoption`].
+    /// See [`persistence_library::Catalog::review_adoption`] and
+    /// [`persistence_library::Catalog::review_offer_adoption`].
     pub async fn calibration_review_adoption(
         &self,
         source: &AdoptionSource,
         destination: &AdoptionDestination,
     ) -> Result<AdoptionReview, LibraryError> {
-        self.catalog().review_adoption(source, destination, &Rules, InventoryProbe::default()).await
+        match source {
+            AdoptionSource::Asset { .. } => {
+                self.catalog()
+                    .review_adoption(source, destination, &Rules, InventoryProbe::default())
+                    .await
+            }
+            AdoptionSource::Offer { offer_id, expected_sha256 } => {
+                let read =
+                    crate::project_output::read_offer(self, *offer_id, expected_sha256).await?;
+                self.catalog()
+                    .review_offer_adoption(&read, destination, InventoryProbe::default())
+                    .await
+            }
+        }
     }
 
     /// Confirm a reviewed adoption and return the settled operation.
