@@ -29,9 +29,10 @@ If your computer has no Microsoft Edge WebView2, the installer downloads and run
 
 With the `.dmg` file:
 
-1. Open `PlateVault_<version>_aarch64.dmg`.
-2. Drag PlateVault into the Applications folder.
-3. Follow [Open PlateVault the first time on macOS](#open-platevault-the-first-time-on-macos).
+1. [Verify the download](#verify-a-download) before you open it. Check the checksum of `PlateVault_<version>_aarch64.dmg` against the release's checksums. From `v0.7.0-rc.2` on, you can also check the attestation.
+2. Open `PlateVault_<version>_aarch64.dmg`.
+3. Drag PlateVault into the Applications folder.
+4. Follow [Open PlateVault the first time on macOS](#open-platevault-the-first-time-on-macos).
 
 With Homebrew:
 
