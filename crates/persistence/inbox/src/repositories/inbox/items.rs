@@ -264,6 +264,27 @@ pub async fn upsert_inbox_sub_item_conn(
     Ok(persisted_id)
 }
 
+/// The ids of the items in `source_group_id` that a plan links, read
+/// through the caller's transaction. A rescan leaves these rows untouched.
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on connection failure.
+pub async fn list_plan_linked_item_ids_conn(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+) -> DbResult<Vec<String>> {
+    let ids = sqlx::query_scalar::<_, String>(
+        "SELECT i.id FROM inbox_items i
+         JOIN inbox_plan_links l ON l.inbox_item_id = i.id
+         WHERE i.source_group_id = ?
+         ORDER BY i.id",
+    )
+    .bind(source_group_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(ids)
+}
+
 /// Connection-level variant of `delete_sub_item_if_unlinked`.
 ///
 /// # Errors

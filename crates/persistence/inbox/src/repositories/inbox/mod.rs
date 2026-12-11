@@ -40,9 +40,9 @@ pub use items::{
     delete_unconfirmed_master_item_at_folder_conn, delete_unconfirmed_master_rows_conn,
     get_inbox_item, get_inbox_item_conn, get_source_group_id_for_item, insert_inbox_item,
     list_inbox_sub_items, list_inbox_sub_items_conn, list_item_ids_for_source_group,
-    reset_inbox_item_to_unconfirmed, update_inbox_item_scan_conn, update_inbox_item_state,
-    update_inbox_item_state_conn, upsert_inbox_sub_item, upsert_inbox_sub_item_conn, InboxItemRow,
-    InsertInboxItem, UpsertInboxSubItem,
+    list_plan_linked_item_ids_conn, reset_inbox_item_to_unconfirmed, update_inbox_item_scan_conn,
+    update_inbox_item_state, update_inbox_item_state_conn, upsert_inbox_sub_item,
+    upsert_inbox_sub_item_conn, InboxItemRow, InsertInboxItem, UpsertInboxSubItem,
 };
 pub use list_snapshot::{read_inbox_list_snapshot, InboxListSnapshot};
 pub use metadata::{

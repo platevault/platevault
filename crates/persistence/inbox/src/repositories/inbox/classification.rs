@@ -803,21 +803,23 @@ pub async fn mark_file_override_stale_conn(
     Ok(())
 }
 
-/// A manual frame-type override on an evidence row, with the file identity
+/// A user's mark on an evidence row that a rebuild must keep: a manual
+/// frame-type override, or a stale warning (also on a row whose only
+/// override is a property such as the filter), with the file identity
 /// recorded beside it in `inbox_file_metadata`.
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct ManualOverrideRow {
     pub inbox_item_id: String,
     pub relative_file_path: String,
-    pub manual_override: String,
+    pub manual_override: Option<String>,
     pub override_stale: i64,
     pub file_size_bytes: Option<i64>,
     pub file_mtime: Option<String>,
 }
 
 /// Every evidence row of `inbox_item_ids` that carries a manual frame-type
-/// override, read through the caller's transaction so a writer that replaces
-/// those rows can keep the overrides as they are now.
+/// override or a stale warning, read through the caller's transaction so a
+/// writer that replaces those rows can keep them as they are now.
 ///
 /// # Errors
 /// Returns [`persistence_core::DbError::Database`] on connection or decode
@@ -836,7 +838,8 @@ pub async fn list_manual_overrides_for_items_conn(
              LEFT JOIN inbox_file_metadata m \
                ON m.inbox_item_id = e.inbox_item_id \
               AND m.relative_file_path = e.relative_file_path \
-             WHERE e.manual_override IS NOT NULL AND e.inbox_item_id IN ({placeholders}) \
+             WHERE (e.manual_override IS NOT NULL OR e.override_stale <> 0) \
+               AND e.inbox_item_id IN ({placeholders}) \
              ORDER BY e.inbox_item_id, e.relative_file_path"
         );
         let mut q = sqlx::query_as::<_, ManualOverrideRow>(sqlx::AssertSqlSafe(sql));
