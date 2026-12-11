@@ -27,5 +27,9 @@ export default defineConfig({
   },
   server: { host: "127.0.0.1", port: 5180, strictPort: true },
   preview: { host: "127.0.0.1", port: 5180, strictPort: true },
-  build: { chunkSizeWarningLimit: 1500 },
+  build: {
+    chunkSizeWarningLimit: 1500,
+    // The app window and the launch splash window (spec 057).
+    rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), splash: resolve(import.meta.dirname, "splash.html") } },
+  },
 })

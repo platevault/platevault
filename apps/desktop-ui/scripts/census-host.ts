@@ -257,6 +257,8 @@ export function handle(command: string, args?: unknown): unknown {
   const fields = (args ?? {}) as Record<string, unknown>
   if (command === "plugin:event|listen") return fields.handler ?? 1
   if (command === "plugin:event|unlisten") return null
+  // The library window's boot-ready and the splash's replay request (spec 057) need no answer.
+  if (command === "plugin:event|emit") return null
   const own = (ANSWERS as Record<string, ((args: Record<string, unknown>) => unknown) | undefined>)[command] ?? SHELL_ANSWERS[command]
   if (own) return own(fields)
   if (command.startsWith("pix_")) {
