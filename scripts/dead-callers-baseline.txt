@@ -243,3 +243,7 @@ count_audit_entries
 grouping_keys_for_items
 last_scanned_by_root
 list_active_flags
+
+# astro_plan-4fouj: deep_classify is the session-level frame-type pass; the
+# IPC command that calls it lands in a later bead, so only tests reach it now.
+deep_classify
