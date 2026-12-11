@@ -1,5 +1,7 @@
 # Feature Specification: Inventory Lifecycle
 
+> **Status: Superseded** by spec 064 and spec 063 D-W33 (2026-12-11). See specs/064-library-inventory/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **AMENDED (2026-06-23) by [Spec 041 — Inbox Plan Surface](../041-inbox-plan-surface/spec.md), iteration "single-type inbox sub-items".**
 > The session **review lifecycle** described here (six-state `SessionState`:
 > discovered/candidate/needs_review/confirmed/rejected; the US2 "review & confirm before project use"

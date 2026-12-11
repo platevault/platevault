@@ -2131,6 +2131,7 @@ async fn abandoned_and_excluded_choices_never_block_deleting_a_camera() {
 
 /// B1 (LIB-AC-28): a master dark imported as camera A is adopted linked to
 /// A, the answer its raw frames' sessions get, not left to its shared model.
+#[cfg(unix)] // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn a_master_imported_as_one_camera_is_adopted_on_that_camera() {
     let fixture = Fixture::new().await;
@@ -2719,6 +2720,7 @@ async fn recheck_keeps_the_question_of_an_answered_unchanged_file() {
 
 /// Round 3 (3): adoption reads the answer of the file under review only;
 /// a copy of an imported master's bytes at another path borrows none.
+#[cfg(unix)] // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn a_copy_of_an_imported_master_is_not_adopted_on_its_camera() {
     let fixture = Fixture::new().await;
@@ -2790,6 +2792,7 @@ async fn a_copy_of_an_imported_master_is_not_adopted_on_its_camera() {
 /// Round 4 (A): adoption keys the answer by the source asset, which a
 /// verified remap keeps: the master adopted after the remap names A, and B
 /// holds nothing.
+#[cfg(unix)] // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn a_remapped_master_is_adopted_on_its_camera() {
     let fixture = Fixture::new().await;

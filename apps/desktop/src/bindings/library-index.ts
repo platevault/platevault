@@ -1618,6 +1618,15 @@ export const commands = {
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
 	/**
+	 *  Choose which of several cameras of one model the darks or bias `seqs`
+	 *  were taken with; once indexed, their sessions match by that camera.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item that asks no camera question or a camera it
+	 *  does not offer; `Conflict` for a stale revision.
+	 */
+	importChooseCamera: (id: string, expectedRevision: number, seqs: number[], cameraId: string) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_camera", { id, expectedRevision, seqs, cameraId })),
+	/**
 	 *  The connected removable devices, by name. A device whose layout no rule
 	 *  recognised has no `layout`: a generic device.
 	 */
@@ -3165,6 +3174,23 @@ export type ArchiveDestinationCheck = {
 	writability: Writability,
 };
 
+/**
+ *  Why an archive review offers nothing to archive (J12 S2), checked in this
+ *  order.
+ */
+export type ArchiveEmptyReason = 
+/**  The Project, or the selection, holds no session. */
+{ kind: "no_sessions" } | 
+/**  No reviewed session has a file recorded at a registered location. */
+{ kind: "no_files" } | 
+/**  The destination refuses ([`ArchiveReview::destination_refusal`]). */
+{ kind: "destination_refused" } | 
+/**
+ *  Every session with files stays: `kept` are held by another open
+ *  Project, `held` by their own [`ArchiveSessionOffer::hold`].
+ */
+{ kind: "none_movable"; kept: number; held: number };
+
 /**  One file an archive moves: from its path to the templated one. */
 export type ArchiveFile = {
 	assetId: string,
@@ -3228,6 +3254,12 @@ export type ArchiveReview = {
 	destinationRefusal: ItemReason | null,
 	/**  SHA-256 of the review; archiving refuses one that no longer matches. */
 	digest: string,
+	/**
+	 *  Why no session can be selected, when none can (J12 S2); `None` while
+	 *  at least one can move. Derived from the fields above, so not part of
+	 *  `digest`.
+	 */
+	emptyReason: ArchiveEmptyReason | null,
 };
 
 /**  What the confirmed archive moves. */
@@ -3369,6 +3401,13 @@ export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
  *  when it leaves none.
  */
 export type BandGrade = "good" | "marginal" | "poor";
+
+/**  The least Moon separation a band's curve asks on the planned night. */
+export type BandSeparation = {
+	band: Band,
+	/**  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon. */
+	requiredSeparationDeg: number | null,
+};
 
 /**
  *  One band of the Filters strip graded for the night under its
@@ -5622,6 +5661,31 @@ export type ImportBlock =
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
 { kind: "duplicate_unproven"; assetId: string; detail: string };
 
+/**  A camera import review offers, named by its alias. */
+export type ImportCameraOption = {
+	cameraId: string,
+	/**  The camera's alias, else its model. */
+	name: string,
+};
+
+/**
+ *  Which of several cameras of one model a dark or bias was taken with
+ *  (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+ *  model, which several cameras of it leave ambiguous.
+ */
+export type ImportCameraQuestion = {
+	/**  The camera model the header names. */
+	model: string,
+	/**
+	 *  The cameras of that model, in id order. Empty when no camera of the
+	 *  rigs matches any more: the user adds a matching camera and rechecks,
+	 *  or excludes the file.
+	 */
+	choices: ImportCameraOption[],
+	/**  The camera the user chose, while it is still one of `choices`. */
+	chosen: string | null,
+};
+
 /**
  *  One cell of a mapped column: the raw text and the parsed number, or a
  *  parse reason.
@@ -5709,6 +5773,18 @@ export type ImportItem = {
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
 	 */
 	targetId?: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice?: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera?: ImportCameraQuestion | null,
 	excluded: boolean,
 	role: LocationRole | null,
 	destinationLocationId: string | null,
@@ -6553,6 +6629,16 @@ export type LibrarySession_Serialize = {
 	targetAssessments: TargetAssessment[],
 };
 
+/**  One lifecycle move from a Project's current state. */
+export type LifecycleTransition = {
+	from: ProjectLifecycle,
+	to: ProjectLifecycle,
+	/**  What carries the move out; `None` for a forbidden one. */
+	trigger: TransitionTrigger | null,
+	/**  Why it can't happen now; `None` when it can. */
+	refusal: TransitionRefusal | null,
+};
+
 export type Location = {
 	id: string,
 	name: string,
@@ -7132,6 +7218,11 @@ export type NightMoon_Deserialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -7146,6 +7237,11 @@ export type NightMoon_Serialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -10565,6 +10661,11 @@ export type TargetsPage_Deserialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**
@@ -10598,6 +10699,11 @@ export type TargetsPage_Serialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**  The built-ins, then the saved presets by name. */
@@ -11032,6 +11138,35 @@ export type ToolOutput_Serialize = {
 	 */
 	processId?: string | null,
 };
+
+/**
+ *  Why a lifecycle move can't happen now (J12 S1). A `Forbidden` move is
+ *  never offered as a control; every other refusal is shown with its reason.
+ */
+export type TransitionRefusal = 
+/**  Not a move of the lifecycle. */
+{ kind: "forbidden" } | 
+/**  Reopen exists, but [`ClosePolicy::reopen`] is off. */
+{ kind: "reopen_off" } | 
+/**  Wrap up doesn't open: changes are pending or an operation runs. */
+{ kind: "wrap_up_blocked"; blocker: WrapUpBlocker } | 
+/**  Wrap up must record `step` before Archive's Close project…. */
+{ kind: "step_outstanding"; step: WrapUpStep };
+
+/**  What carries out a lifecycle move. */
+export type TransitionTrigger = 
+/**
+ *  Archive's Proceed, Close project…: Open to Closing, or to Closed
+ *  when nothing is archived.
+ */
+"close_project" | 
+/**
+ *  The archive transfer settling: Closing to Archived, or Closed when
+ *  nothing moved. No control offers it.
+ */
+"archive_run" | 
+/**  Reopen of a Closed or Archived Project, off under [`ClosePolicy`]. */
+"reopen";
 
 /**  One item a Trash row moves under its approval. */
 export type TrashCandidate = {
@@ -11518,6 +11653,12 @@ export type WrapUpStatus = {
 	records: WrapUpRecord[],
 	/**  The first step not recorded yet, while Wrap up is open. */
 	current: WrapUpStep | null,
+	/**
+	 *  Every lifecycle move from `lifecycle`, each with what triggers it and
+	 *  why it can't happen now (J12 S1); see
+	 *  [`ProjectLifecycle::transitions`].
+	 */
+	transitions: LifecycleTransition[],
 };
 
 /**  Wrap up's steps, in their fixed order. */

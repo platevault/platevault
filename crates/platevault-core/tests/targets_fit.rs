@@ -421,20 +421,20 @@ async fn size_or_fov_unknown_reads_dash_with_reason() {
     let esprit = esprit(&library).await;
     let blind = rig(&library, "No focal length", ColorKind::Mono, None, &lrgb()).await;
 
-    // NGC 7000 has no catalogued size in the seed.
+    // NGC 6992 (Eastern Veil) has no catalogued size in the seed.
     let request = TargetsQuery {
         catalogues: vec![Catalogue::Ngc],
         ..messier(RigSelection::Rig { equipment_id: esprit })
     };
     let page = library.target_rows(&request).await.unwrap();
-    let ngc7000 = row(&page, "NGC 7000");
-    assert_eq!(ngc7000.fit[0].fit, Fit::Unknown { reason: FitUnknownReason::SizeUnknown });
-    let json = serde_json::to_value(ngc7000.fit[0].fit).unwrap();
+    let ngc6992 = row(&page, "NGC 6992");
+    assert_eq!(ngc6992.fit[0].fit, Fit::Unknown { reason: FitUnknownReason::SizeUnknown });
+    let json = serde_json::to_value(ngc6992.fit[0].fit).unwrap();
     assert_eq!(json, serde_json::json!({ "state": "unknown", "reason": "size_unknown" }));
     for preset in [BuiltinPreset::MosaicCandidates, BuiltinPreset::FitsNicely] {
         let filtered = TargetsQuery { preset: Some(preset), ..request.clone() };
         let filtered = library.target_rows(&filtered).await.unwrap();
-        assert!(!designations(&filtered).contains(&"NGC 7000"));
+        assert!(!designations(&filtered).contains(&"NGC 6992"));
     }
 
     let blind = RigSelection::Rig { equipment_id: blind };

@@ -7379,7 +7379,6 @@
   "import_reason_write_failed": "The destination couldn't be written",
   "import_reason_interrupted": "Interrupted before its outcome was recorded",
   "import_reason_protected": "Protected",
-  "import_reason_camera_mismatch": "Its calibration set is held for another camera",
   "import_duplicate_same_import": "Same as {path} in this import",
   "import_duplicate_at_destination": "The destination already holds these bytes",
   "import_device_reads_as": "Reads as",

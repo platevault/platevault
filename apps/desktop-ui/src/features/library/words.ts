@@ -173,7 +173,7 @@ export function reasonText(m: Messages, code: ReasonCode): string {
     write_failed: m.import_reason_write_failed,
     interrupted: m.import_reason_interrupted,
     protected: m.import_reason_protected,
-    camera_mismatch: m.import_reason_camera_mismatch,
+    camera_mismatch: m.reason_camera_mismatch,
   }
   return words[code]()
 }
