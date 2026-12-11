@@ -713,28 +713,10 @@ impl Library {
         if transfers.is_empty() {
             self.queue_retirements(id, &retirements, roots).await?;
         } else {
-            // Claim each calibration item's raw set for the camera Start
-            // saved before any file moves, and check a held claim again
-            // right before queueing; a refused item is Failed and only the
-            // rest are queued.
-            let claims: Vec<(u32, String)> = transfers
-                .iter()
-                .filter(|item| item.storage.is_none())
-                .filter(|item| item.item.camera.as_ref().and_then(|q| q.chosen).is_some())
-                .filter_map(|item| Some((item.item.seq, claim_key(item)?)))
-                .collect();
-            let claimed;
-            let transfers = if claims.is_empty() {
-                transfers
-            } else {
-                claimed = self.catalog().claim_raw_sets(id, &claims).await?;
-                let left: Vec<&ImportItemRecord> =
-                    claimed.items.iter().filter(phase(ImportItemPhase::Pending)).collect();
-                if left.is_empty() {
-                    return Ok(Advance::Continue);
-                }
-                left
-            };
+            let transfers = self.refuse_held_cameras(id, transfers).await?;
+            if transfers.is_empty() {
+                return Ok(Advance::Continue);
+            }
             let kind = match mode {
                 ImportMode::Copy => StorageOperationKind::Copy,
                 ImportMode::Move => StorageOperationKind::Move,
@@ -1564,6 +1546,7 @@ impl Library {
         let mut indexed = Vec::new();
         let mut decisions = Vec::new();
         let mut filed: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+        let mut skipped = Vec::new();
         for record in landed {
             let (Some(location_id), Some(path), Some(written)) = (
                 record.item.destination_location_id,
@@ -1576,14 +1559,13 @@ impl Library {
                 waiting = true;
                 continue;
             }
-            let Some((asset_id, identity)) =
-                self.catalog().live_asset_at(location_id, path).await?
+            let found = self.catalog().live_asset_at(location_id, path).await?;
+            let Some((asset_id, _)) =
+                found.filter(|(_, identity)| same_identity(identity, written))
             else {
+                skipped.push(destination_changed(record, path));
                 continue;
             };
-            if !same_identity(&identity, written) {
-                continue;
-            }
             decisions.push(ReviewDecision {
                 asset_id,
                 frame_type: recorded_type(&record.item),
@@ -1600,12 +1582,7 @@ impl Library {
         self.record_decisions(&decisions, &margins).await?;
         let landed: BTreeSet<Uuid> = decisions.iter().map(|decision| decision.asset_id).collect();
         self.file_under_targets(&filed, &landed).await?;
-        let imported: BTreeSet<Uuid> =
-            record.items.iter().filter_map(|item| item.indexed_asset).chain(landed).collect();
-        self.confirm_cameras(&mut indexed, &decisions, &imported).await?;
-        if !indexed.is_empty() {
-            self.catalog().record_import_progress(id, &indexed).await?;
-        }
+        self.record_indexed(id, &indexed, skipped, &decisions).await?;
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, after its commit. Import never waits on it.
         self.match_calibration_after_commit().await;
@@ -1663,104 +1640,135 @@ impl Library {
         Ok(())
     }
 
-    /// Confirm the camera the user chose in review on each calibration
-    /// session its frames now form (LIB-FR-26). A session whose frames were
-    /// given different cameras is left as it is: no one answer is the user's.
-    /// Only a session this import's frames alone form takes the saved camera,
-    /// over a link made by model. A session that also holds frames from
-    /// elsewhere is never linked by the import: unlinked, it stays for the
-    /// user to answer; a session the claim linked before the transfer already
-    /// reads the camera. A session on another camera keeps it, and this
-    /// import's frames in it end Failed with `CameraMismatch`: they are in
-    /// the library, but the camera was not applied. `indexed` and
-    /// `decisions` are the indexed frames and their assets, in step;
-    /// `imported` holds every asset this import indexed, in any round.
-    async fn confirm_cameras(
+    /// Record the indexed and the skipped landed items, then fail an indexed
+    /// frame whose raw set reads another camera ([`Self::check_cameras`]).
+    /// A raw set's camera is derived from the indexed items, so it is read
+    /// once they are recorded.
+    async fn record_indexed(
         &self,
-        indexed: &mut [ImportItemRecord],
+        id: Uuid,
+        indexed: &[ImportItemRecord],
+        skipped: Vec<ImportItemRecord>,
         decisions: &[ReviewDecision],
-        imported: &BTreeSet<Uuid>,
     ) -> Result<(), LibraryError> {
-        let mut taken_with: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
-        for (record, decision) in indexed.iter().zip(decisions) {
-            if let Some(camera_id) = record.item.camera.as_ref().and_then(|q| q.chosen) {
-                taken_with.entry(camera_id).or_default().insert(decision.asset_id);
-            }
+        let progress: Vec<ImportItemRecord> = indexed.iter().cloned().chain(skipped).collect();
+        if !progress.is_empty() {
+            self.catalog().record_import_progress(id, &progress).await?;
         }
-        let mut holding: BTreeMap<Uuid, (ExpectedSession, BTreeSet<Uuid>)> = BTreeMap::new();
-        for (camera_id, assets) in &taken_with {
-            for session in self.catalog().sessions_holding(assets).await? {
-                holding
-                    .entry(session.session_id)
-                    .or_insert_with(|| (session, BTreeSet::new()))
-                    .1
-                    .insert(*camera_id);
-            }
-        }
-        for (session_id, (expected, cameras)) in holding {
-            let mut cameras = cameras.into_iter();
-            let (Some(camera_id), None) = (cameras.next(), cameras.next()) else { continue };
-            let detail = self.catalog().session(session_id).await?;
-            let members: BTreeSet<Uuid> = detail.assets.iter().map(|asset| asset.id).collect();
-            let held = if members.is_subset(imported) {
-                self.confirm_imported(expected, camera_id, &members).await?
-            } else {
-                self.catalog().session_camera(session_id).await?.map(|camera| camera.id)
-            };
-            let Some(held) = held.filter(|held| *held != camera_id) else { continue };
-            for (record, decision) in indexed.iter_mut().zip(decisions) {
-                if !members.contains(&decision.asset_id) {
-                    continue;
-                }
-                record.item.phase = ImportItemPhase::Failed;
-                record.item.reason = Some(ItemReason::new(
-                    ReasonCode::CameraMismatch,
-                    format!(
-                        "{} is in the library, but its raw set is confirmed on camera \
-                         {held}, not {camera_id} as Start saved",
-                        record.item.relative_path.display()
-                    ),
-                ));
-            }
+        let mismatched = self.check_cameras(indexed, decisions).await?;
+        if !mismatched.is_empty() {
+            self.catalog().record_import_progress(id, &mismatched).await?;
         }
         Ok(())
     }
 
-    /// Confirm `camera_id` on a session only this import's frames form.
-    /// Returns the camera it reads after: `camera_id`, or another camera it
-    /// is linked to. A conflict on a session neither superseded nor on
-    /// another camera is a stale revision: it is read again and retried.
-    async fn confirm_imported(
+    /// Refuse, right before it is queued, a calibration item whose raw set
+    /// already reads another camera than the one Start saved on it
+    /// (LIB-FR-26): it ends Failed with `CameraMismatch` and nothing on disk
+    /// is touched. This only reads the set's derived camera; it writes no
+    /// link and reserves nothing, so a set that changes after this check is
+    /// caught by [`Self::check_cameras`] after indexing. Returns the items
+    /// still to queue.
+    async fn refuse_held_cameras<'a>(
         &self,
-        mut expected: ExpectedSession,
-        camera_id: Uuid,
-        members: &BTreeSet<Uuid>,
-    ) -> Result<Option<Uuid>, LibraryError> {
-        let session_id = expected.session_id;
-        let mut tries = 0;
-        loop {
-            match self.catalog().confirm_imported_camera(&[expected], camera_id).await {
-                Ok(_) => return Ok(Some(camera_id)),
-                Err(LibraryError::Conflict { id, current, successors })
-                    if successors.is_empty() =>
-                {
-                    let held = self.catalog().session_camera(session_id).await?;
-                    if let Some(held) = held.filter(|held| held.id != camera_id) {
-                        return Ok(Some(held.id));
-                    }
-                    let fresh = self.catalog().sessions_holding(members).await?;
-                    let Some(fresh) = fresh.into_iter().find(|s| s.session_id == session_id) else {
-                        return Err(LibraryError::Conflict { id, current, successors });
-                    };
-                    tries += 1;
-                    if tries > 2 {
-                        return Err(LibraryError::Conflict { id, current, successors });
-                    }
-                    expected = fresh;
+        id: Uuid,
+        transfers: Vec<&'a ImportItemRecord>,
+    ) -> Result<Vec<&'a ImportItemRecord>, LibraryError> {
+        let mut refused = Vec::new();
+        let mut left = Vec::with_capacity(transfers.len());
+        for record in transfers {
+            let chosen = record.item.camera.as_ref().and_then(|q| q.chosen);
+            let (Some(camera_id), None, Some(metadata)) =
+                (chosen, &record.storage, &record.metadata)
+            else {
+                left.push(record);
+                continue;
+            };
+            let key = grouping::capture_key(&recorded_metadata(&record.item, metadata)).0;
+            let held: BTreeSet<Uuid> = self
+                .catalog()
+                .linked_cameras_of_key(&key)
+                .await?
+                .into_iter()
+                .flatten()
+                .filter(|held| *held != camera_id)
+                .collect();
+            if held.is_empty() {
+                left.push(record);
+                continue;
+            }
+            let held: Vec<String> = held.iter().map(Uuid::to_string).collect();
+            let mut next = record.clone();
+            next.item.phase = ImportItemPhase::Failed;
+            next.item.reason = Some(ItemReason::new(
+                ReasonCode::CameraMismatch,
+                format!(
+                    "{} was saved for camera {camera_id}, but its raw set reads camera {}; \
+                     nothing moved",
+                    record.item.relative_path.display(),
+                    held.join(", ")
+                ),
+            ));
+            refused.push(next);
+        }
+        if !refused.is_empty() {
+            self.catalog().record_import_progress(id, &refused).await?;
+        }
+        Ok(left)
+    }
+
+    /// Report, after indexing, an imported frame whose raw set reads another
+    /// camera than the one Start saved on it (LIB-FR-26). Nothing is written
+    /// to the set: its camera is derived when read, from a link the user
+    /// confirmed, else from the one camera all its members' imports agree
+    /// on. A frame whose set reads another camera ends Failed with
+    /// `CameraMismatch`: it is in the library, but its answer was not
+    /// applied. A set whose members disagree reads no camera and needs an
+    /// answer; its frames are not failed. `indexed` and `decisions` are the
+    /// indexed frames and their assets, in step; the failed frames come back.
+    async fn check_cameras(
+        &self,
+        indexed: &[ImportItemRecord],
+        decisions: &[ReviewDecision],
+    ) -> Result<Vec<ImportItemRecord>, LibraryError> {
+        let assets: BTreeSet<Uuid> = indexed
+            .iter()
+            .zip(decisions)
+            .filter(|(record, _)| record.item.camera.as_ref().and_then(|q| q.chosen).is_some())
+            .map(|(_, decision)| decision.asset_id)
+            .collect();
+        let mut failed = Vec::new();
+        if assets.is_empty() {
+            return Ok(failed);
+        }
+        for session in self.catalog().sessions_holding(&assets).await? {
+            let Some(held) = self.catalog().session_camera(session.session_id).await? else {
+                continue;
+            };
+            let detail = self.catalog().session(session.session_id).await?;
+            let members: BTreeSet<Uuid> = detail.assets.iter().map(|asset| asset.id).collect();
+            for (record, decision) in indexed.iter().zip(decisions) {
+                let Some(camera_id) = record.item.camera.as_ref().and_then(|q| q.chosen) else {
+                    continue;
+                };
+                if camera_id == held.id || !members.contains(&decision.asset_id) {
+                    continue;
                 }
-                Err(error) => return Err(error),
+                let mut record = record.clone();
+                record.item.phase = ImportItemPhase::Failed;
+                record.item.reason = Some(ItemReason::new(
+                    ReasonCode::CameraMismatch,
+                    format!(
+                        "{} is in the library, but its raw set reads camera {}, not {camera_id} \
+                         as Start saved",
+                        record.item.relative_path.display(),
+                        held.id
+                    ),
+                ));
+                failed.push(record);
             }
         }
+        Ok(failed)
     }
 
     /// Record what the user set in review on the indexed frames, in one
@@ -2107,7 +2115,6 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         storage: None,
         written: None,
         indexed_asset: None,
-        claimed_key: None,
     }
 }
 
@@ -2297,7 +2304,24 @@ pub(crate) fn classify(
         .then_some(NamingFrameType::Light)
 }
 
-/// The IMAGETYP text a user-set frame type is recorded as.
+/// A landed copy indexing found missing or replaced at its destination,
+/// which was scanned just now: it keeps its transfer facts and falls short
+/// as Uncertain with `DestinationChanged`, never a clean Settled.
+fn destination_changed(record: &ImportItemRecord, path: &NativePath) -> ImportItemRecord {
+    let mut next = record.clone();
+    let phase = next.item.phase;
+    next.item.phase = ImportItemPhase::Uncertain;
+    next.item.reason = Some(ItemReason::new(
+        ReasonCode::DestinationChanged,
+        format!(
+            "the copy landed ({phase:?}), but the library has no frame with the identity \
+             written at {}: it is missing or was replaced",
+            path.display()
+        ),
+    ));
+    next
+}
+
 /// The frame type review records on a frame: the user's type where it
 /// differs from the header's classification. Indexing writes it as the
 /// frame's IMAGETYP correction; Start keys sessions by it the same way.
@@ -2308,14 +2332,6 @@ fn recorded_type(item: &ImportItem) -> Option<NamingFrameType> {
 /// `metadata` with what review records on the frame applied, as the
 /// frame reads once indexed: its [recorded type](recorded_type) and its
 /// framing label. Start derives a frame's capture key from it.
-/// The capture key a calibration item's raw set is claimed under before
-/// its transfer, as indexing derives it; `None` without recorded metadata.
-#[must_use]
-pub fn claim_key(item: &ImportItemRecord) -> Option<String> {
-    let metadata = item.metadata.as_ref()?;
-    Some(grouping::capture_key(&recorded_metadata(&item.item, metadata)).0)
-}
-
 fn recorded_metadata(item: &ImportItem, metadata: &CaptureMetadata) -> CaptureMetadata {
     let mut metadata = metadata.clone();
     if let Some(frame_type) = recorded_type(item) {
@@ -2327,6 +2343,7 @@ fn recorded_metadata(item: &ImportItem, metadata: &CaptureMetadata) -> CaptureMe
     metadata
 }
 
+/// The IMAGETYP text a user-set frame type is recorded as.
 const fn image_type_text(frame_type: NamingFrameType) -> &'static str {
     match frame_type {
         NamingFrameType::Light => "Light",

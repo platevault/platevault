@@ -43,7 +43,7 @@ use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
 use crate::project_output::require_open;
 use crate::rigs::cameras::{
-    link_session_camera_by_model, load_cameras, load_session_camera, load_session_camera_link,
+    link_session_camera_by_model, load_cameras, load_effective_camera_link, load_session_camera,
 };
 use crate::rigs::versions::{load_rig_versions, load_session_rig_version};
 use crate::workflow_settings::read_workflow_settings;
@@ -1186,7 +1186,7 @@ async fn recorded_raw_set(
         && ids.len() == files.len()
         && assets.iter().all(|asset| asset.availability == Availability::Available);
     let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
-    let link = load_session_camera_link(conn, session_id).await?;
+    let link = load_effective_camera_link(conn, session_id).await?;
     let first = files
         .iter()
         .find_map(|file| file.asset_id)
@@ -1240,7 +1240,7 @@ async fn raw_set_side(
         .collect();
     let assets = load_assets(conn, &chosen).await?;
     let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
-    let link = load_session_camera_link(conn, session_id).await?;
+    let link = load_effective_camera_link(conn, session_id).await?;
     let files = assets
         .iter()
         .map(|asset| {

@@ -428,18 +428,12 @@ pub struct ImportItemRecord {
     pub storage: Option<StorageRef>,
     /// Identity of the copy the transfer wrote, once it landed.
     pub written: Option<FileIdentity>,
-    /// The catalog asset indexing found the landed copy as. Adoption keys
-    /// the camera chosen in review by it: a verified remap keeps the asset,
-    /// while another scanned copy of the bytes is another asset.
+    /// The catalog asset indexing found the landed copy as. Adoption and a
+    /// raw set's derived camera key the camera chosen in review by it: a
+    /// verified remap keeps the asset, while another scanned copy of the
+    /// bytes is another asset.
     #[serde(default)]
     pub indexed_asset: Option<Uuid>,
-    /// The capture key whose raw set this item claimed for the camera Start
-    /// saved on it, before any file operation (LIB-FR-26): the claim links
-    /// each raw set of that key with no camera to that camera, and refuses
-    /// the item when one is on another camera. A raw set formed later is
-    /// linked only when this import's frames alone form it.
-    #[serde(default)]
-    pub claimed_key: Option<String>,
 }
 
 /// The location chosen for a role that has several.

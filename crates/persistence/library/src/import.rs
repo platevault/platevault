@@ -12,13 +12,12 @@
 use std::collections::HashMap;
 
 use platevault_model::{
-    camera_choice_state, camera_question, CameraBasis, CameraChoiceState, CameraLink,
-    CaptureMetadata, EntryEvidence, ExpectedSession, FileIdentity, ImportBlock,
-    ImportCameraQuestion, ImportChoice, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase,
-    ImportItemRecord, ImportMode, ImportRecord, ImportRig, ImportState, ImportTargetChoice,
-    IssueKind, ItemReason, LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
-    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
-    StorageRef, UnknownFilter,
+    camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
+    ExpectedSession, FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
+    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord,
+    ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
+    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision,
+    SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -29,7 +28,6 @@ use super::{
     conflict, db_size, from_json, from_text, issues, now, parse_uuid, path_from_key, path_key,
     revision, to_json, to_text, Catalog, Result,
 };
-use crate::rigs::cameras::write_session_camera;
 
 /// The item fields kept in the `detail` column.
 #[derive(Serialize, Deserialize)]
@@ -65,8 +63,6 @@ struct StoredDetail {
     written: Option<FileIdentity>,
     #[serde(default)]
     indexed_asset: Option<Uuid>,
-    #[serde(default)]
-    claimed_key: Option<String>,
 }
 
 impl Catalog {
@@ -310,102 +306,6 @@ impl Catalog {
             .bind(now()?)
             .execute(&mut *conn)
             .await?;
-            load_import(conn, id).await?
-        });
-        Ok(record)
-    }
-
-    /// Claim, before any file operation, the raw set each approved calibration
-    /// item joins for the camera Start saved on it (LIB-FR-26), in one
-    /// transaction: `claims` pairs an item's `seq` with its capture key. A
-    /// current raw set of that key linked to another camera, or an open claim
-    /// of another camera on that key by any started import, refuses the item:
-    /// it ends Failed with `CameraMismatch` and nothing on disk is touched.
-    /// Otherwise the item records its claim, and a current raw set of that
-    /// key with no camera is linked, Confirmed, to the saved camera here.
-    /// An item that already holds its claim is only checked again: a raw set
-    /// that appeared since is never given its camera by the claim. Items not
-    /// Pending, already queued or with no saved camera are left as they are.
-    ///
-    /// # Errors
-    /// `InvalidInput` unless the import is running or interrupted.
-    pub async fn claim_raw_sets(&self, id: Uuid, claims: &[(u32, String)]) -> Result<ImportRecord> {
-        let record = write_txn!(self, |conn| {
-            let (state, _) = operation_head(conn, id).await?;
-            if !matches!(state, ImportState::Running | ImportState::Interrupted) {
-                return Err(LibraryError::InvalidInput(
-                    "only a started, unsettled import claims raw sets".into(),
-                ));
-            }
-            let record = load_import(conn, id).await?;
-            let mut open = open_claims(conn).await?;
-            let mut changed = false;
-            for (seq, key) in claims {
-                let Some(current) = record.items.iter().find(|item| item.item.seq == *seq) else {
-                    return Err(LibraryError::NotFound(format!("import {id} item {seq}")));
-                };
-                let Some(camera_id) = current.item.camera.as_ref().and_then(|q| q.chosen) else {
-                    continue;
-                };
-                if current.item.phase != ImportItemPhase::Pending || current.storage.is_some() {
-                    continue;
-                }
-                let sets = raw_sets(conn, key).await?;
-                let mut held: Vec<Uuid> = sets.iter().filter_map(|(_, camera)| *camera).collect();
-                held.extend(
-                    open.iter()
-                        .filter(|claim| claim.key == *key && !(claim.op == id && claim.seq == *seq))
-                        .map(|claim| claim.camera_id),
-                );
-                held.retain(|held| *held != camera_id);
-                held.sort_unstable();
-                held.dedup();
-                let mut next = current.clone();
-                if held.is_empty() {
-                    if next.claimed_key.as_deref() == Some(key.as_str()) {
-                        continue;
-                    }
-                    for (session_id, _) in sets.iter().filter(|(_, camera)| camera.is_none()) {
-                        let link = CameraLink { camera_id, basis: CameraBasis::Confirmed };
-                        write_session_camera(conn, *session_id, link).await?;
-                        sqlx::query(
-                            "UPDATE sessions SET decision_revision = decision_revision + 1 \
-                             WHERE id = ?1",
-                        )
-                        .bind(session_id.to_string())
-                        .execute(&mut *conn)
-                        .await?;
-                    }
-                    next.claimed_key = Some(key.clone());
-                    open.retain(|claim| !(claim.op == id && claim.seq == *seq));
-                    open.push(OpenClaim { op: id, seq: *seq, key: key.clone(), camera_id });
-                } else {
-                    let held: Vec<String> = held.iter().map(Uuid::to_string).collect();
-                    next.item.phase = ImportItemPhase::Failed;
-                    next.item.reason = Some(ItemReason::new(
-                        ReasonCode::CameraMismatch,
-                        format!(
-                            "{} was saved for camera {camera_id}, but its raw set is held for \
-                             camera {}; nothing moved",
-                            current.item.relative_path.display(),
-                            held.join(", ")
-                        ),
-                    ));
-                    next.claimed_key = None;
-                }
-                update_item(conn, id, &next).await?;
-                changed = true;
-            }
-            if changed {
-                sqlx::query(
-                    "UPDATE import_operations SET revision = revision + 1, updated_at = ?2 \
-                     WHERE id = ?1",
-                )
-                .bind(id.to_string())
-                .bind(now()?)
-                .execute(&mut *conn)
-                .await?;
-            }
             load_import(conn, id).await?
         });
         Ok(record)
@@ -744,78 +644,6 @@ async fn settle_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
     })
 }
 
-/// A started import's claim of a capture key's raw set for a camera: an
-/// approved item that is not indexed yet.
-struct OpenClaim {
-    op: Uuid,
-    seq: u32,
-    key: String,
-    camera_id: Uuid,
-}
-
-async fn open_claims(conn: &mut SqliteConnection) -> Result<Vec<OpenClaim>> {
-    let rows = sqlx::query(
-        "SELECT i.op_id, i.seq, i.phase, i.detail FROM import_items i \
-         JOIN import_operations o ON o.id = i.op_id \
-         WHERE o.state IN ('running', 'interrupted')",
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut claims = Vec::new();
-    for row in rows {
-        let phase: ImportItemPhase = from_text(&row.try_get::<String, _>("phase")?)?;
-        let live = matches!(phase, ImportItemPhase::Pending) || phase.imported();
-        if !live {
-            continue;
-        }
-        let detail: StoredDetail = from_json(&row.try_get::<String, _>("detail")?)?;
-        let (Some(key), Some(camera_id), false) = (
-            detail.claimed_key,
-            detail.camera.and_then(|question| question.chosen),
-            detail.indexed,
-        ) else {
-            continue;
-        };
-        let seq: i64 = row.try_get("seq")?;
-        claims.push(OpenClaim {
-            op: parse_uuid(&row.try_get::<String, _>("op_id")?)?,
-            seq: u32::try_from(seq).map_err(|_| {
-                LibraryError::PersistenceFailure(format!("corrupt import item {seq}"))
-            })?,
-            key,
-            camera_id,
-        });
-    }
-    Ok(claims)
-}
-
-/// The current raw sets of `capture_key` and the camera each is linked to,
-/// if any.
-async fn raw_sets(
-    conn: &mut SqliteConnection,
-    capture_key: &str,
-) -> Result<Vec<(Uuid, Option<Uuid>)>> {
-    let rows = sqlx::query(
-        "SELECT s.id, c.camera_id FROM sessions s \
-         LEFT JOIN session_cameras c ON c.session_id = s.id \
-         WHERE s.capture_key = ?1 AND s.superseded_by IS NULL \
-         AND EXISTS (SELECT 1 FROM assets a JOIN locations l ON l.id = a.location_id \
-                     WHERE a.session_id = s.id AND l.lifecycle = 'active')",
-    )
-    .bind(capture_key)
-    .fetch_all(&mut *conn)
-    .await?;
-    rows.iter()
-        .map(|row| {
-            let camera: Option<String> = row.try_get("camera_id")?;
-            Ok((
-                parse_uuid(&row.try_get::<String, _>("id")?)?,
-                camera.as_deref().map(parse_uuid).transpose()?,
-            ))
-        })
-        .collect()
-}
-
 fn detail_of(record: &ImportItemRecord) -> StoredDetail {
     let item = &record.item;
     StoredDetail {
@@ -842,7 +670,6 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         metadata: record.metadata.clone(),
         written: record.written.clone(),
         indexed_asset: record.indexed_asset,
-        claimed_key: record.claimed_key.clone(),
     }
 }
 
@@ -1054,7 +881,6 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         storage,
         written: detail.written,
         indexed_asset: detail.indexed_asset,
-        claimed_key: detail.claimed_key,
     })
 }
 
