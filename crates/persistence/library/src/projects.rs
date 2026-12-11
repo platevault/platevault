@@ -776,6 +776,38 @@ pub async fn list_projects_in(
     summaries_in(conn, query, || async {}).await
 }
 
+/// Every open Project's summary in name, then id order, page after page in
+/// the caller's transaction, so a rename committed between two pages cannot
+/// move a Project past the reader.
+///
+/// # Errors
+/// As [`Catalog::list_projects`].
+pub async fn open_project_summaries_in(conn: &mut SqliteConnection) -> Result<Vec<ProjectSummary>> {
+    every_open_summary_in(conn, || async {}).await
+}
+
+// `between` runs after each non-empty page; production passes a no-op.
+async fn every_open_summary_in<F, Fut>(
+    conn: &mut SqliteConnection,
+    mut between: F,
+) -> Result<Vec<ProjectSummary>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut all = Vec::new();
+    loop {
+        let offset = u32::try_from(all.len()).unwrap_or(u32::MAX);
+        let query = ProjectQuery { offset, ..ProjectQuery::default() };
+        let page = summaries_in(conn, &query, || async {}).await?;
+        if page.is_empty() {
+            return Ok(all);
+        }
+        all.extend(page);
+        between().await;
+    }
+}
+
 // One page of summaries in the caller's transaction. `between` runs after the
 // page is read; production passes a no-op.
 async fn summaries_in<F, Fut>(
@@ -1805,6 +1837,54 @@ mod tests {
         assert_eq!(summaries[0].subjects, vec!["NGC 7000".to_owned()], "{summaries:?}");
         drop(conn);
         assert_ne!(catalog.project(project.id).await.unwrap().revision, project.revision);
+        catalog.close().await.unwrap();
+    }
+
+    /// 1,001 open Projects with one tied name span two pages. A rename that
+    /// moves the first-read Project past the page boundary, committed between
+    /// the pages, loses no Project: every page reads one transaction.
+    #[tokio::test]
+    async fn open_project_summaries_keep_every_project_across_a_rename_between_pages() {
+        use sqlx::Connection as _;
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let target = catalog.save_target(&target(), None).await.unwrap();
+        let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+        let mut created = Vec::new();
+        for _ in 0..1_001 {
+            let input = ProjectInput {
+                name: "P".into(),
+                notes: None,
+                subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+                rig_ids: vec![rig.id],
+                goals: Vec::new(),
+            };
+            created.push(catalog.create_project(&input).await.unwrap());
+        }
+        created.sort_by_key(|project| project.id);
+        let first = created[0].clone();
+        let mut conn = catalog.reader().await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        let mut renamed = false;
+        let listed = super::every_open_summary_in(&mut tx, || {
+            let rename = !renamed;
+            renamed = true;
+            let catalog = &catalog;
+            let first = &first;
+            async move {
+                if rename {
+                    catalog.update_project(first.id, first.revision, "Z", None).await.unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        drop(conn);
+        assert!(renamed, "the rename ran between the pages");
+        let ids: Vec<Uuid> = listed.iter().map(|summary| summary.id).collect();
+        let want: Vec<Uuid> = created.iter().map(|project| project.id).collect();
+        assert_eq!(ids, want, "every open Project once, in the snapshot's order");
         catalog.close().await.unwrap();
     }
 

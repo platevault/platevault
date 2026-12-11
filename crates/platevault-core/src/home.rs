@@ -15,7 +15,7 @@
 //! 3 for tonight's windows alone. Everything is read from the local catalog:
 //! no account, no network and no image file. Read-only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use persistence_library::{SessionFilter, SessionQuery, SessionSummary};
 use serde::{Deserialize, Serialize};
@@ -257,22 +257,14 @@ impl Library {
             .collect())
     }
 
-    // Every open Project, page after page until one comes back empty, not
-    // only the first page. A Project a write moves between pages is listed
-    // once.
+    // Every open Project, every page in one read transaction, released
+    // before any Project's details are read: a rename committed between two
+    // pages cannot move a Project past the reader.
     async fn every_open_project(&self) -> Result<Vec<ProjectSummary>, LibraryError> {
-        let mut seen = BTreeSet::new();
-        let mut all = Vec::new();
-        let mut offset = 0;
-        loop {
-            let query = ProjectQuery { offset, ..ProjectQuery::default() };
-            let page = self.catalog().list_projects(&query).await?;
-            if page.is_empty() {
-                return Ok(all);
-            }
-            offset = offset.saturating_add(u32::try_from(page.len()).unwrap_or(u32::MAX));
-            all.extend(page.into_iter().filter(|summary| seen.insert(summary.id)));
-        }
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let all = snapshot.open_project_summaries().await?;
+        snapshot.release().await?;
+        Ok(all)
     }
 
     async fn home_sessions(

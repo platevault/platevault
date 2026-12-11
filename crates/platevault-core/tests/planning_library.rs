@@ -882,27 +882,7 @@ async fn a_plan_calendar_export_holds_every_planned_targets_windows_in_one_file(
     listed.sort();
     assert_eq!(listed, want_ids);
     assert_eq!(review.suggested_file_name, "Plan-Backyard-2026-10-21-to-2026-10-22.ics");
-    // Each night with its darkness, and every window's Moon separation, each window inside its night's dark period.
-    assert_eq!(
-        review.nights.iter().map(|n| n.night).collect::<Vec<_>>(),
-        nights.iter().copied().collect::<Vec<_>>()
-    );
-    let windows: Vec<_> = review.snapshots.iter().flat_map(|s| s.windows.iter()).collect();
-    for window in &windows {
-        let night = review.nights.iter().find(|n| n.night == window.night).unwrap();
-        let dark = night.darkness.as_ref().expect("a window's night is dark");
-        assert!(
-            dark.start_utc <= window.start_utc && window.end_utc <= dark.end_utc,
-            "{window:?} inside {dark:?}"
-        );
-        let separation = review
-            .moon_separations
-            .iter()
-            .find(|s| s.key == window.key)
-            .expect("a separation per window");
-        assert!((0.0..=180.0).contains(&separation.moon_separation_deg));
-    }
-    assert_eq!(review.moon_separations.len(), windows.len());
+    assert_nights_and_moon(&review, &nights);
     assert_eq!(worked.planning_rows().await, rows, "a review writes nothing");
 
     let path = worked.temp.path().join("plan.ics");
@@ -1004,6 +984,72 @@ async fn a_plan_calendar_export_gives_a_target_only_the_nights_whose_plan_holds_
     let error =
         library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
     assert_eq!(kind(&error), "conflict", "{error}");
+    worked.assert_originals();
+}
+
+// Each night with its darkness, and every window's Moon separation, each
+// window inside its night's dark period.
+fn assert_nights_and_moon(
+    review: &PlanCalendarReview,
+    nights: &std::collections::BTreeSet<time::Date>,
+) {
+    assert_eq!(
+        review.nights.iter().map(|n| n.night).collect::<Vec<_>>(),
+        nights.iter().copied().collect::<Vec<_>>()
+    );
+    let windows: Vec<_> = review.snapshots.iter().flat_map(|s| s.windows.iter()).collect();
+    for window in &windows {
+        let night = review.nights.iter().find(|n| n.night == window.night).unwrap();
+        let dark = night.darkness.as_ref().expect("a window's night is dark");
+        assert!(
+            dark.start_utc <= window.start_utc && window.end_utc <= dark.end_utc,
+            "{window:?} inside {dark:?}"
+        );
+        let separation = review
+            .moon_separations
+            .iter()
+            .find(|s| s.key == window.key)
+            .expect("a separation per window");
+        assert!((0.0..=180.0).contains(&separation.moon_separation_deg));
+    }
+    assert_eq!(review.moon_separations.len(), windows.len());
+}
+
+/// A review whose nights' plans are all cleared before export is stale, not
+/// an empty export: prepare answers `conflict` so the dialog refreshes.
+#[tokio::test]
+async fn clearing_every_reviewed_plan_is_a_conflict_not_an_empty_export() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let m31 = library.catalog().save_target(&galaxy("M 31", 10.68, 41.27), None).await.unwrap();
+    let first = date!(2026 - 10 - 23);
+    let second = first.next_day().unwrap();
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: first,
+        nights: 2,
+        criteria: criteria(),
+        moon_curves: None,
+    };
+    let target = worked.target.candidate.id;
+    library.catalog().set_night_planned(m31.candidate.id, first, true, 0).await.unwrap();
+    library.catalog().set_night_planned(target, second, true, 0).await.unwrap();
+    let review = library.review_plan_calendar_export(&query).await.unwrap();
+    assert!(!review.snapshots.is_empty(), "the review has windows");
+
+    library.catalog().set_night_planned(m31.candidate.id, first, false, 1).await.unwrap();
+    library.catalog().set_night_planned(target, second, false, 1).await.unwrap();
+    let error =
+        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+
+    // Re-reviewed, the empty plans' own digest is still refused as empty.
+    let empty = library.review_plan_calendar_export(&query).await.unwrap();
+    assert_eq!(empty.snapshots, [] as [CalendarSnapshot; 0]);
+    let error =
+        library.prepare_plan_calendar_export(&query, &empty.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "invalid_input", "{error}");
     worked.assert_originals();
 }
 

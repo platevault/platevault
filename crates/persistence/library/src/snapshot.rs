@@ -21,7 +21,8 @@ use crate::planning::{
 };
 use crate::project_inputs::read_desired;
 use crate::projects::{
-    list_projects_in, load_project, progress_basis, project_ids_in, ProgressBasis,
+    list_projects_in, load_project, open_project_summaries_in, progress_basis, project_ids_in,
+    ProgressBasis,
 };
 use crate::rigs::load_rig_filters;
 use crate::targets_list::my_target_marks_in;
@@ -104,6 +105,15 @@ impl ReadSnapshot {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn open_project_ids(&mut self, target_id: Option<Uuid>) -> Result<Vec<Uuid>> {
         project_ids_in(&mut self.tx, target_id, false).await
+    }
+
+    /// Every open Project's summary, every page of [`Self::list_projects`]
+    /// read in this one transaction.
+    ///
+    /// # Errors
+    /// As [`Catalog::list_projects`].
+    pub async fn open_project_summaries(&mut self) -> Result<Vec<ProjectSummary>> {
+        open_project_summaries_in(&mut self.tx).await
     }
 
     /// As [`Catalog::list_projects`].
