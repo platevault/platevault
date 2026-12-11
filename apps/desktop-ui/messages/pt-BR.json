@@ -812,6 +812,8 @@
   "sessions_filter_needs_calibration": "Calibração pendente",
   "sessions_filter_not_in_project": "Fora de Projetos",
   "session_no_object": "Sem OBJECT",
+  "session_object_is": "OBJECT {object}",
+  "home_needs_object": "{group} · {object}",
   "session_target_confirmed": "Alvo confirmado: {name}",
   "session_frames_unreviewed": [
     {
