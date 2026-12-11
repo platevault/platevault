@@ -521,3 +521,56 @@ async fn pending_items_stay_pending_and_resume_runs_them() {
     assert!(dir.path().join("out/a.fits").exists());
     assert_eq!(std::fs::read(&unrelated).expect("dst"), b"unrelated", "never overwritten");
 }
+
+// ── The recovery message names a path that works ─────────────────────────────
+
+/// The stored reason of an interrupted item tells the user to resume and retry,
+/// never to skip it: Skip takes only a `pending` item. And the path it names
+/// works: after resume finishes the plan, a retry of its failed items carries
+/// the interrupted item.
+#[tokio::test]
+async fn interrupted_message_names_resume_and_retry_and_that_path_works() {
+    let (db, _repo, bus) = support::setup().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = register_root(db.pool(), dir.path()).await;
+    write(&dir.path().join("raw/a.fits"), b"a");
+    let plan = Uuid::new_v4().to_string();
+    let (ids, run_id) = seed_running_plan(
+        db.pool(),
+        &plan,
+        &root,
+        &[Item::new("move", "raw/a.fits", "out/a.fits")],
+    )
+    .await;
+    mark_applying(db.pool(), &ids[0]).await;
+
+    boot(db.pool()).await;
+
+    let (_, reason) = item_row(db.pool(), &ids[0]).await;
+    assert_eq!(reason.as_deref(), Some(apply_repo::INTERRUPTED_REASON));
+    let message: String = sqlx::query_scalar(
+        "SELECT failure_message FROM plan_apply_events WHERE item_id = ? AND new_state = 'failed'",
+    )
+    .bind(&ids[0])
+    .fetch_one(db.pool())
+    .await
+    .expect("interrupted event");
+    assert_eq!(message, apply_repo::INTERRUPTED_REASON);
+    let lower = message.to_lowercase();
+    assert!(!lower.contains("skip"), "a failed item cannot be skipped: {message}");
+    assert!(lower.contains("resume") && lower.contains("retry"), "{message}");
+
+    app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
+    support::wait_plan_terminal(db.pool(), &plan).await;
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "failed", "resume runs pending items only");
+
+    let retry = app_core::plans::retry_plan(
+        db.pool(),
+        &bus,
+        &plan,
+        contracts_core::plans::RetryItemsFilter::Failed,
+    )
+    .await
+    .expect("the finished plan's failed items are retryable");
+    assert_eq!(retry.items_total, 1, "the retry carries the interrupted item");
+}

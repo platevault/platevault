@@ -1,11 +1,11 @@
 use super::{
     active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
-    plans_repo, resolve_root_path, spawn_executor_run, ActiveRun, CancellationToken, CasSnapshot,
-    ContractError, ErrorCode, ErrorSeverity, EventBus, ExecutorItem, HashMap, PlanApplyStatus,
-    PlanApplyingResumed, PlanCancelResponse, PlanItemRetryResponse, PlanItemSkipResponse,
-    PlanResumeResponse, RetryQueue, SkipSet, Source, SpawnExecutorParams, SqlitePool, Timestamp,
-    Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
+    plans_repo, recovery_holds_plan, resolve_root_path, spawn_executor_run, ActiveRun,
+    CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
+    ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
+    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipSet, Source,
+    SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
 };
 
 // ── startup sweep ────────────────────────────────────────────────────────────
@@ -634,13 +634,19 @@ pub async fn skip_plan_item(
     // already finished fabricates new_state=skipped with nothing to execute it.
     // The SkipSet handle is cloned out so no registry guard is held across the
     // write below.
+    //
+    // Boot recovery's entry is no executor: nothing would consume the skip, so
+    // refuse while it holds the plan, before the write below (x21gg).
     let skip_set = {
         let registry = active_runs();
-        let handle = registry.get(plan_id).map(|run| run.skip_set.clone());
+        let handle = registry.get(plan_id).map(|run| (run.is_recovery(), run.skip_set.clone()));
         drop(registry);
         handle
+    };
+    if matches!(skip_set, Some((true, _))) {
+        return Err(recovery_holds_plan(plan_id));
     }
-    .ok_or_else(|| {
+    let skip_set = skip_set.map(|(_, set)| set).ok_or_else(|| {
         ContractError::new(
             ErrorCode::RunNotFound,
             format!("no active run found for plan {plan_id}; the run may have already finished"),
@@ -735,7 +741,13 @@ pub async fn retry_plan_item(
     // run could still finish between this check and the DB write below),
     // but it closes the common case: retrying against a plan whose run has
     // already reached a terminal state.
-    if !active_runs().contains_key(plan_id) {
+    // Boot recovery's entry is no executor: refuse while it holds the plan,
+    // before the write below clears the item's failure reason (x21gg).
+    let owner_is_recovery = active_runs().get(plan_id).map(|run| run.is_recovery());
+    if owner_is_recovery == Some(true) {
+        return Err(recovery_holds_plan(plan_id));
+    }
+    if owner_is_recovery.is_none() {
         return Err(ContractError::new(
             ErrorCode::RunNotFound,
             format!(

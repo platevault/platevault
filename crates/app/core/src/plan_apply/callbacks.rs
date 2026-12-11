@@ -49,6 +49,32 @@ struct OpEventPayload {
     payload: serde_json::Value,
 }
 
+/// The prior state and failure detail an item's outcome event records. An item
+/// in `late_skips` was skipped after the executor had started it
+/// ([`apply_repo::batch_flush_item_states`]): its event reads `skipped` before
+/// the outcome, and an outcome with no failure of its own carries the
+/// skip-too-late note.
+fn outcome_event_detail<'a>(
+    item: &'a BufferedItem,
+    late_skips: &[String],
+) -> (&'a str, Option<apply_repo::EventFailure<'a>>) {
+    let own = item.failure_code.as_deref().map(|code| apply_repo::EventFailure {
+        code,
+        message: item.failure_message.as_deref().unwrap_or(""),
+        recoverable: item.failure_recoverable.unwrap_or(false),
+    });
+    if !late_skips.contains(&item.item_id) {
+        return (item.prior_state.as_str(), own);
+    }
+    tracing::warn!(item_id = %item.item_id, "a skip arrived after the item had started; its outcome is recorded");
+    let late = apply_repo::EventFailure {
+        code: apply_repo::SKIP_TOO_LATE_CODE,
+        message: apply_repo::SKIP_TOO_LATE_MESSAGE,
+        recoverable: false,
+    };
+    ("skipped", Some(own.unwrap_or(late)))
+}
+
 // ── Flush buffer ──────────────────────────────────────────────────────────────
 
 struct FlushBuffer {
@@ -167,7 +193,7 @@ impl PlanApplyCallbacks {
             }
         };
 
-        if let Err(e) = apply_repo::batch_flush_item_states(
+        let late_skips = match apply_repo::batch_flush_item_states(
             &mut tx,
             plan_id,
             &batch_states,
@@ -177,17 +203,16 @@ impl PlanApplyCallbacks {
         )
         .await
         {
-            tracing::error!(error = %e, "group-commit flush: batch_flush_item_states failed");
-            return;
-        }
+            Ok(late_skips) => late_skips,
+            Err(e) => {
+                tracing::error!(error = %e, "group-commit flush: batch_flush_item_states failed");
+                return;
+            }
+        };
 
         // plan_apply_events — one row per item.
         for item in &items {
-            let failure_ref = item.failure_code.as_ref().map(|_| apply_repo::EventFailure {
-                code: item.failure_code.as_deref().unwrap_or(""),
-                message: item.failure_message.as_deref().unwrap_or(""),
-                recoverable: item.failure_recoverable.unwrap_or(false),
-            });
+            let (prior_state, failure_ref) = outcome_event_detail(item, &late_skips);
             let rollback_ref = item.rollback_attempted.then(|| apply_repo::EventRollback {
                 attempted: item.rollback_attempted,
                 outcome: item.rollback_outcome.as_str(),
@@ -200,7 +225,7 @@ impl PlanApplyCallbacks {
                 run_id,
                 plan_id,
                 Some(item.item_id.as_str()),
-                item.prior_state.as_str(),
+                prior_state,
                 item.new_state.as_str(),
                 item.at.as_str(),
                 failure_ref.as_ref(),
@@ -342,7 +367,7 @@ impl PlanApplyCallbacks {
 
         let mut tx = self.pool.begin().await?;
 
-        apply_repo::batch_flush_item_states(
+        let late_skips = apply_repo::batch_flush_item_states(
             &mut tx,
             plan_id,
             &batch_states,
@@ -354,11 +379,7 @@ impl PlanApplyCallbacks {
         .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
 
         for item in items {
-            let failure_ref = item.failure_code.as_ref().map(|_| apply_repo::EventFailure {
-                code: item.failure_code.as_deref().unwrap_or(""),
-                message: item.failure_message.as_deref().unwrap_or(""),
-                recoverable: item.failure_recoverable.unwrap_or(false),
-            });
+            let (prior_state, failure_ref) = outcome_event_detail(item, &late_skips);
             let rollback_ref = item.rollback_attempted.then(|| apply_repo::EventRollback {
                 attempted: item.rollback_attempted,
                 outcome: item.rollback_outcome.as_str(),
@@ -370,7 +391,7 @@ impl PlanApplyCallbacks {
                 run_id,
                 plan_id,
                 Some(item.item_id.as_str()),
-                item.prior_state.as_str(),
+                prior_state,
                 item.new_state.as_str(),
                 item.at.as_str(),
                 failure_ref.as_ref(),

@@ -2724,7 +2724,19 @@ async fn seed_crashed_plan(
     plan_id: &str,
     dir: &std::path::Path,
 ) -> (String, String) {
-    insert_approved_plan_with_items_at(db, plan_id, dir.join(plan_id).to_str().unwrap(), 2).await;
+    seed_crashed_plan_with(db, plan_id, dir, 2).await
+}
+
+/// [`seed_crashed_plan`] with `items` moves; every item after the first is
+/// `pending`.
+async fn seed_crashed_plan_with(
+    db: &Database,
+    plan_id: &str,
+    dir: &std::path::Path,
+    items: usize,
+) -> (String, String) {
+    insert_approved_plan_with_items_at(db, plan_id, dir.join(plan_id).to_str().unwrap(), items)
+        .await;
     for item in repo::list_plan_items(db.pool(), plan_id).await.unwrap() {
         let p = std::path::Path::new(&item.from_relative_path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -2732,7 +2744,8 @@ async fn seed_crashed_plan(
     }
     stamp_snapshots(db, plan_id).await;
     let run_id = new_id();
-    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", 2, 2)
+    let n = i64::try_from(items).unwrap();
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", n, n)
         .await
         .unwrap();
     let claimed = format!("{plan_id}-item-0");
@@ -2819,6 +2832,162 @@ async fn recovery_holds_owner_resume_during_recovery_is_refused() {
         pending_events[0].1, "succeeded",
         "the pending item's one event comes from the resumed executor"
     );
+}
+
+/// `(items_applied, items_failed, items_skipped, items_pending)` of a plan.
+async fn plan_counters(db: &Database, plan_id: &str) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT items_applied, items_failed, items_skipped, items_pending FROM plans WHERE id = ?",
+    )
+    .bind(plan_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
+}
+
+async fn item_state_and_reason(db: &Database, item_id: &str) -> (String, Option<String>) {
+    sqlx::query_as("SELECT item_state, failure_reason FROM plan_items WHERE id = ?")
+        .bind(item_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+}
+
+/// While boot recovery holds a plan it has not yet written (the plan still
+/// reads `applying`), Skip and Retry refuse with the held-plan error and
+/// write nothing: no row, reason, event or counter changes. Nothing would
+/// consume a skip or a retry handed to recovery's entry.
+#[tokio::test]
+async fn skip_and_retry_are_refused_while_recovery_holds_the_plan() {
+    let (db, _bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (_run_id, claimed) = seed_crashed_plan_with(&db, &plan_id, dir.path(), 3).await;
+    let pending = format!("{plan_id}-item-1");
+    let failed = format!("{plan_id}-item-2");
+    sqlx::query(
+        "UPDATE plan_items SET item_state = 'failed', failure_reason = 'permission.denied: x' \
+         WHERE id = ?",
+    )
+    .bind(&failed)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let counters_before = plan_counters(&db, &plan_id).await;
+
+    let hold = super::reconcile::test_hook::HoldOwner::install_at(
+        &plan_id,
+        super::reconcile::test_hook::Stage::BeforeWrite,
+    );
+    let pool = db.pool().clone();
+    let recovery = tokio::spawn(async move { sweep_crashed_applying_plans(&pool).await });
+    hold.wait_held().await;
+    assert_eq!(
+        repo::get_plan(db.pool(), &plan_id, false).await.unwrap().state,
+        "applying",
+        "the window: recovery owns the plan and has not paused it"
+    );
+
+    let err = skip_plan_item(db.pool(), &plan_id, &pending)
+        .await
+        .expect_err("a skip must not be handed to recovery's entry");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState, "{err:?}");
+    let err = retry_plan_item(db.pool(), &plan_id, &failed)
+        .await
+        .expect_err("a retry must not be handed to recovery's entry");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState, "{err:?}");
+
+    assert_eq!(item_state_and_reason(&db, &pending).await, ("pending".to_owned(), None));
+    assert_eq!(
+        item_state_and_reason(&db, &failed).await,
+        ("failed".to_owned(), Some("permission.denied: x".to_owned())),
+        "a refused retry keeps the reason the user needs"
+    );
+    assert!(item_events(&db, &pending).await.is_empty());
+    assert!(item_events(&db, &failed).await.is_empty());
+    assert_eq!(plan_counters(&db, &plan_id).await, counters_before);
+
+    hold.release();
+    let recovered = recovery.await.unwrap().unwrap();
+    assert!(recovered.contains(&plan_id));
+    assert_eq!(item_state_and_reason(&db, &pending).await.0, "pending");
+    assert_eq!(
+        item_state_and_reason(&db, &failed).await,
+        ("failed".to_owned(), Some("permission.denied: x".to_owned()))
+    );
+    assert_eq!(
+        item_events(&db, &claimed).await,
+        vec![("applying".to_owned(), "failed".to_owned())],
+        "recovery wrote its one event for the interrupted item"
+    );
+    let (_, failed_count, skipped, pending_count) = plan_counters(&db, &plan_id).await;
+    assert_eq!((failed_count, skipped, pending_count), (2, 0, 1), "recount from the rows");
+}
+
+/// A Skip that lands after the executor started an item (it checks Skip once,
+/// before the operation) must not leave a finished item reading `skipped`.
+/// The success flush wins, as on main, and the item's one event records that
+/// the skip came too late. The counters agree with the row.
+/// shortcut: PR-B's start claim closes this window; this keeps PR-A no worse
+/// than main.
+#[tokio::test]
+async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-late-skip";
+    let run_id = "run-late-skip";
+    let item_id = "p-late-skip-item-0";
+    insert_approved_plan_with_items(&db, plan_id, 1).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 1, 1)
+        .await
+        .unwrap();
+    register_fake_active_run(plan_id);
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        run_id.to_owned(),
+        None,
+    );
+
+    // The executor passed its Skip check and finished the move; the success
+    // is buffered, not yet flushed.
+    callbacks.on_item_start(item_id).await;
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: item_id.to_owned(),
+            prior_state: "pending".to_owned(),
+            new_state: "succeeded".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: None,
+            rollback_attempted: false,
+            rollback_outcome: RollbackOutcome::NotApplicable,
+            rollback_message: None,
+            audit_reason: None,
+        })
+        .await;
+    // The late Skip still finds the row `pending` and persists `skipped`.
+    skip_plan_item(db.pool(), plan_id, item_id).await.expect("the late skip is accepted");
+    callbacks.flush().await;
+    active_runs().remove(plan_id);
+
+    assert_eq!(item_state_and_reason(&db, item_id).await.0, "succeeded");
+    let events: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT prior_state, new_state, failure_code FROM plan_apply_events WHERE item_id = ?",
+    )
+    .bind(item_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        vec![(
+            "skipped".to_owned(),
+            "succeeded".to_owned(),
+            Some(apply_repo::SKIP_TOO_LATE_CODE.to_owned())
+        )],
+        "one event, saying the skip came too late"
+    );
+    assert_eq!(plan_counters(&db, plan_id).await, (1, 0, 0, 0));
 }
 
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────

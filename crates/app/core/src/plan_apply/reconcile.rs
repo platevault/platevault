@@ -19,8 +19,9 @@
 //! - a `pending` item never started and stays `pending`; resume runs it, and
 //!   the executor's own gates decide it;
 //! - an `applying` item may or may not have reached the disk; it is `failed`
-//!   and recoverable, and the user retries or skips it, which again goes
-//!   through the executor's gates.
+//!   and recoverable. A failed item cannot be skipped, so the user resumes the
+//!   plan and retries it, or retries the plan's failed items once it has
+//!   finished; either way the executor's gates judge it again.
 //!
 //! Only the executor writes `succeeded`.
 
@@ -29,7 +30,7 @@ use sqlx::SqlitePool;
 
 use super::{
     apply_repo, check_overlap_and_register, ActiveRun, CancellationToken, PlanPathSet, RetryQueue,
-    SkipSet,
+    SkipSet, RECOVERY_RUN_ID,
 };
 
 /// What boot recovery did, for the startup log and the unclean-shutdown
@@ -42,12 +43,12 @@ pub struct ReconcileReport {
     /// Items that never started and stay `pending` for resume.
     pub left_for_resume: usize,
     /// Ids of plans holding at least one item recovery marked interrupted.
-    /// Each needs the user's Retry or Skip for that item.
+    /// Each needs the user to resume the plan and retry that item.
     pub ambiguous_plan_ids: Vec<String>,
 }
 
 impl ReconcileReport {
-    /// Whether any item needs the user's Retry or Skip decision.
+    /// Whether any item needs the user to resume and retry it.
     #[must_use]
     pub fn needs_user_review(&self) -> bool {
         !self.ambiguous_plan_ids.is_empty()
@@ -79,9 +80,9 @@ pub(super) async fn recover_crashed_plans(
 }
 
 /// The owner entry boot recovery holds for a plan. It claims no paths, so it
-/// never refuses another plan as overlapping. Its retry queue is closed, so a
-/// retry that reaches the plan while recovery holds it is refused, not queued
-/// for an executor that does not exist.
+/// never refuses another plan as overlapping. No executor reads its skip set
+/// or retry queue: Skip and Retry see [`RECOVERY_RUN_ID`] and refuse before
+/// they write anything. The queue is closed as a second line.
 fn recovery_owner() -> ActiveRun {
     let retry_queue = RetryQueue::new();
     retry_queue.close();
@@ -89,7 +90,7 @@ fn recovery_owner() -> ActiveRun {
         cancel_token: CancellationToken::new(),
         skip_set: SkipSet::new(),
         retry_queue,
-        run_id: "boot-recovery".to_owned(),
+        run_id: RECOVERY_RUN_ID.to_owned(),
         path_set: PlanPathSet::new(),
     }
 }
@@ -108,6 +109,8 @@ async fn recover_one(pool: &SqlitePool, plan_id: &str) -> bool {
             return false;
         }
     };
+    #[cfg(test)]
+    test_hook::hold(plan_id, test_hook::Stage::BeforeWrite).await;
     let at = Timestamp::now_iso();
     let recovered = match apply_repo::recover_crashed_plan(pool, plan_id, &at).await {
         Ok(recovered) => recovered,
@@ -120,7 +123,7 @@ async fn recover_one(pool: &SqlitePool, plan_id: &str) -> bool {
         }
     };
     #[cfg(test)]
-    test_hook::hold(plan_id).await;
+    test_hook::hold(plan_id, test_hook::Stage::AfterCommit).await;
     drop(guard);
     recovered
 }
@@ -146,9 +149,9 @@ pub async fn reconcile_crashed_plans(
     Ok(report)
 }
 
-/// Lets a unit test hold boot recovery after it has written a plan's recovery
-/// and before it drops the plan's owner entry, to show the entry refuses a
-/// resume in that window.
+/// Lets a unit test hold boot recovery while it holds a plan's owner entry:
+/// before it writes the recovery, or after the commit and before it drops the
+/// entry. Tests use it to show the entry refuses resume, Skip and Retry.
 #[cfg(test)]
 pub(super) mod test_hook {
     use std::collections::HashMap;
@@ -161,14 +164,25 @@ pub(super) mod test_hook {
         release: Semaphore,
     }
 
-    static HOLDS: Mutex<Option<HashMap<String, Arc<Hold>>>> = Mutex::new(None);
-
-    fn lookup(plan_id: &str) -> Option<Arc<Hold>> {
-        HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(plan_id).cloned()
+    /// Where in `recover_one` a hold stops recovery.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub(in crate::plan_apply) enum Stage {
+        /// Owner entry held, recovery not yet written: the plan reads `applying`.
+        BeforeWrite,
+        /// Recovery committed, owner entry not yet dropped.
+        AfterCommit,
     }
 
-    pub(in crate::plan_apply) async fn hold(plan_id: &str) {
-        let Some(hold) = lookup(plan_id) else { return };
+    type Key = (String, Stage);
+
+    static HOLDS: Mutex<Option<HashMap<Key, Arc<Hold>>>> = Mutex::new(None);
+
+    fn lookup(key: &Key) -> Option<Arc<Hold>> {
+        HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(key).cloned()
+    }
+
+    pub(in crate::plan_apply) async fn hold(plan_id: &str, stage: Stage) {
+        let Some(hold) = lookup(&(plan_id.to_owned(), stage)) else { return };
         hold.held.add_permits(1);
         let released = hold.release.acquire().await;
         if let Ok(permit) = released {
@@ -178,19 +192,25 @@ pub(super) mod test_hook {
 
     /// Holds recovery of one plan until released or dropped.
     pub(in crate::plan_apply) struct HoldOwner {
-        plan_id: String,
+        key: Key,
         hold: Arc<Hold>,
     }
 
     impl HoldOwner {
+        /// Holds recovery after its commit, before it drops the owner entry.
         pub(in crate::plan_apply) fn install(plan_id: &str) -> Self {
+            Self::install_at(plan_id, Stage::AfterCommit)
+        }
+
+        pub(in crate::plan_apply) fn install_at(plan_id: &str, stage: Stage) -> Self {
             let hold = Arc::new(Hold { held: Semaphore::new(0), release: Semaphore::new(0) });
+            let key = (plan_id.to_owned(), stage);
             HOLDS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get_or_insert_with(HashMap::new)
-                .insert(plan_id.to_owned(), hold.clone());
-            Self { plan_id: plan_id.to_owned(), hold }
+                .insert(key.clone(), hold.clone());
+            Self { key, hold }
         }
 
         pub(in crate::plan_apply) async fn wait_held(&self) {
@@ -210,7 +230,7 @@ pub(super) mod test_hook {
     impl Drop for HoldOwner {
         fn drop(&mut self) {
             if let Some(map) = HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-                map.remove(&self.plan_id);
+                map.remove(&self.key);
             }
             self.hold.release.close();
         }

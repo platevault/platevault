@@ -713,6 +713,15 @@ pub struct BatchItemState<'a> {
 /// `delta_applied`, `delta_failed`, `delta_skipped` are the net counter
 /// changes for this batch.
 ///
+/// Returns the ids of the items whose row read `skipped` when their executor
+/// outcome arrived: a skip that landed after the executor had already started
+/// the item (it checks Skip once, before the operation). The executor's outcome
+/// wins, because the operation ran; the caller records the late skip in the
+/// item's event. Such a skip never touched the counters
+/// ([`skip_pending_item`]), so the batch's deltas stay correct.
+/// shortcut: a durable start claim (astro_plan-x21gg PR-B) makes a late skip
+/// impossible; until then the outcome overwrites it, as main did.
+///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
@@ -723,17 +732,19 @@ pub async fn batch_flush_item_states(
     delta_applied: i64,
     delta_failed: i64,
     delta_skipped: i64,
-) -> DbResult<()> {
+) -> DbResult<Vec<String>> {
+    let mut late_skips = Vec::new();
     if states.is_empty() {
-        return Ok(());
+        return Ok(late_skips);
     }
 
     for item in states {
         // A terminal row is never overwritten (astro_plan-x21gg I3): boot
         // recovery may have marked an item interrupted, and a late flush must
         // not turn that into an outcome the executor did not record under the
-        // current owner. The counter deltas below are still the caller's; PR-C
-        // keys them on the rows this loop changed.
+        // current owner. The one exception is a late skip, below. The counter
+        // deltas below are still the caller's; PR-C keys them on the rows this
+        // loop changed.
         // 'refused' and 'stale' have no distinct item_state CHECK values —
         // both persist as 'failed'; item_stale=1 distinguishes stale items.
         let db_state =
@@ -743,7 +754,7 @@ pub async fn batch_flush_item_states(
         // WHERE item_stale=1; omitting this flag makes stale-paused plans
         // skip source re-validation on resume.
         let stale_flag = i64::from(item.is_stale);
-        sqlx::query(
+        let changed = sqlx::query(
             "UPDATE plan_items SET item_state = ?, failure_reason = ?, item_stale = ? \
              WHERE id = ? AND item_state IN ('pending', 'applying')",
         )
@@ -752,7 +763,26 @@ pub async fn batch_flush_item_states(
         .bind(stale_flag)
         .bind(item.item_id)
         .execute(&mut *conn)
-        .await?;
+        .await?
+        .rows_affected();
+        // The executor's own `skipped` outcome lands on the row the Skip
+        // command already wrote; only a real outcome overrides a late skip.
+        if changed == 0 && db_state != "skipped" {
+            let overrode = sqlx::query(
+                "UPDATE plan_items SET item_state = ?, failure_reason = ?, item_stale = ? \
+                 WHERE id = ? AND item_state = 'skipped'",
+            )
+            .bind(db_state)
+            .bind(item.failure_reason)
+            .bind(stale_flag)
+            .bind(item.item_id)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+            if overrode == 1 {
+                late_skips.push(item.item_id.to_owned());
+            }
+        }
     }
 
     // One aggregated counter statement for the whole batch.
@@ -773,8 +803,16 @@ pub async fn batch_flush_item_states(
     .execute(&mut *conn)
     .await?;
 
-    Ok(())
+    Ok(late_skips)
 }
+
+/// Event failure code on the outcome event of an item whose Skip arrived after
+/// the executor had started it (see [`batch_flush_item_states`]).
+pub const SKIP_TOO_LATE_CODE: &str = "plan_apply.skip_too_late";
+
+/// Event message for [`SKIP_TOO_LATE_CODE`].
+pub const SKIP_TOO_LATE_MESSAGE: &str =
+    "the skip arrived after this item had started, so its outcome is recorded instead";
 
 /// Append a `plan_apply_events` row on an existing connection (for use inside
 /// a group-commit transaction).
@@ -833,12 +871,18 @@ pub async fn append_event_conn(
 /// `failure_reason` prefix and event failure code of an item that was
 /// `applying` when the app stopped (astro_plan-x21gg). Such an item may or may
 /// not have reached the filesystem, so recovery records neither outcome: it is
-/// `failed`, recoverable, and the user retries or skips it. The executor then
-/// judges it with its own gates.
+/// `failed` and recoverable. A failed item cannot be skipped (Skip takes only
+/// a `pending` item), so the user resumes the plan and retries the item while
+/// the resumed run is live, or, once the plan has finished, retries its failed
+/// items as a new plan. Either way the executor judges it with its own gates.
 pub const INTERRUPTED_CODE: &str = "plan_apply.interrupted";
 
-const INTERRUPTED_REASON: &str = "plan_apply.interrupted: the app stopped while this item was in \
-                                  progress; check it, then retry or skip it";
+/// Stored `failure_reason` and event message of an interrupted item. It names
+/// only what the app supports for a `failed` item.
+pub const INTERRUPTED_REASON: &str =
+    "plan_apply.interrupted: the app stopped while this item was in progress, so it may or \
+     may not have been applied; resume the plan, then retry this item (or, once the plan has \
+     finished, retry its failed items)";
 
 /// Ids of the plans left `applying`: the candidates for boot recovery.
 ///
@@ -905,8 +949,19 @@ pub async fn recover_crashed_plan(pool: &SqlitePool, plan_id: &str, at: &str) ->
     tx.commit().await?;
 
     // Make the recovery durable before any command reaches the plan.
-    // Best-effort, as for resume: the transaction is in the WAL either way.
-    let mut conn = pool.acquire().await?;
+    // Best-effort, as for resume: the transaction is in the WAL either way, so
+    // a failure here must not report the committed recovery as failed.
+    let mut conn = match pool.acquire().await {
+        Ok(conn) => conn,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                plan_id,
+                "boot recovery checkpoint skipped; the recovery remains durable in the WAL"
+            );
+            return Ok(true);
+        }
+    };
     if let Err(error) = checkpoint_intent(&mut conn).await {
         tracing::warn!(
             %error,
@@ -1289,6 +1344,48 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, DbError::CasFailed(_)), "expected CasFailed, got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn an_outcome_overrides_a_late_skip_and_is_reported() {
+        let db = Database::in_memory().await.unwrap();
+        db.migrate().await.unwrap();
+        setup_with_approved_plan(&db, "p-ls", 2).await;
+        cas_approved_to_applying(db.pool(), "p-ls", "run-ls", "test-token", 2, 2).await.unwrap();
+        assert!(skip_pending_item(db.pool(), "p-ls", "p-ls-item-0").await.unwrap());
+        assert!(skip_pending_item(db.pool(), "p-ls", "p-ls-item-1").await.unwrap());
+
+        let mut conn = db.pool().acquire().await.unwrap();
+        let late = batch_flush_item_states(
+            &mut conn,
+            "p-ls",
+            &[
+                BatchItemState {
+                    item_id: "p-ls-item-0",
+                    new_state: "succeeded",
+                    failure_reason: None,
+                    is_stale: false,
+                },
+                // The executor's own skip of a skipped row is no late skip.
+                BatchItemState {
+                    item_id: "p-ls-item-1",
+                    new_state: "skipped",
+                    failure_reason: None,
+                    is_stale: false,
+                },
+            ],
+            1,
+            0,
+            1,
+        )
+        .await
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(late, vec!["p-ls-item-0".to_owned()]);
+        let items = plans_repo::list_plan_items(db.pool(), "p-ls").await.unwrap();
+        assert_eq!(items[0].item_state, "succeeded");
+        assert_eq!(items[1].item_state, "skipped");
     }
 
     #[tokio::test]
