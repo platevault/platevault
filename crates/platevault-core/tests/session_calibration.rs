@@ -303,7 +303,10 @@ impl World {
     }
 
     async fn status(&self) -> SessionCalibrationStatus {
-        self.catalog().session_calibration(self.light().await.id).await.unwrap()
+        self.catalog()
+            .session_calibration(self.light().await.id, InventoryProbe::default())
+            .await
+            .unwrap()
     }
 
     async fn confirm_rig(&self) {
@@ -339,7 +342,8 @@ async fn ingestion_records_light_calibration_and_matching_pins_it_once_the_rig_i
         [InputKind::Bias, InputKind::Dark, InputKind::Flat]
     );
     let dark = world.raw_set(DARKS[0]).await;
-    let raw_dark = world.catalog().session_calibration(dark.id()).await.unwrap();
+    let raw_dark =
+        world.catalog().session_calibration(dark.id(), InventoryProbe::default()).await.unwrap();
     assert_eq!(raw_dark.calibration.generation, 0, "a calibration session has no record");
 
     let light = world.light().await.id;
@@ -451,13 +455,15 @@ async fn opening_the_library_matches_what_a_crash_left_pending() {
     let World { _temp, db, library, .. } = world;
     drop(library);
     let reopened = Library::open(&db, None).await.unwrap();
-    let status = reopened.catalog().session_calibration(light).await.unwrap();
+    let status =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
     assert!(!status.calibration.matching_pending, "matched on restart");
     assert!(pinned(&status.calibration.dark).is_some());
     let generation = status.calibration.generation;
     drop(reopened);
     let again = Library::open(&db, None).await.unwrap();
-    let status = again.catalog().session_calibration(light).await.unwrap();
+    let status =
+        again.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
     assert_eq!(status.calibration.generation, generation, "a second start changes nothing");
 }
 
@@ -551,7 +557,7 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     world.confirm_rig().await;
     world.library.match_pending_calibration().await.unwrap();
     let light = world.light().await.id;
-    assert_eq!(world.catalog().needs_calibration().await.unwrap(), []);
+    assert_eq!(world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap(), []);
     let pinned_flat = world.status().await.calibration.flat;
     assert!(pinned(&pinned_flat).is_some());
 
@@ -567,7 +573,7 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     let drifted = world.status().await;
     assert_eq!(drifted.calibration.flat, pinned_flat, "the pin stays");
     assert_eq!(drifted.health.flat, PinHealth::Changed);
-    let queue = world.catalog().needs_calibration().await.unwrap();
+    let queue = world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap();
     assert_eq!(
         queue,
         [SessionNeeds {
@@ -578,8 +584,71 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
             }],
         }]
     );
-    let counts = world.catalog().session_filter_counts().await.unwrap();
+    let counts = world.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap();
     assert_eq!(counts.needs_calibration, 1);
+}
+
+/// LIB-AC-33 (astro_plan-15mt2): a pinned flat's recorded bytes return as a
+/// new file, with a new inode and mtime. Matching after the re-index hashes
+/// the drifted file, so the pin reads intact and the session leaves Needs
+/// calibration; other bytes in its place stay changed.
+#[tokio::test]
+async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_is_intact() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let pinned_flat = world.status().await.calibration.flat;
+    assert!(pinned(&pinned_flat).is_some());
+    let path = world.calibration.1.join(FLATS[0]);
+    let recorded = std::fs::read(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let reindex = || async {
+        index(
+            &world.library,
+            &world.calibration.0,
+            &world.calibration.1,
+            &calibration(),
+            group_by_night,
+        )
+        .await;
+        world.library.match_pending_calibration().await.unwrap();
+    };
+
+    let other: Vec<u8> = recorded.iter().rev().copied().collect();
+    assert_ne!(other, recorded, "same length, other bytes");
+    std::fs::write(&path, &other).unwrap();
+    let edited = modified + std::time::Duration::from_secs(30);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(edited).unwrap();
+    reindex().await;
+    assert_eq!(world.status().await.health.flat, PinHealth::Changed, "other bytes");
+
+    // A new file beside the old one, so it gets its own inode, then moved in
+    // with a later mtime.
+    let copy = path.with_extension("copy");
+    std::fs::write(&copy, &recorded).unwrap();
+    let later = modified + std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+    std::fs::rename(&copy, &path).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), later);
+    reindex().await;
+    let restored = world.status().await;
+    assert_eq!(restored.calibration.flat, pinned_flat, "the same flat stays pinned");
+    assert_eq!(restored.health.flat, PinHealth::Intact, "the recorded bytes are back");
+    // The digest is kept on the new observation, so the next read hashes nothing.
+    let PinState::Pinned { target, .. } = &restored.calibration.flat else { unreachable!() };
+    let mut kept = None;
+    for file in &target.files {
+        let asset = world.catalog().asset(file.asset_id.unwrap()).await.unwrap();
+        if asset.relative_path.relative_path().unwrap() == std::path::Path::new(FLATS[0]) {
+            kept = Some(asset.fingerprint.content_sha256 == Some(file.sha256.clone()));
+        }
+    }
+    assert_eq!(kept, Some(true), "the restored flat keeps its digest");
+    let queue = world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap();
+    assert!(queue.iter().all(|row| row.session_id != light), "{queue:?}");
 }
 
 #[tokio::test]
@@ -617,7 +686,8 @@ async fn a_reassignment_shows_on_the_applied_project_and_writes_nothing_into_it(
     let catalog = world.catalog();
     assert_eq!(catalog.calibration_changes(world.project).await.unwrap(), []);
     let ha = world.session_of(&world.captures, apply_support::HA[0]).await.id;
-    let before = catalog.session_calibration(ha).await.unwrap().calibration;
+    let before =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
     let revision = || async {
         let mut conn = world.conn().await;
         sqlx::query_scalar::<_, i64>("SELECT revision FROM projects WHERE id = ?1")
@@ -754,7 +824,7 @@ async fn a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin() {
         Some((&pinned.input, &pinned.files)),
         "its revision and files stay: the new frame is not pinned"
     );
-    let needs = world.catalog().needs_calibration().await.unwrap();
+    let needs = world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap();
     assert!(
         needs.iter().all(|queued| queued
             .needs

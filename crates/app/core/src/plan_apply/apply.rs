@@ -357,60 +357,97 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
         let outcome =
             execute_plan(executor_items, &callbacks, &cancel_token, &skip_set, &retry_queue).await;
 
-        // Mandatory flush: drain any items buffered in the last partial window
-        // before the outcome branches below read cumulative plan counters.
-        callbacks.flush().await;
-
-        // Restore any retry accepted by this run but never executed (the
-        // executor halted on cancel or pause before draining it). Runs BEFORE
-        // the terminal handlers so their `cancel_orphaned_applying_items`
-        // sweep finds nothing to convert: the item reads `failed` — the
-        // truth, and retryable — instead of `cancelled`, which is
-        // indistinguishable from a cancellation the user asked for
-        // (astro-plan-ts1z, constitution II).
-        restore_unexecuted_retries(&pool, &plan_id, &run_id, &retry_queue).await;
-
-        // Compute terminal state and persist via per-outcome handlers.
-        match outcome {
-            ApplyOutcome::Completed(counts) => {
-                super::terminal::handle_completed(
-                    &pool,
-                    &bus,
-                    &plan_id,
-                    &run_id,
-                    &plan_origin,
-                    plan_project_id.as_deref(),
-                    op_emitter.as_ref(),
-                    counts,
-                    run_guard,
-                )
-                .await;
-            }
-            ApplyOutcome::Cancelled(counts) => {
-                super::terminal::handle_cancelled(
-                    &pool,
-                    &bus,
-                    &plan_id,
-                    &run_id,
-                    op_emitter.as_ref(),
-                    counts,
-                    run_guard,
-                )
-                .await;
-            }
-            ApplyOutcome::Paused { reason, counts } => {
-                super::terminal::handle_paused(
-                    &pool,
-                    &bus,
-                    &plan_id,
-                    &run_id,
-                    &reason,
-                    op_emitter.as_ref(),
-                    counts,
-                    run_guard,
-                )
-                .await;
-            }
-        }
+        finish_run(
+            &callbacks,
+            outcome,
+            &retry_queue,
+            &plan_origin,
+            plan_project_id.as_deref(),
+            run_guard,
+        )
+        .await;
     });
+}
+
+/// Persist one executor segment's outcome: the final flush, restoring
+/// unexecuted retries, then the terminal handler for the outcome.
+pub(super) async fn finish_run(
+    callbacks: &PlanApplyCallbacks,
+    outcome: ApplyOutcome,
+    retry_queue: &RetryQueue,
+    plan_origin: &str,
+    plan_project_id: Option<&str>,
+    run_guard: ActiveRunGuard,
+) {
+    let pool = &callbacks.pool;
+    let bus = &callbacks.bus;
+    let plan_id = callbacks.plan_id.as_str();
+    let run_id = callbacks.run_id.as_str();
+    let op_emitter = callbacks.op_emitter.as_ref();
+
+    // Mandatory flush: drain any items buffered in the last partial window
+    // before the outcome branches below read cumulative plan counters.
+    let flushed = callbacks.flush().await;
+
+    // Restore any retry accepted by this run but never executed (the
+    // executor halted on cancel or pause before draining it). Runs BEFORE
+    // the terminal handlers so their `cancel_orphaned_applying_items`
+    // sweep finds nothing to convert: the item reads `failed` — the
+    // truth, and retryable — instead of `cancelled`, which is
+    // indistinguishable from a cancellation the user asked for
+    // (astro-plan-ts1z, constitution II).
+    restore_unexecuted_retries(pool, plan_id, run_id, retry_queue).await;
+
+    // GF-15: a flush that failed twice left the saved counters short of
+    // what the executor did. Finalizing from them could publish `applied`
+    // and run clean-run finalizers over a failed item. Leave the plan
+    // `applying` so boot recovery claims it, and surface the failure.
+    if let Err(diverged) = flushed {
+        let intended = match &outcome {
+            ApplyOutcome::Completed(_) => "completed",
+            ApplyOutcome::Cancelled(_) => "cancelled",
+            ApplyOutcome::Paused { .. } => "paused",
+        };
+        drop(run_guard);
+        super::terminal::report_unwritten_state(
+            plan_id,
+            run_id,
+            intended,
+            None,
+            &diverged.to_string(),
+            op_emitter,
+            &Timestamp::now_iso(),
+        );
+        return;
+    }
+
+    // Compute terminal state and persist via per-outcome handlers.
+    match outcome {
+        ApplyOutcome::Completed(counts) => {
+            super::terminal::handle_completed(
+                pool,
+                bus,
+                plan_id,
+                run_id,
+                plan_origin,
+                plan_project_id,
+                op_emitter,
+                counts,
+                run_guard,
+            )
+            .await;
+        }
+        ApplyOutcome::Cancelled(counts) => {
+            super::terminal::handle_cancelled(
+                pool, bus, plan_id, run_id, op_emitter, counts, run_guard,
+            )
+            .await;
+        }
+        ApplyOutcome::Paused { reason, counts } => {
+            super::terminal::handle_paused(
+                pool, bus, plan_id, run_id, &reason, op_emitter, counts, run_guard,
+            )
+            .await;
+        }
+    }
 }
