@@ -399,6 +399,71 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
     );
 }
 
+/// astro_plan-h1bjk: Resume checks every remaining item, not just the one
+/// that paused the run. Item 0 paused and now matches, item 1 is a valid
+/// move, item 2 is pending with no snapshot: resume must refuse before item 1
+/// moves.
+#[tokio::test]
+async fn resume_refused_when_later_pending_item_has_no_snapshot() {
+    let (db, _repo, bus) = support::setup().await;
+    let plan_id = Uuid::new_v4().to_string();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root_id = register_root(db.pool(), dir.path()).await;
+
+    let paths = seed_rooted_approved_plan(db.pool(), &plan_id, &root_id, dir.path(), 3).await;
+    let (src0, _) = &paths[0];
+    let (src1, dst1) = &paths[1];
+    let item0_id = format!("{plan_id}-item-0");
+
+    let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
+    plans_repo::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size + 1),
+    )
+    .await
+    .expect("make item 0 stale");
+
+    let mut bus_events = bus.subscribe();
+    app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
+        .await
+        .expect("apply_plan should start");
+    support::wait_plan_event(&mut bus_events, TOPIC_PLAN_APPLYING_PAUSED, &plan_id).await;
+    let run_row = apply_repo::get_active_run(db.pool(), &plan_id)
+        .await
+        .expect("get_active_run")
+        .expect("paused run row");
+    assert_eq!(run_row.pause_reason.as_deref(), Some("item.stale"));
+
+    // Item 0 now matches; item 2 (still pending) has no snapshot.
+    plans_repo::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size),
+    )
+    .await
+    .expect("resolve item 0");
+    plans_repo::update_item_fs_snapshot(db.pool(), &format!("{plan_id}-item-2"), None, None)
+        .await
+        .expect("clear item 2 snapshot");
+
+    let err = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_row.id)
+        .await
+        .expect_err("resume must refuse a later pending item with no snapshot");
+    assert_eq!(err.code, contracts_core::error_code::ErrorCode::ItemStillStale);
+
+    let plan_row = plans_repo::get_plan(db.pool(), &plan_id, false).await.expect("get_plan");
+    assert_eq!(plan_row.state, "paused", "a refused resume must not flip state");
+    assert!(src1.exists(), "item 1 must not move after a refused resume");
+    assert!(!dst1.exists(), "item 1's destination must not exist");
+}
+
 // ── volume.still.unavailable ──────────────────────────────────────────────────
 
 /// Directly seed a paused run whose pause reason is `volume.unavailable`

@@ -238,6 +238,38 @@ pub(super) fn nearest_existing_ancestor(path: &Utf8Path) -> Utf8PathBuf {
     candidate
 }
 
+/// Refuse resume when a remaining (`pending`) item that reads a source file
+/// has no complete approval-time snapshot (astro_plan-h1bjk). The executor
+/// would pause on that item anyway, but only after moving the items before
+/// it. Destination-only items (empty source path) take no source CAS check.
+///
+/// # Errors
+///
+/// Returns `ContractError` with `item.still.stale` naming the first such item.
+fn refuse_missing_snapshots(
+    plan_id: &str,
+    item_rows: &[plans_repo::PlanItemRow],
+) -> Result<(), ContractError> {
+    let missing = item_rows.iter().find(|r| {
+        r.item_state == "pending"
+            && !r.from_relative_path.is_empty()
+            && (r.approved_mtime.is_none() || r.approved_size_bytes.is_none())
+    });
+    match missing {
+        None => Ok(()),
+        Some(item) => Err(ContractError::new(
+            ErrorCode::ItemStillStale,
+            format!(
+                "item {} in plan {plan_id} has no approval-time snapshot; cancel the apply, \
+                 then rebuild and approve the plan again",
+                item.id
+            ),
+            ErrorSeverity::Blocking,
+            false,
+        )),
+    }
+}
+
 /// Re-validate the pause condition recorded on a paused run before allowing
 /// `resume_plan` to transition it back to `applying` (contract
 /// `plan.resume.json`, R-Pause-1/R-Env-1, spec 025 T048-T050).
@@ -426,6 +458,11 @@ pub async fn resume_plan(
     // Load the plan's remaining pending items and rebuild the executor's
     // root map (mirrors apply_plan's item preparation, T023a).
     let item_rows = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
+
+    // astro_plan-h1bjk: the pause check above re-validates only the item that
+    // paused the run. Refuse resume while any other remaining item lacks its
+    // snapshot, before the run state changes, so no earlier item moves first.
+    refuse_missing_snapshots(plan_id, &item_rows)?;
 
     let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
     for row in &item_rows {

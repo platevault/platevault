@@ -440,6 +440,15 @@ async fn apply_plan_persists_source_missing_failure_code() {
     let dst = dir.path().join("processed/missing.fits");
 
     seed_approved_plan_with_real_files(db.pool(), &plan_id, &src, &dst).await;
+    // The source was there at approval and is gone now: give it a snapshot.
+    sqlx::query(
+        "UPDATE plan_items SET approved_mtime = '2026-01-01T00:00:00Z', approved_size_bytes = 1 \
+         WHERE plan_id = ?",
+    )
+    .bind(&plan_id)
+    .execute(db.pool())
+    .await
+    .expect("seed approval snapshot");
 
     app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
         .await
