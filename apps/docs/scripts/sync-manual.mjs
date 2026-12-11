@@ -8,6 +8,7 @@
 // - links: ./NN-page.md#anchor becomes /<base>/nn-page/#anchor, and links
 //   that leave docs/manual point at the file on GitHub.
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -55,16 +56,43 @@ export function toPage(file, source) {
   return `---\ntitle: ${title}\nsidebar:\n  order: ${order}\n---\n\n${body}`;
 }
 
+/** The pages a sync writes: output file name -> content. */
+export function expectedPages(dir = manualDir) {
+  const pages = new Map();
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".md"))) {
+    const name = file === "README.md" ? "index.md" : file.toLowerCase();
+    pages.set(name, toPage(file, readFileSync(join(dir, file), "utf8")));
+  }
+  return pages;
+}
+
+/**
+ * Compares the synced pages with docs/manual. Returns one line per missing,
+ * extra or stale page; an empty list means the copy is current.
+ */
+export function syncProblems(src = manualDir, out = outDir) {
+  const want = expectedPages(src);
+  const have = existsSync(out)
+    ? readdirSync(out).filter((f) => f.endsWith(".md"))
+    : [];
+  const problems = [];
+  for (const [name, page] of want) {
+    if (!have.includes(name)) problems.push(`missing: ${name}`);
+    else if (readFileSync(join(out, name), "utf8") !== page)
+      problems.push(`stale: ${name}`);
+  }
+  for (const name of have) {
+    if (!want.has(name)) problems.push(`extra: ${name}`);
+  }
+  return problems;
+}
+
 function sync() {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  const files = readdirSync(manualDir).filter((f) => f.endsWith(".md"));
-  for (const file of files) {
-    const page = toPage(file, readFileSync(join(manualDir, file), "utf8"));
-    const name = file === "README.md" ? "index.md" : file.toLowerCase();
-    writeFileSync(join(outDir, name), page);
-  }
-  console.log(`sync-manual: ${files.length} pages from docs/manual`);
+  const pages = expectedPages();
+  for (const [name, page] of pages) writeFileSync(join(outDir, name), page);
+  console.log(`sync-manual: ${pages.size} pages from docs/manual`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) sync();

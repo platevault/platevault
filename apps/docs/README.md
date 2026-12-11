@@ -29,7 +29,9 @@ pnpm --filter @platevault/docs preview
 ```
 
 The build fails on a broken internal link or heading anchor
-(`starlight-links-validator`). Output goes to `dist/`.
+(`starlight-links-validator`). It also fails when `src/content/docs/` does not
+match `docs/manual` (a page missing, extra or stale), so a bare `astro build`
+run without `pnpm sync` cannot ship old pages. Output goes to `dist/`.
 
 `pnpm --filter @platevault/docs test` tests the copy step.
 
