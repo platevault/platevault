@@ -234,7 +234,7 @@ async fn resolve_root_path_reflects_remap_not_stale_cache() {
 
     // Populate the cache via the same registered_sources fallback branch
     // apply_plan's root_map build resolves through.
-    let resolved = resolve_root_path(db.pool(), &reg.source_id).await;
+    let resolved = resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
     assert_eq!(resolved.as_deref(), Some("/tmp"), "must resolve the registered path");
 
     // Remap must invalidate the cache entry after its DB write commits.
@@ -242,12 +242,34 @@ async fn resolve_root_path_reflects_remap_not_stale_cache() {
         .await
         .unwrap();
 
-    let after_remap = resolve_root_path(db.pool(), &reg.source_id).await;
+    let after_remap = resolve_root_path(db.pool(), &reg.source_id).await.unwrap();
     assert_eq!(
         after_remap.as_deref(),
         Some("/var/tmp"),
         "resolve_root_path must return the remapped path, not a stale cached one"
     );
+}
+
+/// astro-plan-2k9bh: the `item.stale` re-check itself refuses when its root
+/// lookup fails. Calling it directly keeps the later resume root-map lookup
+/// out of the picture, since that lookup can return the same error.
+#[tokio::test]
+async fn stale_recheck_refuses_when_root_lookup_fails() {
+    let (db, _bus) = setup().await;
+    let plan_id = Uuid::new_v4().to_string();
+    insert_approved_plan_with_items(&db, &plan_id, 1).await;
+    sqlx::query("UPDATE plan_items SET from_root_id = ?, item_stale = 1 WHERE plan_id = ?")
+        .bind(Uuid::new_v4().to_string())
+        .bind(&plan_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE registered_sources").execute(db.pool()).await.unwrap();
+
+    let err = lifecycle::revalidate_pause_condition(db.pool(), &plan_id, Some("item.stale"))
+        .await
+        .expect_err("a failed root lookup must refuse the stale re-check, not skip it");
+    assert_eq!(err.code, ErrorCode::InternalDatabase);
 }
 
 #[tokio::test]

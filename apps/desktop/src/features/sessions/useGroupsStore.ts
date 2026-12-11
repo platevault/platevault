@@ -28,10 +28,14 @@ import {
   matchingSettingsUpdate,
 } from './sessionsGroupsIpc';
 import type {
-  PanelGroupRevision,
-  MosaicRevision,
-  MosaicEdge,
+  MosaicEdgeItem_Serialize,
   MosaicObjectEvidenceItem,
+  MosaicQueryResponse_Serialize,
+  Page_Serialize,
+  PanelGroupQueryResponse_Serialize,
+  PanelGroupRevision_Serialize,
+} from '@/bindings/index';
+import type {
   RelationProposal,
   ProposalState,
   ProposalKind,
@@ -44,10 +48,7 @@ import type {
 
 export function usePanelGroup(
   panelGroupId: string | undefined,
-): UseQueryResult<{
-  acceptedHead: PanelGroupRevision;
-  requestedRevision?: PanelGroupRevision;
-}> {
+): UseQueryResult<PanelGroupQueryResponse_Serialize> {
   return useQuery({
     queryKey: queryKeys.sessions.panelGroup(panelGroupId ?? ''),
     queryFn: () => panelGroupQuery({ panelGroupId: panelGroupId! }),
@@ -59,7 +60,7 @@ export function usePanelGroupList(filters?: {
   targetId?: string;
   sessionId?: string;
   activeOnly?: boolean;
-}): UseQueryResult<Page<PanelGroupRevision>> {
+}): UseQueryResult<Page_Serialize<PanelGroupRevision_Serialize>> {
   return useQuery({
     queryKey: queryKeys.sessions.panelGroupList(filters),
     queryFn: () => panelGroupList(filters ?? {}),
@@ -68,10 +69,9 @@ export function usePanelGroupList(filters?: {
 
 // ── Mosaic hooks ───────────────────────────────────────────────────────────────
 
-export function useMosaic(mosaicId: string | undefined): UseQueryResult<{
-  acceptedHead: MosaicRevision;
-  requestedRevision?: MosaicRevision;
-}> {
+export function useMosaic(
+  mosaicId: string | undefined,
+): UseQueryResult<MosaicQueryResponse_Serialize> {
   return useQuery({
     queryKey: queryKeys.sessions.mosaic(mosaicId ?? ''),
     queryFn: () => mosaicQuery({ mosaicId: mosaicId! }),
@@ -82,7 +82,7 @@ export function useMosaic(mosaicId: string | undefined): UseQueryResult<{
 export function useMosaicEdges(
   mosaicId: string | undefined,
   revisionId: string | undefined,
-): UseQueryResult<Page<{ edge: MosaicEdge; ordinal: number }>> {
+): UseQueryResult<Page_Serialize<MosaicEdgeItem_Serialize>> {
   return useQuery({
     queryKey: [
       ...queryKeys.sessions.mosaic(mosaicId ?? ''),
@@ -98,7 +98,7 @@ export function useMosaicEdges(
 export function useMosaicObjectEvidence(
   mosaicId: string | undefined,
   revisionId: string | undefined,
-): UseQueryResult<Page<MosaicObjectEvidenceItem>> {
+): UseQueryResult<Page_Serialize<MosaicObjectEvidenceItem>> {
   return useQuery({
     queryKey: [
       ...queryKeys.sessions.mosaic(mosaicId ?? ''),

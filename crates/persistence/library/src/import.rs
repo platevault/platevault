@@ -44,6 +44,8 @@ struct StoredDetail {
     target_id: Option<Uuid>,
     role: Option<LocationRole>,
     fallbacks: Vec<NamingFallback>,
+    #[serde(default)]
+    omitted: Vec<String>,
     rig: Option<ImportRig>,
     unknown_filter: Option<UnknownFilter>,
     duplicate: Option<ImportDuplicate>,
@@ -598,6 +600,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         target_id: item.target_id,
         role: item.role,
         fallbacks: item.fallbacks.clone(),
+        omitted: item.omitted.clone(),
         rig: item.rig.clone(),
         unknown_filter: item.unknown_filter.clone(),
         duplicate: item.duplicate.clone(),
@@ -768,6 +771,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
                 .map(path_from_key)
                 .transpose()?,
             fallbacks: detail.fallbacks,
+            omitted: detail.omitted,
             rig: detail.rig,
             unknown_filter: detail.unknown_filter,
             phase,

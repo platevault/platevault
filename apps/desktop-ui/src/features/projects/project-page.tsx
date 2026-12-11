@@ -2,7 +2,7 @@
  * S3 Project (`/projects/$projectId`; 065 PRJ-FR-07): one page per tab,
  * Sessions · Calibrate · View · Output. Every tab shares the
  * header: the path, the lifecycle badge, Apply… as the one primary while the
- * Project is open, Wrap up ▾ (`wrap-up.tsx`) and the Project ▾ menu (Edit…, Duplicate…). A Closing,
+ * Project is open, and the Project ▾ menu (Edit…, Duplicate…, Wrap up…, `wrap-up.tsx`). A Closing,
  * Closed or Archived Project is locked for good (PRJ-FR-32): Edit… stays in
  * the menu, unavailable with "Project closed · Duplicate ▸", the notice slot
  * names when it closed, and Duplicate… continues it on the current pins.
@@ -59,8 +59,6 @@ export interface ProjectChrome {
   status: ReactNode
   actions: Action[]
   menu: ObjectMenu
-  /** Wrap up ▾ while the Project is open. */
-  menus: ObjectMenu[]
   notice: PageNotice | null
   views: PageViews
 }
@@ -121,7 +119,7 @@ function ProjectView({ header, search, developerMode }: { header: ProjectHeader;
     setDuplicating(true)
     void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: withoutKey(search, "duplicate"), replace: true })
   }, [duplicateLinked, header.id, navigate, search])
-  // The Wrap up stage is gone (D-W174): an old link lands on the Project page.
+  // The Wrap up stage is gone (D-W180): an old link lands on the Project page.
   const wrapUpLinked = search.stage === "wrap-up"
   useEffect(() => {
     if (!wrapUpLinked) return
@@ -218,10 +216,9 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     path: [{ label: m.nav_projects(), link: { to: "/projects" } }],
     status: <StatusBadge kind="project" value={header.lifecycle} />,
     actions: locked ? [] : [planner, apply],
-    menus: wrapUp.menu ? [wrapUp.menu] : [],
     menu: {
       label: m.project_noun(),
-      items: withIssueItems(m, [edit, ...(record.state === "failed" ? [{ id: "retry-record", label: m.verb_retry(), run: async () => void (await record.retry()) }] : []), duplicate], issues.of(header.id), issues.callbacks),
+      items: withIssueItems(m, [edit, ...(record.state === "failed" ? [{ id: "retry-record", label: m.verb_retry(), run: async () => void (await record.retry()) }] : []), duplicate, ...(wrapUp.item ? [wrapUp.item] : [])], issues.of(header.id), issues.callbacks),
     },
     notice: locked
       ? {

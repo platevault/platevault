@@ -199,26 +199,28 @@ pub(super) async fn resolve_item_probe_path(
     pool: &SqlitePool,
     item: &plans_repo::PlanItemRow,
     prefer_source: bool,
-) -> Option<Utf8PathBuf> {
+) -> Result<Option<Utf8PathBuf>, persistence_core::DbError> {
     let (first, second) = if prefer_source {
         (item.from_root_id.as_deref(), item.to_root_id.as_deref())
     } else {
         (item.to_root_id.as_deref(), item.from_root_id.as_deref())
     };
 
+    // astro-plan-2k9bh: only a genuine miss moves on to the next candidate;
+    // a lookup error is returned, so resume never skips the probe.
     for root_id in [first, second].into_iter().flatten() {
-        if let Some(root) = resolve_root_path(pool, root_id).await {
-            return Some(Utf8PathBuf::from(root));
+        if let Some(root) = resolve_root_path(pool, root_id).await? {
+            return Ok(Some(Utf8PathBuf::from(root)));
         }
     }
 
     if let Some(archive) = item.archive_path.as_deref().filter(|a| !a.is_empty()) {
         let p = Utf8PathBuf::from(archive);
         if p.is_absolute() {
-            return Some(nearest_existing_ancestor(&p));
+            return Ok(Some(nearest_existing_ancestor(&p)));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Walk up from `path` to the nearest ancestor that exists on disk.
@@ -272,7 +274,11 @@ pub(super) async fn revalidate_pause_condition(
                 return Ok(());
             };
             let Some(root_id) = item.from_root_id.as_deref() else { return Ok(()) };
-            let Some(root) = resolve_root_path(pool, root_id).await else { return Ok(()) };
+            // astro-plan-2k9bh: a lookup error refuses resume; only a genuine
+            // miss skips the check.
+            let Some(root) = resolve_root_path(pool, root_id).await.map_err(db_err)? else {
+                return Ok(());
+            };
             let abs = Utf8PathBuf::from(root).join(&item.from_relative_path);
             let snapshot = CasSnapshot {
                 approved_mtime: item.approved_mtime.clone(),
@@ -295,7 +301,9 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
-            let Some(probe_path) = resolve_item_probe_path(pool, &item, true).await else {
+            let Some(probe_path) =
+                resolve_item_probe_path(pool, &item, true).await.map_err(db_err)?
+            else {
                 return Ok(());
             };
             fs_executor::ops::recheck_volume_available(&probe_path).map_err(|failure| {
@@ -315,7 +323,9 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
-            let Some(probe_path) = resolve_item_probe_path(pool, &item, false).await else {
+            let Some(probe_path) =
+                resolve_item_probe_path(pool, &item, false).await.map_err(db_err)?
+            else {
                 return Ok(());
             };
             let required_bytes = u64::try_from(item.approved_size_bytes.unwrap_or(0)).unwrap_or(0);
@@ -409,7 +419,7 @@ pub async fn resume_plan(
             if root_map.contains_key(rid) {
                 continue;
             }
-            if let Some(path) = resolve_root_path(pool, rid).await {
+            if let Some(path) = resolve_root_path(pool, rid).await.map_err(db_err)? {
                 root_map.insert(rid.clone(), Utf8PathBuf::from(path));
             }
         }

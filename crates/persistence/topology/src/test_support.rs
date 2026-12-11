@@ -366,7 +366,12 @@ pub async fn insert_applied_reclassification_plan_revision(
     created_sequence: i64,
 ) -> (i64, String) {
     let plan_pub_id = format!("reclass-plan-{source_session_row_id}-{created_sequence}");
-    let plan_rev_pub_id = format!("reclass-plan-rev-{source_session_row_id}-{created_sequence}");
+    // UUIDv7-shaped so contract DTOs accept it as an ID.
+    let plan_rev_pub_id = format!(
+        "01900000-0000-7000-8000-{:06x}{:06x}",
+        source_session_row_id & 0xff_ffff,
+        created_sequence & 0xff_ffff
+    );
     let ts = "2026-07-22T00:00:00.000000Z";
 
     // Stub equipment_resolution row.

@@ -21,7 +21,10 @@ import {
   useMosaicObjectEvidence,
 } from './useGroupsStore';
 import { EvidenceSeverityPill } from './EvidenceSeverityPill';
-import type { MosaicEdge, MosaicObjectEvidenceItem } from './groupsTypes';
+import type {
+  MosaicEdgeRecord_Serialize as MosaicEdge,
+  MosaicObjectEvidenceItem,
+} from '@/bindings/index';
 
 // ── Edge row ───────────────────────────────────────────────────────────────────
 
@@ -40,10 +43,10 @@ function EdgeRow({ edge }: { edge: MosaicEdge }) {
         <code>{edge.rightPanelRevisionId.slice(0, 8)}</code>
       </td>
       <td className="pv-mosaic-edge__overlap">
-        {edge.overlapPercent.toFixed(1)}%
+        {edge.overlapPercent?.toFixed(1) ?? '—'}%
       </td>
       <td className="pv-mosaic-edge__rotation">
-        {edge.residualSkyRotationDeg.toFixed(2)}°
+        {edge.residualSkyRotationDeg?.toFixed(2) ?? '—'}°
       </td>
       <td className="pv-mosaic-edge__parity">
         <EvidenceSeverityPill
