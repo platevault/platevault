@@ -135,13 +135,17 @@ const SCHEMA: &str = schema_modules![
 /// D-W151) and drops the per-Target `target_plans` mark, which names no
 /// night: a version 31 catalog is upgraded to it
 /// (`planning::upgrade_from_31`), its marks not carried into any night's
-/// plan. Every schema change takes the next version, and an older
+/// plan. Version 33 replaces the `project_sessions_admit_ready` trigger: a
+/// Suggested Target counts as confirmed on qualified pointing alone, where
+/// version 32 also required an agreeing `OBJECT` alias (D-W124); a version 32
+/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Every schema
+/// change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2843,6 +2847,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
+        32 => project_inputs::upgrade_from_32(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"

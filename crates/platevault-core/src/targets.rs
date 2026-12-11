@@ -17,7 +17,7 @@
 //! records alike.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -51,7 +51,7 @@ pub const SESAME_PROVIDER: &str = "sesame";
 /// Frame label of every coordinate this module produces or accepts.
 pub const ICRS_FRAME: &str = "icrs";
 /// Rule recorded as [`Provenance::Inferred`] on every [`TargetAssessment`].
-pub const ASSOCIATION_RULE: &str = "observed-alias-and-inscribed-field/v1";
+pub const ASSOCIATION_RULE: &str = "pointing-inside-target-footprint/v2";
 
 const SEED_JSON: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/seed/seed.json"));
@@ -701,13 +701,16 @@ impl TargetIndex {
         let mut seen = HashSet::new();
         let mut candidates: Vec<TargetCandidate> = Vec::new();
         for candidate in saved {
+            let candidate = self.with_catalogue_facts(candidate);
             if seen.insert(candidate.id)
                 && (candidate.aliases.iter().any(|a| keys.contains(&a.normalized))
-                    || candidate_position(candidate).is_some_and(in_any_field))
+                    || candidate_position(&candidate).is_some_and(in_any_field)
+                    || frames.iter().any(|frame| footprint_holds(&candidate, frame) == Some(true)))
             {
-                candidates.push(self.with_catalogue_facts(candidate));
+                candidates.push(candidate);
             }
         }
+        let library = candidates.len();
         let mut seed_indices: BTreeSet<usize> = BTreeSet::new();
         if !keys.is_empty() {
             for (index, record) in self.records.iter().enumerate() {
@@ -730,8 +733,19 @@ impl TargetIndex {
             }
         }
 
-        let mut assessments: Vec<TargetAssessment> =
-            candidates.iter().map(|candidate| assess_target(candidate, frames)).collect();
+        // Only the library's own Targets associate; the bundled seed only
+        // offers candidates to choose from (J28 S13).
+        let mut assessments: Vec<TargetAssessment> = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                let mut assessment = assess_target(candidate, frames);
+                if index >= library && assessment.state == AssociationState::Suggested {
+                    assessment.state = AssociationState::NeedsReview;
+                }
+                assessment
+            })
+            .collect();
         assessments.sort_by(|a, b| {
             state_order(&a.state)
                 .cmp(&state_order(&b.state))
@@ -1127,21 +1141,24 @@ struct Support {
 
 /// Assess whether `frames` (one session's light frames) show `candidate`.
 ///
-/// Suggested requires both an `OBJECT` alias on every frame that agrees
-/// with the candidate, and the candidate inside every frame's inscribed field
-/// (`target-match` [`RadiusPolicy::Inscribed`]) around its plate-solved or
-/// header pointing. Either alone, or with missing or conflicting evidence, is
-/// `NeedsReview`; no agreeing evidence is Unresolved. Never Confirmed: a
-/// Suggested assessment already counts as confirmed for Ready and the Sessions
-/// filters ([`platevault_model::counts_as_confirmed`], D-W124).
+/// Suggested requires every frame's plate-solved or header pointing inside
+/// the candidate's footprint: the ellipse of its angular size around its
+/// position (J28 S13, J19 S9, D-W124). An `OBJECT` alias never assigns or
+/// vetoes; it is recorded as a label (PRJ-FR-09, VSEL-FR-03). A candidate
+/// with no extent contains no pointing, so its evidence is at most
+/// `NeedsReview`, as is a footprint holding only some frames, an agreeing
+/// label, or the candidate inside a frame's inscribed field. No evidence is
+/// Unresolved. Never Confirmed: a Suggested assessment already counts as
+/// confirmed ([`platevault_model::counts_as_confirmed`]).
 #[must_use]
 pub fn assess_target(candidate: &TargetCandidate, frames: &[CaptureMetadata]) -> TargetAssessment {
     let mut evidence = Vec::new();
     let alias = alias_evidence(candidate, frames, &mut evidence);
-    let coordinates = coordinate_evidence(candidate, frames, &mut evidence);
-    let state = if alias.qualified && coordinates.qualified {
+    let field = coordinate_evidence(candidate, frames, &mut evidence);
+    let footprint = footprint_evidence(candidate, frames, &mut evidence);
+    let state = if footprint.qualified {
         AssociationState::Suggested
-    } else if alias.supports || coordinates.supports {
+    } else if alias || field.supports || footprint.supports {
         AssociationState::NeedsReview
     } else {
         AssociationState::Unresolved
@@ -1154,42 +1171,81 @@ pub fn assess_target(candidate: &TargetCandidate, frames: &[CaptureMetadata]) ->
     }
 }
 
+/// Records each frame's `OBJECT` as alias evidence, a label only: it never
+/// assigns a Target and differing labels are no conflict (J28 S13). Returns
+/// whether any label agrees with the candidate.
 fn alias_evidence(
     candidate: &TargetCandidate,
     frames: &[CaptureMetadata],
     evidence: &mut Vec<EvidenceItem>,
-) -> Support {
-    let mut observed: BTreeMap<String, &str> = BTreeMap::new();
+) -> bool {
+    let mut observed: BTreeSet<String> = BTreeSet::new();
     let mut missing = frames.is_empty();
     for frame in frames {
-        let raw = frame.object.as_deref().unwrap_or_default();
-        let key = normalize_alias(raw);
+        let key = normalize_alias(frame.object.as_deref().unwrap_or_default());
         if key.is_empty() {
             missing = true;
         } else {
-            observed.entry(key).or_insert(raw);
+            observed.insert(key);
         }
     }
-    let agreement: Vec<(&String, bool)> = observed
-        .keys()
-        .map(|key| (key, candidate.aliases.iter().any(|a| a.normalized == *key)))
-        .collect();
-    let supports = agreement.iter().any(|&(_, agrees)| agrees);
-    let all_agree = !agreement.is_empty() && agreement.iter().all(|&(_, agrees)| agrees);
-    // Different spellings of this candidate's aliases agree; any other value conflicts.
-    if observed.len() > 1 && !all_agree {
-        evidence.push(EvidenceItem::Conflict {
-            field: "OBJECT".into(),
-            values: observed.values().map(|raw| (*raw).to_owned()).collect(),
-        });
-    }
-    for (key, agrees) in agreement {
-        evidence.push(EvidenceItem::Alias { normalized: key.clone(), agrees });
+    let mut supports = false;
+    for key in observed {
+        let agrees = candidate.aliases.iter().any(|a| a.normalized == key);
+        supports |= agrees;
+        evidence.push(EvidenceItem::Alias { normalized: key, agrees });
     }
     if missing {
         evidence.push(EvidenceItem::Unknown { field: "OBJECT".into() });
     }
-    Support { supports, qualified: all_agree && !missing }
+    supports
+}
+
+/// Whether every frame's pointing lies inside the candidate's footprint:
+/// `Footprint { overlap, qualified }` with `overlap` the share of frames inside.
+fn footprint_evidence(
+    candidate: &TargetCandidate,
+    frames: &[CaptureMetadata],
+    evidence: &mut Vec<EvidenceItem>,
+) -> Support {
+    if candidate.angular_size.is_none() {
+        evidence.push(EvidenceItem::Unknown { field: "target_extent".into() });
+        return Support { supports: false, qualified: false };
+    }
+    let inside =
+        frames.iter().filter(|frame| footprint_holds(candidate, frame) == Some(true)).count();
+    if candidate_position(candidate).is_none() || frames.is_empty() {
+        return Support { supports: false, qualified: false };
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let overlap = inside as f64 / frames.len() as f64;
+    let qualified = inside == frames.len();
+    evidence.push(EvidenceItem::Footprint { overlap, qualified });
+    Support { supports: inside > 0, qualified }
+}
+
+/// Whether `frame`'s pointing lies inside `candidate`'s footprint, the
+/// ellipse of its angular size (major axis at its position angle east of
+/// north). Without a position angle an elongated extent is read as the circle
+/// of its minor axis, never larger than the object. `None` when the
+/// candidate has no position or extent, or the frame no pointing.
+fn footprint_holds(candidate: &TargetCandidate, frame: &CaptureMetadata) -> Option<bool> {
+    let size = candidate.angular_size.as_ref()?;
+    let centre = candidate_position(candidate)?;
+    let (_, _, pointing) = frame_pointing(frame)?;
+    let major = size.major_arcmin / 2.0;
+    let minor = size.minor_arcmin.map_or(major, |minor| minor / 2.0).min(major);
+    if !(major.is_finite() && minor.is_finite() && minor > 0.0) {
+        return None;
+    }
+    let separation = match_sky::separation(centre, pointing).degrees() * 60.0;
+    let Some(pa_deg) = size.pa_deg.filter(|_| minor < major) else {
+        return Some(separation <= minor);
+    };
+    let bearing = match_sky::position_angle(centre, pointing).degrees();
+    let offset = (bearing - pa_deg).to_radians();
+    let (along, across) = (separation * offset.cos() / major, separation * offset.sin() / minor);
+    Some(along.mul_add(along, across * across) <= 1.0)
 }
 
 fn coordinate_evidence(

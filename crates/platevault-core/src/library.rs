@@ -1338,6 +1338,17 @@ mod tests {
             ("XPIXSZ", "3.76"),
         ];
         let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+        // Only library Targets associate from pointing (J28 S13): keep M 31.
+        let m31 = library
+            .targets
+            .search(
+                &crate::targets::TargetQuery { text: Some("M31".into()), cone: None, limit: 1 },
+                &[],
+            )
+            .unwrap()
+            .remove(0)
+            .candidate;
+        library.catalog.record_seed_target(&m31).await.unwrap();
         let mut locations = Vec::new();
         let mut originals = Vec::new();
         for name in roots {

@@ -41,6 +41,7 @@ async fn real_composed_library_preserves_sources_quality_and_restart() {
     let originals = [support::digest(&fits), support::digest(&xisf)];
     let database = temp.path().join("library.sqlite");
     let library = Library::open(&database, None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -111,6 +112,7 @@ async fn real_composed_library_preserves_sources_quality_and_restart() {
     ));
     drop(library);
     let reopened = Library::open(&database, None).await.unwrap();
+    keep_m31(&reopened).await;
     assert_eq!(
         reopened.catalog().asset(first.id).await.unwrap().applicable_quality(),
         ApplicableQuality::Usable
@@ -139,6 +141,7 @@ async fn confirmed_object_correction_refreshes_the_stored_target_association() {
     support::xisf(&xisf, &fields).unwrap();
     let originals = [support::digest(&fits), support::digest(&xisf)];
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -157,7 +160,8 @@ async fn confirmed_object_correction_refreshes_the_stored_target_association() {
     let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
     assert_eq!(sessions.len(), 1);
     let before = library.catalog().session(sessions[0].session.id).await.unwrap();
-    assert_eq!(stored_target(&before).0, AssociationState::NeedsReview, "no OBJECT alias yet");
+    let (before_state, before_subject) = stored_target(&before);
+    assert_eq!(before_state, AssociationState::Suggested, "pointing alone associates (J28 S13)");
 
     let expected = before
         .assets
@@ -184,6 +188,7 @@ async fn confirmed_object_correction_refreshes_the_stored_target_association() {
     let after = library.catalog().session(confirmed.outcome.sessions[0].id).await.unwrap();
     let (state, subject) = stored_target(&after);
     assert_eq!(state, AssociationState::Suggested, "stored association refreshed on confirm");
+    assert_eq!(subject, before_subject, "an OBJECT label neither assigns nor moves it");
     let m31 = library.catalog().target(subject.unwrap()).await.unwrap();
     assert_eq!(m31.candidate.designation, "M 31");
     assert!(after.assets.iter().all(|asset| asset.observed.object.is_none()), "observed kept");
@@ -199,6 +204,7 @@ async fn retry_runs_a_real_scoped_worker_and_offline_scan_retains_observations()
     support::fits(&scope.join("light.fits"), &[("IMAGETYP", "'LIGHT'"), ("EXPTIME", "60")])
         .unwrap();
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -251,6 +257,7 @@ async fn malformed_headers_are_visible_file_issues_and_valid_siblings_commit() {
     let sources = [&valid, &zeroed, &empty, &truncated];
     let originals: Vec<String> = sources.iter().map(|path| support::digest(path)).collect();
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -302,6 +309,7 @@ async fn same_stat_replacement_leaves_usable_totals_until_the_reviewed_bytes_ret
     let reviewed_bytes = std::fs::read(&light).unwrap();
     let original = support::digest(&light);
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -412,6 +420,7 @@ async fn byte_identical_copies_in_two_locations_are_one_logical_capture() {
         originals.push((second.join(name), support::digest(&second.join(name))));
     }
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     for root in [&first, &second] {
         let location = library
@@ -553,6 +562,7 @@ async fn object_and_science_frames_count_toward_light_integration_like_light_fra
         originals.push((path.clone(), support::digest(&path)));
     }
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -587,6 +597,7 @@ async fn a_partial_filter_correction_refreshes_every_successor_session() {
         originals.push((path.clone(), support::digest(&path)));
     }
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -633,6 +644,7 @@ async fn a_partial_filter_correction_refreshes_every_successor_session() {
 /// the session confirmed as a user target.
 async fn copied_library(temp: &tempfile::TempDir) -> (Arc<Library>, Vec<Location>, Uuid) {
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     for name in ["T7", "NAS"] {
         let root = temp.path().join(name);
@@ -808,6 +820,7 @@ async fn a_replaced_copy_never_inherits_another_copy_decision() {
 async fn candidates_whose_digests_differ_are_conflicting_copies_counted_once() {
     let temp = tempfile::tempdir().unwrap();
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     let mut originals = Vec::new();
     for name in ["T7", "NAS"] {
@@ -862,6 +875,7 @@ async fn two_location_library(
     differ: &[usize],
 ) -> (Arc<Library>, Vec<Location>, Vec<(std::path::PathBuf, String)>) {
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     let mut originals = Vec::new();
     for name in ["T7", "NAS"] {
@@ -967,6 +981,7 @@ async fn a_deleted_or_moved_root_never_blocks_an_unrelated_sibling() {
     write_frame(&darks.join("dark_1.fits"), "2026-09-18T21:00:00");
     write_frame(&captures.join("light_1.fits"), "2026-09-18T22:00:00");
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let register = |path: &Path, name: &str| {
         library.register_location(NativePath::from_path(path), name.into(), LocationRole::Captures)
     };
@@ -1141,6 +1156,7 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
     write_frame(&frames[1], "2026-09-12T22:05:00");
     let originals = frames.clone().map(|path| support::digest(&path));
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Cold-1".into(), LocationRole::Captures)
         .await
@@ -1291,6 +1307,7 @@ async fn a_re_registered_retired_folder_starts_its_sessions_from_their_own_evide
     write_frame(&frames[1], "2026-09-12T22:05:00");
     let originals = frames.clone().map(|path| support::digest(&path));
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let catalog = library.catalog();
     let location = library
         .register_location(NativePath::from_path(&root), "Cold-1".into(), LocationRole::Captures)
@@ -1413,4 +1430,12 @@ async fn retire_reviews_name_session_pins_and_project_copies() {
     );
     let held: BTreeSet<Uuid> = reference.asset_ids.iter().copied().collect();
     assert_eq!(held, lights, "the held sessions' copies, not the unheld gain 0 light");
+}
+
+/// Keeps M 31 as a library Target, as a user who chose it once has: only the
+/// library's Targets associate from pointing, never the bundled seed (J28 S13).
+async fn keep_m31(library: &Library) {
+    let query = TargetQuery { text: Some("M31".into()), cone: None, limit: 1 };
+    let m31 = library.search_targets(&query).await.unwrap().remove(0).candidate;
+    library.catalog().record_seed_target(&m31).await.unwrap();
 }

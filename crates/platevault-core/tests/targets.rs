@@ -416,38 +416,64 @@ fn coordinates_qualified(evidence: &[EvidenceItem]) -> Option<bool> {
     })
 }
 
+fn footprint(evidence: &[EvidenceItem]) -> Option<(f64, bool)> {
+    evidence.iter().find_map(|e| match e {
+        EvidenceItem::Footprint { overlap, qualified } => Some((*overlap, *qualified)),
+        _ => None,
+    })
+}
+
+/// A library Target with an explicit extent, as a user who stored it has.
+fn sized(mut candidate: TargetCandidate, major: f64, minor: f64) -> TargetCandidate {
+    candidate.angular_size = Some(platevault_model::AngularSize {
+        major_arcmin: major,
+        minor_arcmin: Some(minor),
+        pa_deg: None,
+    });
+    candidate
+}
+
 #[test]
-fn agreeing_alias_and_framed_coordinates_on_every_frame_suggest() {
+fn pointing_inside_the_targets_footprint_on_every_frame_suggests() {
     let m31 = seed("M31");
-    let frames =
-        [light(Some("M31"), Some((M31_RA, M31_DEC))), header_pointed(Some("m 31"), 10.70, 41.25)];
+    let frames = [light(None, Some((M31_RA, M31_DEC))), header_pointed(Some("m 31"), 10.70, 41.25)];
     let assessment = assess_target(&m31, &frames);
-    assert_eq!(assessment.state, AssociationState::Suggested);
+    assert_eq!(assessment.state, AssociationState::Suggested, "{:?}", assessment.evidence);
     assert_eq!(assessment.provenance, Provenance::Inferred { rule: ASSOCIATION_RULE.into() });
+    assert_eq!(footprint(&assessment.evidence), Some((1.0, true)));
     assert!(has(
         &assessment.evidence,
         &EvidenceItem::Alias { normalized: "m 31".into(), agrees: true }
     ));
-    assert_eq!(coordinates_qualified(&assessment.evidence), Some(true));
-    assert_eq!(assessment.evidence.len(), 2, "{:?}", assessment.evidence);
+    assert!(has(&assessment.evidence, &unknown("OBJECT")), "the label is optional");
+
+    // Along M 31's major axis (PA 35°, 199.5' x 70.8'), not across it.
+    let along = assess_target(&m31, &[header_pointed(None, 11.4, 42.1)]);
+    assert_eq!(along.state, AssociationState::Suggested, "{:?}", along.evidence);
+    let across = assess_target(&m31, &[header_pointed(None, 9.9, 41.9)]);
+    assert_eq!(across.state, AssociationState::NeedsReview, "{:?}", across.evidence);
+    assert_eq!(footprint(&across.evidence), Some((0.0, false)));
 }
 
 #[test]
-fn a_label_or_a_separation_alone_never_suggests() {
+fn a_label_or_a_target_in_the_field_alone_never_suggests() {
     let m31 = seed("M31");
     let label_only = assess_target(&m31, &[light(Some("M31"), None)]);
     assert_eq!(label_only.state, AssociationState::NeedsReview);
     assert!(has(&label_only.evidence, &unknown("pointing")));
-    assert_eq!(coordinates_qualified(&label_only.evidence), None);
 
-    let angle_only = assess_target(&m31, &[light(None, Some((M31_RA, M31_DEC)))]);
-    assert_eq!(angle_only.state, AssociationState::NeedsReview);
-    assert!(has(&angle_only.evidence, &unknown("OBJECT")));
-    assert_eq!(coordinates_qualified(&angle_only.evidence), Some(true));
+    // M 32 is inside the field around M 31, but M 31's pointing is outside M 32.
+    let field_only = assess_target(&seed("M32"), &[light(None, Some((M31_RA, M31_DEC)))]);
+    assert_eq!(field_only.state, AssociationState::NeedsReview, "{:?}", field_only.evidence);
+    assert_eq!(coordinates_qualified(&field_only.evidence), Some(true));
+    assert_eq!(footprint(&field_only.evidence), Some((0.0, false)));
 
-    let candidates = index().candidates_for_frames(&[light(None, Some((M31_RA, M31_DEC)))], &[]);
-    assert!(candidates.iter().any(|a| a.candidate.designation == "M 31"));
-    assert!(candidates.iter().all(|a| a.state == AssociationState::NeedsReview));
+    // Without an extent a Target contains no pointing: never a guess.
+    let mut extentless = seed("M31");
+    extentless.angular_size = None;
+    let no_extent = assess_target(&extentless, &[light(None, Some((M31_RA, M31_DEC)))]);
+    assert_eq!(no_extent.state, AssociationState::NeedsReview);
+    assert!(has(&no_extent.evidence, &unknown("target_extent")));
 }
 
 #[test]
@@ -465,37 +491,24 @@ fn missing_object_and_coordinates_stay_unresolved() {
 }
 
 #[test]
-fn conflicting_partial_or_unqualified_evidence_needs_review() {
+fn labels_never_veto_and_partial_or_unmeasured_pointing_needs_review() {
     let m31 = seed("M31");
     let at_m31 = Some((M31_RA, M31_DEC));
 
-    let conflict = assess_target(&m31, &[light(Some("M31"), at_m31), light(Some("M 33"), at_m31)]);
-    assert_eq!(conflict.state, AssociationState::NeedsReview);
+    let labels = assess_target(&m31, &[light(Some("M31"), at_m31), light(Some("M 33"), at_m31)]);
+    assert_eq!(labels.state, AssociationState::Suggested, "{:?}", labels.evidence);
+    assert!(!labels.evidence.iter().any(|e| matches!(e, EvidenceItem::Conflict { .. })));
     assert!(has(
-        &conflict.evidence,
-        &EvidenceItem::Conflict {
-            field: "OBJECT".into(),
-            values: vec!["M31".into(), "M 33".into()]
-        }
+        &labels.evidence,
+        &EvidenceItem::Alias { normalized: "m 33".into(), agrees: false }
     ));
 
-    let partial = assess_target(&m31, &[light(Some("M31"), at_m31), light(None, at_m31)]);
+    let partial = assess_target(&m31, &[light(None, at_m31), light(None, Some((20.0, 30.0)))]);
     assert_eq!(partial.state, AssociationState::NeedsReview);
+    assert_eq!(footprint(&partial.evidence), Some((0.5, false)));
 
-    let narrow = CaptureMetadata {
-        focal_length_mm: Some(2000.0),
-        width: Some(1000),
-        height: Some(1000),
-        ..light(Some("M110"), at_m31)
-    };
-    let outside = assess_target(&seed("M110"), &[narrow]);
-    assert_eq!(outside.state, AssociationState::NeedsReview);
-    assert_eq!(coordinates_qualified(&outside.evidence), Some(false));
-
-    let no_optics = CaptureMetadata { focal_length_mm: None, ..light(Some("M31"), at_m31) };
-    let unmeasured = assess_target(&m31, &[no_optics]);
-    assert_eq!(unmeasured.state, AssociationState::NeedsReview);
-    assert!(has(&unmeasured.evidence, &unknown("field_of_view")));
+    let unpointed = assess_target(&m31, &[light(None, at_m31), light(None, None)]);
+    assert_eq!(unpointed.state, AssociationState::NeedsReview);
 
     let positionless = user_target(&UserTargetInput {
         designation: "M 31".into(),
@@ -510,27 +523,43 @@ fn conflicting_partial_or_unqualified_evidence_needs_review() {
     assert!(has(&no_target_position.evidence, &unknown("target_coordinates")));
 }
 
+/// J28 S13: OBJECT-less or mislabelled frames pointed inside the library's
+/// NGC 7000 associate with it; the bundled seed never associates, and frames
+/// without pointing stay unresolved. NGC 7000 carries an explicit extent
+/// because the bundled seed has none yet.
 #[test]
-fn session_candidates_put_the_qualified_target_first_without_inventing_others() {
+fn library_targets_whose_footprint_holds_the_pointing_associate_and_the_seed_never_does() {
     let at_ngc7000 = Some((314.695_833, 44.33));
-    let frames =
-        [light(Some("North America Nebula"), at_ngc7000), light(Some("NGC 7000"), at_ngc7000)];
-    let candidates = index().candidates_for_frames(&frames, &[]);
-    assert_eq!(candidates[0].candidate.designation, "NGC 7000");
-    assert_eq!(candidates[0].state, AssociationState::Suggested, "{:?}", candidates[0].evidence);
-    assert!(
-        candidates[1..].iter().all(|a| a.state == AssociationState::NeedsReview),
-        "{candidates:?}"
-    );
+    let ngc7000 = sized(seed("NGC 7000"), 120.0, 100.0);
+    let saved = [ngc7000.clone()];
 
-    let pelican = Some((312.75, 44.366_667));
-    let mixed = [light(Some("NGC 7000"), pelican), light(Some("IC 5070"), pelican)];
-    let candidates = index().candidates_for_frames(&mixed, &[]);
-    let states: Vec<(&str, &AssociationState)> =
-        candidates.iter().map(|a| (a.candidate.designation.as_str(), &a.state)).collect();
-    assert!(states.contains(&("NGC 7000", &AssociationState::NeedsReview)), "{states:?}");
-    assert!(states.contains(&("IC 5070", &AssociationState::NeedsReview)), "{states:?}");
-    assert!(candidates.iter().all(|a| a.state != AssociationState::Suggested), "{states:?}");
+    let bare = [light(None, at_ngc7000), light(None, at_ngc7000)];
+    let candidates = index().candidates_for_frames(&bare, &saved);
+    let suggested: Vec<&str> = candidates
+        .iter()
+        .filter(|a| a.state == AssociationState::Suggested)
+        .map(|a| a.candidate.designation.as_str())
+        .collect();
+    assert_eq!(suggested, ["NGC 7000"], "{candidates:?}");
+
+    let cygnus = [light(Some("Cygnus field"), at_ngc7000), light(None, at_ngc7000)];
+    let labelled = assess_target(&ngc7000, &cygnus);
+    assert_eq!(labelled.state, AssociationState::Suggested);
+    assert!(!labelled.evidence.iter().any(|e| matches!(e, EvidenceItem::Conflict { .. })));
+
+    let unpointed = assess_target(&ngc7000, &[light(None, None)]);
+    assert_eq!(unpointed.state, AssociationState::Unresolved);
+
+    // The seed's Gulf of Mexico footprint holds the pointing, but only library
+    // Targets associate.
+    let seed_only = index().candidates_for_frames(&bare, &[]);
+    assert!(seed_only.iter().all(|a| a.state != AssociationState::Suggested), "{seed_only:?}");
+
+    // Two library Targets holding the pointing: ambiguity, never a pick.
+    let gulf = index().search(&text("Gulf of Mexico", 1), &[]).unwrap().remove(0).candidate;
+    let both = index().candidates_for_frames(&bare, &[ngc7000, gulf]);
+    let suggested = both.iter().filter(|a| a.state == AssociationState::Suggested).count();
+    assert_eq!(suggested, 2, "{both:?}");
 }
 
 #[test]

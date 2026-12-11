@@ -72,9 +72,11 @@ WHEN (SELECT superseded_by FROM sessions WHERE id = NEW.session_id) IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'a superseded session never joins a Project; add its successor'); END;
 
 -- The Target counts as confirmed when the user confirmed it or it is
--- associated by agreeing evidence: Suggested with an agreeing alias, qualified
--- geometry and no conflict (D-W124). This restates the Rust rule
--- `platevault_model::counts_as_confirmed`; f4_schema.rs checks they agree.
+-- associated by agreeing pointing evidence: Suggested with qualified geometry
+-- and no conflict; an OBJECT alias never assigns (D-W124, PRJ-FR-09). This
+-- restates the Rust rule `platevault_model::counts_as_confirmed`; f4_schema.rs
+-- checks they agree. Version 33 replaced the version 32 trigger, which also
+-- required an agreeing alias (`project_inputs::upgrade_from_32`).
 CREATE TRIGGER IF NOT EXISTS project_sessions_admit_ready
 BEFORE INSERT ON project_sessions
 WHEN NOT EXISTS (
@@ -89,10 +91,6 @@ WHEN NOT EXISTS (
         AND a.target_id IS NOT NULL
         AND (a.state = 'confirmed' OR (a.state = 'suggested'
             AND EXISTS (
-                SELECT 1 FROM json_each(a.evidence) e
-                WHERE json_extract(e.value, '$.kind') = 'alias'
-                    AND json_extract(e.value, '$.agrees') = 1
-            ) AND EXISTS (
                 SELECT 1 FROM json_each(a.evidence) e
                 WHERE json_extract(e.value, '$.kind') IN ('coordinates', 'footprint')
                     AND json_extract(e.value, '$.qualified') = 1

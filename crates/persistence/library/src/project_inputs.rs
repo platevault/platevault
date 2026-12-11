@@ -566,6 +566,15 @@ fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Upgrade a version 32 catalog to version 33, in the schema transaction:
+/// drop the `project_sessions_admit_ready` trigger that required an agreeing
+/// `OBJECT` alias, so `project_inputs.sql` installs the pointing-only one in
+/// its place (D-W124, J28 S13). No row changes.
+pub async fn upgrade_from_32(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DROP TRIGGER IF EXISTS project_sessions_admit_ready").execute(&mut *conn).await?;
+    Ok(())
+}
+
 /// An edit of Project `id` at `expected`: the revision it commits. A Closing,
 /// Closed or Archived Project takes no edit (PRJ-FR-25).
 pub async fn begin_edit(

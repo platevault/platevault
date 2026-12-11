@@ -321,8 +321,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 32);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 32);
+    assert_eq!(version, 33);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 33);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -515,11 +515,12 @@ async fn sql_admits_only_ready_settled_sessions_at_their_current_basis_once() {
     assert!(error.contains("UNIQUE"), "a session joins a Project once: {error}");
 }
 
-/// D-W124, LIB-FR-05, LIB-FR-20: a Target associated by agreeing evidence
-/// counts as confirmed. Every evidence combination gets one answer from the
-/// Rust rule, from the admission contract's readiness and from the SQL
-/// trigger that restates the rule: confirmed; Suggested with an agreeing
-/// alias, qualified geometry and no conflict; and each condition missing.
+/// D-W124, LIB-FR-05, LIB-FR-20: a Target associated by agreeing pointing
+/// evidence counts as confirmed. Every evidence combination gets one answer
+/// from the Rust rule, from the admission contract's readiness and from the
+/// SQL trigger that restates the rule: confirmed; Suggested with qualified
+/// geometry and no conflict, whatever its `OBJECT` alias says (PRJ-FR-09);
+/// and each condition missing.
 #[tokio::test]
 async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
     let mut f4 = F4::new().await;
@@ -536,8 +537,8 @@ async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
         ("confirmed", AssociationState::Confirmed, vec![], true),
         ("agreeing", AssociationState::Suggested, vec![alias.clone(), pointing.clone()], true),
         ("by footprint", AssociationState::Suggested, vec![alias.clone(), footprint], true),
-        ("no alias", AssociationState::Suggested, vec![pointing.clone()], false),
-        ("other alias", AssociationState::Suggested, vec![other_alias, pointing.clone()], false),
+        ("no alias", AssociationState::Suggested, vec![pointing.clone()], true),
+        ("other alias", AssociationState::Suggested, vec![other_alias, pointing.clone()], true),
         ("no geometry", AssociationState::Suggested, vec![alias.clone()], false),
         ("unqualified", AssociationState::Suggested, vec![alias.clone(), wide], false),
         (
