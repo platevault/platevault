@@ -22,7 +22,7 @@ use parking_lot::{Mutex, MutexGuard};
 use persistence_library::{InputQuery, SessionQuery};
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::import::ImportCheck;
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
 use platevault_core::*;
 use support::digest;
@@ -3457,7 +3457,11 @@ async fn a_dark_matched_before_its_import_indexes_is_never_pinned_by_its_header(
     assert_eq!(sets[0].1, Some(a.id), "the dark reads A");
     let mut checked = 0;
     for light in light_sessions(&fixture).await {
-        let status = library.catalog().session_calibration(light.id).await.unwrap();
+        let status = library
+            .catalog()
+            .session_calibration(light.id, InventoryProbe::default())
+            .await
+            .unwrap();
         let (PinState::Pinned { target, .. } | PinState::Suggested { target }) =
             &status.calibration.dark
         else {
