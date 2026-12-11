@@ -2903,8 +2903,8 @@ async fn skip_and_retry_are_refused_while_recovery_holds_the_plan() {
         ("failed".to_owned(), Some("permission.denied: x".to_owned())),
         "a refused retry keeps the reason the user needs"
     );
-    assert!(item_events(&db, &pending).await.is_empty());
-    assert!(item_events(&db, &failed).await.is_empty());
+    assert_eq!(item_events(&db, &pending).await, Vec::<(String, String)>::new());
+    assert_eq!(item_events(&db, &failed).await, Vec::<(String, String)>::new());
     assert_eq!(plan_counters(&db, &plan_id).await, counters_before);
 
     hold.release();

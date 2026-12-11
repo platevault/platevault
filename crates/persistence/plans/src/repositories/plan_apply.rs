@@ -767,21 +767,11 @@ pub async fn batch_flush_item_states(
         .rows_affected();
         // The executor's own `skipped` outcome lands on the row the Skip
         // command already wrote; only a real outcome overrides a late skip.
-        if changed == 0 && db_state != "skipped" {
-            let overrode = sqlx::query(
-                "UPDATE plan_items SET item_state = ?, failure_reason = ?, item_stale = ? \
-                 WHERE id = ? AND item_state = 'skipped'",
-            )
-            .bind(db_state)
-            .bind(item.failure_reason)
-            .bind(stale_flag)
-            .bind(item.item_id)
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
-            if overrode == 1 {
-                late_skips.push(item.item_id.to_owned());
-            }
+        if changed == 0
+            && db_state != "skipped"
+            && override_late_skip(conn, item, db_state, stale_flag).await?
+        {
+            late_skips.push(item.item_id.to_owned());
         }
     }
 
@@ -804,6 +794,28 @@ pub async fn batch_flush_item_states(
     .await?;
 
     Ok(late_skips)
+}
+
+/// Write an executor outcome over a row a late Skip marked `skipped` (see
+/// [`batch_flush_item_states`]). Returns whether that row was `skipped`.
+async fn override_late_skip(
+    conn: &mut SqliteConnection,
+    item: &BatchItemState<'_>,
+    db_state: &str,
+    stale_flag: i64,
+) -> DbResult<bool> {
+    let overrode = sqlx::query(
+        "UPDATE plan_items SET item_state = ?, failure_reason = ?, item_stale = ? \
+         WHERE id = ? AND item_state = 'skipped'",
+    )
+    .bind(db_state)
+    .bind(item.failure_reason)
+    .bind(stale_flag)
+    .bind(item.item_id)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(overrode == 1)
 }
 
 /// Event failure code on the outcome event of an item whose Skip arrived after
@@ -948,9 +960,14 @@ pub async fn recover_crashed_plan(pool: &SqlitePool, plan_id: &str, at: &str) ->
     recompute_counters(&mut tx, plan_id, &run_id).await?;
     tx.commit().await?;
 
-    // Make the recovery durable before any command reaches the plan.
-    // Best-effort, as for resume: the transaction is in the WAL either way, so
-    // a failure here must not report the committed recovery as failed.
+    checkpoint_after_recovery(pool, plan_id).await;
+    Ok(true)
+}
+
+/// Make a committed recovery durable before any command reaches the plan.
+/// Best-effort, as for resume: the transaction is in the WAL either way, so a
+/// failure here must not report the committed recovery as failed.
+async fn checkpoint_after_recovery(pool: &SqlitePool, plan_id: &str) {
     let mut conn = match pool.acquire().await {
         Ok(conn) => conn,
         Err(error) => {
@@ -959,7 +976,7 @@ pub async fn recover_crashed_plan(pool: &SqlitePool, plan_id: &str, at: &str) ->
                 plan_id,
                 "boot recovery checkpoint skipped; the recovery remains durable in the WAL"
             );
-            return Ok(true);
+            return;
         }
     };
     if let Err(error) = checkpoint_intent(&mut conn).await {
@@ -969,7 +986,6 @@ pub async fn recover_crashed_plan(pool: &SqlitePool, plan_id: &str, at: &str) ->
             "boot recovery checkpoint failed; the recovery remains durable in the WAL"
         );
     }
-    Ok(true)
 }
 
 /// Mark every `applying` item of `plan_id` interrupted, with one event each.
