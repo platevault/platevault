@@ -43,7 +43,7 @@ const LIBRARY_SESSION: LibrarySession_Serialize = {
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
 }
 
-const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
+const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
 const PROJECT: ProjectSummary = { id: PROJECT_ID, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
 const GROUP = "33333333-3333-3333-3333-333333333333"
 const INPUTS: ProjectInputs_Serialize = {
@@ -62,6 +62,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 const TONIGHT: Tonight_Serialize = {
@@ -121,8 +122,8 @@ const CALENDAR: PlanningCalendar_Serialize = {
   timeZone: "Europe/Amsterdam",
   criteria: CRITERIA,
   nights: [
-    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [] },
-    { night: "2026-10-30", moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [] },
+    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: "2026-10-30", moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
   ],
   method: "skymath",
   unavailableReason: null,
@@ -186,6 +187,7 @@ const ANSWERS: LibraryAnswers = {
   project_previous_items: () => [],
   archive_destinations: () => [],
   prepare_profiles: () => [PROFILE],
+  prepare_profile_detect: () => [{ name: "Siril", kind: "siril", executable: path("/Applications/Siril.app") }],
   planning_target_rows: () => targetsPage([row(M31)]),
   planning_project_windows: () => ({
     projectId: PROJECT_ID,

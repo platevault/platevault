@@ -43,11 +43,12 @@ function inputs(profileId: string | null): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   }
 }
 
 
-const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: { [S1]: "dark", [S2]: "dark" }, blockers: [] }
+const preview: ApplyPreview_Serialize = { projectId: P, desiredRevision: 4, appliedGeneration: 1, basisDigest: "d", projectFolder: path("/p/Cygnus HOO"), mode: "copies", entries: [], footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: { [S1]: "dark", [S2]: "dark" }, blockers: [] }
 
 type Answer = (args: Record<string, unknown>) => unknown
 

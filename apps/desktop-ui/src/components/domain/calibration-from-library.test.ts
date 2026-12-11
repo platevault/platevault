@@ -39,6 +39,7 @@ function inputs(): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   } as unknown as ProjectInputs_Serialize
 }
 
@@ -46,7 +47,7 @@ const light = (captureKey: string, display: string): ViewPlanEntry => ({ path: p
 const dark = (display: string): ViewPlanEntry => ({ path: path(display), source: { source: "master", kind: "dark", masterId: "mst", revision: 2 }, placement: { kind: "symlink" }, sizeBytes: 10 }) as unknown as ViewPlanEntry
 
 function preview(entries: ViewPlanEntry[]): ApplyPreview_Serialize {
-  return { projectId: P, desiredRevision: 1, appliedGeneration: null, basisDigest: "d", projectFolder: path("/p/NGC 7000 HOO"), mode: "symlinks", entries, footprint: { frames: 0, bytes: 0, cloned: 0 }, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
+  return { projectId: P, desiredRevision: 1, appliedGeneration: null, basisDigest: "d", projectFolder: path("/p/NGC 7000 HOO"), mode: "symlinks", entries, footprint: { frames: 0, bytes: 0, cloned: 0 }, installedFootprint: { frames: 0, bytes: 0, cloned: 0 }, freeBytes: null, freeUnreadable: false, foreign: [], changedCopies: [], leftovers: [], darkKeys: {}, blockers: [] }
 }
 
 const target = { captured: "2026-09-16T21:00:00Z", files: [], evaluation: { verdict: "unknown", criteria: [{ criterion: "optical_train", verdict: "unknown", lightValue: "RedCat", inputValue: null, lightSource: null, inputSource: null }], evidence: [] } }

@@ -73,7 +73,7 @@ Done means: the Project shows the addition, group and calibration changes as pen
 ### S5 — Review the Apply sheet {#S5}
 
 - **Do:** Re-confirm NGC 7000 for 26 Sep, then open **Apply…** and inspect the changes and folder tree.
-- **Expect:** The sheet lists the 10 Ha frames added, the group move with its from and to names, the calibration reassignment and its source, and the changed group layout with "re-add View in your tool". Its tree shows `GROUP_` levels only because the Project has several groups, hyphenated `NIGHT_` dates, light folders named by filter and exposure, such as `Lights/Ha_300s/`, and assigned `Flats/<filter>/`. It lists copies that differ from what PlateVault placed, the space needed for two Views in Copies mode, and files PlateVault did not place, each with a tick box.
+- **Expect:** The sheet lists the 10 Ha frames added, the group move with its from and to names, the calibration reassignment and its source, and the changed group layout with "re-add View in your tool". Its tree shows `GROUP_` levels only because the Project has several groups, hyphenated `NIGHT_` dates, light folders named by filter and exposure, such as `Lights/Ha_300s/`, and assigned `Flats/<filter>/`. It lists copies that differ from what PlateVault placed, in Copies mode the peak space for two Views and the free space, marked when the new View does not fit, and files PlateVault did not place, each with a tick box.
 - **Expect (negative):** Nothing moves or changes before Apply succeeds. The new View is planned from the originals and reuses no entry of the current View.
 - **Trace:** VSEL-FR-14 (primary), VSEL-FR-15, VSEL-FR-20 · PREP-FR-08, PREP-FR-16 · D-W99, D-W100
 

@@ -290,6 +290,14 @@ export const commands = {
 	 */
 	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
 	/**
+	 *  The transfers and archive moves running now, newest first: the cheap read
+	 *  the status bar polls, whose cost follows the running work, not the history.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	activityRunningOperations: () => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_running_operations")),
+	/**
 	 *  Record a refusal or failed save the UI saw, so Activity lists it with its
 	 *  identity and retry. Returns the row Activity will list.
 	 * 
@@ -1880,13 +1888,32 @@ export const commands = {
 	 */
 	planningComputeWindows: (query: WindowQuery_Deserialize) => typedError<WindowSet_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_compute_windows", { query })),
 	/**
-	 *  Mark or unmark a saved Target as Planned. The Target record and its
-	 *  decision revision stay unchanged, and no reminder is enabled.
+	 *  A night's plan (D-W151): its Targets in schedule order and its revision,
+	 *  which the next write expects. A night with no plan reads empty at
+	 *  revision 0. `night` is the site-local evening date, `YYYY-MM-DD`.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown Target; `Conflict` for a stale mark revision.
+	 *  `InvalidInput` naming `night` when it is not a date.
 	 */
-	planningSetPlanned: (targetId: string, planned: boolean, expectedRevision: number) => typedError<TargetPlan, ErrorResponse>(__TAURI_INVOKE("planning_set_planned", { targetId, planned, expectedRevision })),
+	planningPlan: (night: string) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_plan", { night })),
+	/**
+	 *  Add a saved Target to a night's plan (Add to plan) or remove it (Remove
+	 *  from plan) at the plan's revision. The Target record and its decision
+	 *  revision stay unchanged, and no reminder is enabled.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming `night` when it is not a date; `NotFound` for an
+	 *  unknown Target; `Conflict` naming the night's plan for a stale revision.
+	 */
+	planningSetPlanned: (targetId: string, night: string, planned: boolean, expectedRevision: number) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_set_planned", { targetId, night, planned, expectedRevision })),
+	/**
+	 *  Clear a night's plan at its revision; the plan keeps its moved revision.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming `night` when it is not a date; `Conflict` naming
+	 *  the night's plan for a stale revision.
+	 */
+	planningDeletePlan: (night: string, expectedRevision: number) => typedError<PlanRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("planning_delete_plan", { night, expectedRevision })),
 	/**
 	 *  Review reminder activation against the default site. Writes nothing.
 	 * 
@@ -2280,6 +2307,18 @@ export const commands = {
 	 *  answered something other than a local path.
 	 */
 	libraryPickFile: () => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file")),
+	/**
+	 *  Pick a file, the picker opening in the Project's `Processing/` folder,
+	 *  which the library resolves from the Project's record (a folder that is
+	 *  missing, or a Project with no processing location, leaves the OS's own
+	 *  starting folder). The caller supplies no path.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `SourceUnavailable` when the picker
+	 *  could not run; `InvalidInput` when it answered something other than a local
+	 *  path.
+	 */
+	libraryPickFileIn: (projectId: string) => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file_in", { projectId })),
 	/**
 	 *  Show `path` in the file manager with it selected (`target`) or, on Linux
 	 *  when that fails, its folder opened (`directory_only`). The same reveal as
@@ -2757,6 +2796,21 @@ export type ApplyPreview_Deserialize = {
 	 *  The old View stays until the swap, so Copies needs room for both.
 	 */
 	footprint: ViewFootprint,
+	/**
+	 *  The installed View's footprint, zero before the first Apply. It stays
+	 *  until the swap, so a Copies Apply needs room for both Views (J25 S5).
+	 */
+	installedFootprint: ViewFootprint,
+	/**
+	 *  Free bytes on the processing location's volume; `None` when no
+	 *  location is chosen or its volume can't be read.
+	 */
+	freeBytes: number | null,
+	/**
+	 *  A processing location is chosen but its free space could not be read;
+	 *  the shortfall check is unknown, not passing.
+	 */
+	freeUnreadable: boolean,
 	foreign: ForeignFile_Deserialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`
@@ -2795,6 +2849,21 @@ export type ApplyPreview_Serialize = {
 	 *  The old View stays until the swap, so Copies needs room for both.
 	 */
 	footprint: ViewFootprint,
+	/**
+	 *  The installed View's footprint, zero before the first Apply. It stays
+	 *  until the swap, so a Copies Apply needs room for both Views (J25 S5).
+	 */
+	installedFootprint: ViewFootprint,
+	/**
+	 *  Free bytes on the processing location's volume; `None` when no
+	 *  location is chosen or its volume can't be read.
+	 */
+	freeBytes: number | null,
+	/**
+	 *  A processing location is chosen but its free space could not be read;
+	 *  the shortfall check is unknown, not passing.
+	 */
+	freeUnreadable: boolean,
 	foreign: ForeignFile_Serialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`
@@ -3533,6 +3602,8 @@ export type CalendarNight_Deserialize = {
 	 *  window: only the Moon rules them out.
 	 */
 	moonRuledOutGoals: GoalGrade_Deserialize[],
+	/**  The Targets in the night's plan, in schedule order (D-W151). */
+	plannedTargets: string[],
 };
 
 /**  One night of Home's calendar. */
@@ -3551,6 +3622,8 @@ export type CalendarNight_Serialize = {
 	 *  window: only the Moon rules them out.
 	 */
 	moonRuledOutGoals: GoalGrade_Serialize[],
+	/**  The Targets in the night's plan, in schedule order (D-W151). */
+	plannedTargets: string[],
 };
 
 /**
@@ -4291,6 +4364,14 @@ export type CorrectionPreview_Serialize = {
 	confirmedCorrection: string | null,
 	createdAt: string,
 };
+
+/**
+ *  How corrected header values reach an application (PREP-FR-03). Apply
+ *  plans isolated patched copies for every profile: a Configuration proof
+ *  only says the application can load the View, not that it takes corrected
+ *  values from its settings.
+ */
+export type CorrectionRoute = "patched_copies";
 
 /**  Coverage is split by session, location and availability, not just session. */
 export type CoverageContribution = {
@@ -5368,6 +5449,31 @@ export type GroupName = string;
  *  recomputation never changes a user group.
  */
 export type GroupOrigin = "framing" | "user";
+
+/**  One copy a Project holds and whether it resolves to a live frame. */
+export type HeldFrame = {
+	captureKey: string,
+	assetId: string,
+	state: HeldFrameState,
+};
+
+/**
+ *  Whether a held copy still stands for a frame in the Library. Typed so the
+ *  Project reads it without parsing prose (J28 S13, astro_plan-d3t9w).
+ */
+export type HeldFrameState = 
+/**  The copy is live: not Retired and not Trashed. */
+"resolved" | 
+/**
+ *  The copy is history only (its location retired). The Project keeps
+ *  holding it by name; no decision transfers to a new copy.
+ */
+"unresolved" | 
+/**
+ *  The frame went to the OS Trash. The Project still lists it, marked
+ *  "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
+ */
+"trashed";
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
@@ -7630,6 +7736,43 @@ export type PlanNight_Serialize = {
 	darkness: DarknessWindow_Serialize | null,
 };
 
+/**
+ *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
+ *  that site-local evening date, in schedule order, under the plan's own
+ *  revision. A night with no stored plan reads empty at revision 0, and a
+ *  plan keeps its revision after its last Target leaves. Writing it never
+ *  changes a Target record.
+ */
+export type PlanRecord = PlanRecord_Serialize | PlanRecord_Deserialize;
+
+/**
+ *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
+ *  that site-local evening date, in schedule order, under the plan's own
+ *  revision. A night with no stored plan reads empty at revision 0, and a
+ *  plan keeps its revision after its last Target leaves. Writing it never
+ *  changes a Target record.
+ */
+export type PlanRecord_Deserialize = {
+	night: string,
+	targets: string[],
+	revision: number,
+	updatedAt: string | null,
+};
+
+/**
+ *  A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
+ *  that site-local evening date, in schedule order, under the plan's own
+ *  revision. A night with no stored plan reads empty at revision 0, and a
+ *  plan keeps its revision after its last Target leaves. Writing it never
+ *  changes a Target record.
+ */
+export type PlanRecord_Serialize = {
+	night: string,
+	targets: string[],
+	revision: number,
+	updatedAt: string | null,
+};
+
 /**  The plane a value was measured on or a preview shows. */
 export type PlaneBasis = ({ kind: "mono" }) & { colorSpace?: never; count?: never; index?: never } | {
 	kind: "cfa_mosaic",
@@ -7961,6 +8104,11 @@ export type Profile = {
 	kind: ProfileKind,
 	executable: NativePathWire | null,
 	args: string[],
+	/**
+	 *  How Apply delivers this profile's corrected values. Read by the
+	 *  Applications page; Apply matches on the same enum.
+	 */
+	correctionRoute: CorrectionRoute,
 	capabilityEvidence: CapabilityEvidence,
 	revision: number,
 	createdAt: string,
@@ -8245,6 +8393,8 @@ export type ProjectInputs_Deserialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**
@@ -8260,6 +8410,8 @@ export type ProjectInputs_Serialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**  Where a Project is in its life. */
@@ -10215,17 +10367,6 @@ export type TargetDetail_Serialize = {
 export type TargetInput = ({ source: "seed"; id: string }) & { query?: never } | {
 	source: "user",
 } & UserTargetInput | ({ source: "provider"; query: string }) & { id?: never };
-
-/**
- *  The Planned mark of a saved Target. A Target without a stored mark reads not
- *  Planned at revision 0. Writing it never changes the Target record.
- */
-export type TargetPlan = {
-	targetId: string,
-	planned: boolean,
-	revision: number,
-	updatedAt: string | null,
-};
 
 export type TargetRecord = {
 	candidate: TargetCandidate,
