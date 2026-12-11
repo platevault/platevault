@@ -408,7 +408,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
           scaling: { zero: 32768, scale: 1 },
           blank: null,
           saturation: { level: 65535, source: "type_maximum" },
-          planes: [],
+          planes: [{ index: 0, basis: { kind: "mono" }, masks: { nan: 3, posInf: 0, negInf: 0, blank: 5, saturated: 12 }, statistics: { valid: 1079980, min: 0, max: 60000, median: 1500, mad: 200, histogram: [900,5000,40000,200000,500000,300000,30000,4000,900,80,20,5] } }],
           matchesRecord: true,
         }
         return preview
