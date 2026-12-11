@@ -28,22 +28,26 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
+import { useReviewQueue } from "./review-queue"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
 const FILTERS = { "needs-target": "needs_target", "not-in-project": "not_in_any_project", "needs-calibration": "needs_calibration", trashed: "trashed" } as const satisfies Record<string, SessionFilter>
-type FilterParam = keyof typeof FILTERS | "all"
+/** Needs review is the queue the library's per-session admission builds (review-queue.ts); the other filters are the library's own. */
+type FilterParam = keyof typeof FILTERS | "needs-review" | "all"
 
 function filterOf(value: string | undefined): FilterParam {
-  return value !== undefined && Object.hasOwn(FILTERS, value) ? (value as FilterParam) : "all"
+  return value === "needs-review" || (value !== undefined && Object.hasOwn(FILTERS, value)) ? (value as FilterParam) : "all"
 }
 
 function filterLabel(m: Messages, filter: FilterParam): string {
   switch (filter) {
     case "all":
       return m.sessions_filter_all()
+    case "needs-review":
+      return m.status_needs_review()
     case "needs-target":
       return m.sessions_filter_needs_target()
     case "not-in-project":
@@ -59,6 +63,8 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   switch (filter) {
     case "all":
       return m.sessions_empty_all()
+    case "needs-review":
+      return m.sessions_empty_needs_review()
     case "needs-target":
       return m.sessions_empty_needs_target()
     case "not-in-project":
@@ -86,7 +92,8 @@ export function SessionsPage() {
   const reportNotice = useArchiveReport(report, () => setReport(null))
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
   const byNight = search.group === "night"
-  const sessions = useQuery(sessionsQuery(filter === "all" ? null : FILTERS[filter]))
+  const sessions = useQuery(sessionsQuery(filter === "all" || filter === "needs-review" ? null : FILTERS[filter]))
+  const queue = useReviewQueue(filter === "needs-review" ? sessions.data : undefined)
   const counts = useQuery(filterCountsQuery())
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
   const setParams = (patch: Partial<Search>) =>
@@ -94,9 +101,10 @@ export function SessionsPage() {
 
   const withIssue = new Set((issues.data?.issues ?? []).flatMap((issue) => (issue.owner.kind === "session" ? [issue.owner.id] : [])))
   const needle = query.trim().toLowerCase()
-  const rows = (sessions.data ?? []).filter((s) => (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
+  const rows = (sessions.data ?? []).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
   const count = (f: FilterParam): number | undefined => {
     const c = counts.data
+    if (f === "needs-review") return filter === "needs-review" && !queue.pending ? queue.ids.length : undefined
     if (!c) return undefined
     return f === "needs-target" ? c.needsTarget : f === "not-in-project" ? c.notInAnyProject : f === "needs-calibration" ? c.needsCalibration : undefined
   }
@@ -106,7 +114,7 @@ export function SessionsPage() {
       label: m.sessions_facet_status(),
       kind: "single",
       value: filter === "all" ? "" : filter,
-      options: (["needs-target", "not-in-project", "needs-calibration", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: count(f) })),
+      options: (["needs-review", "needs-target", "not-in-project", "needs-calibration", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: count(f) })),
     },
     { id: "issues", label: m.issues_title(), kind: "single", value: withIssues ? "with-issues" : "", options: [{ value: "with-issues", label: m.issues_filter_with_issues() }] },
   ]
@@ -158,7 +166,7 @@ export function SessionsPage() {
               compare: (a, b) => b.localeCompare(a),
             }
           : undefined,
-        loading: sessions.isPending,
+        loading: sessions.isPending || (filter === "needs-review" && queue.pending),
         error: sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
         toolbar: {
           search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },

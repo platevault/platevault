@@ -1313,3 +1313,62 @@ describe("Sessions grouping by night (J19 S8)", () => {
     expect(dataRows()).toHaveLength(3)
   })
 })
+
+describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
+  const listed = (id: string, night: string) => ({
+    session: { id, key: `night=${night}|filter=Ha|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: null },
+    locationIds: ["loc-1"],
+    assetCount: 10,
+    captureCount: 10,
+    availability: "available",
+    lastObservedAt: null,
+    provisional: false,
+    successors: [],
+  })
+  const SESSIONS = [listed("s-30", "2026-09-30"), listed("s-26", "2026-09-26"), listed("s-24", "2026-09-24")]
+  const readiness = (ready: Record<string, string>) => (command: string, args?: unknown) => {
+    if (command === "library_list_sessions") return SESSIONS
+    if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+    if (command === "pix_session_intake") {
+      const state = ready[String((args as { sessionId?: string } | undefined)?.sessionId)] ?? "ready"
+      const base = admission({ targetConfirmed: true })
+      return state === "ready" ? { ...base, blockers: [] } : { ...base, blockers: [{ blocker: "not_ready", readiness: state }] }
+    }
+    return null
+  }
+
+  it("lists only the sessions whose readiness is Needs review", async () => {
+    mockIPC(readiness({ "s-30": "needs_review", "s-24": "needs_review", "s-26": "needs_rig" }))
+    renderAt("/sessions?filter=needs-review")
+    const table = await screen.findByRole("table")
+    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => r.querySelector('th[scope="row"]'))).toHaveLength(2))
+  })
+
+  it("names an empty queue", async () => {
+    mockIPC(readiness({}))
+    renderAt("/sessions?filter=needs-review")
+    expect(await screen.findByText(m.sessions_empty_needs_review())).toBeInTheDocument()
+  })
+
+  it("Finish review opens the next queued session in Review", async () => {
+    mockIPC((command, args?: unknown) => (command === "library_session" ? librarySession() : readiness({ [SESSION_ID]: "needs_review", "s-26": "needs_review" })(command, args)))
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions/s-26"))
+    expect(router.state.location.search).toEqual({ step: "review" })
+  })
+
+  it("Finish review on an empty queue returns to the Sessions list", async () => {
+    mockIPC((command, args?: unknown) => (command === "library_session" ? librarySession() : readiness({})(command, args)))
+    const { user, router } = renderAt(`/sessions/${SESSION_ID}?step=review`)
+    await user.click(await screen.findByRole("button", { name: `stand-in review of ${SESSION_ID}` }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
+  })
+
+  it("a settled import opens the first queued session in Review", async () => {
+    mockIPC((command, args?: unknown) => (command === "import_status" ? importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 2 } }) : readiness({ "s-26": "needs_review", "s-24": "needs_review" })(command, args)))
+    const { user, router } = renderAt("/import?import=imp-1&step=run")
+    await user.click(await screen.findByRole("button", { name: m.import_review_first() }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/sessions/s-26"))
+  })
+})

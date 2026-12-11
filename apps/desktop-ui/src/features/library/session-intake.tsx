@@ -47,6 +47,7 @@ import { StepPage } from "@/components/templates/step-page"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { homeWrite, invalidateLibraryReads } from "./queries"
+import { nextInQueue, readReviewQueue } from "./review-queue"
 import { admissionReadiness } from "./words"
 import { sessionLabel } from "@/components/domain/session-label"
 
@@ -160,7 +161,16 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     linkFor,
   }
   const onFinished = () => {
-    void invalidateLibraryReads(client).then(() => navigate(detail))
+    // Finish review opens the next session in the Needs review queue; an empty queue returns to the list (PIX-FR-18).
+    void invalidateLibraryReads(client)
+      .then(() => readReviewQueue(client))
+      .then(
+        (ids) => {
+          const next = nextInQueue(ids, sessionId)
+          return next ? navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } }) : navigate({ to: "/sessions" })
+        },
+        () => navigate(detail),
+      )
   }
   const body =
     viewing === "target" ? (
