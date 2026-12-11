@@ -200,6 +200,22 @@ describe("Settings › Observing sites", () => {
   )
 
   it(
+    "refuses a name another site already has, and names that site",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      await screen.findByRole("rowheader", { name: "Test Alpha" })
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.tonight_add_site()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.type(within(dialog).getByRole("textbox", { name: new RegExp(m.site_name()) }), "Test Alpha")
+      await user.click(within(dialog).getByRole("button", { name: m.tonight_add_site() }))
+      expect(await within(dialog).findByText(m.site_error_name_taken({ name: "Test Alpha" }))).toBeInTheDocument()
+      expect(host.sent("planning_save_site")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "fills the coordinates from Use my location, names a denied permission, and shows Map unavailable offline (J15 S6)",
     async () => {
       serve([], null)

@@ -158,7 +158,7 @@ export function SitesPage() {
         </Read>
       </Section>
       <ReminderSettings editing={settingLead} onEditing={setSettingLead} />
-      {editing === "new" || editedSite ? <SiteDialog site={editedSite ?? null} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
+      {editing === "new" || editedSite ? <SiteDialog site={editedSite ?? null} sites={sites.data?.sites ?? []} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
       {criteria.data ? (
         <PlanCriteriaDialog
           record={criteria.data}
@@ -189,7 +189,7 @@ const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
 }
 
 
-function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite | null; sites: ObservingSite[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<SiteDraft>(open, () => ({
@@ -203,7 +203,7 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
   const label = site ? m.site_save_changes_button() : m.tonight_add_site()
   const within = (value: number | null, limit: number) => value !== null && Number.isFinite(value) && Math.abs(value) <= limit
   const errors = {
-    name: values.name.trim() ? undefined : m.site_error_name_empty(),
+    name: !values.name.trim() ? m.site_error_name_empty() : sites.some((s) => s.id !== site?.id && s.name === values.name.trim()) ? m.site_error_name_taken({ name: values.name.trim() }) : undefined,
     latitudeDeg: within(values.latitudeDeg, 90) ? undefined : m.site_error_latitude(),
     longitudeDeg: within(values.longitudeDeg, 180) ? undefined : m.site_error_longitude(),
     elevationM: values.elevationM === null || Number.isFinite(values.elevationM) ? undefined : m.site_error_elevation(),
