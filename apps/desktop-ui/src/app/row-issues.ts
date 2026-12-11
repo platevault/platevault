@@ -10,7 +10,7 @@ import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { issuePageLink } from "@/app/status-bar"
 import { toast } from "@/components/app/feedback"
-import type { Issue, IssueOwner } from "@/components/app/issue-copy"
+import type { Issue, IssueKind, IssueOwner } from "@/components/app/issue-copy"
 import { failureMessage } from "@/components/app/run-result"
 import { type IssueCallbacks, type IssueView, NO_ISSUES, type OwnIssues, rowIssues } from "@/components/app/issue-actions"
 
@@ -21,6 +21,12 @@ function clientIssue(issue: LibraryIssue): Issue {
 export interface RowIssues {
   /** One row's issues, counting and dismissed. */
   of: (owner: IssueOwner) => OwnIssues
+  /**
+   * A session row's issues: those it owns, plus each library-wide count (Needs a Target, Not in any
+   * Project, Needs calibration) it is a member of. The row shares the count's fingerprint, so Dismiss
+   * and Restore act on the library's issue; the count itself stays in the status bar once.
+   */
+  ofSession: (id: string, member: readonly IssueKind[]) => OwnIssues
   callbacks: IssueCallbacks
 }
 
@@ -40,6 +46,12 @@ export function useRowIssues(): RowIssues {
   }
   return {
     of: (owner) => (view ? rowIssues(view, owner) : NO_ISSUES),
+    ofSession: (id, member) => {
+      if (!view) return NO_ISSUES
+      const own = rowIssues(view, { kind: "session", id })
+      const counted = (list: readonly Issue[]) => list.filter((i) => i.owner.kind === "library" && member.includes(i.kind)).map((i): Issue => ({ ...i, count: 1, owner: { kind: "session", id } }))
+      return { live: [...own.live, ...counted(view.issues)], dismissed: [...own.dismissed, ...counted(view.dismissed)] }
+    },
     callbacks: {
       onDismiss: (issue) => {
         const print = fingerprint(issue)
