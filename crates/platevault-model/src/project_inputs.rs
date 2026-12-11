@@ -48,11 +48,11 @@ pub enum ViewMode {
 /// letters and digits, because WBPP reads `KEYWORD_value` folder names and an
 /// underscore ends the keyword. NIGHT, GAIN and OFFSET are the View's own
 /// keywords and never a group's.
-///
-/// Decoding takes any string (STO-IMP-FR-09): a save checks the name with
-/// [`GroupKeywords::validate`], which names the field and the WBPP reason,
-/// and a read of stored keywords checks their shape with
-/// [`GroupKeywords::check_recorded`] before any folder is named from them.
+//
+// Decoding takes any string (STO-IMP-FR-09): a save checks the name with
+// `GroupKeywords::validate`, which names the field and the WBPP reason, and a
+// read of stored keywords checks their shape with
+// `GroupKeywords::check_recorded` before any folder is named from them.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
