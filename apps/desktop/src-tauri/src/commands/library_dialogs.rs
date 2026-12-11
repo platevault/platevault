@@ -335,6 +335,28 @@ pub async fn library_pick_file(app: AppHandle) -> Result<Option<NativePath>, Err
     native(chosen)
 }
 
+/// Pick a file, the picker opening in `start_dir` (a folder that is missing
+/// leaves the OS's own starting folder).
+///
+/// # Errors
+/// `SourceUnavailable` when the picker could not run; `InvalidInput` when
+/// `start_dir` is not a local path or the picker answered something other than
+/// a local path.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_pick_file_in(
+    app: AppHandle,
+    start_dir: NativePath,
+) -> Result<Option<NativePath>, ErrorResponse> {
+    let start = start_dir.to_path_buf().map_err(fail(None))?;
+    let mut dialog = app.dialog().file();
+    if start.is_dir() {
+        dialog = dialog.set_directory(start);
+    }
+    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file()).await;
+    native(chosen)
+}
+
 /// Show `path` in the file manager with it selected (`target`) or, on Linux
 /// when that fails, its folder opened (`directory_only`). The same reveal as
 /// the legacy shell's; the library catalog keeps no legacy audit events.

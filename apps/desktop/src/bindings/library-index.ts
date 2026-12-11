@@ -2300,6 +2300,16 @@ export const commands = {
 	 */
 	libraryPickFile: () => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file")),
 	/**
+	 *  Pick a file, the picker opening in `start_dir` (a folder that is missing
+	 *  leaves the OS's own starting folder).
+	 * 
+	 *  # Errors
+	 *  `SourceUnavailable` when the picker could not run; `InvalidInput` when
+	 *  `start_dir` is not a local path or the picker answered something other than
+	 *  a local path.
+	 */
+	libraryPickFileIn: (startDir: NativePathWire) => typedError<{ encoding: "unix-bytes"; payload: number[]; display: string } | { encoding: "windows-utf16"; payload: number[]; display: string } | null, ErrorResponse>(__TAURI_INVOKE("library_pick_file_in", { startDir })),
+	/**
 	 *  Show `path` in the file manager with it selected (`target`) or, on Linux
 	 *  when that fails, its folder opened (`directory_only`). The same reveal as
 	 *  the legacy shell's; the library catalog keeps no legacy audit events.
