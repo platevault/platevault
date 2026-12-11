@@ -2569,22 +2569,25 @@ export type AdoptionReview_Serialize = {
 };
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
 export type AdoptionSource = AdoptionSource_Serialize | AdoptionSource_Deserialize;
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
-export type AdoptionSource_Deserialize = { assetId: string; expected: ExpectedAsset_Deserialize };
+export type AdoptionSource_Deserialize = ({ assetId: string; expected: ExpectedAsset_Deserialize }) & { expectedSha256?: never; offerId?: never } | ({ offerId: string; expectedSha256: string }) & { assetId?: never; expected?: never };
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
-export type AdoptionSource_Serialize = { assetId: string; expected: ExpectedAsset_Serialize };
+export type AdoptionSource_Serialize = ({ assetId: string; expected: ExpectedAsset_Serialize }) & { expectedSha256?: never; offerId?: never } | ({ offerId: string; expectedSha256: string }) & { assetId?: never; expected?: never };
 
 export type AdoptionState = "running" | "completed" | "failed" | "interrupted";
 
@@ -6733,8 +6736,13 @@ export type MasterOfferState = "offered" |
  */
 "dismissed" | "adopted";
 
-/**  Where a master came from (R17): an indexed file, its location and path. */
-export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire };
+/**
+ *  Where a master came from (R17): an indexed file, its location and path,
+ *  or a generated master a Project's `Processing/` offered (CAL-FR-06).
+ */
+export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire } | 
+/**  `relative_path` is below the Project's `Processing/`. */
+{ kind: "processing"; projectId: string; projectName: string; offerId: string; relativePath: NativePathWire };
 
 export type MasterProvenance = MasterProvenance_Serialize | MasterProvenance_Deserialize;
 
@@ -7313,6 +7321,19 @@ export type ObservingWindow_Serialize = {
 	night: string,
 	siteName: string,
 	peakAltitudeDeg: number | null,
+};
+
+/**
+ *  A Processing offer a review read (CAL-FR-06/07): the offer, its Project,
+ *  and the `Processing/` folder with the identity it had at review, so a
+ *  confirmation reads the same folder or refuses.
+ */
+export type OfferedSource = {
+	offerId: string,
+	projectId: string,
+	/**  The absolute `Processing/` folder `relative_path` is below. */
+	folder: NativePathWire,
+	folderIdentity: FileIdentity,
 };
 
 /**
@@ -9322,22 +9343,39 @@ export type ReviewedFrames_Serialize = {
 	running: MeasurementRun | null,
 };
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource = ReviewedSource_Serialize | ReviewedSource_Deserialize;
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource_Deserialize = {
 	assetId?: string | null,
-	locationId: string,
+	locationId?: string | null,
+	offer?: OfferedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Deserialize,
 	sha256: string,
 };
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource_Serialize = {
 	assetId?: string | null,
-	locationId: string,
+	locationId?: string | null,
+	offer?: OfferedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Serialize,
 	sha256: string,
