@@ -336,7 +336,9 @@ describe("DataTable", () => {
       initial = [],
       onShowHidden,
       batchActions = batch,
+      gestures = true,
     }: {
+      gestures?: boolean
       membership?: boolean
       initial?: string[]
       onShowHidden?: () => void
@@ -351,7 +353,7 @@ describe("DataTable", () => {
           getRowId={(row) => row.id}
           toolbar={toolbar}
           batchActions={batchActions}
-          selection={{ selected, onChange: setSelected, rowLabel: (row) => row.name, membership, countLabel: membership ? (count) => `${count} frames in the run` : undefined, onShowHidden }}
+          selection={{ selected, onChange: setSelected, rowGestures: gestures, rowLabel: (row) => row.name, membership, countLabel: membership ? (count) => `${count} frames in the run` : undefined, onShowHidden }}
         />
       )
     }
@@ -367,6 +369,21 @@ describe("DataTable", () => {
       fireEvent.click(cell("Deneb"))
       fireEvent.click(cell("Vega"), { shiftKey: true })
       expect(screen.getAllByText(/^3 selected/)[0]).toBeInTheDocument()
+    })
+
+    it("Shift mousedown on a cell is cancelled so the browser selects no text; a plain mousedown is not", () => {
+      render(<Selectable />)
+      const cell = screen.getByRole("rowheader", { name: "Vega" })
+      expect(fireEvent.mouseDown(cell, { shiftKey: true })).toBe(false)
+      expect(fireEvent.mouseDown(cell)).toBe(true)
+    })
+
+    it("a table without rowGestures ignores Ctrl/Shift-clicks and keeps its text selectable", () => {
+      render(<Selectable gestures={false} />)
+      const cell = screen.getByRole("rowheader", { name: "Vega" })
+      fireEvent.click(cell, { ctrlKey: true })
+      expect(screen.queryByText(/^1 selected/)).toBeNull()
+      expect(fireEvent.mouseDown(cell, { shiftKey: true })).toBe(true)
     })
 
     it("membership: selecting keeps the toolbar row, shows no batch bar, and counts the members", async () => {
