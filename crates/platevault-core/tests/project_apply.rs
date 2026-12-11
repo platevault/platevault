@@ -2333,28 +2333,13 @@ async fn a_started_apply_that_breaks_off_reads_stopped_with_its_error() {
     assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{report:#?}");
 }
 
-/// CAL-AC-21 (bead astro_plan-9rh9k): a session switched from its master
-/// flat back to raw flats by Reassign gets the raw flats from the next Apply,
-/// and the master leaves the View. Unix only: master adoption refuses on any
-/// other platform.
+/// A Siril master flat in a Results folder, adopted into Calibration.
 #[cfg(unix)]
-#[tokio::test]
-async fn reassigning_from_a_master_flat_to_raw_flats_places_the_raw_flats() {
-    const MASTER: &str = "masters/masterFlat_Ha.fit";
-    let world = world(ViewMode::Symlinks).await;
-    let session = world.session_of(&world.captures, HA[0]).await.id;
-    let raw = world
-        .catalog()
-        .session_calibration(session, InventoryProbe::default())
-        .await
-        .unwrap()
-        .calibration
-        .flat;
-    let raw = raw.target().expect("the night's raw flats are pinned").input.id();
-
-    // A Siril master flat in a Results folder, adopted into the library.
-    let results = world.temp.path().join("Work/Siril");
-    let relative = "master_flat_Ha.fit";
+async fn adopted_siril_master_flat(world: &World) -> AdoptedMaster {
+    let source_root = world.temp.path().join("Work/Siril");
+    fs::create_dir_all(source_root.join("master")).unwrap();
+    let source_root = fs::canonicalize(source_root).unwrap();
+    let relative = "master/masterFlat_Ha.fit";
     let mut metadata = meta("FLAT", Some("Ha"), 2.0, 100.0, "2026-10-12");
     metadata.stack_count = Some(30);
     let bytes = frame(
@@ -2362,86 +2347,105 @@ async fn reassigning_from_a_master_flat_to_raw_flats_places_the_raw_flats() {
         true,
         &["IMAGETYP= 'FLAT    '", "FILTER  = 'Ha      '", "STACKCNT=                   30"],
     );
-    fs::create_dir_all(&results).unwrap();
-    fs::write(results.join(relative), &bytes).unwrap();
-    let results = fs::canonicalize(results).unwrap();
-    let location = world
+    fs::write(source_root.join(relative), &bytes).unwrap();
+    let results = world
         .library
-        .register_location(NativePath::from_path(&results), "Siril".into(), LocationRole::Results)
+        .register_location(
+            NativePath::from_path(&source_root),
+            "Siril".into(),
+            LocationRole::Results,
+        )
         .await
         .unwrap();
     apply_support::scan_files(
         &world.library,
-        &location,
         &results,
+        &source_root,
         &[(relative.into(), metadata, bytes)],
     )
     .await;
-    let source = world.asset_at(&location, relative).await;
+    let asset = world.asset_at(&results, relative).await;
     fs::create_dir_all(world.calibration.path.to_path_buf().unwrap().join("masters")).unwrap();
     let review = world
         .library
         .calibration_review_adoption(
             &AdoptionSource::Asset {
-                asset_id: source.id,
+                asset_id: asset.id,
                 expected: ExpectedAsset {
-                    asset_id: source.id,
-                    decision_revision: source.decision_revision,
-                    fingerprint: source.fingerprint.clone(),
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
                 },
             },
             &AdoptionDestination {
                 location_id: world.calibration.id,
-                relative_path: native(MASTER),
+                relative_path: native("masters/masterFlat_Ha.fit"),
             },
         )
         .await
         .unwrap();
     let adopted = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
-    let master = adopted.master.expect("the adoption completed").id;
-    // Each input at its current revision, as Calibration lists it.
-    let inputs = world
-        .library
-        .calibration_inputs(&persistence_library::InputQuery::default())
-        .await
-        .unwrap();
-    let current = |id: uuid::Uuid| {
-        inputs
-            .iter()
-            .filter_map(|row| row.input.input())
-            .find(|input| input.id() == id)
-            .expect("the input is listed")
-    };
-    let (master, raw) = (current(master), current(raw));
+    adopted.master.expect("the adoption completed")
+}
 
+/// CAL-AC-21: a session the user switched from its master flat to its raw
+/// flats gets the raw flats in the next Apply, and the master no longer.
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_a_session_from_its_master_flat_to_raw_flats_places_the_raw_flats_next() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let master = Box::pin(adopted_siril_master_flat(&world)).await;
     let reassign = |input: InputRef| {
         let world = &world;
         async move {
-            let calibration = world
+            let generation = world
                 .catalog()
                 .session_calibration(session, InventoryProbe::default())
                 .await
-                .unwrap();
-            let generation = calibration.calibration.generation;
-            world
-                .library
-                .reassign_calibration(session, InputKind::Flat, input, generation)
-                .await
-                .unwrap();
-            let report = world.apply().await;
-            assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
-            World::tree(&world.view())
+                .unwrap()
+                .calibration
+                .generation;
+            world.library.reassign_calibration(session, InputKind::Flat, input, generation).await
         }
     };
-    let flats = "NIGHT_2026-10-12/Flats/Ha/";
-    let with_master = reassign(master).await;
-    assert_eq!(names(&with_master, flats).len(), 1, "the master alone: {with_master:#?}");
-    assert!(!names(&with_master, flats).iter().any(|name| name.starts_with("Flat_Ha_")));
-
-    let with_raw = reassign(raw).await;
+    reassign(InputRef::Master { master_id: master.id, revision: master.revision }).await.unwrap();
+    world.bump().await;
+    let flats = |preview: &ApplyPreview| -> Vec<EntrySource> {
+        preview
+            .entries
+            .iter()
+            .filter(|entry| entry.source.calibration_kind() == Some(InputKind::Flat))
+            .map(|entry| entry.source)
+            .collect()
+    };
+    let with_master = world.preview().await;
     assert_eq!(
-        names(&with_raw, flats),
-        ["Flat_Ha_001.fits", "Flat_Ha_002.fits"],
-        "the raw flats, not the master: {with_raw:#?}"
+        flats(&with_master),
+        [EntrySource::Master {
+            kind: InputKind::Flat,
+            master_id: master.id,
+            revision: master.revision
+        }],
+        "the master flat"
     );
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+
+    let raw = world.session_of(&world.calibration, HA_FLATS[0]).await;
+    reassign(InputRef::RawSet { session_id: raw.id, grouping_revision: raw.grouping_revision })
+        .await
+        .unwrap();
+    world.bump().await;
+    let with_raw = world.preview().await;
+    let placed = flats(&with_raw);
+    assert_eq!(placed.len(), HA_FLATS.len(), "{placed:#?}");
+    assert!(
+        placed.iter().all(|source| matches!(source,
+            EntrySource::CalibrationFrame { kind: InputKind::Flat, session_id, .. }
+                if *session_id == raw.id)),
+        "the raw flats, never the master: {placed:#?}"
+    );
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let tree = World::tree(&world.view());
+    assert!(!tree.iter().any(|path| path.contains("masterFlat")), "{tree:#?}");
 }
