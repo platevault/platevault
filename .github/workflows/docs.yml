@@ -20,11 +20,11 @@ on:
       - "pnpm-lock.yaml"
   push:
     branches: [main]
+    # Publish only when the site or the manual changes. Pull requests also
+    # build on workflow and lockfile changes, so those are still checked.
     paths:
       - "apps/docs/**"
       - "docs/manual/**"
-      - ".github/workflows/docs.yml"
-      - "pnpm-lock.yaml"
   workflow_dispatch: {}
 
 concurrency:
@@ -61,7 +61,11 @@ jobs:
 
   publish:
     name: Publish to platevault.github.io
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # Never in a fork: it has no deploy key, and must not try to publish.
+    if: >-
+      github.repository == 'platevault/platevault' &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
