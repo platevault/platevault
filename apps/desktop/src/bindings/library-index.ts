@@ -3135,7 +3135,10 @@ export type ArchiveMove = {
 };
 
 export type ArchiveMoveOutcome = 
-/**  Copied, verified, every link repointed and the source retired. */
+/**
+ *  Copied, verified, every link repointed and the source retired, or
+ *  left in place when the archive keeps originals.
+ */
 "archived" | 
 /**
  *  The record and links moved to the verified copy, but the source stays:
@@ -3146,6 +3149,16 @@ export type ArchiveMoveOutcome =
 "blocked" | 
 /**  An interruption left a state the recorded evidence cannot prove. */
 "uncertain";
+
+/**
+ *  What an archive does with each original once its copy verifies
+ *  (D-W174). `Trash` is the default: the original goes to the OS Trash.
+ */
+export type ArchiveOriginals = 
+/**  Move each original to the OS Trash once its copy verifies. */
+"trash" | 
+/**  Leave each original where it is; the catalog record moves to the copy. */
+"keep";
 
 /**  An archive's durable progress. */
 export type ArchiveProgress = {
@@ -3185,6 +3198,8 @@ export type ArchiveSelection = {
 	destination: string,
 	sessions: string[],
 	digest: string,
+	/**  Keep or trash the originals; absent reads as `Trash`. */
+	originals?: ArchiveOriginals,
 };
 
 /**  One session row of an archive review. */
