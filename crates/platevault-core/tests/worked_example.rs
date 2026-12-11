@@ -7,6 +7,9 @@
 //! reopen. The rows come from `tests/fixtures/worked_example/sessions.json`.
 //! The 30 Sep OIII session has 48 frames; six are excluded from the Project
 //! (D4), so 42 count.
+//!
+//! The Sessions column sort is client-side; it is tested through the real page in
+//! `apps/desktop/src/features/sessions/__tests__/SessionsPage.worked-example-sort.test.tsx`.
 
 #[path = "support/membership.rs"]
 mod membership_support;
@@ -167,8 +170,37 @@ async fn goal_seconds(library: &Library, project: Uuid, channel: &str) -> u64 {
     let found = progress.goals.iter().find(|g| g.goal.goal.channel() == Some(channel)).unwrap();
     match &found.goal.goal {
         GoalSpec::Integration { goal_seconds, .. } => *goal_seconds,
-        other => panic!("not an integration goal: {other:?}"),
+        other @ GoalSpec::FrameCount { .. } => panic!("not an integration goal: {other:?}"),
     }
+}
+
+fn write_captures(worked: &Worked, captures: &Path) {
+    for row in &worked.sessions {
+        for index in 0..row.frames {
+            let cards = cards(row, worked.exposure_seconds, index);
+            let keywords: Vec<(&str, &str)> = cards.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let name = format!("{}_{}_{index:03}.fits", row.label, row.channel);
+            support::fits(&captures.join(name), &keywords).unwrap();
+        }
+    }
+}
+
+/// Which session is which row: by the labelled file names it holds.
+async fn rows_by_session<'a>(
+    library: &Library,
+    location: Uuid,
+    worked: &'a Worked,
+    listed: &[persistence_library::SessionSummary],
+) -> Vec<(&'a Row, Uuid)> {
+    let assets = library.catalog().location_assets(location).await.unwrap();
+    let mut by_label = Vec::new();
+    for summary in listed {
+        let asset = assets.iter().find(|a| summary.session.asset_ids.contains(&a.id)).unwrap();
+        let name = asset.relative_path.display();
+        let row = worked.sessions.iter().find(|row| name.starts_with(&row.label)).unwrap();
+        by_label.push((row, summary.session.id));
+    }
+    by_label
 }
 
 async fn scan_to_end(library: &Arc<Library>, location: Uuid) {
@@ -184,14 +216,7 @@ async fn five_worked_sessions_hold_208_lights_and_17h20m_across_sort_filter_save
     let temp = tempfile::tempdir().unwrap();
     let captures = temp.path().join("Captures");
     std::fs::create_dir_all(&captures).unwrap();
-    for row in &worked.sessions {
-        for index in 0..row.frames {
-            let cards = cards(row, worked.exposure_seconds, index);
-            let keywords: Vec<(&str, &str)> = cards.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let name = format!("{}_{}_{index:03}.fits", row.label, row.channel);
-            support::fits(&captures.join(name), &keywords).unwrap();
-        }
-    }
+    write_captures(&worked, &captures);
     let db = temp.path().join("library.sqlite");
     let library = Library::open(&db, None).await.unwrap();
     let location = library
@@ -227,15 +252,7 @@ async fn five_worked_sessions_hold_208_lights_and_17h20m_across_sort_filter_save
         .await
         .unwrap();
 
-    // Which session is which row: by the labelled file names it holds.
-    let assets = catalog.location_assets(location.id).await.unwrap();
-    let mut by_label = Vec::new();
-    for summary in &listed {
-        let asset = assets.iter().find(|a| summary.session.asset_ids.contains(&a.id)).unwrap();
-        let name = asset.relative_path.display();
-        let row = worked.sessions.iter().find(|row| name.starts_with(&row.label)).unwrap();
-        by_label.push((row, summary.session.id));
-    }
+    let by_label = rows_by_session(&library, location.id, &worked, &listed).await;
     // Production order: date basis, then capture key, then id (persistence-library
     // `sessions_in_captures!`). The five sessions share a basis, so the capture
     // key, which holds the night and channel, decides. That is neither the
