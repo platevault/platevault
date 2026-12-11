@@ -38,6 +38,7 @@ export const APPLY_STATUS_POLL_MS = 1000
 const runs = new Map<string, ApplyRun>()
 const polls = new Map<string, ReturnType<typeof setTimeout>>()
 const clients = new Map<string, QueryClient>()
+const requests = new Map<string, ApplyRequest>()
 const listeners = new Set<() => void>()
 
 function set(projectId: string, run: ApplyRun | null) {
@@ -100,6 +101,7 @@ export function startApply(client: QueryClient, request: ApplyRequest): void {
   const projectId = request.projectId
   const current = runs.get(projectId)?.phase
   if (current === "starting" || current === "running") return
+  requests.set(projectId, request)
   set(projectId, { phase: "starting" })
   clients.set(projectId, client)
   void projectWrite(client, () => library.projectApply(request)).then((result) => {
@@ -109,6 +111,14 @@ export function startApply(client: QueryClient, request: ApplyRequest): void {
       set(projectId, { phase: "settled", result })
     }
   })
+}
+
+/** Run the failed Apply again with the request this window last started (069 PREP-FR-09). The library refuses it as `conflict` when the reviewed basis went stale. */
+export function retryApply(client: QueryClient, projectId: string): void {
+  const request = requests.get(projectId)
+  if (!request || runs.get(projectId)?.phase !== "settled") return
+  set(projectId, null)
+  startApply(client, request)
 }
 
 /** A waiting event: the wait for a tool began or ended, so read the status again. */
@@ -142,6 +152,7 @@ export function resetApplyRuns(): void {
   for (const poll of polls.values()) clearTimeout(poll)
   polls.clear()
   clients.clear()
+  requests.clear()
   runs.clear()
   for (const listener of listeners) listener()
 }

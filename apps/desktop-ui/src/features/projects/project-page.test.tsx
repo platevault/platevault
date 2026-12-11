@@ -233,6 +233,26 @@ describe("Apply", { timeout: TEST_MS }, () => {
       expect(screen.queryByText(m.view_apply_applied())).toBeNull()
     })
 
+  it("offers Retry on a failed Apply and re-sends the same request without the sheet", async () => {
+    const user = userEvent.setup()
+    let starts = 0
+    const { sent } = host({
+      project_apply: () => running(),
+      project_apply_status: () => {
+        starts += 1
+        return settled({ outcome: "failed", stop: { code: "originals_unverified", count: 1 } })
+      },
+    })
+    const { client } = renderAt(`/projects/${P}?stage=view`)
+    await screen.findByText(m.project_view_settings())
+    act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] }))
+    await user.click(await screen.findByRole("button", { name: m.verb_retry() }, POLLED))
+    await waitFor(() => expect(sent("project_apply")).toHaveLength(2))
+    expect(sent("project_apply")[1]!.args.request).toEqual({ projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(starts).toBeGreaterThan(0)
+  })
+
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
     const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })

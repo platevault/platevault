@@ -37,7 +37,7 @@ import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
-import { type ApplyRun, cancelApply, dismissApply, useApplyRun } from "./apply-run"
+import { type ApplyRun, cancelApply, dismissApply, retryApply, useApplyRun } from "./apply-run"
 import { changeSession, changeSource, changeText, pendingGroupName, sourceText, stopText } from "./apply-words"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
@@ -118,6 +118,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
 
 function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: ApplyRun; onReview: () => void }) {
   const m = useMessages()
+  const client = useQueryClient()
   if (run.phase === "starting" || run.phase === "running") {
     const blocked = (reason: string) => ({ action: m.actions_blocked({ action: m.verb_cancel() }), reason, blockers: [] })
     const canceling = run.phase === "running" && run.cancelRequested
@@ -166,11 +167,11 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
       </>
     )
   }
-  return <ApplyReportView report={run.result.data} dismiss={dismiss} />
+  return <ApplyReportView report={run.result.data} dismiss={dismiss} retry={run.result.data.outcome === "failed" ? () => retryApply(client, projectId) : undefined} />
 }
 
 /** How a build ended, from its report: applied with its footprint, or failed, canceled or interrupted with why and each file it names. */
-function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; dismiss: Action }) {
+function ApplyReportView({ report, dismiss, retry }: { report: ApplyReport_Serialize; dismiss: Action; retry?: () => void }) {
   const m = useMessages()
   const failures = report.failures.map((f, i) => ({ id: String(i), path: pathText(f.path), reason: reasonText(m, f.reason.code) }))
   const columns: Column<(typeof failures)[number]>[] = [
@@ -198,6 +199,7 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
         <p key={pathText(path)}>{m.op_apply_kept_missing({ path: pathText(path) })}</p>
       ))}
       {failures.length > 0 ? <BoxTable label={m.view_apply_failures()} rows={failures} columns={columns} getRowId={(r) => r.id} /> : null}
+      {retry ? <ActionButton action={{ id: "retry-apply", label: m.verb_retry(), run: retry }} /> : null}
       <ActionButton action={dismiss} />
     </Notice>
   )
