@@ -413,14 +413,17 @@ pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -
     input.validate()?;
     let id = Uuid::new_v4();
     let at = now()?;
+    // A new Project starts in the Settings default View mode.
+    let (settings, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(
-        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
     )
     .bind(id.to_string())
     .bind(input.name.trim())
     .bind(notes(input.notes.as_deref()))
     .bind(&at)
+    .bind(to_text(&settings.view_mode)?)
     .execute(&mut *conn)
     .await?;
     write_subjects(conn, id, &input.subjects).await?;

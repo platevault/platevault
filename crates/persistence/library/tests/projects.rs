@@ -1143,3 +1143,26 @@ async fn an_empty_subject_or_rig_list_is_accepted_while_editing() {
         .unwrap();
     assert_eq!(project.subjects.len(), 1, "a subject can be added back");
 }
+
+#[tokio::test]
+async fn a_new_project_starts_in_the_settings_default_view_mode() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let first = catalog.create_project(&hoo(&world)).await.unwrap();
+    assert_eq!(mode_of(&world, first.id).await, "symlinks");
+    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
+    settings.view_mode = platevault_model::ViewMode::Copies;
+    catalog.save_workflow_settings(revision, &settings).await.unwrap();
+    let second = catalog.create_project(&hoo(&world)).await.unwrap();
+    assert_eq!(mode_of(&world, second.id).await, "copies");
+    assert_eq!(mode_of(&world, first.id).await, "symlinks", "an existing Project keeps its mode");
+}
+
+async fn mode_of(world: &World, id: Uuid) -> String {
+    let mut conn = raw(&world.fx.db).await;
+    sqlx::query_scalar("SELECT view_mode FROM projects WHERE id = ?1")
+        .bind(id.to_string())
+        .fetch_one(&mut conn)
+        .await
+        .unwrap()
+}
