@@ -4,9 +4,13 @@ import { expect, type Page, test } from "@playwright/test"
 async function launch(page: Page, scheme: "light" | "dark") {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.emulateMedia({ colorScheme: scheme })
-  await page.addInitScript(() => {
+  await page.addInitScript((theme) => {
     const w = window as unknown as Record<string, unknown>
     w.isTauri = true
+    w.__PLATEVAULT_PREFERENCES__ = {
+      preferences: { theme: { mode: "fixed", theme }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
+      fallbacks: [],
+    }
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
     let callback = 1
     w.__TAURI_INTERNALS__ = {
@@ -21,10 +25,11 @@ async function launch(page: Page, scheme: "light" | "dark") {
         return null
       },
     }
-  })
+  }, `platevault-${scheme}`)
   await page.goto("/#/settings/help")
   await page.getByRole("button", { name: "Restart walk" }).click()
   await expect(page.locator("[data-coach-walk]")).toBeVisible()
+  await expect(page.locator("html")).toHaveAttribute("data-theme", `platevault-${scheme}`)
 }
 
 // Raises a toast with an Undo action and clicks it with the mouse: whatever sits over the toast takes the click and the test fails.
@@ -54,6 +59,24 @@ for (const scheme of ["light", "dark"] as const) {
     expect(await stop(page)).toBe("/import")
     await page.locator("[data-coach-next]").click()
     expect(await stop(page)).not.toBe("/import")
+  })
+
+  test(`the Import stop blocks the sheet behind it and keeps focus in the walk (${scheme})`, async ({ page }) => {
+    await launch(page, scheme)
+    for (let i = 0; i < 12 && (await stop(page)) !== "/import"; i++) await page.locator("[data-coach-next]").click()
+    expect(await stop(page)).toBe("/import")
+    // A real click on the sheet's Source button, which sits behind the scrim, must do nothing.
+    const source = page.getByRole("button", { name: /source/i }).first()
+    const at = await source.boundingBox()
+    expect(at).not.toBeNull()
+    await page.mouse.click(at!.x + at!.width / 2, at!.y + at!.height / 2)
+    await expect(source).not.toBeFocused()
+    expect(await page.evaluate(() => !!document.activeElement?.closest("[data-coach-mark]"))).toBe(true)
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => !!document.activeElement?.closest("[data-coach-mark]"))).toBe(true)
+    }
+    expect(await stop(page)).toBe("/import")
   })
 
   test(`an Undo toast takes the click at the Projects stop (${scheme})`, async ({ page }) => {
