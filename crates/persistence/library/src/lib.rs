@@ -274,6 +274,8 @@ pub use measurements::{FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
+mod settings_activity;
+pub use settings_activity::{SettingsAttempt, SETTINGS_SUBJECT};
 mod import;
 mod session_filters;
 mod storage;

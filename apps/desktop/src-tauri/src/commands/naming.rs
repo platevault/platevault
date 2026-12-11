@@ -16,6 +16,7 @@ use platevault_core::{NamingFrameType, NamingMetadata, NamingResolution, NamingT
 use tauri::State;
 
 use super::library::{fail, Reply};
+use super::settings_activity::record_settings;
 
 /// Every frame type's effective template beside its default.
 ///
@@ -39,7 +40,10 @@ pub async fn naming_save(
     frame_type: NamingFrameType,
     template: String,
 ) -> Reply<NamingTemplate> {
-    library.save_naming_template(frame_type, &template).await.map_err(fail(None))
+    let result = library.save_naming_template(frame_type, &template).await;
+    let args = serde_json::json!({ "frameType": frame_type, "template": template });
+    record_settings(&library, "naming_save", None, "Naming", args, &result).await;
+    result.map_err(fail(None))
 }
 
 /// Delete every override and return the per-type defaults.
@@ -51,7 +55,10 @@ pub async fn naming_save(
 pub async fn naming_restore_defaults(
     library: State<'_, Arc<Library>>,
 ) -> Reply<Vec<NamingTemplate>> {
-    library.restore_naming_defaults().await.map_err(fail(None))
+    let result = library.restore_naming_defaults().await;
+    let args = serde_json::json!({});
+    record_settings(&library, "naming_restore_defaults", None, "Naming", args, &result).await;
+    result.map_err(fail(None))
 }
 
 /// Live preview of an unsaved template against `sample`, or the frame type's

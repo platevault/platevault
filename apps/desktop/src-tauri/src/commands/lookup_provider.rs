@@ -14,6 +14,7 @@ use platevault_core::{LookupSettings, LookupSettingsRecord, Revision};
 use tauri::State;
 
 use super::library::{fail, Reply};
+use super::settings_activity::record_settings;
 
 /// The lookup settings at their revision; online off with CDS Sesame at
 /// revision 0 while none are saved.
@@ -38,8 +39,9 @@ pub async fn lookup_provider_save(
     settings: LookupSettings,
     expected_revision: Revision,
 ) -> Reply<LookupSettingsRecord> {
-    library
-        .save_lookup_settings(expected_revision, &settings)
-        .await
-        .map_err(fail(Some(LOOKUP_PROVIDER_ID)))
+    let result = library.save_lookup_settings(expected_revision, &settings).await;
+    let args = serde_json::json!({ "settings": settings, "expectedRevision": expected_revision });
+    let id = Some(LOOKUP_PROVIDER_ID);
+    record_settings(&library, "lookup_provider_save", id, "Target lookup", args, &result).await;
+    result.map_err(fail(Some(LOOKUP_PROVIDER_ID)))
 }
