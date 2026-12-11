@@ -6657,6 +6657,7 @@
   "calibration_choices_col_lights": "Lights",
   "calibration_choices_col_calibration": "Calibration",
   "calibration_choices_captured": "Captured",
+  "calibration_choices_lights_night": "Lights' night",
   "calibration_choices_apart": "Apart",
   "calibration_choices_rotation_delta": "Rotation difference",
   "calibration_choices_no_match": "No match found yet",

@@ -31,7 +31,7 @@ import { Pill } from "@/components/app/pill"
 import { PlaceLink } from "@/components/app/previews"
 import { StatusBadge } from "@/components/app/status"
 import type { RunOutcome } from "@/components/app/run-result"
-import { formatDateTime, formatDegrees } from "@/lib/format"
+import { formatDateTime, formatDegrees, formatNight } from "@/lib/format"
 import { type MessageRef, type Messages, joinRefs, msg, say } from "@/lib/i18n"
 import {
   CHOICE_STATE_NAME,
@@ -141,10 +141,10 @@ function EvidenceDetail({ row, evidence, label }: { row: CalibrationChoiceRow; e
   ]
   const facts = [
     { label: m.calibration_choices_captured(), value: evidence.capturedAt === null ? <UnknownValue /> : formatDateTime(evidence.capturedAt) },
+    ...(evidence.lightsNight === undefined ? [] : [{ label: m.calibration_choices_lights_night(), value: evidence.lightsNight === null ? <UnknownValue /> : formatNight(evidence.lightsNight) }]),
     { label: m.calibration_choices_apart(), value: say(m, apartRef(row.kind, evidence.apart)) },
-    ...(row.kind === "flat"
-      ? [{ label: m.calibration_choices_rotation_delta(), value: evidence.rotationDeltaDeg === null ? <UnknownValue /> : formatDegrees(evidence.rotationDeltaDeg) }]
-      : []),
+    // An unknown difference is the Rotation check's own row; the fact names only a difference the host knows.
+    ...(row.kind === "flat" && evidence.rotationDeltaDeg !== null ? [{ label: m.calibration_choices_rotation_delta(), value: formatDegrees(evidence.rotationDeltaDeg) }] : []),
   ]
   return (
     <div className="space-y-2 py-1">

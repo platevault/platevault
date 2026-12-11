@@ -51,6 +51,8 @@ export type CalibrationSource = { type: "master"; masterId: string; versionId: s
 export interface MatchEvidence {
   /** The calibration's capture time; the lights' is the session's start. Null when the library records none. */
   capturedAt: string | null
+  /** The lights' observing night (`YYYY-MM-DD`), shown beside the calibration's capture; null when unknown, omitted where a host doesn't show it. */
+  lightsNight?: string | null
   /** Flats: observing nights apart; darks and bias: days apart. Either direction. Null when either date is unknown. */
   apart: number | null
   /** Flats: the ROTATANG difference to the lights; null when unknown. */
@@ -66,8 +68,8 @@ export interface MatchEvidence {
 export type CalibrationChoice =
   | { state: "waiting" }
   | { state: "suggested"; source: CalibrationSource; evidence: MatchEvidence }
-  | { state: "pinned"; source: CalibrationSource; evidence: MatchEvidence; at: string; by: "matching" | "user" }
-  | { state: "none"; at: string; by: "user" | "camera-default" }
+  | { state: "pinned"; source: CalibrationSource; evidence: MatchEvidence; at?: string; by: "matching" | "user" }
+  | { state: "none"; at?: string; by: "user" | "camera-default" }
 
 /** A pinned file now: intact, or changed, missing or unreadable (the pin stays). */
 export type PinHealth = "ok" | "changed" | "missing" | "unreadable"
