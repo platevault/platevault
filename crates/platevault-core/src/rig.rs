@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use persistence_library::ReadSnapshot;
 use uuid::Uuid;
 
 use crate::library::Library;
@@ -49,6 +50,12 @@ fn rig(equipment: Equipment, filters: RigFilters) -> Rig {
         equipment,
         filters,
     }
+}
+
+/// [`Library::rig`] read in `snapshot`.
+pub(crate) async fn rig_in(snapshot: &mut ReadSnapshot, id: Uuid) -> Result<Rig, LibraryError> {
+    let (equipment, filters) = snapshot.rig(id).await?;
+    Ok(rig(equipment, filters))
 }
 
 impl Library {

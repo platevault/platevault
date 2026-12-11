@@ -27,14 +27,15 @@ use platevault_core::tonight::{Tonight, TonightQuery};
 use platevault_core::{
     CalendarExportOutcome, CalendarExportReview, DefaultSiteSaved, EnableReminders, ErrorResponse,
     ExportSelection, HomeCriteria, LibraryError, PlanCalendarQuery, PlanCalendarReview,
-    PlanCriteria, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus,
-    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, TargetPlan, WindowQuery,
+    PlanCriteria, PlanRecord, PlanningSites, ReminderInput, ReminderLeadTime, ReminderReview,
+    ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, WindowQuery,
     WindowSet,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+use time::Date;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
@@ -188,24 +189,85 @@ pub async fn planning_compute_windows(
     library.compute_windows(&query).await.map_err(fail(Some(query.target_id)))
 }
 
-/// Mark or unmark a saved Target as Planned. The Target record and its
-/// decision revision stay unchanged, and no reminder is enabled.
+/// A night's plan (D-W151): its Targets in schedule order and its revision,
+/// which the next write expects. A night with no plan reads empty at
+/// revision 0. `night` is the site-local evening date, `YYYY-MM-DD`.
 ///
 /// # Errors
-/// `NotFound` for an unknown Target; `Conflict` for a stale mark revision.
+/// `InvalidInput` naming `night` when it is not a date.
+#[tauri::command]
+#[specta::specta]
+pub async fn planning_plan(library: State<'_, Arc<Library>>, night: String) -> Reply<PlanRecord> {
+    let night = plan_night(&night).map_err(fail(None))?;
+    library.catalog().night_plan(night).await.map_err(fail(None))
+}
+
+/// Add a saved Target to a night's plan (Add to plan) or remove it (Remove
+/// from plan) at the plan's revision. The Target record and its decision
+/// revision stay unchanged, and no reminder is enabled.
+///
+/// # Errors
+/// `InvalidInput` naming `night` when it is not a date; `NotFound` for an
+/// unknown Target; `Conflict` naming the night's plan for a stale revision.
 #[tauri::command]
 #[specta::specta]
 pub async fn planning_set_planned(
     library: State<'_, Arc<Library>>,
     target_id: Uuid,
+    night: String,
     planned: bool,
     expected_revision: Revision,
-) -> Reply<TargetPlan> {
+) -> Reply<PlanRecord> {
+    let night = plan_night(&night).map_err(fail(Some(target_id)))?;
     library
         .catalog()
-        .set_target_planned(target_id, planned, expected_revision)
+        .set_night_planned(target_id, night, planned, expected_revision)
         .await
         .map_err(fail(Some(target_id)))
+}
+
+/// Clear a night's plan at its revision; the plan keeps its moved revision.
+///
+/// # Errors
+/// `InvalidInput` naming `night` when it is not a date; `Conflict` naming
+/// the night's plan for a stale revision.
+#[tauri::command]
+#[specta::specta]
+pub async fn planning_delete_plan(
+    library: State<'_, Arc<Library>>,
+    night: String,
+    expected_revision: Revision,
+) -> Reply<PlanRecord> {
+    let night = plan_night(&night).map_err(fail(None))?;
+    library.catalog().delete_night_plan(night, expected_revision).await.map_err(fail(None))
+}
+
+fn plan_night(night: &str) -> Result<Date, LibraryError> {
+    let invalid = || {
+        LibraryError::invalid_field("night", format!("night {night:?} is not a YYYY-MM-DD date"))
+    };
+    // The parser accepts a signed year such as `-0001`, which the catalog's
+    // night key refuses; only four plain digits make a year here.
+    if !night.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return Err(invalid());
+    }
+    Date::parse(night, time::macros::format_description!("[year]-[month]-[day]"))
+        .map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_night;
+
+    #[test]
+    fn a_night_is_a_plain_four_digit_year_date() {
+        assert_eq!(plan_night("2026-10-24").unwrap(), time::macros::date!(2026 - 10 - 24));
+        for night in ["-0001-01-01", "+2026-10-24", "2026-13-01", "tonight", ""] {
+            let error = plan_night(night).unwrap_err();
+            assert_eq!(error.code().as_str(), "invalid_input", "{night:?}: {error}");
+            assert!(error.to_string().contains("night"), "{night:?}: {error}");
+        }
+    }
 }
 
 /// Review reminder activation against the default site. Writes nothing.

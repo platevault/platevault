@@ -16,12 +16,14 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
+use persistence_library::ReadSnapshot;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::goal_grades::{band_grade, MoonKey};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext, TargetNight};
+use crate::rig::rig_in;
 use crate::targets::TargetQuery;
 use crate::{
     AngularSize, Band, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue, DarknessWindow,
@@ -215,45 +217,27 @@ impl Library {
     }
 
     /// The saved Moon-avoidance curve of each band the selection's Filters
-    /// strip shows, with its band, in strip order.
+    /// strip shows, with its band, in strip order, from one snapshot.
     pub(crate) async fn strip_curves(
         &self,
         selection: RigSelection,
     ) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
-        let (_, strip) = self.targets_rigs(selection).await?;
-        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
-        Ok(strip.iter().map(|band| (*band, avoidance.curve(*band))).collect())
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let curves = strip_curves_in(&mut snapshot, selection).await?;
+        snapshot.release().await?;
+        Ok(curves)
     }
 
     /// The rigs a selection names, each with its bands and field of view,
-    /// and the Filters strip: all seven bands with no rig, else the union of
-    /// the rigs' bands in display order (PLAN-TGT-FR-06).
+    /// and the Filters strip, from one snapshot ([`targets_rigs_in`]).
     async fn targets_rigs(
         &self,
         selection: RigSelection,
     ) -> Result<(Vec<TargetsRig>, Vec<Band>), LibraryError> {
-        let ids = match selection {
-            RigSelection::None => return Ok((Vec::new(), BANDS.to_vec())),
-            RigSelection::Rig { equipment_id } => vec![equipment_id],
-            RigSelection::Project { project_id } => {
-                self.catalog().project(project_id).await?.rig_ids
-            }
-        };
-        let mut rigs = Vec::with_capacity(ids.len());
-        for id in ids {
-            let rig = self.rig(id).await.map_err(|error| error.concerning(id))?;
-            rigs.push(TargetsRig {
-                equipment_id: rig.equipment.id,
-                name: rig.equipment.name,
-                bands: rig.bands,
-                field_of_view: rig.field_of_view,
-            });
-        }
-        let strip = BANDS
-            .into_iter()
-            .filter(|band| rigs.iter().any(|rig| rig.bands.contains(band)))
-            .collect();
-        Ok((rigs, strip))
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let rigs = targets_rigs_in(&mut snapshot, selection).await?;
+        snapshot.release().await?;
+        Ok(rigs)
     }
 
     /// Search My targets, the bundled catalogues and SIMBAD. Case and
@@ -453,10 +437,7 @@ impl Library {
         if let Some(id) = id {
             return self.catalog().site(id).await.map(Some);
         }
-        match self.catalog().list_sites().await?.default_site_id {
-            Some(default) => self.catalog().site(default).await.map(Some),
-            None => Ok(None),
-        }
+        self.catalog().default_site().await
     }
 
     /// Every saved Target record by id.
@@ -1041,6 +1022,43 @@ fn digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
         run.push(digit);
     }
     run
+}
+
+/// [`Library::strip_curves`] read in `snapshot`.
+pub(crate) async fn strip_curves_in(
+    snapshot: &mut ReadSnapshot,
+    selection: RigSelection,
+) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
+    let (_, strip) = targets_rigs_in(snapshot, selection).await?;
+    let avoidance = snapshot.workflow_settings().await?.0.moon_avoidance;
+    Ok(strip.iter().map(|band| (*band, avoidance.curve(*band))).collect())
+}
+
+/// The rigs a selection names, each with its bands and field of view, and
+/// the Filters strip: all seven bands with no rig, else the union of the
+/// rigs' bands in display order (PLAN-TGT-FR-06), read in `snapshot`.
+async fn targets_rigs_in(
+    snapshot: &mut ReadSnapshot,
+    selection: RigSelection,
+) -> Result<(Vec<TargetsRig>, Vec<Band>), LibraryError> {
+    let ids = match selection {
+        RigSelection::None => return Ok((Vec::new(), BANDS.to_vec())),
+        RigSelection::Rig { equipment_id } => vec![equipment_id],
+        RigSelection::Project { project_id } => snapshot.project(project_id).await?.rig_ids,
+    };
+    let mut rigs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let rig = rig_in(snapshot, id).await.map_err(|error| error.concerning(id))?;
+        rigs.push(TargetsRig {
+            equipment_id: rig.equipment.id,
+            name: rig.equipment.name,
+            bands: rig.bands,
+            field_of_view: rig.field_of_view,
+        });
+    }
+    let strip =
+        BANDS.into_iter().filter(|band| rigs.iter().any(|rig| rig.bands.contains(band))).collect();
+    Ok((rigs, strip))
 }
 
 #[cfg(test)]

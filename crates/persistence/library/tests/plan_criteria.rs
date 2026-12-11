@@ -73,7 +73,10 @@ async fn a_fresh_catalog_reads_the_seed_at_revision_1() {
 /// that version created it: the schema modules of the commit that shipped it,
 /// joined in `SCHEMA` order (`fixtures/catalog_v<N>.sql`). A new version adds
 /// its predecessor here.
-const KNOWN_VERSIONS: [(i64, &str); 1] = [(30, include_str!("fixtures/catalog_v30.sql"))];
+const KNOWN_VERSIONS: [(i64, &str); 2] = [
+    (30, include_str!("fixtures/catalog_v30.sql")),
+    (31, include_str!("fixtures/catalog_v31.sql")),
+];
 
 /// The site [`old_catalog`] saves.
 const OLD_SITE: Uuid = Uuid::from_u128(0x5);
@@ -97,6 +100,34 @@ async fn old_catalog(db: &Path, version: i64, home: Option<&str>, moon: Option<s
             .await
             .unwrap();
     assert_eq!(recorded, version, "the fixture records its own version");
+    if version >= 31 {
+        // From version 31 a catalog's creation seeds the library criteria;
+        // the DDL alone does not, so copy the row a fresh catalog seeds.
+        let fresh = Fixture::new();
+        Catalog::open(&fresh.db).await.unwrap().close().await.unwrap();
+        let mut seeded = raw(&fresh.db).await;
+        let row: (f64, String, String, i64, i64, String) = sqlx::query_as(
+            "SELECT min_altitude_deg, darkness, moon, min_duration_minutes, revision, updated_at \
+             FROM library_plan_criteria WHERE id = 1",
+        )
+        .fetch_one(&mut seeded)
+        .await
+        .unwrap();
+        seeded.close().await.unwrap();
+        sqlx::query(
+            "INSERT INTO library_plan_criteria (id, min_altitude_deg, darkness, moon, \
+             min_duration_minutes, revision, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(row.0)
+        .bind(row.1)
+        .bind(row.2)
+        .bind(row.3)
+        .bind(row.4)
+        .bind(row.5)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
     sqlx::query(
         "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, time_zone, \
          revision, created_at, updated_at) VALUES (?1, 'Backyard', 52, 5, 'UTC', 1, 'x', 'x')",
