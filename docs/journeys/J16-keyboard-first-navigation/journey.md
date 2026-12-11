@@ -37,15 +37,16 @@ trace:
 ## Goal
 
 An efficiency-focused user drives PlateVault primarily without a mouse: jump
-to any page or entity from anywhere, traverse and act on list rows, manage
-persistent panel layout, and pop the current view into its own OS window for
-long-running work. Done means every one of those actions is reachable,
+to any page or entity from anywhere, traverse and act on list rows, and keep
+the sidebar layout across restarts. Done means every one of those actions is reachable,
 operable, and observable using only the keyboard, from any page.
 
 ## Preconditions
 
-- P1: The app is running with the main window focused; any library state
-  (empty or populated) is sufficient to reach every step.
+- P1: The app is running with the main window focused and Single-key
+  shortcuts switched on (Settings). The library holds at least one session,
+  so Sessions has a row that can be selected and is not yet selected (S3, S4).
+  Other steps need no particular library state.
 - P2: For the command palette's entity-search results (S1) to return
   non-empty results, at least one target, session, or project exists;
   otherwise the palette still opens and still lists pages/actions.
@@ -54,45 +55,59 @@ operable, and observable using only the keyboard, from any page.
 
 ### S1 — Open the command palette from anywhere {#S1}
 - **Do:** Press Ctrl+K (Cmd+K on macOS) from any page; type to filter; press
-  Enter on a highlighted entry; press Escape.
+  Escape. Note the page and the focused control, then press Ctrl/Cmd+K again
+  from that control, filter, and press Enter on a highlighted entry.
 - **Expect:** The palette opens as a dialog. It lists pages, actions and
   entities in per-feature groups; the navigation group is `Go to`. Filtering
   matches each typed word against a result's label, its alias text and its
-  group. Enter on the highlighted result opens or runs it, the same as a
-  click. Escape closes the palette without navigating and returns focus to
-  its opener. The palette lists no unavailable destination.
+  group. Escape closes the open palette without navigating: the route is
+  unchanged and focus returns to the control that held it. Enter on the
+  highlighted result then closes the palette and opens or runs it, the same
+  as a click; a page entry navigates first so focus lands on the new page.
+  The palette lists no unavailable destination.
 - **Expect (negative):** A compact query such as `M31` is not promised to
   find a spaced designation such as `M 31`; FR-042 does not require it.
   A second Ctrl/Cmd+K is not promised to close the palette; only Escape is.
 - **Trace:** `specs/063-clean-rebuild-contract/spec.md:202-203` (FR-042,
   FR-042-AC-01); `apps/desktop-ui/src/app/shortcuts.tsx:156`;
   `apps/desktop-ui/src/components/app/palette.tsx:39-44`;
-  `apps/desktop-ui/src/app/command-palette.tsx:8-11`.
+  `apps/desktop-ui/src/app/command-palette.tsx:62-79` (Go to and Actions
+  groups), `:92-101` (Enter navigates, closes, then runs),
+  `:105` (Escape and outside-close call `closePanel`).
 
 ### S2 — Palette actions run in the one app window {#S2}
 - **Do:** Open the palette and read its Actions group.
-- **Expect:** The Actions group holds the same actions as the toolbar's More
-  menu, each with one label, shortcut and run. All app routes render in one
-  mounted window, so there is no pop-out action.
+- **Expect:** The Actions group is built from the same app action descriptors
+  as the toolbar's More menu, so an action they share has one label, shortcut
+  and run. The lists differ: More omits Theme and adds a Theme submenu, and
+  the palette also lists feature actions such as Import. All app routes render
+  in one mounted window, so there is no pop-out action.
 - **Expect (negative):** The palette has no `Open in new window` action, and
   nothing opens a second window.
 - **Trace:** `specs/063-clean-rebuild-contract/spec.md:202`;
-  `apps/desktop-ui/src/app/shell.tsx:227`;
-  `apps/desktop-ui/src/app/command-palette.tsx:8-11`.
+  `apps/desktop-ui/src/app/shell.tsx:120-124` (More uses the app actions
+  minus `theme`); `apps/desktop-ui/src/app/command-palette.tsx:71-78`
+  (palette Actions: app actions plus contributed feature actions);
+  `apps/desktop-ui/src/features/library/shell.tsx:18` (Import).
 
 ### S3 — Traverse a list page by keyboard {#S3}
-- **Do:** Tab to a list page's table, move the focused row with ArrowUp and
+- **Do:** On Sessions, Tab to the table, move the focused row with ArrowUp and
   ArrowDown, then press Home and End; press Space, then Enter, on a focused
   row; separately, Tab to a sortable column header and activate it.
 - **Expect:** Arrow keys move focus row-to-row without a pointer; Home moves
-  focus to the first row and End to the last. Space selects the focused row
-  and keeps the list open. Enter opens the row (its row action or primary
+  focus to the first row and End to the last. Space toggles the focused row's
+  selection (an unselected row becomes selected) and keeps the list open. Enter opens the row (its row action or primary
   action). The focused row and every Tab-reachable control show a visible
   focus ring; sortable headers are keyboard-reachable and expose `aria-sort`
   when active.
 - **Expect (negative):** Moving focus with the arrow keys alone neither
   selects nor opens a row. Space does not open a row.
-- **Trace:** `apps/desktop-ui/src/components/app/data-table.tsx:768,807-813`.
+  With Single-key shortcuts off, or on a row that cannot be selected, Space
+  does nothing; a second Space on a selected row clears it.
+- **Trace:** `apps/desktop-ui/src/components/app/data-table.tsx:768`;
+  `:807-819` (Enter opens via `onRowClick` or the primary action; Space calls
+  `toggleRow` only when the table has selection, `singleKeyShortcuts` is on
+  and the row `canSelect`, so it toggles).
 
 ### S4 — Open a row's route by keyboard {#S4}
 - **Do:** On Sessions, focus a row and press Enter; then use ArrowDown and
@@ -101,18 +116,24 @@ operable, and observable using only the keyboard, from any page.
   (`#/sessions/<id>`). No detail dock opens beside the list.
 - **Expect (negative):** ArrowDown and Escape on the opened route neither
   re-target nor dismiss a dock, because none exists; the route stays active.
-- **Trace:** `apps/desktop-ui/src/features/library/sessions-page.tsx:161`.
+- **Trace:** `apps/desktop-ui/src/features/library/sessions-page.tsx:161`;
+  `apps/desktop-ui/src/components/app/data-table.tsx:812-814` (Enter runs
+  `onRowClick`).
 
 ### S5 — Layout choices persist across restart {#S5}
 - **Do:** Collapse the sidebar to the rail, then restart the app. Open
   Activity from the source list.
-- **Expect:** The sidebar is still the rail after restart. In the rail each
+- **Expect:** The collapsed choice is saved in local storage when toggled and
+  read back at startup, so the sidebar is still the rail after restart. In the rail each
   link keeps its accessible name and shows its name in a custom tooltip.
-  Activity is a main destination: a page with an Activity history table.
+  Activity is a main destination: a page whose table lists the operation history.
 - **Expect (negative):** Rail links carry no native `title` tooltip, and
   Activity is not an expandable log panel.
 - **Trace:** `apps/desktop-ui/src/components/app/nav-list.tsx:137-138`;
   `apps/desktop-ui/src/app/navigation.ts:55`;
+  `apps/desktop-ui/src/app/ui-state.ts:27,44-50` (sidebar choice persisted
+  and restored); `apps/desktop-ui/src/features/settings/activity-page.tsx:79`
+  (history table);
   `specs/063-clean-rebuild-contract/spec.md:202`.
 
 ### S6 — Overlays trap focus and close on Escape {#S6}
@@ -137,9 +158,10 @@ operable, and observable using only the keyboard, from any page.
 ## Success criteria
 
 - SC1: Ctrl/Cmd+K opens the palette from every page, and it lists no unavailable destination (S1).
-- SC2: 100% of rows on a list page are reachable via ArrowUp/ArrowDown (or
-  directly via Home/End for the first/last row), selectable with Space and
-  openable with Enter without a pointer (S3).
+- SC2: 100% of rows on Sessions are reachable via ArrowUp/ArrowDown (or
+  directly via Home/End for the first/last row), selectable with Space (when
+  the row allows selection and Single-key shortcuts are on) and openable with
+  Enter without a pointer (S3).
 - SC3: Sidebar collapse/expand state matches its pre-restart value 100% of
   the time after an app restart (S5).
 - SC4: The palette offers no pop-out action; every route stays in the one app window (S2).
@@ -192,8 +214,12 @@ operable, and observable using only the keyboard, from any page.
   scope, without arrowing through the rows in between.
   Evidence: PR #1175 (closes #1138) · by: journey-scribe (intent-gated)
 
-- **Δ5** 2026-12-11 · S1, S2, S3, S4, S5 · behavior-change
-  S1-S5 now follow the rebuild shell: a per-feature palette with no
+- **Δ5** 2026-12-11 · Goal, P1, S1, S2, S3, S4, S5 · behavior-change
+  Review fixes: S1 tests Escape from an open palette, then Enter from a
+  reopened one; S2 says shared actions use the same descriptors, not that the
+  menus match; S3 selects with Space only on a selectable Sessions row with
+  Single-key shortcuts on; P1 requires a Sessions row; the Goal drops pop-out;
+  each rewritten step cites `apps/desktop-ui` source. S1-S5 now follow the rebuild shell: a per-feature palette with no
   second-chord close, no pop-out window, Space selects and Enter opens a row,
   a row opens its route with no detail dock, and the rail shows a custom
   tooltip with Activity as a page. SC1, SC2 and SC4 follow.
