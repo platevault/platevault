@@ -84,8 +84,5 @@ The project's **Wrap up** can show that **The archive stopped before it finished
 1. Go to **Settings** › **About**.
 2. Copy the **Version** under **This build**.
 3. Copy the folder under **Data** › **Stored in**.
-4. Find the log files. PlateVault writes one file a day, named `plate-vault.log.` and the date:
-   - Windows: `%LOCALAPPDATA%\dev.astro-plan.astro-library-manager\logs`
-   - macOS: `~/Library/Logs/dev.astro-plan.astro-library-manager`
-   - Linux: `~/.local/share/dev.astro-plan.astro-library-manager/logs`
-5. Add your operating system, the steps that led to the problem, and the log file for that day.
+4. If you started PlateVault from a terminal, copy the text it printed there. PlateVault writes its log to that terminal, not to a file.
+5. Add your operating system, the steps that led to the problem, and that text.

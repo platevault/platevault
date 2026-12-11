@@ -115,15 +115,17 @@ That folder sits inside PlateVault's data folder. PlateVault names each of its f
 
 Some folders appear only after you use the feature that writes them.
 
-If you start PlateVault with the `PV_DATA_DIR` environment variable set, PlateVault keeps that data in the `PV_DATA_DIR` folder instead.
+If PlateVault was started with the `PV_LIBRARY_DATA_DIR` environment variable set, its catalogue and settings are in that folder instead, and **Stored in** shows it.
 
 ## Remove your PlateVault data
 
 Removing this data deletes your catalogue and everything in it, such as projects and plans. You cannot undo it.
 
-1. Quit PlateVault, or uninstall it first.
-2. Delete each folder for your system in [Find your PlateVault data](#find-your-platevault-data).
-3. On Windows with the MSI installer, do this for each user who ran PlateVault.
+1. In PlateVault, open **Settings** > **About** and note the folder next to **Stored in**. That folder holds the catalogue you are about to delete.
+2. Quit PlateVault, or uninstall it.
+3. Delete each folder for your system in [Find your PlateVault data](#find-your-platevault-data).
+4. If the **Stored in** folder is not inside one of those folders, delete it as well.
+5. On Windows with the MSI installer, do this for each user who ran PlateVault.
 
 ## Keep your library when you uninstall
 
