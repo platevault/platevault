@@ -115,7 +115,8 @@ impl Catalog {
             let kept = match existing {
                 Some((recorded, rendered)) => {
                     fingerprint_matches(&asset.fingerprint, &from_json(&recorded)?)
-                        && from_json::<AppliedStretch>(&rendered)? == thumbnail.stretch
+                        && from_json::<AppliedStretch>(&rendered)?
+                            .shows(&thumbnail.stretch.request())
                 }
                 None => false,
             };

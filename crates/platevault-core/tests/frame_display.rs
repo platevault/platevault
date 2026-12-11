@@ -387,6 +387,77 @@ async fn thumbnail_renders_the_requested_display_stretch() {
     assert_eq!(shelf.manifest(), manifest, "sources are only read");
 }
 
+/// A stretch equal in value to a cached one is served from the cache whatever
+/// the sign of its zeros: the read and the write compare stretches alike, so
+/// no request stays Pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thumbnail_stretch_with_a_signed_zero_reads_the_cached_render() {
+    let shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let ids = shelf.assets();
+    let positive = Stretch::Linear { black: 0.0, white: 1.0 };
+    let negative = Stretch::Linear { black: -0.0, white: 1.0 };
+    let cached_positive = ready(settled_under(shelf.review(), &ids[..1], &positive).await);
+    let cached_negative = ready(settled_under(shelf.review(), &ids[1..], &negative).await);
+
+    let swapped = shelf.review().thumbnails(&ids[..1], &negative).await.unwrap();
+    assert_eq!(ready(swapped), cached_positive, "-0.0 reads the +0.0 render");
+    let swapped = shelf.review().thumbnails(&ids[1..], &positive).await.unwrap();
+    assert_eq!(ready(swapped), cached_negative, "+0.0 reads the -0.0 render");
+}
+
+/// Switching to another stretch and back serves the first render again
+/// without reading the source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn switching_stretches_back_reads_the_earlier_render_from_the_cache() {
+    let shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let ids = shelf.assets();
+    let linear = Stretch::Linear { black: 0.0, white: 4000.0 };
+    let auto = ready(settled(shelf.review(), &ids).await);
+    let stretched = ready(settled_under(shelf.review(), &ids, &linear).await);
+
+    #[cfg(unix)]
+    let readable: Vec<_> = (0..ids.len()).map(|index| lock_read(&shelf.path(index))).collect();
+    let back = shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap();
+    let again = shelf.review().thumbnails(&ids, &linear).await.unwrap();
+    #[cfg(unix)]
+    for (index, permissions) in readable.into_iter().enumerate() {
+        std::fs::set_permissions(shelf.path(index), permissions).unwrap();
+    }
+    assert_eq!(ready(back), auto, "Auto is served again with no decode");
+    assert_eq!(ready(again), stretched, "and so is Linear");
+}
+
+/// A frame that cannot be read serves only a render under the requested
+/// stretch; with none cached it reads Unavailable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_frame_serves_only_the_requested_stretch() {
+    let mut shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let ids = shelf.assets();
+    let linear = Stretch::Linear { black: 0.0, white: 4000.0 };
+    let auto = ready(settled(shelf.review(), &ids).await);
+    let stretched = ready(settled_under(shelf.review(), &ids[..1], &linear).await);
+    for index in 0..ids.len() {
+        std::fs::remove_file(shelf.path(index)).unwrap();
+    }
+    shelf.scan().await;
+
+    let entries = shelf.review().thumbnails(&ids, &linear).await.unwrap();
+    assert_eq!(
+        entries[0].state,
+        ThumbnailState::Ready { thumbnail: Box::new(stretched[0].clone()) }
+    );
+    assert!(
+        matches!(entries[1].state, ThumbnailState::Unavailable { .. }),
+        "only Auto is cached: {:?}",
+        entries[1].state
+    );
+    let mtf = Stretch::Mtf { shadows: 0.1, midtones: 0.25, highlights: 0.9 };
+    for entry in shelf.review().thumbnails(&ids, &mtf).await.unwrap() {
+        assert!(matches!(entry.state, ThumbnailState::Unavailable { .. }), "{entry:?}");
+    }
+    assert_eq!(ready(shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap()), auto);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn thumbnail_failure_response_excludes_path_and_os_diagnostic() {
     let shelf = Shelf::new(|root| write_star_frames(root, 1)).await;
