@@ -355,19 +355,33 @@ pub async fn resume_run(pool: &SqlitePool, plan_id: &str, run_id: &str) -> DbRes
 /// Transition a failed item back to `applying` (per-item retry within a run).
 /// Decrements items_failed.
 ///
+/// Compare-and-set on `failed`: returns `false`, and changes nothing, when the
+/// row was not `failed` (another Retry won), so only one caller may enqueue the
+/// attempt (astro_plan-x21gg R1).
+///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn item_retry_applying(pool: &SqlitePool, item_id: &str, plan_id: &str) -> DbResult<()> {
+pub async fn item_retry_applying(
+    pool: &SqlitePool,
+    item_id: &str,
+    plan_id: &str,
+) -> DbResult<bool> {
     let mut tx = pool.begin().await?;
 
-    sqlx::query(
+    let moved = sqlx::query(
         "UPDATE plan_items SET item_state = 'applying', item_stale = 0, failure_reason = NULL \
-         WHERE id = ? AND item_state = 'failed'",
+         WHERE id = ? AND plan_id = ? AND item_state = 'failed'",
     )
     .bind(item_id)
+    .bind(plan_id)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if moved != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
 
     sqlx::query(
         "UPDATE plans SET items_failed = items_failed - 1 WHERE id = ? AND items_failed > 0",
@@ -377,7 +391,7 @@ pub async fn item_retry_applying(pool: &SqlitePool, item_id: &str, plan_id: &str
     .await?;
 
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Undo [`item_retry_applying`]: put the item back to `failed` and restore the
@@ -447,8 +461,11 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
     Ok(ids)
 }
 
-/// Record a user's skip of one item that has not run, returning `false` when
-/// the row was neither `pending` nor `applying`.
+/// Record a user's skip of one item that has not run, as a compare-and-set on
+/// `pending` or `applying`. `still_current` runs inside the transaction after
+/// the UPDATE and before the commit; on `false` nothing is written. The caller
+/// passes its run generation's check there, so a Skip held across a pause and
+/// resume cannot mark a row the new run claimed (astro_plan-x21gg R3).
 ///
 /// An `applying` row here is one a start claim covers but the executor has not
 /// reached ([`claim_item_window`]), or a queued retry. The caller reserves the
@@ -470,16 +487,50 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn skip_pending_item(pool: &SqlitePool, plan_id: &str, item_id: &str) -> DbResult<bool> {
+pub async fn skip_pending_item(
+    pool: &SqlitePool,
+    plan_id: &str,
+    item_id: &str,
+    still_current: impl FnOnce() -> bool + Send,
+) -> DbResult<SkipWrite> {
+    #[cfg(any(test, feature = "test-fixture"))]
+    if test_fail::take(plan_id, test_fail::Point::SkipWrite) {
+        return Err(sqlx::Error::PoolTimedOut.into());
+    }
+    let mut tx = pool.begin().await?;
     let rows = sqlx::query(
         "UPDATE plan_items SET item_state = 'skipped' \
          WHERE id = ? AND plan_id = ? AND item_state IN ('pending', 'applying')",
     )
     .bind(item_id)
     .bind(plan_id)
-    .execute(pool)
-    .await?;
-    Ok(rows.rows_affected() == 1)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if rows != 1 {
+        tx.rollback().await?;
+        return Ok(SkipWrite::NotEligible);
+    }
+    // The UPDATE holds the write lock, so no other writer (a pause, a resume,
+    // a new run's claim) can commit until this tx ends: the check below and
+    // the commit see the same run.
+    if !still_current() {
+        tx.rollback().await?;
+        return Ok(SkipWrite::Stale);
+    }
+    tx.commit().await?;
+    Ok(SkipWrite::Skipped)
+}
+
+/// What [`skip_pending_item`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipWrite {
+    /// The `skipped` row is committed.
+    Skipped,
+    /// The row was neither `pending` nor `applying`; nothing changed.
+    NotEligible,
+    /// The caller's run ended before the commit; nothing changed.
+    Stale,
 }
 
 /// Most items one start claim covers (astro_plan-x21gg §3.2): after a crash up
@@ -530,13 +581,31 @@ pub async fn claim_item_window(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    // Nothing after the commit may fail the call: the caller needs the claimed
+    // ids to release them later (astro_plan-x21gg R5).
     if !claimed.is_empty() {
-        let mut conn = pool.acquire().await?;
-        if let Err(e) = checkpoint_intent(&mut conn).await {
-            tracing::warn!(error = %e, plan_id, "start-claim WAL checkpoint failed; the claim is committed to the WAL");
-        }
+        checkpoint_after_claim(pool, plan_id).await;
     }
     Ok((claimed, covered))
+}
+
+/// Best-effort WAL checkpoint after a committed claim; only logs.
+async fn checkpoint_after_claim(pool: &SqlitePool, plan_id: &str) {
+    #[cfg(any(test, feature = "test-fixture"))]
+    let acquired = if test_fail::take(plan_id, test_fail::Point::ClaimCheckpoint) {
+        Err(sqlx::Error::PoolTimedOut)
+    } else {
+        pool.acquire().await
+    };
+    #[cfg(not(any(test, feature = "test-fixture")))]
+    let acquired = pool.acquire().await;
+    let result = match acquired {
+        Ok(mut conn) => checkpoint_intent(&mut conn).await.map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, plan_id, "start-claim WAL checkpoint failed; the claim is committed to the WAL");
+    }
 }
 
 /// Give back start claims the run never used: put the listed items that are
@@ -556,6 +625,10 @@ pub async fn release_item_claims(
 ) -> DbResult<u64> {
     if item_ids.is_empty() {
         return Ok(0);
+    }
+    #[cfg(any(test, feature = "test-fixture"))]
+    if test_fail::take(plan_id, test_fail::Point::ReleaseClaims) {
+        return Err(sqlx::Error::PoolTimedOut.into());
     }
     let mut tx = pool.begin().await?;
     let mut released = 0;
@@ -1183,6 +1256,50 @@ pub async fn list_crash_interrupted_plans(pool: &SqlitePool) -> DbResult<Vec<Str
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
+/// Test-only failure injection for writes whose failure a test cannot cause
+/// from outside (astro_plan-x21gg B2, B6). Keyed by plan id, so parallel tests
+/// do not see each other's failures.
+#[cfg(any(test, feature = "test-fixture"))]
+pub mod test_fail {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+
+    /// Where a failure is injected.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Point {
+        /// The connection for the WAL checkpoint after a committed claim.
+        ClaimCheckpoint,
+        /// [`super::release_item_claims`], before its transaction.
+        ReleaseClaims,
+        /// [`super::skip_pending_item`], before its transaction.
+        SkipWrite,
+    }
+
+    static FAILS: Mutex<Option<HashMap<(String, Point), u32>>> = Mutex::new(None);
+
+    /// Make the next `times` calls at `point` for `plan_id` fail.
+    pub fn fail(plan_id: &str, point: Point, times: u32) {
+        FAILS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .insert((plan_id.to_owned(), point), times);
+    }
+
+    pub(super) fn take(plan_id: &str, point: Point) -> bool {
+        FAILS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .and_then(|m| m.get_mut(&(plan_id.to_owned(), point)))
+            .is_some_and(|left| {
+                let fail = *left > 0;
+                *left = left.saturating_sub(1);
+                fail
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1438,7 +1555,10 @@ mod tests {
         db.migrate().await.unwrap();
         setup_with_approved_plan(&db, "p-ls", 2).await;
         cas_approved_to_applying(db.pool(), "p-ls", "run-ls", "test-token", 2, 2).await.unwrap();
-        assert!(skip_pending_item(db.pool(), "p-ls", "p-ls-item-0").await.unwrap());
+        assert_eq!(
+            skip_pending_item(db.pool(), "p-ls", "p-ls-item-0", || true).await.unwrap(),
+            SkipWrite::Skipped
+        );
         sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = 'p-ls-item-1'")
             .execute(db.pool())
             .await
@@ -1485,7 +1605,10 @@ mod tests {
         setup_with_approved_plan(&db, "p-cw", 40).await;
         cas_approved_to_applying(db.pool(), "p-cw", "run-cw", "test-token", 40, 40).await.unwrap();
         // item-4 is already skipped and must stay so.
-        assert!(skip_pending_item(db.pool(), "p-cw", "p-cw-item-4").await.unwrap());
+        assert_eq!(
+            skip_pending_item(db.pool(), "p-cw", "p-cw-item-4", || true).await.unwrap(),
+            SkipWrite::Skipped
+        );
 
         let (claimed, covered) =
             claim_item_window(db.pool(), "p-cw", "p-cw-item-2", CLAIM_WINDOW).await.unwrap();

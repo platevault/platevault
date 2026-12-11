@@ -4,8 +4,9 @@ use super::{
     plans_repo, recovery_holds_plan, resolve_root_path, spawn_executor_run, ActiveRun,
     CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
     ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
-    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipSet, Source,
-    SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
+    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipReservation,
+    SkipSet, Source, SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf,
+    TOPIC_PLAN_APPLYING_RESUMED,
 };
 
 // ── startup sweep ────────────────────────────────────────────────────────────
@@ -658,46 +659,68 @@ pub async fn skip_plan_item(
     })?;
 
     // Reserve the skip in memory first, atomically with the executor's start
-    // check: once the executor has started the item, the reservation is
+    // check: once the executor has reached the item, the reservation is
     // refused and its outcome stands. A skip can then never land on an item
-    // that ran (astro_plan-x21gg PR-B; this replaces PR-A's rule that the
-    // outcome overwrote a late skip).
-    if !skip_set.try_skip(item_id) {
-        return Err(ContractError::new(
-            ErrorCode::ItemNotPending,
-            format!("item {item_id} has already started; it was not skipped"),
-            ErrorSeverity::Blocking,
-            false,
-        ));
+    // that ran (astro_plan-x21gg PR-B). A reservation has one owner: a second
+    // Skip of the same item is refused, never told it succeeded, and never
+    // withdraws the first caller's reservation (R1).
+    match skip_set.try_skip(item_id) {
+        SkipReservation::Reserved => {}
+        SkipReservation::Started => {
+            return Err(ContractError::new(
+                ErrorCode::ItemNotPending,
+                format!("item {item_id} has already started; it was not skipped"),
+                ErrorSeverity::Blocking,
+                false,
+            ));
+        }
+        SkipReservation::AlreadyReserved => {
+            return Err(skip_lost(item_id, "another Skip of this item is already in progress"));
+        }
+        SkipReservation::Closed => {
+            return Err(skip_lost(item_id, "the run stopped before the skip was recorded"));
+        }
     }
 
-    // Then commit the skip before the item stops being eligible to run. The
-    // SkipSet is what stops the live executor, but it is process memory that
-    // `resume_plan` rebuilds empty, so a pause or a crash between here and the
-    // executor reaching the item would otherwise put a deliberately skipped
-    // destructive item back on the forward pass. `resume_plan` and the
-    // executor's forward loop both treat a `skipped` row as terminal.
-    // If the write fails, withdraw the reservation. When the executor already
-    // consumed it, it records the item `skipped` itself, so the skip stands.
-    let persisted = match apply_repo::skip_pending_item(pool, plan_id, item_id).await {
-        Ok(persisted) => persisted,
-        Err(e) => {
-            if skip_set.withdraw(item_id) {
-                return Err(db_err(e));
-            }
-            true
+    #[cfg(test)]
+    super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::SkipReserved)
+        .await;
+
+    // Then commit the skip. The SkipSet is process memory that `resume_plan`
+    // rebuilds empty, so only a committed `skipped` row keeps a pause or a
+    // crash from putting the item back on the forward pass. Success is
+    // reported only once this call's own row commits: the executor consuming
+    // the reservation is no proof, its event may still be buffered (R2).
+    // The commit is bound to this run: once the set is closed, a resume may
+    // have claimed the row for a new run, so the write is refused (R3).
+    let write = apply_repo::skip_pending_item(pool, plan_id, item_id, || skip_set.is_open()).await;
+    if !matches!(write, Ok(apply_repo::SkipWrite::Skipped)) {
+        // Our own reservation only. `false` means the executor consumed it and
+        // skips the item in this run, but nothing durable says so.
+        let _ = skip_set.withdraw(item_id);
+    }
+    match write {
+        Ok(apply_repo::SkipWrite::Skipped) => {}
+        Ok(apply_repo::SkipWrite::NotEligible) => {
+            return Err(skip_lost(item_id, "the item is no longer pending"));
         }
-    };
-    if !persisted && skip_set.withdraw(item_id) {
-        return Err(ContractError::new(
-            ErrorCode::ItemNotPending,
-            format!("item {item_id} is no longer pending; it was not skipped"),
-            ErrorSeverity::Blocking,
-            false,
-        ));
+        Ok(apply_repo::SkipWrite::Stale) => {
+            return Err(skip_lost(item_id, "the run stopped before the skip was recorded"));
+        }
+        Err(e) => return Err(db_err(e)),
     }
 
     Ok(PlanItemSkipResponse { item_id: item_id.to_owned(), new_state: "skipped".to_owned() })
+}
+
+/// A Skip that lost its race: typed refusal, the item was not skipped.
+fn skip_lost(item_id: &str, why: &str) -> ContractError {
+    ContractError::new(
+        ErrorCode::PlanInvalidState,
+        format!("item {item_id} was not skipped: {why}"),
+        ErrorSeverity::Blocking,
+        true,
+    )
 }
 
 // ── retry_plan_item ───────────────────────────────────────────────────────────
@@ -783,8 +806,21 @@ pub async fn retry_plan_item(
         ));
     }
 
-    // Transition item back to applying in DB (failed → applying).
-    apply_repo::item_retry_applying(pool, item_id, plan_id).await.map_err(db_err)?;
+    #[cfg(test)]
+    super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::RetryRead).await;
+
+    // Transition item back to applying in DB (failed → applying), as a
+    // compare-and-set: only the caller whose UPDATE moved the row may enqueue
+    // the attempt. Another Retry that read `failed` too gets a refusal here,
+    // so it never enqueues a second run of the item (astro_plan-x21gg R1).
+    if !apply_repo::item_retry_applying(pool, item_id, plan_id).await.map_err(db_err)? {
+        return Err(ContractError::new(
+            ErrorCode::PlanInvalidState,
+            format!("item {item_id} is no longer failed; another retry already took it"),
+            ErrorSeverity::Blocking,
+            false,
+        ));
+    }
 
     // Enqueue for re-execution, and REFUSE unless the queue accepts it.
     //
@@ -807,7 +843,12 @@ pub async fn retry_plan_item(
     // and honest about not having run -- rather than stranded `applying`.
     let enqueued = {
         let registry = active_runs();
-        let queued = registry.get(plan_id).is_some_and(|run| run.retry_queue.push(item_id));
+        // A new attempt: the item may be skipped again until the executor
+        // reaches it (R4, starts are tracked per attempt).
+        let queued = registry.get(plan_id).is_some_and(|run| {
+            run.skip_set.rearm(item_id);
+            run.retry_queue.push(item_id)
+        });
         drop(registry);
         queued
     };

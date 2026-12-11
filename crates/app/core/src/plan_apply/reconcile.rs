@@ -171,6 +171,10 @@ pub(super) mod test_hook {
         BeforeWrite,
         /// Recovery committed, owner entry not yet dropped.
         AfterCommit,
+        /// `skip_plan_item`: reservation made, skip row not yet written.
+        SkipReserved,
+        /// `retry_plan_item`: item read `failed`, retry UPDATE not yet run.
+        RetryRead,
     }
 
     type Key = (String, Stage);

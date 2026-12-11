@@ -295,6 +295,12 @@ impl Default for CancellationToken {
 /// The use case injects skip requests between items; the executor checks
 /// before picking up each pending item.
 ///
+/// One set lives exactly as long as one executor run: it carries that run's
+/// generation, and [`SkipSet::close`] ends it when the executor returns. A
+/// resume builds a new set, so a Skip still holding an old set can tell its
+/// run is gone and refuse instead of writing over the new run's claims
+/// (astro_plan-x21gg R3).
+///
 /// Access is synchronous: each operation takes a `std::sync::Mutex` for a
 /// brief, non-blocking critical section (a `HashSet` insert/remove), so there
 /// is no need for an async lock — the guard is never held across an `.await`.
@@ -305,10 +311,27 @@ pub struct SkipSet {
 
 #[derive(Debug, Default)]
 struct SkipSetInner {
-    /// Ids the user asked to skip that the executor has not reached yet.
+    /// Ids the user asked to skip that the executor has not reached yet. Each
+    /// reservation has one owner: the Skip call that made it.
     skipped: HashSet<String>,
-    /// Ids the executor has started this run. A skip can no longer stop them.
+    /// Ids the executor has reached in their current attempt. A skip can no
+    /// longer stop them. A retry starts a new attempt ([`SkipSet::rearm`]).
     started: HashSet<String>,
+    /// Set once the run that owns this set has stopped executing.
+    closed: bool,
+}
+
+/// What [`SkipSet::try_skip`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipReservation {
+    /// This caller now owns the reservation.
+    Reserved,
+    /// Another Skip call already owns a reservation for the item.
+    AlreadyReserved,
+    /// The executor already reached the item in its current attempt.
+    Started,
+    /// The run that owned this set has stopped; nothing will consume a skip.
+    Closed,
 }
 
 impl SkipSet {
@@ -326,24 +349,30 @@ impl SkipSet {
         self.inner.lock().expect("skip-set mutex poisoned").skipped.insert(item_id.to_owned());
     }
 
-    /// Reserve a skip for an item the executor has not started, atomically
-    /// with [`SkipSet::take_or_start`]. Returns `false`, and records nothing,
-    /// when the item has already started: its outcome stands.
+    /// Reserve a skip for an item the executor has not reached, atomically
+    /// with [`SkipSet::take_or_start`]. Only [`SkipReservation::Reserved`]
+    /// records anything; the caller then owns the reservation and is the only
+    /// one that may [`SkipSet::withdraw`] it.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     #[must_use]
-    pub fn try_skip(&self, item_id: &str) -> bool {
+    pub fn try_skip(&self, item_id: &str) -> SkipReservation {
         let mut inner = self.inner.lock().expect("skip-set mutex poisoned");
-        if inner.started.contains(item_id) {
-            return false;
+        if inner.closed {
+            return SkipReservation::Closed;
         }
-        inner.skipped.insert(item_id.to_owned());
-        true
+        if inner.started.contains(item_id) {
+            return SkipReservation::Started;
+        }
+        if !inner.skipped.insert(item_id.to_owned()) {
+            return SkipReservation::AlreadyReserved;
+        }
+        SkipReservation::Reserved
     }
 
-    /// Withdraw a reservation made by [`SkipSet::try_skip`]. Returns `false`
-    /// when the executor had already consumed it.
+    /// Withdraw the caller's own reservation made by [`SkipSet::try_skip`].
+    /// Returns `false` when the executor had already consumed it.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned.
@@ -354,18 +383,43 @@ impl SkipSet {
 
     /// The executor's check before it runs an item: `true` when the user
     /// skipped it (the reservation is consumed), otherwise the item is marked
-    /// started, so a later [`SkipSet::try_skip`] refuses.
+    /// started. Either way the item is reached, so a later
+    /// [`SkipSet::try_skip`] refuses until a retry re-arms it.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn take_or_start(&self, item_id: &str) -> bool {
         let mut inner = self.inner.lock().expect("skip-set mutex poisoned");
-        if inner.skipped.remove(item_id) {
-            return true;
-        }
         inner.started.insert(item_id.to_owned());
-        false
+        inner.skipped.remove(item_id)
+    }
+
+    /// Start a new attempt for a queued retry: the item may be skipped again
+    /// until the executor reaches it.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    pub fn rearm(&self, item_id: &str) {
+        self.inner.lock().expect("skip-set mutex poisoned").started.remove(item_id);
+    }
+
+    /// End this set's run: every later [`SkipSet::try_skip`] refuses and
+    /// [`SkipSet::is_open`] reads `false`. Call once the executor returned.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    pub fn close(&self) {
+        self.inner.lock().expect("skip-set mutex poisoned").closed = true;
+    }
+
+    /// Whether the run that owns this set may still consume a skip.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        !self.inner.lock().expect("skip-set mutex poisoned").closed
     }
 }
 

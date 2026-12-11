@@ -3037,6 +3037,265 @@ async fn unused_claims_are_released_to_pending() {
     }
 }
 
+// ── x21gg review 2119-1: claim and skip races ────────────────────────────────
+
+use super::reconcile::test_hook::{HoldOwner, Stage as HoldStage};
+use persistence_plans::repositories::plan_apply::test_fail;
+
+/// An applying plan with `n` pending items and a fake run registered.
+async fn applying_plan(db: &Database, plan_id: &str, n: usize) {
+    insert_approved_plan_with_items(db, plan_id, n).await;
+    let count = i64::try_from(n).unwrap();
+    let run_id = format!("run-{plan_id}");
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", count, count)
+        .await
+        .unwrap();
+    register_fake_active_run(plan_id);
+}
+
+fn run_skip_set(plan_id: &str) -> SkipSet {
+    active_runs().get(plan_id).unwrap().skip_set.clone()
+}
+
+async fn count_items_in(db: &Database, plan_id: &str, state: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM plan_items WHERE plan_id = ? AND item_state = ?")
+        .bind(plan_id)
+        .bind(state)
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+}
+
+/// B1: two overlapping Skips of a claimed item. The second is refused, the
+/// first succeeds, and its reservation still stops the executor: a Skip that
+/// reports success never lets the item run.
+#[tokio::test]
+async fn two_overlapping_skips_leave_one_reservation_that_stops_the_item() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b1-two-skips";
+    applying_plan(&db, plan_id, 2).await;
+    let skip_set = run_skip_set(plan_id);
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    let first = format!("{plan_id}-item-0");
+    let second = format!("{plan_id}-item-1");
+    assert!(!skip_set.take_or_start(&first));
+    assert!(callbacks.on_item_start(&first).await, "the window claims the second item too");
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::SkipReserved);
+    let (pool, id) = (db.pool().clone(), second.clone());
+    let a = tokio::spawn(async move { skip_plan_item(&pool, "p-b1-two-skips", &id).await });
+    hold.wait_held().await;
+
+    // The second Skip is refused at its reservation, before the hold.
+    let b = skip_plan_item(db.pool(), plan_id, &second).await;
+    assert_eq!(
+        b.expect_err("the second Skip must not also succeed").code,
+        ErrorCode::PlanInvalidState
+    );
+    hold.release();
+    let a = a.await.unwrap().expect("the first Skip owns the reservation and commits");
+    assert_eq!(a.new_state, "skipped");
+    assert_eq!(item_state_and_reason(&db, &second).await.0, "skipped");
+    assert!(skip_set.take_or_start(&second), "the executor still finds the reservation");
+    active_runs().remove(plan_id);
+}
+
+/// B2: the executor consumed the reservation, but the Skip's own write
+/// failed. Skip must not report success: nothing durable records the skip,
+/// and a crash before the flush would leave the row eligible to run.
+#[tokio::test]
+async fn a_skip_whose_write_fails_is_not_success_even_if_the_executor_consumed_it() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-b2-failed-write";
+    applying_plan(&db, plan_id, 1).await;
+    let skip_set = run_skip_set(plan_id);
+    let item = format!("{plan_id}-item-0");
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::SkipReserved);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let skip = tokio::spawn(async move { skip_plan_item(&pool, "p-b2-failed-write", &id).await });
+    hold.wait_held().await;
+    assert!(skip_set.take_or_start(&item), "the executor consumes the reservation");
+    test_fail::fail(plan_id, test_fail::Point::SkipWrite, 1);
+    hold.release();
+
+    let result = skip.await.unwrap();
+    assert!(result.is_err(), "no committed skip row, so no success: {result:?}");
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "pending", "nothing was written");
+    active_runs().remove(plan_id);
+}
+
+/// B3: a Skip reserved in one run and delayed across pause and resume must
+/// not mark the item skipped after the resumed run claimed it.
+#[tokio::test]
+async fn a_skip_delayed_across_pause_and_resume_is_refused() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b3-stale-skip";
+    applying_plan(&db, plan_id, 1).await;
+    let old_set = run_skip_set(plan_id);
+    let item = format!("{plan_id}-item-0");
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::SkipReserved);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let skip = tokio::spawn(async move { skip_plan_item(&pool, "p-b3-stale-skip", &id).await });
+    hold.wait_held().await;
+
+    // The old run stops (pause) and a resume starts a new one, which claims
+    // the item and starts it.
+    old_set.close();
+    active_runs().remove(plan_id);
+    register_fake_active_run(plan_id);
+    let new_set = run_skip_set(plan_id);
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    assert!(!new_set.take_or_start(&item), "the new run has no skip for it");
+    assert!(callbacks.on_item_start(&item).await);
+    hold.release();
+
+    let err = skip.await.unwrap().expect_err("the old run's Skip is stale");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState);
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "applying", "the new claim stands");
+    active_runs().remove(plan_id);
+}
+
+/// B4: two Retries both read `failed`. The first is queued and drained; the
+/// second must not queue another attempt after its UPDATE changed no row.
+#[tokio::test]
+async fn a_second_retry_after_a_drain_is_refused_and_not_queued() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-b4-two-retries";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = ?")
+        .bind(&item)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let queue = active_runs().get(plan_id).unwrap().retry_queue.clone();
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryRead);
+    let (pool_a, id_a) = (db.pool().clone(), item.clone());
+    let a = tokio::spawn(async move { retry_plan_item(&pool_a, "p-b4-two-retries", &id_a).await });
+    hold.wait_held().await;
+    let (pool_b, id_b) = (db.pool().clone(), item.clone());
+    let b = tokio::spawn(async move { retry_plan_item(&pool_b, "p-b4-two-retries", &id_b).await });
+    hold.wait_held().await;
+
+    // Both read `failed`. The semaphore wakes them in order: A first.
+    hold.release();
+    a.await.unwrap().expect("the first Retry takes the item");
+    assert_eq!(queue.drain_all(), vec![item.clone()], "one attempt queued, then drained");
+
+    hold.release();
+    let err = b.await.unwrap().expect_err("the second Retry changed no row");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState);
+    assert!(queue.drain_all().is_empty(), "the losing Retry queued nothing");
+    active_runs().remove(plan_id);
+}
+
+/// B4: a queued retry of an item that failed earlier in the run can still be
+/// skipped before the retry starts.
+#[tokio::test]
+async fn a_queued_retry_can_be_skipped_before_it_starts() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-b4-skip-retry";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    let skip_set = run_skip_set(plan_id);
+    assert!(!skip_set.take_or_start(&item), "the first attempt started and then failed");
+    sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = ?")
+        .bind(&item)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("the retry is queued");
+
+    skip_plan_item(db.pool(), plan_id, &item).await.expect("the retry has not started");
+    assert!(skip_set.take_or_start(&item), "the drain skips it");
+    active_runs().remove(plan_id);
+}
+
+/// B5: with the auto-flush held, reaching the next window commits the last
+/// window's outcomes first, so at most one window (32) is ever `applying`.
+#[tokio::test]
+async fn at_most_one_claim_window_is_outstanding_across_a_boundary() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b5-one-window";
+    applying_plan(&db, plan_id, 64).await;
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    callbacks.hold_auto_flush();
+    for i in 0..32 {
+        let id = format!("{plan_id}-item-{i}");
+        assert!(callbacks.on_item_start(&id).await);
+        callbacks
+            .on_item_progress(ItemProgressEvent::terminal(id, "pending", "succeeded", None, None))
+            .await;
+    }
+    assert_eq!(callbacks.buffered_len(), 32, "the timer is held");
+    assert!(callbacks.on_item_start(&format!("{plan_id}-item-32")).await);
+
+    assert_eq!(count_items_in(&db, plan_id, "applying").await, 32, "one window only");
+    assert_eq!(count_items_in(&db, plan_id, "succeeded").await, 32, "the last one is committed");
+    active_runs().remove(plan_id);
+}
+
+/// B6: a checkpoint failure after the claim commits still returns the claim,
+/// so the run knows which items to release.
+#[tokio::test]
+async fn a_checkpoint_failure_after_the_claim_keeps_the_claimed_ids() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b6-checkpoint";
+    applying_plan(&db, plan_id, 3).await;
+    test_fail::fail(plan_id, test_fail::Point::ClaimCheckpoint, 1);
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    assert!(callbacks.on_item_start(&format!("{plan_id}-item-0")).await, "claim committed");
+    assert!(callbacks.release_unstarted_claims().await);
+    assert_eq!(count_items_in(&db, plan_id, "pending").await, 2, "unused claims went back");
+    active_runs().remove(plan_id);
+}
+
+/// B6: a failed release is retried, and if it keeps failing each item left
+/// `applying` gets a needs-review record instead of being dropped silently.
+#[tokio::test]
+async fn a_failed_claim_release_is_retried_then_recorded_for_review() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-b6-release";
+    applying_plan(&db, plan_id, 3).await;
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus.clone(),
+        plan_id.to_owned(),
+        "run-x".into(),
+        None,
+    );
+    assert!(callbacks.on_item_start(&format!("{plan_id}-item-0")).await);
+    test_fail::fail(plan_id, test_fail::Point::ReleaseClaims, 1);
+    assert!(callbacks.release_unstarted_claims().await, "the retry released them");
+    assert_eq!(count_items_in(&db, plan_id, "pending").await, 2);
+
+    let plan_id = "p-b6-release-fails";
+    applying_plan(&db, plan_id, 3).await;
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    assert!(callbacks.on_item_start(&format!("{plan_id}-item-0")).await);
+    test_fail::fail(plan_id, test_fail::Point::ReleaseClaims, 10);
+    assert!(!callbacks.release_unstarted_claims().await);
+    let review: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log_entry WHERE trigger = 'plan_item.claim_release_failed' \
+         AND payload LIKE ?",
+    )
+    .bind(format!("%{plan_id}%"))
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(review, 2, "one needs-review record per unreleased claim");
+    active_runs().remove("p-b6-release");
+    active_runs().remove(plan_id);
+}
+
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────
 
 /// `pause_run`'s last argument is `items_pending`. It received the settled sum

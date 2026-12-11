@@ -21,6 +21,11 @@ const FLUSH_ITEM_COUNT: usize = 100;
 /// Maximum wall-clock time between flushes, checked at item boundaries (no
 /// background timer thread).
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+/// Tries at releasing unused start claims before they are recorded as needing
+/// review.
+const RELEASE_ATTEMPTS: u32 = 3;
+/// Base wait between release tries; grows with each try.
+const RELEASE_BACKOFF: Duration = Duration::from_millis(50);
 
 // ── Buffered item ─────────────────────────────────────────────────────────────
 
@@ -121,20 +126,68 @@ impl PlanApplyCallbacks {
 
     /// Put back to `pending` the items this run claimed but never started, so
     /// a resume runs them and a cancel cancels them. Call after the executor
-    /// returned and [`Self::flush`] ran. A failure is logged: the items stay
-    /// `applying`, which a later recovery reports as interrupted.
-    pub(super) async fn release_unstarted_claims(&self) {
-        let unstarted: Vec<String> = {
+    /// returned and [`Self::flush`] ran. A failed release is retried; if it
+    /// still fails, each item gets a needs-review audit entry, so the items
+    /// left `applying` are never dropped silently (astro_plan-x21gg R5).
+    /// Returns whether every unused claim went back.
+    pub(super) async fn release_unstarted_claims(&self) -> bool {
+        let mut unstarted: Vec<String> = {
             let claims = self.claims.lock().expect("claims poisoned");
             claims.claimed.difference(&claims.started).cloned().collect()
         };
-        if let Err(e) = apply_repo::release_item_claims(&self.pool, &self.plan_id, &unstarted).await
-        {
-            tracing::error!(error = %e, plan_id = %self.plan_id, count = unstarted.len(), "could not release unused start claims; the items stay applying");
+        if unstarted.is_empty() {
+            return true;
+        }
+        unstarted.sort();
+        let mut last_error = None;
+        for attempt in 0..RELEASE_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(RELEASE_BACKOFF * attempt).await;
+            }
+            match apply_repo::release_item_claims(&self.pool, &self.plan_id, &unstarted).await {
+                Ok(_) => return true,
+                Err(e) => last_error = Some(e),
+            }
+        }
+        let error = last_error.map(|e| e.to_string()).unwrap_or_default();
+        self.record_unreleased_claims(&unstarted, &error).await;
+        false
+    }
+
+    /// Leave a needs-review audit record for each claim a release left
+    /// `applying`.
+    async fn record_unreleased_claims(&self, unstarted: &[String], error: &str) {
+        tracing::error!(%error, plan_id = %self.plan_id, items = ?unstarted, "could not release unused start claims; the items stay applying and need review");
+        for item_id in unstarted {
+            let entry = AuditLogEntry::new(
+                EntityType::FilesystemPlan,
+                deterministic_entity_id("plan_apply.claim_release", item_id),
+                "plan_item.claim_release_failed",
+                "system",
+                Outcome::Failed,
+                Severity::Workflow,
+                domain_core::ids::EntityId::new(),
+            )
+            .with_reason_code("needs_review")
+            .with_payload(json!({
+                "planId": self.plan_id,
+                "runId": self.run_id,
+                "itemId": item_id,
+                "error": error,
+            }));
+            if let Err(e) = audit_writes::insert_audit_entry(&self.pool, &entry).await {
+                tracing::error!(%item_id, error = %e, "needs-review record for an unreleased claim failed to persist");
+            }
         }
     }
 
     /// Claim the item's start window unless an earlier claim covers it.
+    ///
+    /// At most one claim window is outstanding: before a new window is
+    /// claimed, the outcomes buffered so far are committed. If that commit
+    /// fails, no new window is claimed and the item does not run, so a crash
+    /// leaves at most [`apply_repo::CLAIM_WINDOW`] claimed items to review
+    /// (astro_plan-x21gg R4).
     async fn claim_start(&self, item_id: &str) -> bool {
         {
             let mut claims = self.claims.lock().expect("claims poisoned");
@@ -142,6 +195,14 @@ impl PlanApplyCallbacks {
             if claims.claimed.contains(item_id) {
                 return true;
             }
+        }
+        if !self.flush().await {
+            tracing::error!(
+                item_id,
+                "outcomes of the last claim window are not committed; not claiming the next window"
+            );
+            self.claims.lock().expect("claims poisoned").started.remove(item_id);
+            return false;
         }
         match apply_repo::claim_item_window(
             &self.pool,
@@ -189,11 +250,14 @@ impl PlanApplyCallbacks {
     /// before `pause_run` / `complete_run` / batch-cancel). Swallows DB errors
     /// with a warning — the run still completes, matching the existing per-item
     /// best-effort error handling for plan_apply_events / audit rows.
-    pub(super) async fn flush(&self) {
+    ///
+    /// Returns whether the buffered outcomes are committed (`true` when there
+    /// was nothing to flush).
+    pub(super) async fn flush(&self) -> bool {
         let items = {
             let mut buf = self.buffer.lock().expect("flush buffer poisoned");
             if buf.items.is_empty() {
-                return;
+                return true;
             }
             let drained =
                 std::mem::replace(&mut buf.items, Vec::with_capacity(FLUSH_ITEM_COUNT + 1));
@@ -201,16 +265,16 @@ impl PlanApplyCallbacks {
             drained
         };
 
-        self.flush_items(items).await;
+        self.flush_items(items).await
     }
 
     #[expect(
         clippy::cognitive_complexity,
         reason = "batched item flush aggregating per-outcome counter deltas before one UPDATE"
     )]
-    async fn flush_items(&self, items: Vec<BufferedItem>) {
+    async fn flush_items(&self, items: Vec<BufferedItem>) -> bool {
         if items.is_empty() {
-            return;
+            return true;
         }
 
         // Compute deltas for the aggregated plans-counter UPDATE.
@@ -254,7 +318,7 @@ impl PlanApplyCallbacks {
                     item_count = items.len(),
                     "group-commit flush: begin tx failed; items lost from audit trail"
                 );
-                return;
+                return false;
             }
         };
 
@@ -269,7 +333,7 @@ impl PlanApplyCallbacks {
         .await
         {
             tracing::error!(error = %e, "group-commit flush: batch_flush_item_states failed");
-            return;
+            return false;
         }
 
         // plan_apply_events — one row per item.
@@ -332,7 +396,7 @@ impl PlanApplyCallbacks {
                 Err(retry_err) => {
                     tracing::error!(error = %retry_err, item_count = items.len(), "group-commit flush: retry also failed; recording divergence");
                     self.record_divergence(&items).await;
-                    return;
+                    return false;
                 }
             }
         }
@@ -389,6 +453,7 @@ impl PlanApplyCallbacks {
                 }),
             );
         }
+        true
     }
 
     /// GF-15: Single retry of the full flush transaction after initial commit

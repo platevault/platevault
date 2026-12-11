@@ -49,7 +49,7 @@ use domain_core::lifecycle::data_asset::EntityType;
 use fs_executor::ops::cas_check::CasSnapshot;
 use fs_executor::run::{
     execute_plan, ApplyOutcome, CancellationToken, ExecutorCallbacks, ExecutorItem,
-    ExecutorItemAction, ItemProgressEvent, RetryQueue, SkipSet, TerminalCounts,
+    ExecutorItemAction, ItemProgressEvent, RetryQueue, SkipReservation, SkipSet, TerminalCounts,
 };
 use persistence_core::DbError;
 use persistence_lifecycle::repositories::first_run as first_run_repo;

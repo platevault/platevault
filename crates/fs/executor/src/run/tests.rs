@@ -996,12 +996,45 @@ async fn an_uncommitted_claim_runs_nothing_and_pauses() {
 /// reserved and the executor consumes it.
 #[test]
 fn a_skip_races_the_start_atomically() {
+    use super::SkipReservation::{Closed, Reserved, Started};
     let set = SkipSet::new();
     assert!(!set.take_or_start("a"), "not skipped, so started");
-    assert!(!set.try_skip("a"), "a started item cannot be skipped");
-    assert!(set.try_skip("b"));
+    assert_eq!(set.try_skip("a"), Started, "a started item cannot be skipped");
+    assert_eq!(set.try_skip("b"), Reserved);
     assert!(set.take_or_start("b"), "the reserved skip is consumed");
-    assert!(set.try_skip("c"));
+    assert_eq!(set.try_skip("b"), Started, "a consumed skip is not reserved again");
+    assert_eq!(set.try_skip("c"), Reserved);
     assert!(set.withdraw("c"));
     assert!(!set.take_or_start("c"), "a withdrawn skip no longer applies");
+    set.close();
+    assert_eq!(set.try_skip("d"), Closed, "a stopped run takes no skip");
+    assert!(!set.is_open());
+}
+
+/// A reservation has one owner: a second Skip of the same item is refused
+/// and cannot withdraw the first one (astro_plan-x21gg B1).
+#[test]
+fn a_second_skip_of_a_reserved_item_is_refused() {
+    use super::SkipReservation::{AlreadyReserved, Reserved};
+    let set = SkipSet::new();
+    assert_eq!(set.try_skip("a"), Reserved);
+    assert_eq!(set.try_skip("a"), AlreadyReserved);
+    assert!(set.take_or_start("a"), "the first caller's reservation still stands");
+}
+
+/// Starts are tracked per attempt: a queued retry of an item that failed
+/// earlier in the run can be skipped until the executor reaches it again
+/// (astro_plan-x21gg B4).
+#[test]
+fn a_retry_rearms_the_skip_until_the_retry_starts() {
+    use super::SkipReservation::{Reserved, Started};
+    let set = SkipSet::new();
+    assert!(!set.take_or_start("a"), "first attempt started");
+    assert_eq!(set.try_skip("a"), Started);
+    set.rearm("a");
+    assert_eq!(set.try_skip("a"), Reserved, "the retry has not started");
+    assert!(set.take_or_start("a"), "the drain finds the skip");
+    set.rearm("a");
+    assert!(!set.take_or_start("a"), "a later retry starts");
+    assert_eq!(set.try_skip("a"), Started, "after the retry starts, skip refuses");
 }

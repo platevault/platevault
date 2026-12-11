@@ -357,6 +357,12 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
         let outcome =
             execute_plan(executor_items, &callbacks, &cancel_token, &skip_set, &retry_queue).await;
 
+        // The executor will consume no more skips: end this run's skip
+        // generation, so a Skip still in flight refuses before it commits
+        // rather than marking a row a later resume claims (astro_plan-x21gg
+        // R3). Before the flush, so the in-tx check sees it.
+        skip_set.close();
+
         // Mandatory flush: drain any items buffered in the last partial window
         // before the outcome branches below read cumulative plan counters.
         callbacks.flush().await;
@@ -365,7 +371,7 @@ pub(super) fn spawn_executor_run(params: SpawnExecutorParams) {
         // stopped it first), so they read `pending`, not maybe-started
         // (astro_plan-x21gg PR-B). After the flush, so started items already
         // hold their outcome.
-        callbacks.release_unstarted_claims().await;
+        let _ = callbacks.release_unstarted_claims().await;
 
         // Restore any retry accepted by this run but never executed (the
         // executor halted on cancel or pause before draining it). Runs BEFORE
