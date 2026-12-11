@@ -6049,6 +6049,7 @@
   "goal_edit_title": "Editar meta de {channel}",
   "project_all_rigs_added": "Todos os rigs estão no Projeto",
   "project_closed": "Projeto fechado",
+  "project_closed_edit_reason": "{closed} · {duplicate} ▸",
   "project_closed_notice": "Fechado em {date} · números das metas congelados",
   "project_col_below_bar": "Abaixo da barra",
   "project_col_channel_ratio": "Proporção de canais",

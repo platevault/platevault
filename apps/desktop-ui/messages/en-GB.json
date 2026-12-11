@@ -5653,6 +5653,7 @@
   "goal_edit_title": "Edit {channel} goal",
   "project_all_rigs_added": "All rigs are in the Project",
   "project_closed": "Project closed",
+  "project_closed_edit_reason": "{closed} · {duplicate} ▸",
   "project_closed_notice": "Closed {date} · goal figures frozen",
   "project_col_below_bar": "Below bar",
   "project_col_channel_ratio": "Channel ratio",
