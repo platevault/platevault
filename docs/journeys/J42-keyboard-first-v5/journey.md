@@ -1,7 +1,7 @@
 ---
 id: J42
 title: Work from launch to an open Project's View with the keyboard only
-version: 6
+version: 7
 status: draft
 last_reviewed: 2026-10-12
 actors: [primary-user]
@@ -16,12 +16,12 @@ The user works through PlateVault without a pointer. They launch it, find their
 way with the shortcuts list, go-to keys, the command palette and Back, act on
 rows through their menus and Enter, use search fields and sheets, and cancel
 running work from the status bar. Then they open a Project and use its steps to
-inspect Sessions, Calibrate, View and Output, and open Wrap up ▾. Shortcuts stay out of the way
+inspect Sessions, Calibrate, View and Output, and open its Wrap up dialog. Shortcuts stay out of the way
 while the user types, and nothing destructive happens without a confirmation
 that has focus.
 Done means:
 
-- From launch through the Project's Wrap up ▾ menu, every step is done with the keyboard. The pointer is never moved or clicked.
+- From launch through the Project's Wrap up dialog, every step is done with the keyboard. The pointer is never moved or clicked.
 - The open Project `NGC 7000 HOO` holds five Ready sessions with settled calibration and 214 lights in one group. Its View is not applied, and its Output folder is empty.
 - No keystroke typed into a field triggered a shortcut, and no keystroke trashed, moved or deleted anything.
 - After each dialog, menu or sheet closes, focus is back on the control that opened it.
@@ -131,7 +131,7 @@ Done means:
 - **Do:** Press **⌘K**, type `NGC 7000 HOO`, and press Enter on its highlighted Project result.
 - **Expect:**
   - The palette lists `NGC 7000 HOO` under Projects. Enter opens its Project page.
-  - The Project page offers the tabs Sessions, Calibrate, View and Output, and Wrap up ▾ in its header. Its first tab is Sessions.
+  - The Project page offers the tabs Sessions, Calibrate, View and Output, and the Project menu in its header. Its first tab is Sessions.
   - No step creates or names a processing run; frame Review remains in session intake.
 - **Expect (negative):** Typing in the palette's field triggers no shortcut.
 - **Trace:** PRJ-FR-07 · PRJ-FR-32 · FR-042, FR-042-AC-01, FR-042-AC-02 · D-W94 · astro-plan-ocyuc.5
@@ -164,13 +164,15 @@ Done means:
 - **Expect (negative):** Opening Output accepts no file and changes no folder.
 - **Trace:** PRJ-FR-07 · RES-FR-01 · RES-FR-02 · D-W98
 
-### S14 — Read the Project's Wrap up menu {#S14}
+### S14 — Open the Project's Wrap up dialog {#S14}
 
-- **Do:** Tab to **Wrap up ▾** in the Project header and press Enter. Move through the list with the arrow keys, then press Escape.
+- **Do:** Tab to the **Project** menu button in the Project header and press Enter. Move to **Wrap up…** with the arrow keys and press Enter. Read the dialog, then press Escape.
 - **Expect:**
-  - The list opens at once with Close, Clean up, Move to Trash and Archive in that order. Escape closes it and focus returns to Wrap up ▾.
+  - The Project menu lists Edit…, Duplicate… and Wrap up…. Wrap up… opens a dialog titled "Wrap up", and focus moves into it.
+  - The dialog opens on Clean up, and its step indicator reads Clean up, Move to Trash and Finish, in that order. Because the View is not applied, Proceed is disabled and names the pending change.
+  - Escape closes the dialog and focus returns to the Project menu button.
   - The Project remains open. Its sessions, View and Output are unchanged.
-- **Expect (negative):** Reading the menu runs no custody step and closes no Project.
+- **Expect (negative):** Reading the dialog runs no custody step, records no Wrap up step and closes no Project.
 - **Trace:** PRJ-FR-14 · PRJ-FR-15 · PRJ-FR-32 · D-W80 · D-W97
 
 ### S15 — Verify custody {#S15}
@@ -215,3 +217,6 @@ Done means:
 - **Δ6** 2026-12-10 · S14 · behavior-change
   Wrap up is one **Wrap up ▾** dropdown in the Project header, with no Wrap up stage, tab or step strip: it lists Close, Clean up, Move to Trash and Archive, each opening its own dialog with one confirm. Close closes the Project with no archive and leaves every file in place; an old Wrap up link opens the Project page.
   Evidence: D-W174 (owner's rulings of 2026-12-10, astro_plan-ub0s1), 063 FR-024, PRJ-FR-14, STO-FR-13 · by: w1-ui (intent-gated)
+- **Δ7** 2026-12-10 · S9, S14 · behavior-change
+  The Wrap up ▾ dropdown is gone. S14 opens **Wrap up…** from the Project menu with the keyboard: one dialog on Clean up with the steps Clean up, Move to Trash and Finish, where Escape closes it and focus returns to the Project menu button.
+  Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)

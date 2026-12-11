@@ -286,6 +286,12 @@ function StepsFormDialog({ steps, children, cancel, open, onOpenChange, ...dialo
     setWasOpen(open)
     if (open) setShown(null)
   }
+  // The flow moving on (a Proceed, a Back, a Reopen step) forgets the strip's choice, so it never returns when the flow comes back to that step.
+  const [wasCurrent, setWasCurrent] = useState(steps.current)
+  if (steps.current !== wasCurrent) {
+    setWasCurrent(steps.current)
+    setShown(null)
+  }
   // Only a step the flow has reached can be shown: a later one has nothing to show, even while the flow is read-only.
   // Checked on every render, so a record that arrives after the click snaps the view back when that step is not reached.
   const viewing = shown?.at === steps.current && stepReached(steps, shown.step) ? shown.step : steps.current
