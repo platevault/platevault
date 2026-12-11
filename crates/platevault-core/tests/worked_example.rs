@@ -128,30 +128,47 @@ async fn selected(library: &Library, project: Uuid) -> [(u64, u64); 3] {
     [ha, oiii, (ha.0 + oiii.0, ha.1 + oiii.1)]
 }
 
-async fn sessions_lists(library: &Library) {
-    // The list's order and paging and every filter read the
-    // Sessions list; none of them touches what the Project selects.
+fn ids(list: &[persistence_library::SessionSummary]) -> Vec<Uuid> {
+    list.iter().map(|s| s.session.id).collect()
+}
+
+async fn filtered(library: &Library, filter: SessionFilter) -> Vec<Uuid> {
+    let query = SessionQuery { filter: Some(filter), ..SessionQuery::default() };
+    ids(&library.catalog().list_sessions(&query).await.unwrap())
+}
+
+/// The Sessions list's order, its paging and its filters. None of them
+/// touches what the Project selects. `expected_order` is the production order.
+async fn sessions_lists(library: &Library, expected_order: &[Uuid], in_project: bool) {
     let catalog = library.catalog();
-    let all = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
-    assert_eq!(all.len(), 5, "five light sessions");
-    for filter in [
-        SessionFilter::Trashed,
-        SessionFilter::NeedsTarget,
-        SessionFilter::NotInAnyProject,
-        SessionFilter::NeedsCalibration,
-    ] {
-        let query = SessionQuery { filter: Some(filter), ..SessionQuery::default() };
-        catalog.list_sessions(&query).await.unwrap();
-    }
+    let all = ids(&catalog.list_sessions(&SessionQuery::default()).await.unwrap());
+    assert_eq!(all, expected_order, "the list follows the capture-key order");
     let mut paged = Vec::new();
     for offset in [0, 2, 4] {
         let page = SessionQuery { offset, limit: 2, ..SessionQuery::default() };
-        paged.extend(catalog.list_sessions(&page).await.unwrap());
+        let got = ids(&catalog.list_sessions(&page).await.unwrap());
+        let end = (offset as usize + 2).min(expected_order.len());
+        assert_eq!(got, expected_order[offset as usize..end], "page at offset {offset}");
+        paged.extend(got);
     }
-    let ids = |list: &[persistence_library::SessionSummary]| -> Vec<Uuid> {
-        list.iter().map(|s| s.session.id).collect()
-    };
-    assert_eq!(ids(&paged), ids(&all), "pages reassemble the list in order");
+    assert_eq!(paged, expected_order, "pages reassemble the sorted list");
+    assert!(filtered(library, SessionFilter::Trashed).await.is_empty(), "nothing trashed");
+    assert!(filtered(library, SessionFilter::NeedsTarget).await.is_empty(), "all have a Target");
+    let not_in_project = filtered(library, SessionFilter::NotInAnyProject).await;
+    if in_project {
+        assert!(not_in_project.is_empty(), "all five are held by the Project");
+    } else {
+        assert_eq!(not_in_project, expected_order, "none is held yet");
+    }
+}
+
+async fn goal_seconds(library: &Library, project: Uuid, channel: &str) -> u64 {
+    let progress = library.project_progress(project).await.unwrap();
+    let found = progress.goals.iter().find(|g| g.goal.goal.channel() == Some(channel)).unwrap();
+    match &found.goal.goal {
+        GoalSpec::Integration { goal_seconds, .. } => *goal_seconds,
+        other => panic!("not an integration goal: {other:?}"),
+    }
 }
 
 async fn scan_to_end(library: &Arc<Library>, location: Uuid) {
@@ -219,6 +236,23 @@ async fn five_worked_sessions_hold_208_lights_and_17h20m_across_sort_filter_save
         let row = worked.sessions.iter().find(|row| name.starts_with(&row.label)).unwrap();
         by_label.push((row, summary.session.id));
     }
+    // Production order: date basis, then capture key, then id (persistence-library
+    // `sessions_in_captures!`). The five sessions share a basis, so the capture
+    // key, which holds the night and channel, decides. That is neither the
+    // order they were scanned in nor newest night first, so a list in either
+    // of those orders, or reversed, fails.
+    let mut keyed = Vec::new();
+    for (_, id) in &by_label {
+        let session = catalog.session(*id).await.unwrap().summary.session;
+        keyed.push((session.date_basis, session.key.0, *id));
+    }
+    keyed.sort();
+    let expected_order: Vec<Uuid> = keyed.into_iter().map(|(_, _, id)| id).collect();
+    let mut by_date: Vec<_> = by_label.iter().map(|(row, id)| (&row.date, *id)).collect();
+    by_date.sort_by(|a, b| b.0.cmp(a.0));
+    let by_date: Vec<Uuid> = by_date.into_iter().map(|(_, id)| id).collect();
+    assert_ne!(expected_order, by_date, "capture-key order differs from date order");
+    sessions_lists(&library, &expected_order, false).await;
     let mut desired = None;
     for (_, session) in &by_label {
         desired = Some(membership_support::hold(&library, project.id, *session).await);
@@ -250,25 +284,29 @@ async fn five_worked_sessions_hold_208_lights_and_17h20m_across_sort_filter_save
     assert_eq!(want[2], (208, 62_400), "17h20m");
     assert_eq!(selected(&library, project.id).await, want, "after exclusion");
 
-    sessions_lists(&library).await;
+    sessions_lists(&library, &expected_order, true).await;
     assert_eq!(selected(&library, project.id).await, want, "after sort and filter");
 
-    // Explicit save: the goals are written again at the current revision.
+    // Explicit save: Ha's goal changes, so a setter that writes nothing fails.
+    assert_eq!(goal_seconds(&library, project.id, "Ha").await, 36_000);
     let revision = catalog.project_desired(project.id).await.unwrap().revision;
     catalog
         .set_project_goals(
             project.id,
             revision,
-            &[goal(ngc7000.id, "Ha", 36_000), goal(ngc7000.id, "OIII", 36_000)],
+            &[goal(ngc7000.id, "Ha", 40_000), goal(ngc7000.id, "OIII", 36_000)],
         )
         .await
         .unwrap();
+    assert_eq!(goal_seconds(&library, project.id, "Ha").await, 40_000, "goal written");
     assert_eq!(selected(&library, project.id).await, want, "after save");
 
     // Restart: drop the library and open the same file again.
     drop(library);
     let reopened = Library::open(&db, None).await.unwrap();
     assert_eq!(selected(&reopened, project.id).await, want, "after reopen");
-    sessions_lists(&reopened).await;
+    sessions_lists(&reopened, &expected_order, true).await;
+    assert_eq!(goal_seconds(&reopened, project.id, "Ha").await, 40_000, "saved goal survives");
+    assert_eq!(goal_seconds(&reopened, project.id, "OIII").await, 36_000, "other goal unchanged");
     assert_eq!(selected(&reopened, project.id).await, want, "after reopen, sort and filter");
 }
