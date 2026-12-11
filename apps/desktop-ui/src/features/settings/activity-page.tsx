@@ -9,26 +9,31 @@
  * The library keeps no history of refusals and failed saves yet, so the
  * page names that gap instead of listing any.
  */
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useRef } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
+import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Column } from "@/components/app/contracts"
 import { DateText } from "@/components/app/data"
 import { StatusBadge, type StatusValue } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount } from "@/lib/format"
+import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
-import { ACTIVITY_PAGE, adoptionsQuery, locationsQuery, measurementRunsQuery, scansQuery } from "./queries"
+import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
 
 type Outcome = StatusValue<"operation">
 
 interface Entry {
   id: string
   what: string
-  outcome: Outcome
+  /** The operation's state; null for a reminder, whose state is words (`outcomeText`), never a badge that could read as delivered. */
+  outcome: Outcome | null
+  outcomeText?: string
+  /** Per-item counts of an archive or transfer, empty for the rest. */
+  detail?: string
   startedAt: string
   finishedAt: string | null
 }
@@ -37,9 +42,50 @@ const SCAN_OUTCOME: Record<ScanOperation["state"], Outcome> = { running: "runnin
 const RUN_OUTCOME: Record<MeasurementRun["state"], Outcome> = { running: "running", completed: "succeeded", canceled: "canceled", interrupted: "interrupted", failed: "failed" }
 const ADOPTION_OUTCOME: Record<AdoptionOperation_Serialize["state"], Outcome> = { running: "running", completed: "succeeded", failed: "failed", interrupted: "interrupted" }
 
+/** The archive and transfer operations of the common feed, with what became of each item (J28 S5, S6). */
+function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
+  return feed
+    .filter((op) => op.kind === "project_archive" || op.kind === "transfer")
+    .map((op) => {
+      const count = (outcome: string) => op.itemOutcomes.filter((i) => i.outcome === outcome).length
+      const detail = op.itemOutcomes.length === 0 ? undefined : m.activity_item_counts({ done: formatCount(count("succeeded")), failed: formatCount(count("failed")), skipped: formatCount(count("skipped")) })
+      const what = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
+      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
+    })
+}
+
+const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) => string> = {
+  sending: (m) => m.activity_reminder_sending(),
+  // The OS accepted the request: that does not prove the notice was seen.
+  submitted: (m) => m.activity_reminder_submitted(),
+  failed: (m) => m.status_failed(),
+  uncertain: (m) => m.status_uncertain(),
+}
+
+function reminderEntries(m: Messages, deliveries: ReminderDelivery_Serialize[]): Entry[] {
+  return deliveries.map((d) => ({
+    id: `reminder:${d.windowKey}`,
+    what: m.settings_joined({ first: m.activity_reminder(), second: m.plan_reminder_detail({ night: formatNight(d.night), site: d.siteName }) }),
+    outcome: null,
+    outcomeText: REMINDER_STATE[d.state](m),
+    startedAt: d.createdAt,
+    finishedAt: d.state === "sending" ? null : d.updatedAt,
+  }))
+}
+
 /** Every listed operation as one entry, newest first. */
-export function activityEntries(m: Messages, scans: ScanOperation[], runs: MeasurementRun[], adoptions: AdoptionOperation_Serialize[], names: ReadonlyMap<string, string>): Entry[] {
+export function activityEntries(
+  m: Messages,
+  scans: ScanOperation[],
+  runs: MeasurementRun[],
+  adoptions: AdoptionOperation_Serialize[],
+  names: ReadonlyMap<string, string>,
+  feed: ActivityOperation[] = [],
+  deliveries: ReminderDelivery_Serialize[] = [],
+): Entry[] {
   const entries: Entry[] = [
+    ...archiveEntries(m, feed),
+    ...reminderEntries(m, deliveries),
     ...scans.map((s) => ({ id: `scan:${s.id}`, what: m.op_index_title_one({ name: names.get(s.locationId) ?? "–" }), outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt })),
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
     ...adoptions.map((a) => ({ id: `adopt:${a.id}`, what: m.activity_adopt_master(), outcome: ADOPTION_OUTCOME[a.state], startedAt: a.startedAt, finishedAt: a.finishedAt })),
@@ -50,7 +96,8 @@ export function activityEntries(m: Messages, scans: ScanOperation[], runs: Measu
 function columns(m: Messages): Column<Entry>[] {
   return [
     { id: "what", header: m.activity_what(), rowHeader: true, truncate: true, sortValue: (e) => e.what, cell: (e) => e.what },
-    { id: "outcome", header: m.activity_outcome(), sortValue: (e) => e.outcome, cell: (e) => <StatusBadge kind="operation" value={e.outcome} /> },
+    { id: "outcome", header: m.activity_outcome(), sortValue: (e) => e.outcome ?? e.outcomeText ?? null, cell: (e) => (e.outcome ? <StatusBadge kind="operation" value={e.outcome} /> : e.outcomeText) },
+    { id: "detail", header: m.activity_detail(), truncate: true, sortValue: (e) => e.detail ?? null, cell: (e) => e.detail ?? "–" },
     { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => <DateText at={e.startedAt} /> },
     { id: "finished", header: m.status_finished(), truncateMin: "date", sortValue: (e) => e.finishedAt, cell: (e) => (e.finishedAt ? <DateText at={e.finishedAt} /> : "–") },
   ]
@@ -62,12 +109,24 @@ export function ActivityPage() {
   const runs = useQuery(measurementRunsQuery())
   const adoptions = useQuery(adoptionsQuery())
   const locations = useQuery(locationsQuery())
+  const feed = useQuery(activityFeedQuery())
+  // Poll only the running rows; the feed is read again when that set changes, so a run that just ended shows its outcome.
+  const running = useQuery(runningActivityQuery())
+  const client = useQueryClient()
+  const runningIds = running.data?.map((op) => op.id).sort().join(",")
+  const seen = useRef(runningIds)
+  useEffect(() => {
+    if (seen.current === runningIds) return
+    seen.current = runningIds
+    void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
+  }, [client, runningIds])
+  const reminders = useQuery(reminderStatusQuery())
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
-  const reads = [scans, runs, adoptions, locations]
+  const reads = [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
-  const rows = scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names) : []
+  const rows = scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
   const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
   // astro-plan-wre19.24: the library records no refusals or failed saves yet.
   return (

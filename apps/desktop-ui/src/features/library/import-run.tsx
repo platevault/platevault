@@ -23,6 +23,7 @@ import { StatusBadge } from "@/components/app/status"
 import { fileName, formatCount } from "@/lib/format"
 import { importPercent } from "./ingestions"
 import { importWrite } from "./queries"
+import { readReviewQueue } from "./review-queue"
 import { phaseText, reasonText } from "./words"
 
 /** The phases an approved item passes through once Import starts. */
@@ -64,7 +65,16 @@ export function RunStep({ op }: { op: ImportOperation_Serialize }) {
           actions={<ActionBar actions={[{ id: "retry", label: m.verb_retry(), unavailable: op.sourceAvailability === "available" ? undefined : { action: m.actions_blocked({ action: m.verb_retry() }), reason: m.import_source_offline(), blockers: [] }, run: () => importWrite(client, op.id, () => library.importRetry(op.id)) }]} />}
         />
       ) : null}
-      <Section title={m.import_flow_title()} actions={op.state === "settled" ? <ActionBar actions={[{ id: "show-sessions", label: m.import_show_in_sessions(), run: () => follow({ to: "/sessions" }) }]} /> : undefined}>
+      <Section title={m.import_flow_title()} actions={op.state === "settled" ? <ActionBar actions={[{ id: "show-sessions", label: m.import_show_in_sessions(), run: () => follow({ to: "/sessions" }) },
+          // Import ends by opening the first session in the Needs review queue; an empty queue opens the list (PIX-FR-18).
+          {
+            id: "review-first",
+            label: m.import_review_first(),
+            run: async () => {
+              const [first] = await readReviewQueue(client)
+              return follow(first ? { to: "/sessions/$sessionId", params: { sessionId: first }, search: { step: "review" } } : { to: "/sessions" })
+            },
+          }]} /> : undefined}>
         <KeyValueList
           columns={2}
           items={[

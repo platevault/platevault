@@ -28,7 +28,7 @@ import {
   markTruncated,
   type LogEntry,
 } from './logStore';
-import { commands } from '@/bindings/index';
+import { commands, type LogEntry_Serialize } from '@/bindings/index';
 import { unwrap } from '@/api/ipc';
 
 const IS_MOCK = import.meta.env.VITE_USE_MOCKS === 'true';
@@ -37,6 +37,16 @@ let unlisten: (() => void) | null = null;
 let subscribed = false;
 
 // ── Recent entries pull ───────────────────────────────────────────────────────
+
+/** Map the generated wire entry (nullable optionals) to the store's `LogEntry`. */
+export function toLogEntry(e: LogEntry_Serialize): LogEntry {
+  return {
+    ...e,
+    requestId: e.requestId ?? undefined,
+    entityType: e.entityType ?? undefined,
+    entityId: e.entityId ?? undefined,
+  };
+}
 
 async function fetchRecentEntries(cursor?: string): Promise<void> {
   try {
@@ -59,9 +69,7 @@ async function fetchRecentEntries(cursor?: string): Promise<void> {
     if (response.truncated) {
       markTruncated(response.truncatedCount ?? undefined);
     }
-    // Runtime shape is identical to the local LogEntry (the wrapper documents
-    // this); cast to satisfy the ring-buffer's local type.
-    const entries = response.entries as unknown as LogEntry[];
+    const entries = response.entries.map(toLogEntry);
     if (entries.length > 0) {
       appendLog(entries);
     }

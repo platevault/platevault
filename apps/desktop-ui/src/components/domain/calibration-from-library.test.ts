@@ -39,6 +39,7 @@ function inputs(): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   } as unknown as ProjectInputs_Serialize
 }
 

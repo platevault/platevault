@@ -29,6 +29,8 @@ export interface ThresholdDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   frames: readonly ReviewFrame_Serialize[]
+  /** The metric the dialog opens on, when a plot started it; the first metric otherwise. */
+  metric?: MetricId
   onSelect: (choice: ThresholdChoice) => void
 }
 
@@ -39,9 +41,9 @@ interface Draft {
   value: number | null
 }
 
-export function ThresholdDialog({ open, onOpenChange, frames, onSelect }: ThresholdDialogProps) {
+export function ThresholdDialog({ open, onOpenChange, frames, metric, onSelect }: ThresholdDialogProps) {
   const m = useMessages()
-  const { values, set } = useDialogForm<Draft>(open, () => ({ metric: "fwhm_median", direction: "above", unit: "px", value: null }))
+  const { values, set } = useDialogForm<Draft>(open, () => ({ metric: metric ?? "fwhm_median", direction: "above", unit: "px", value: null }))
   const angular = ANGULAR_METRICS.includes(values.metric)
   const unit: AngularUnit | null = angular ? values.unit : null
   const result = thresholdSelection(frames, values.metric, values.direction, values.value, unit)

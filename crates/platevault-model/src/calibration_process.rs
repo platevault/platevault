@@ -246,6 +246,14 @@ pub struct CalibrationProcess {
     /// one with the same bytes.
     #[serde(default)]
     pub import_installed: Option<ObservationFingerprint>,
+    /// Set, and saved, before Import publishes the stage by a hard link on a
+    /// volume without a no-replace rename (astro_plan-z7hm8). A resumed
+    /// Import decides from this mark, never from the names it finds: a
+    /// linked attempt is recovered only with file IDs that tell a reused
+    /// number apart and both names intact, else it needs review (review
+    /// 2113-3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_linking: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -368,6 +376,7 @@ impl CalibrationProcess {
             import_staging: None,
             import_staged: None,
             import_installed: None,
+            import_linking: false,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }

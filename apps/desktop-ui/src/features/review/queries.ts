@@ -17,7 +17,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
@@ -86,6 +86,12 @@ export function useMeasurement(sessionId: string) {
         client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
         setStarted({ sessionId, operationId: result.data.operationId })
       }
+      return result
+    },
+    /** Moves frames of the running run to the front of its queue; the run's counters and results stay. */
+    async prioritize(assets: readonly string[]): Promise<ActionResult<MeasurementRun>> {
+      const result = await library.pixPrioritizeMeasurement(operationId ?? "", [...assets])
+      if (result.ok) client.setQueryData(libraryKey("pixMeasurementStatus", result.data.operationId), result.data)
       return result
     },
     async cancel(): Promise<ActionResult<MeasurementRun>> {
@@ -231,6 +237,18 @@ export interface FramePixels {
   loading: boolean
   /** Why the frame shows no pixels: its open or overview read failed. */
   error: unknown
+  /** The opened frame, for its plane evidence; null until the open read answers. */
+  preview: FramePreview_Serialize | null
+  /** The level-0 detail tiles the zoom or the corner inspector asked for: `image` falls back to the overview where one is missing. */
+  detail: DetailTiles
+}
+
+export interface DetailTiles {
+  total: number
+  loaded: number
+  failed: number
+  /** Reads the failed tiles again. */
+  onRetry: () => void
 }
 
 /** The frame opened for its pixels; its `sha256` names the bytes read now, which the catalog may not record. */
@@ -271,5 +289,14 @@ export function useFramePixels(asset: Asset_Serialize | null, stretch: Stretch, 
     [preview, overviewTile, loadedKey],
   )
   const failed = open.error ?? auto.error ?? overview.error ?? null
-  return { image, loading: asset !== null && failed === null && image === null, error: failed }
+  const failedTiles = details.filter((q) => q.isError)
+  const detailTiles: DetailTiles = {
+    total: rects.length,
+    loaded: loaded.length,
+    failed: failedTiles.length,
+    onRetry: () => {
+      for (const q of failedTiles) void q.refetch()
+    },
+  }
+  return { image, loading: asset !== null && failed === null && image === null, error: failed, preview, detail: detailTiles }
 }
