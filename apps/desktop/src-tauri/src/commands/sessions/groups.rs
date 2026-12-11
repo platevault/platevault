@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Spec 062 US2 group query commands
+//! Spec 062 US2 group query and matching-settings commands
 //! (`specs/062-session-heterogeneity/contracts/sessions-groups-proposals.md`).
 //!
 //! Each command takes the contract request as its single `request` argument,
@@ -9,12 +9,17 @@
 //! not decode returns `validation.request_invalid` (see `IpcRequest`).
 
 use app_core::projects::group_queries as uc;
+use app_core::projects::matching_settings as ms;
 use contracts_core::ipc_request::IpcRequest;
 use contracts_core::sessions::heterogeneity::relations::{
     MosaicEdgeListPage, MosaicObjectEvidenceListPage, MosaicPanelListPage, MosaicQueryRequest,
     MosaicQueryResponse, MosaicRevisionPageRequest, PanelGroupListPage,
     PanelGroupMembershipListPage, PanelGroupQueryRequest, PanelGroupQueryResponse,
     PanelGroupRevisionPageRequest, PanelListRequest,
+};
+use contracts_core::sessions::heterogeneity::settings::{
+    MatchingSettings, MatchingSettingsGetRequest, MatchingSettingsUpdateRequest,
+    MatchingSettingsUpdateResponse, MatchingSettingsValidateRequest, SettingsValidation,
 };
 use contracts_core::ContractError;
 use serde::de::DeserializeOwned;
@@ -161,4 +166,49 @@ pub async fn mosaic_object_evidence_list(
     uc::mosaic_object_evidence_list(state.repo.pool(), &request)
         .await
         .map(MosaicObjectEvidenceListPage)
+}
+
+/// `matching_settings.get`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`ms::matching_settings_get`].
+#[tauri::command]
+#[specta::specta]
+pub async fn matching_settings_get(
+    state: State<'_, AppState>,
+    request: IpcArg<MatchingSettingsGetRequest>,
+) -> Result<MatchingSettings, ContractError> {
+    let request = request.into_inner()?;
+    ms::matching_settings_get(state.repo.pool(), &request).await
+}
+
+/// `matching_settings.validate`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`ms::matching_settings_validate`].
+#[tauri::command]
+#[specta::specta]
+pub async fn matching_settings_validate(
+    state: State<'_, AppState>,
+    request: IpcArg<MatchingSettingsValidateRequest>,
+) -> Result<SettingsValidation, ContractError> {
+    let request = request.into_inner()?;
+    ms::matching_settings_validate(state.repo.pool(), &request).await
+}
+
+/// `matching_settings.update`.
+///
+/// # Errors
+///
+/// Returns the `ContractError` from [`ms::matching_settings_update`].
+#[tauri::command]
+#[specta::specta]
+pub async fn matching_settings_update(
+    state: State<'_, AppState>,
+    request: IpcArg<MatchingSettingsUpdateRequest>,
+) -> Result<MatchingSettingsUpdateResponse, ContractError> {
+    let request = request.into_inner()?;
+    ms::matching_settings_update(state.repo.pool(), &request).await
 }

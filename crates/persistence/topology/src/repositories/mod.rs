@@ -3,6 +3,7 @@
 
 pub mod cross_target;
 pub mod group_reads;
+pub mod matching_settings;
 pub mod mosaics;
 pub mod panels;
 pub mod project_membership;
