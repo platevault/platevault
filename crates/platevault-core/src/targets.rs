@@ -682,6 +682,19 @@ impl TargetIndex {
         frames: &[CaptureMetadata],
         saved: &[TargetCandidate],
     ) -> Vec<TargetAssessment> {
+        self.candidates_for_session(frames, saved, None)
+    }
+
+    /// [`Self::candidates_for_frames`], plus the session's `confirmed` saved
+    /// Target even when no frame names or frames it, so a confirmed Target
+    /// outside the footprint still carries its mismatch evidence (D-W153).
+    #[must_use]
+    pub fn candidates_for_session(
+        &self,
+        frames: &[CaptureMetadata],
+        saved: &[TargetCandidate],
+        confirmed: Option<Uuid>,
+    ) -> Vec<TargetAssessment> {
         let keys: BTreeSet<String> = frames
             .iter()
             .filter_map(|frame| frame.object.as_deref())
@@ -711,10 +724,11 @@ impl TargetIndex {
                 continue;
             }
             let candidate = self.with_catalogue_facts(candidate);
+            let confirmed = confirmed == Some(candidate.id);
             let named = candidate.aliases.iter().any(|a| keys.contains(&a.normalized));
             let in_field = candidate_position(&candidate).is_some_and(in_any_field);
             let assessment = assess_target(&candidate, frames);
-            if named || in_field || assessment.state != AssociationState::Unresolved {
+            if confirmed || named || in_field || assessment.state != AssociationState::Unresolved {
                 assessments.push(assessment);
             }
         }

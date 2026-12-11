@@ -2931,7 +2931,7 @@ async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
 fn valid_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(LibraryError::InvalidInput("display name is empty".into()));
+        return Err(LibraryError::invalid_field("displayName", "display name is empty"));
     }
     Ok(name)
 }

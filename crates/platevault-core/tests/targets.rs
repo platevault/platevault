@@ -658,3 +658,52 @@ fn saved_seed_targets_read_with_the_seed_catalogue_facts() {
     index().attach_catalogue_facts(&mut user);
     assert!(user.catalogues.is_empty() && user.angular_size.is_none());
 }
+
+/// D-W153 with D-W124: the session's confirmed Target is assessed even off
+/// the field, reading Unresolved, while another saved Target still associates
+/// only through a footprint holding the pointing, and a major axis alone
+/// still asks for review.
+#[test]
+fn a_confirmed_off_field_target_is_assessed_beside_the_containment_rule() {
+    let saved_at = |designation: &str, ra_deg: f64, dec_deg: f64| {
+        user_target(&UserTargetInput {
+            designation: designation.into(),
+            aliases: Vec::new(),
+            common_name: None,
+            object_type: ObjectType::EmissionNebula,
+            coordinates: Some(SkyCoordinates { ra_deg, dec_deg, frame: "icrs".into() }),
+        })
+        .unwrap()
+    };
+    let holding = sized(saved_at("Holding", 120.0, -10.0), 30.0, 30.0);
+    let mut major_only = saved_at("Major only", 120.0, -10.05);
+    major_only.angular_size =
+        Some(AngularSize { major_arcmin: 10.0, minor_arcmin: None, pa_deg: None });
+    let confirmed = sized(saved_at("Confirmed", 200.0, 30.0), 30.0, 30.0);
+    let saved = [holding.clone(), major_only.clone(), confirmed.clone()];
+    let frames = [header_pointed(None, 120.0, -10.0 + 2.0 / 60.0)];
+    let state = |assessments: &[targets::TargetAssessment], id| {
+        assessments.iter().find(|a| a.candidate.id == id).map(|a| a.state.clone())
+    };
+
+    let with = index().candidates_for_session(&frames, &saved, Some(confirmed.id));
+    assert_eq!(state(with.as_slice(), holding.id), Some(AssociationState::Suggested), "{with:?}");
+    assert_eq!(
+        state(with.as_slice(), major_only.id),
+        Some(AssociationState::NeedsReview),
+        "{with:?}"
+    );
+    assert_eq!(
+        state(with.as_slice(), confirmed.id),
+        Some(AssociationState::Unresolved),
+        "{with:?}"
+    );
+
+    let without = index().candidates_for_session(&frames, &saved, None);
+    assert_eq!(
+        state(without.as_slice(), confirmed.id),
+        None,
+        "only the confirmed one is kept off-field"
+    );
+    assert_eq!(state(without.as_slice(), holding.id), Some(AssociationState::Suggested));
+}

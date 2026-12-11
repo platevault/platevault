@@ -2446,6 +2446,76 @@ mod tests {
         ProjectBasis, ProjectLifecycle,
     };
 
+    /// PREP-FR-03 (D-W122): one patched copy carrying three corrected fields
+    /// reports three corrected values and one patched copy, so swapping the
+    /// two counts fails.
+    #[test]
+    fn one_copy_with_three_corrected_fields_lists_three_values() {
+        let basis = ProjectBasis {
+            mode: ViewMode::Copies,
+            keywords: GroupKeywords::default(),
+            groups: Vec::new(),
+        };
+        let field = |name: &str, header: &str, catalog: &str| CorrectedField {
+            field: name.into(),
+            keywords: Vec::new(),
+            header: Some(header.into()),
+            catalog: Some(catalog.into()),
+        };
+        let patch = [
+            field("object", "M 1", "NGC 7000"),
+            field("telescope", "A", "RedCat 51"),
+            field("filter", "Ha", "H-alpha"),
+        ];
+        let source = EntrySource::Light { capture_key: Uuid::nil(), asset_id: Uuid::nil() };
+        let entry = |seq: u32, header_patch: Vec<CorrectedField>| ManifestEntry {
+            seq,
+            path: NativePath::from_path(Path::new(&format!("frame-{seq}.fits"))),
+            group_id: None,
+            night: None,
+            source,
+            placement: EntryPlacement::Copy,
+            source_sha256: String::new(),
+            source_fingerprint: crate::ObservationFingerprint {
+                identity: FileIdentity {
+                    volume: crate::VolumeIdentity {
+                        filesystem: "apfs".into(),
+                        stable_id: None,
+                        file_ids_stable: true,
+                        case: crate::PathSensitivity::Sensitive,
+                        normalization: crate::PathSensitivity::Sensitive,
+                    },
+                    file_id: None,
+                },
+                size_bytes: 0,
+                modified_ns: 0,
+                content_sha256: None,
+            },
+            written: None,
+            header_patch,
+            patched_sha256: None,
+        };
+        let manifest = ViewManifest {
+            project_id: Uuid::nil(),
+            generation: 1,
+            state: crate::ManifestState::Installed,
+            operation_id: Uuid::nil(),
+            desired_revision: 1,
+            basis,
+            entries: vec![entry(1, patch.to_vec()), entry(2, Vec::new())],
+        };
+        let delivered = Delivered::of(&manifest);
+        assert_eq!(
+            (delivered.corrected_values, delivered.patched_copies),
+            (3, 1),
+            "{:#?}",
+            delivered.corrected
+        );
+        let fields: Vec<&str> =
+            delivered.corrected.iter().map(|value| value.field.as_str()).collect();
+        assert_eq!(fields, ["equipment", "filter", "object"]);
+    }
+
     #[allow(clippy::unnecessary_wraps)]
     fn developer_mode_off(_folder: &Path) -> std::io::Result<SymlinkCapability> {
         Ok(SymlinkCapability::DeveloperModeOff)
