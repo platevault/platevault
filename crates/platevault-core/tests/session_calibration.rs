@@ -582,6 +582,53 @@ async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     assert_eq!(counts.needs_calibration, 1);
 }
 
+/// LIB-AC-33 (astro_plan-15mt2): a pinned flat's recorded bytes return as a
+/// new file, with a new inode and mtime. Matching after the re-index hashes
+/// the drifted file, so the pin reads intact and the session leaves Needs
+/// calibration; other bytes in its place stay changed.
+#[tokio::test]
+async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_is_intact() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let pinned_flat = world.status().await.calibration.flat;
+    assert!(pinned(&pinned_flat).is_some());
+    let path = world.calibration.1.join(FLATS[0]);
+    let recorded = std::fs::read(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let reindex = || async {
+        index(
+            &world.library,
+            &world.calibration.0,
+            &world.calibration.1,
+            &calibration(),
+            group_by_night,
+        )
+        .await;
+        world.library.match_pending_calibration().await.unwrap();
+    };
+
+    let other: Vec<u8> = recorded.iter().rev().copied().collect();
+    assert_ne!(other, recorded, "same length, other bytes");
+    std::fs::write(&path, &other).unwrap();
+    reindex().await;
+    assert_eq!(world.status().await.health.flat, PinHealth::Changed, "other bytes");
+
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, &recorded).unwrap();
+    assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    reindex().await;
+    let restored = world.status().await;
+    assert_eq!(restored.calibration.flat, pinned_flat, "the same flat stays pinned");
+    assert_eq!(restored.health.flat, PinHealth::Intact, "the recorded bytes are back");
+    let queue = world.catalog().needs_calibration().await.unwrap();
+    assert!(queue.iter().all(|row| row.session_id != light), "{queue:?}");
+}
+
 #[tokio::test]
 async fn an_unused_input_releases_its_sessions_and_a_used_one_is_refused() {
     let world = world(false).await;

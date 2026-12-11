@@ -108,6 +108,55 @@ impl Catalog {
         Ok(matched)
     }
 
+    /// Hash each pinned file whose observation drifted from its pin and that
+    /// carries no digest, outside the writer, and record each digest on the
+    /// observation it hashed (D19). A re-copy of the recorded bytes then reads
+    /// intact by digest although its mtime and inode are new (LIB-AC-33). A
+    /// file that can't be read, or that changed while hashed, keeps no digest.
+    /// Returns the assets that got one.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable or corrupt catalog.
+    pub async fn rehash_drifted_pins<P: SourceProbe>(&self, probe: P) -> Result<Vec<Uuid>> {
+        let work = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let work = drifted_unhashed_work(&mut snapshot).await?;
+            snapshot.rollback().await?;
+            work
+        };
+        let digests = hash_frames(work, probe).await?;
+        if digests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let recorded = write_txn!(self, |conn| {
+            let ids: BTreeSet<Uuid> = digests.keys().copied().collect();
+            let at = now()?;
+            let mut recorded = Vec::new();
+            for asset in load_assets(conn, &ids).await? {
+                let Some((sha256, hashed)) = digests.get(&asset.id) else { continue };
+                if asset.fingerprint.content_sha256.is_some()
+                    || !fingerprint_matches(&asset.fingerprint, hashed)
+                {
+                    continue;
+                }
+                let mut fingerprint = asset.fingerprint.clone();
+                fingerprint.content_sha256 = Some(sha256.clone());
+                sqlx::query(
+                    "UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3",
+                )
+                .bind(to_json(&fingerprint)?)
+                .bind(&at)
+                .bind(asset.id.to_string())
+                .execute(&mut *conn)
+                .await?;
+                recorded.push(asset.id);
+            }
+            recorded
+        });
+        Ok(recorded)
+    }
+
     /// One session's calibration with each pin's health and why it waits in
     /// Needs calibration. Read-only.
     ///
@@ -899,6 +948,67 @@ async fn frames_to_hash(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
     Ok(work)
 }
 
+/// Every file a pin holds whose available copy carries no digest and whose
+/// observation no longer matches the pin's: only its bytes can tell a drift
+/// from a re-copy of the recorded bytes.
+async fn drifted_unhashed_work(conn: &mut SqliteConnection) -> Result<Vec<FrameWork>> {
+    let sessions: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT session_id FROM session_calibration_kinds WHERE state = 'pinned'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut work = Vec::new();
+    let mut seen = BTreeSet::new();
+    for session_id in sessions {
+        let calibration = read_calibration(conn, parse_uuid(&session_id)?).await?;
+        for kind in KINDS {
+            let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
+            let copies: Vec<(Asset, &PinnedFile)> = match target.input {
+                InputRef::RawSet { .. } => {
+                    let ids: BTreeSet<Uuid> =
+                        target.files.iter().filter_map(|file| file.asset_id).collect();
+                    let mut assets: HashMap<Uuid, Asset> = load_assets(conn, &ids)
+                        .await?
+                        .into_iter()
+                        .map(|asset| (asset.id, asset))
+                        .collect();
+                    target
+                        .files
+                        .iter()
+                        .filter_map(|file| {
+                            file.asset_id.and_then(|id| assets.remove(&id)).map(|a| (a, file))
+                        })
+                        .collect()
+                }
+                InputRef::Master { master_id, .. } => {
+                    match (master_copy(conn, master_id).await?, target.files.first()) {
+                        (Some(Some(asset)), Some(file)) => vec![(asset, file)],
+                        _ => Vec::new(),
+                    }
+                }
+            };
+            for (asset, file) in copies {
+                if asset.availability != Availability::Available
+                    || asset.fingerprint.content_sha256.is_some()
+                    || file.sha256.is_empty()
+                    || fingerprint_matches(&asset.fingerprint, &file.fingerprint)
+                    || !seen.insert(asset.id)
+                {
+                    continue;
+                }
+                let location = load_location(conn, asset.location_id).await?;
+                work.push(FrameWork {
+                    asset_id: asset.id,
+                    relative: asset.relative_path.relative_path()?,
+                    root: SourceRoot::new(location)?,
+                    fingerprint: asset.fingerprint,
+                });
+            }
+        }
+    }
+    Ok(work)
+}
+
 /// Hash each frame against its recorded observation, outside the writer. A
 /// frame that can't be read, or that changed, is left out.
 async fn hash_frames<P: SourceProbe>(work: Vec<FrameWork>, probe: P) -> Result<Digests> {
@@ -973,6 +1083,18 @@ async fn reconcile<R: CalibrationRules + ?Sized>(
 /// Every file of the target carries its digest.
 fn hashed(target: &PinTarget) -> bool {
     target.files.iter().all(|file| !file.sha256.is_empty())
+}
+
+/// Whether a pinned file's observed copy still holds the recorded bytes: by
+/// digest when both carry one, so a re-copy of the same bytes with a new
+/// mtime or inode matches (LIB-AC-33); otherwise by observation.
+fn pinned_bytes_match(current: &ObservationFingerprint, file: &PinnedFile) -> bool {
+    match current.content_sha256.as_deref() {
+        Some(sha256) if !file.sha256.is_empty() => {
+            sha256 == file.sha256 && current.size_bytes == file.fingerprint.size_bytes
+        }
+        _ => fingerprint_matches(current, &file.fingerprint),
+    }
 }
 
 /// Record the digests matching hashed on the raw-set frames a target binds,
@@ -1441,9 +1563,7 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
                 Availability::Offline
                 | Availability::Unreadable
                 | Availability::IdentityConflict => PinHealth::Intact,
-                Availability::Available
-                    if fingerprint_matches(&asset.fingerprint, &file.fingerprint) =>
-                {
+                Availability::Available if pinned_bytes_match(&asset.fingerprint, file) => {
                     PinHealth::Intact
                 }
                 Availability::Available => PinHealth::Changed,

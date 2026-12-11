@@ -126,11 +126,15 @@ impl Library {
     /// Match the calibration of every session whose matching is pending
     /// (LIB-FR-23 to LIB-FR-25): the library calls this after each scan and
     /// import commit and when it opens, and the shell after a rig
-    /// confirmation. Frames a match binds are hashed with the disk probe.
+    /// confirmation. Frames a match binds are hashed with the disk probe, and
+    /// so is each pinned file that drifted without a digest, so a re-copy of
+    /// its recorded bytes reads intact (LIB-AC-33).
     ///
     /// # Errors
-    /// See [`persistence_library::Catalog::match_pending_calibration`].
+    /// See [`persistence_library::Catalog::match_pending_calibration`] and
+    /// [`persistence_library::Catalog::rehash_drifted_pins`].
     pub async fn match_pending_calibration(&self) -> Result<Vec<Uuid>, LibraryError> {
+        self.catalog().rehash_drifted_pins(InventoryProbe::default()).await?;
         self.catalog().match_pending_calibration(&Rules, InventoryProbe::default()).await
     }
 
