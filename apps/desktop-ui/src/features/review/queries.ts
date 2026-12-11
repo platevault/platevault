@@ -213,12 +213,12 @@ export function useReviewWrites(sessionId: string) {
     async function restoreNow(changes: readonly Restore[]): Promise<ActionResult<number>> {
       let restored = 0
       for (const { assetId, was, revision } of changes) {
-        const current = client.getQueryData(listKey)?.frames.find((f) => f.asset.id === assetId)
+        const current = held({ asset: { id: assetId } } as ReviewFrame_Serialize)
         if (!current || current.asset.decisionRevision !== revision) continue
         const result = await library.pixSessionReviewMark(sessionId, { asset: expected(current.asset), quality: was })
         if (!result.ok) return afterUndo(result, refresh)
-        await client.cancelQueries({ queryKey: listKey })
-        client.setQueryData(listKey, (list) => (list ? withMarked(list, result.data.asset) : list))
+        await client.cancelQueries({ queryKey: listsKey })
+        client.setQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey }, (list) => (list ? withMarked(list, result.data.asset) : list))
         restored += 1
       }
       void refresh()
@@ -227,8 +227,8 @@ export function useReviewWrites(sessionId: string) {
     return {
       /** The frames of a mark back to their prior quality, queued behind earlier marks. */
       restore(changes: readonly Restore[]): Promise<ActionResult<number>> {
-        const run = queue.then(() => restoreNow(changes))
-        queue = run.catch(() => undefined)
+        const run = (queues.get(sessionId) ?? Promise.resolve()).then(() => restoreNow(changes))
+        queues.set(sessionId, run.catch(() => undefined))
         return run
       },
       /**
