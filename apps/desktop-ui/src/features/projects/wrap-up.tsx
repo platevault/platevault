@@ -29,7 +29,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Square } from "lucide-react"
-import { type ReactNode, useEffect, useState } from "react"
+import { Fragment, type ReactNode, useEffect, useState } from "react"
 import {
   type ArchiveDestinationCheck,
   type ArchiveProgress,
@@ -40,7 +40,6 @@ import {
   type CleanUpReport,
   failureOf,
   type KeptViewLink,
-  type SessionSummary,
   library,
   type TrashGroup,
   type TrashGroupOffer,
@@ -55,7 +54,7 @@ import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, KeyValueList, PathText } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
-import { FileReview } from "@/components/app/confirm-dialog"
+import { FileReview, FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
 import { failureMessage } from "@/components/app/run-result"
@@ -114,7 +113,10 @@ export function useWrapUp(header: ProjectHeader): WrapUpChrome {
     readError && !read.data ? (
       <ActionError message={readError} onRetry={() => void read.refetch()} />
     ) : closing !== null && closing !== undefined ? (
-      views.archive.closingView
+      <>
+        {views.clean_up.result}
+        {views.archive.closingView}
+      </>
     ) : status.lifecycle === "closing" ? (
       <ClosingNotice projectId={header.id} />
     ) : (
@@ -240,10 +242,17 @@ const entryPlace = (e: CleanUpEntry) => (e.kind.kind === "leftover" ? "previous"
 
 const isLink = (e: CleanUpEntry) => e.kind.kind === "placed" && e.kind.placement.kind === "symlink"
 
+/** A placed copy with no original on record: Clean up would refuse it, so it is never offered (J27 S7). A leftover the user adds needs none. */
+const refused = (e: CleanUpEntry) => e.kind.kind === "placed" && !isLink(e) && e.retainedOriginal.evidence === "missing"
+
 /** A reviewed entry as the review lists it: the original it relies on, or that it has none. */
 function reviewRow(m: Messages, entry: CleanUpEntry, action: FileRow["action"]): FileRow {
   const original = entry.retainedOriginal
-  const status = action === "keep" ? undefined : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
+  const status = refused(entry)
+    ? { label: reasonText(m, "kept_copy_unproven") }
+    : action === "keep"
+      ? undefined
+      : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
   return { file: entryId(entry), from: entryId(entry), action, size: entry.sizeBytes, status }
 }
 
@@ -259,9 +268,12 @@ function cleanUpReview(m: Messages, entries: CleanUpEntry[], selected: string[])
 }
 
 /** Each processed entry once Clean up ran: its path and what happened to it, kept ones with why (STO-FR-05, J27 S8). */
-function CleanUpResult({ report }: { report: CleanUpReport | null }) {
+function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; projectId: string }) {
   const m = useMessages()
   if (!report || report.results.length === 0) return null
+  // A volume without a Trash keeps its files: Reveal View opens them where they stay (STO-FR-05).
+  const noTrash = report.results.some((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
+  const reveal: Action = { id: "reveal-view", label: m.view_reveal(), run: () => library.projectViewReveal(projectId) }
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
     outcome: r.outcome.outcome === "deleted" ? m.wrapup_cleanup_outcome_deleted() : r.outcome.outcome === "trashed" ? m.wrapup_cleanup_outcome_trashed() : reasonText(m, r.outcome.reason.code),
@@ -272,7 +284,7 @@ function CleanUpResult({ report }: { report: CleanUpReport | null }) {
   ]
   const title = cleanUpSummary(m, report)
   return (
-    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title}>
+    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title} actions={noTrash ? <ActionButton action={reveal} /> : undefined}>
       <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )
@@ -290,8 +302,9 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
   useEffect(() => {
     if (enabled) setTicked(null)
   }, [enabled])
-  const selected = ticked ?? review?.entries.filter((e) => e.preselected).map(entryId) ?? []
-  const chosen = review?.entries.filter((e) => selected.includes(entryId(e))) ?? []
+  const offered = review?.entries.filter((e) => !refused(e)) ?? []
+  const selected = (ticked ?? offered.filter((e) => e.preselected).map(entryId)).filter((id) => offered.some((e) => entryId(e) === id))
+  const chosen = offered.filter((e) => selected.includes(entryId(e)))
   const label = chosen.length > 0 ? m.wrapup_clean_up() : m.stepflow_skip()
   const confirm: Action = !review
     ? loadingAction(m, "clean-up", label)
@@ -324,19 +337,31 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
       <Reviewed read={read}>
         {(data) => (
           <>
-            <BoxTable
-              label={m.wrapup_cleanup_view_title()}
-              rows={data.entries}
-              columns={columns}
-              getRowId={entryId}
-              groups={{
-                key: entryPlace,
-                label: (key, inGroup) => `${key === "previous" ? m.project_previous_title() : m.project_tab_view()} · ${m.wrapup_items({ count: inGroup.length })}`,
-                compare: (a, b) => (a === b ? 0 : a === "view" ? -1 : 1),
-              }}
-              selection={{ selected, onChange: setTicked, rowLabel: (e) => entryLabel(m, e) }}
-              empty={m.wrapup_offer_view_none()}
-            />
+            {data.entries.length === 0 ? <BoxTable label={m.wrapup_cleanup_view_title()} rows={[]} columns={columns} getRowId={entryId} empty={m.wrapup_offer_view_none()} /> : null}
+            {(["view", "previous"] as const).map((place) => {
+              const rows = data.entries.filter((e) => entryPlace(e) === place)
+              if (rows.length === 0) return null
+              const ids = rows.map(entryId)
+              const name = `${place === "previous" ? m.project_previous_title() : m.project_tab_view()} · ${m.wrapup_items({ count: rows.length })}`
+              // Each group ticks on its own: its header checkbox selects only its entries (STO-FR-01).
+              return (
+                <Fragment key={place}>
+                  <p>{name}</p>
+                  <BoxTable
+                    label={name}
+                    rows={rows}
+                    columns={columns}
+                    getRowId={entryId}
+                    selection={{
+                      selected: selected.filter((id) => ids.includes(id)),
+                      onChange: (inGroup) => setTicked([...selected.filter((id) => !ids.includes(id)), ...inGroup]),
+                      rowLabel: (e) => entryLabel(m, e),
+                      isSelectable: (e) => !refused(e),
+                    }}
+                  />
+                </Fragment>
+              )
+            })}
             <p>{m.wrapup_entries_to_clean({ count: formatCount(chosen.length) })}</p>
             {data.entries.length > 0 ? <FileReview groups={cleanUpReview(m, data.entries, selected)} /> : null}
           </>
@@ -344,7 +369,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
       </Reviewed>
     </>
   )
-  return { confirm, fields, result: <CleanUpResult report={report} /> }
+  return { confirm, fields, result: <CleanUpResult report={report} projectId={header.id} /> }
 }
 
 // ---------------------------------------------------------------------------
@@ -462,16 +487,9 @@ function destinationFacts(m: Messages, check: ArchiveDestinationCheck, needed: n
 }
 
 /** A kept-View link the archive repoints, with the file it points at. */
-/**
- * Each session's own files, from and to, under the session's name (STO-FR-06). Until every name reads, the files
- * show as one group, so two unread sessions never share a label.
- */
-function SessionFiles({ m, sessions, names }: { m: Messages; sessions: ArchiveSessionOffer[]; names: ReadonlyMap<string, SessionSummary> }) {
-  const rowsOf = (files: ArchiveFile[]) => files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))
-  const shown = sessions.filter((s) => s.files.length > 0)
-  const named = shown.every((s) => names.has(s.sessionId))
-  const groups = named ? shown.map((s) => ({ label: labelOf(m, names, s.sessionId), rows: rowsOf(s.files), defaultOpen: true })) : [{ label: m.wrapup_archive_moves(), rows: rowsOf(shown.flatMap((s) => s.files)), defaultOpen: true }]
-  return <FileReview key={groups.map((g) => g.label).join("\n")} groups={groups} />
+/** A session's own files, from and to, opened under its row (STO-FR-06). */
+function sessionFiles(m: Messages, name: string, offer: ArchiveSessionOffer) {
+  return <FileTable label={m.wrapup_archive_session_files({ session: name })} rows={offer.files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))} />
 }
 
 interface LinkRow {
@@ -574,6 +592,11 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
     const found = byAsset.get(link.assetId)
     return found ? [{ link, ...found }] : []
   })
+  // Until a session's name reads, or where two share one, its id names its row and its files.
+  const sessionName = (id: string) => {
+    const label = labelOf(m, sessions, id)
+    return sessions.has(id) && (review?.sessions ?? []).filter((s) => labelOf(m, sessions, s.sessionId) === label).length === 1 ? label : `${label} · ${id.slice(0, 8)}`
+  }
   const columns: Column<ArchiveSessionOffer>[] = [
     { id: "session", header: m.project_col_session(), cell: (s) => labelOf(m, sessions, s.sessionId), sortValue: (s) => labelOf(m, sessions, s.sessionId), rowHeader: true, truncate: true },
     { id: "files", header: m.wrapup_col_detail(), cell: (s) => m.wrapup_items({ count: s.files.length }), sortValue: (s) => s.files.length, align: "right" },
@@ -613,13 +636,12 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
                 rows={data.sessions.filter(movable)}
                 columns={columns}
                 getRowId={(s) => s.sessionId}
-                selection={{ selected: picked, onChange: setTicked, rowLabel: (s) => labelOf(m, sessions, s.sessionId) }}
+                selection={{ selected: picked, onChange: setTicked, rowLabel: (s) => sessionName(s.sessionId) }}
+                rowLabel={(s) => sessionName(s.sessionId)}
+                expand={{ render: (s) => sessionFiles(m, sessionName(s.sessionId), s), isExpandable: (s) => s.files.length > 0, defaultExpanded: data.sessions.map((s) => s.sessionId) }}
                 empty={m.wrapup_nothing_to_archive()}
               />
               <p>{m.wrapup_files_to_archive({ count: formatCount(moves.length) })}</p>
-              {moves.length > 0 ? (
-                <SessionFiles m={m} sessions={data.sessions.filter((s) => picked.includes(s.sessionId))} names={sessions} />
-              ) : null}
               {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
               <KeptNotice kept={staying} />
             </>

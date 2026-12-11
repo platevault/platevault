@@ -179,15 +179,40 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     const dialog = await openArchive()
     const ha = sessionLabel(m, sessionOf(S1))
     const oiii = sessionLabel(m, sessionOf(S2))
+    // Each session's row opens to its own files, from and to.
     const filesOf = (label: string) =>
-      within(within(dialog).getByRole("table", { name: label }))
-        .getAllByRole("rowheader")
-        .map((cell) => cell.textContent)
-    await waitFor(() => expect(filesOf(oiii)).toEqual(["/Astro-T7/Captures/b1.fit", "/Astro-T7/Captures/b2.fit"]))
-    expect(filesOf(ha)).toEqual(["/Astro-T7/Captures/a1.fit"])
+      within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: label }) }))
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => [within(row).getByRole("rowheader").textContent, row.textContent?.includes(`/loc-a/${row.textContent.match(/(\w+)\.fit/)?.[1]}.fit`)])
+    await waitFor(() => expect(filesOf(oiii)).toEqual([["/Astro-T7/Captures/b1.fit", true], ["/Astro-T7/Captures/b2.fit", true]]))
+    expect(filesOf(ha)).toEqual([["/Astro-T7/Captures/a1.fit", true]])
+    expect(within(dialog).getByRole("button", { name: m.table_row_details({ name: oiii }) })).toHaveAttribute("aria-expanded", "true")
     const links = within(dialog).getByRole("table", { name: m.wrapup_link_updates() })
     const row = within(links).getByText("/Views/Sadr/b1.fit").closest("tr")!
     expect(within(row).getByText(oiii)).toBeInTheDocument()
+  })
+
+  it("names two sessions that share a label apart, by id, so each row opens its own files", async () => {
+    const S2 = "33333333-3333-3333-3333-333333333333"
+    const twin = { key: "night=2026-10-01|filter=Ha|exposure_s=300", framing: null } as unknown as Session
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      library_session: () => ({ detail: { summary: { session: twin } } }),
+      project_wrap_up_archive_review: ({ destination }) =>
+        review(String(destination), {
+          sessions: [
+            { sessionId: S1, files: [file("a1", String(destination))], keptBy: [], hold: null },
+            { sessionId: S2, files: [file("b1", String(destination))], keptBy: [], hold: null },
+          ],
+        }),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    const label = sessionLabel(m, twin)
+    const filesOf = (id: string) => within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: `${label} · ${id.slice(0, 8)}` }) })).getAllByRole("rowheader").map((c) => c.textContent)
+    await waitFor(() => expect(filesOf(S1)).toEqual(["/Astro-T7/Captures/a1.fit"]))
+    expect(filesOf(S2)).toEqual(["/Astro-T7/Captures/b1.fit"])
   })
 
   it("doesn't blame a healthy destination for one session's naming error, and archives the other session", async () => {

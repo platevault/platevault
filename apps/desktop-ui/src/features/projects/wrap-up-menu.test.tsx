@@ -129,7 +129,7 @@ const cleanUpReview: CleanUpReview = {
       sizeBytes: 10,
       preselected: true,
       otherProjects: [],
-      retainedOriginal: { evidence: "missing" },
+      retainedOriginal: { evidence: "on_record", root: path("/A"), path: path("/A/a.fit"), sizeBytes: 10, sha256: "ab".repeat(32) },
     },
   ],
 }

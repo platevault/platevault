@@ -7608,6 +7608,7 @@
   "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Recorded",
   "wrapup_archive_resumes": "The archive stopped before it finished: PlateVault resumes it at the next start",
+  "wrapup_archive_session_files": "Files of {session}",
   "wrapup_kept_in_place": [
     {
       "declarations": [

@@ -1206,12 +1206,14 @@ describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
     await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
     const dialog = await screen.findByRole("dialog")
     const [oiii, sii] = summaries.map((s) => sessionLabel(m, s.session))
+    // Each session's row opens to its own files, from and to.
     const filesOf = (label: string) =>
-      within(within(dialog).getByRole("table", { name: label }))
-        .getAllByRole("rowheader")
-        .map((cell) => cell.textContent)
-    await waitFor(() => expect(filesOf(sii ?? "")).toEqual(["/Astro/Lights/s6.fits", "/Astro/Lights/s7.fits"]))
-    expect(filesOf(oiii ?? "")).toEqual(["/Astro/Lights/s5.fits"])
+      within(within(dialog).getByRole("table", { name: m.wrapup_archive_session_files({ session: label }) }))
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => [within(row).getByRole("rowheader").textContent, row.textContent?.includes(`/Archive/${row.textContent.match(/(s\d)\.fits/)?.[1]}.fits`)])
+    await waitFor(() => expect(filesOf(sii ?? "")).toEqual([["/Astro/Lights/s6.fits", true], ["/Astro/Lights/s7.fits", true]]))
+    expect(filesOf(oiii ?? "")).toEqual([["/Astro/Lights/s5.fits", true]])
     const link = within(within(dialog).getByRole("table", { name: m.wrapup_link_updates() })).getByText("/Views/D/s6.fits").closest("tr") as HTMLElement
     expect(within(link).getByText(sii ?? "")).toBeInTheDocument()
   })

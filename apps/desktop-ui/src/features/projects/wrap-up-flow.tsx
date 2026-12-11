@@ -19,7 +19,7 @@
  * only orders them.
  */
 import { useQueryClient } from "@tanstack/react-query"
-import { type ReactNode, useRef, useState } from "react"
+import { Fragment, type ReactNode, useRef, useState } from "react"
 import { library, type WrapUpStatus, type WrapUpStep } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action, Blocker, FlowStep, StepFlow } from "@/components/app/contracts"
@@ -35,6 +35,8 @@ export const WRAP_UP_FLOW: readonly WrapUpStep[] = ["clean_up", "trash", "archiv
 export interface WrapUpFlowStep {
   confirm: Action
   fields: ReactNode
+  /** What the step did once it ran this session (Clean up's per-entry outcomes); later steps show it too. */
+  result?: ReactNode
 }
 
 /** How the Finish step ends the Project. */
@@ -69,6 +71,8 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
   const index = WRAP_UP_FLOW.indexOf(current)
   const last = index === WRAP_UP_FLOW.length - 1
   const step = steps[current]
+  // What the earlier steps did this session stays in view on the later ones (J27 S8).
+  const earlier = WRAP_UP_FLOW.slice(0, index).map((id) => <Fragment key={id}>{steps[id].result}</Fragment>)
   // Back runs as the flow's Skip, which closes the dialog only on the last step (Finish); there the dialog stays open for the step before.
   const backing = useRef(false)
 
@@ -135,10 +139,14 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
     >
       {({ step: viewing, editable }) =>
         viewing !== current ? (
-          <RecordedStep m={m} status={status} step={viewing as WrapUpStep} />
+          <>
+            <RecordedStep m={m} status={status} step={viewing as WrapUpStep} />
+            {steps[viewing as WrapUpStep]?.result}
+          </>
         ) : last ? (
           <>
             <PriorSteps m={m} status={status} />
+            {earlier}
             <SegmentedField
               label={m.projects_wrap_up_finish()}
               value={finish}
@@ -152,7 +160,10 @@ export function WrapUpFlowDialog({ header, status, open, onOpenChange, gate, ste
             {finish === "close" ? null : step.fields}
           </>
         ) : (
-          step.fields
+          <>
+            {earlier}
+            {step.fields}
+          </>
         )
       }
     </FormDialog>

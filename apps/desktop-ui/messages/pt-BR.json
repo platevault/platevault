@@ -8136,6 +8136,7 @@
   "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Registrado",
   "wrapup_archive_resumes": "O arquivamento parou antes de terminar: o PlateVault o retoma na próxima abertura",
+  "wrapup_archive_session_files": "Arquivos de {session}",
   "wrapup_kept_in_place": [
     {
       "declarations": [

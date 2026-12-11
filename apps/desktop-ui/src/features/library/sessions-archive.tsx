@@ -21,12 +21,12 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type ActionResult, type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library, type NativePathWire, type SessionSummary } from "@/api/ipc"
+import { type ActionResult, type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library, type NativePathWire } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import { FileReview } from "@/components/app/confirm-dialog"
+import { FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Column, FileRow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { Notice, type PageNotice } from "@/components/app/feedback"
@@ -53,14 +53,9 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
 
 const isConflict = (result: ActionResult<unknown>) => !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 
-/** Each session's own files, from and to, under its name (STO-FR-06); until every name reads, one group, so two unread sessions never share a label. */
-function SessionFiles({ m, sessions, names }: { m: Messages; sessions: ArchiveSessionOffer[]; names: ReadonlyMap<string, SessionSummary> }) {
-  const rowsOf = (files: ArchiveFile[]) => files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))
-  const shown = sessions.filter((s) => s.files.length > 0)
-  const groups = shown.every((s) => names.has(s.sessionId))
-    ? shown.map((s) => ({ label: labelOf(m, names, s.sessionId), rows: rowsOf(s.files), defaultOpen: true }))
-    : [{ label: m.wrapup_archive_moves(), rows: rowsOf(shown.flatMap((s) => s.files)), defaultOpen: true }]
-  return <FileReview key={groups.map((g) => g.label).join("\n")} groups={groups} />
+/** A session's own files, from and to, opened under its row (STO-FR-06). */
+function sessionFiles(m: Messages, name: string, offer: ArchiveSessionOffer) {
+  return <FileTable label={m.wrapup_archive_session_files({ session: name })} rows={offer.files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))} />
 }
 
 interface LinkRow {
@@ -108,6 +103,8 @@ export function ArchiveSessionsDialog({
   // Both reads completed and disagree (a Project took a session in between): the user refreshes the whole selection.
   const drifted = !whole && !reading && planRead.data !== undefined && !matches
   const moves = settledPlan ? settledPlan.sessions.flatMap((s) => s.files) : []
+  // The settled plan's sessions that move, with their files: the rows that open.
+  const planned = new Map((settledPlan?.sessions ?? []).filter(movable).map((s) => [s.sessionId, s]))
   const bytes = moves.reduce((t, f) => t + f.sizeBytes, 0)
   const byAsset = new Map((settledPlan?.sessions ?? []).flatMap((s) => s.files.map((file) => [file.assetId, { file, sessionId: s.sessionId }] as const)))
   const links: LinkRow[] = (settledPlan?.links ?? []).flatMap((link) => {
@@ -156,6 +153,11 @@ export function ArchiveSessionsDialog({
       if (result.data.moves.some((move) => move.outcome !== "archived")) onReport(result.data)
     }
     return result
+  }
+  // Until a session's name reads, or where two share one, its id names its row and its files.
+  const sessionName = (id: string) => {
+    const label = labelOf(m, names, id)
+    return names.has(id) && (settledPlan?.sessions ?? []).filter((s) => labelOf(m, names, s.sessionId) === label).length === 1 ? label : `${label} · ${id.slice(0, 8)}`
   }
   const sessionColumns: Column<ArchiveSessionOffer>[] = [
     { id: "session", header: m.project_col_session(), cell: (s) => labelOf(m, names, s.sessionId), sortValue: (s) => labelOf(m, names, s.sessionId), rowHeader: true, truncate: true },
@@ -210,8 +212,22 @@ export function ArchiveSessionsDialog({
       ) : null}
       {lowOnSpace ? <Notice tone="warning" title={m.sessions_archive_low_space()} /> : null}
       {all.isError || planRead.isError ? <Notice tone="warning" title={m.home_read_failed()} /> : null}
-      {selection ? <BoxTable label={m.wrapup_archive_title()} rows={rows} columns={sessionColumns} getRowId={(s) => s.sessionId} empty={m.wrapup_nothing_to_archive()} /> : null}
-      {moves.length > 0 ? <SessionFiles m={m} sessions={settledPlan?.sessions ?? []} names={names} /> : null}
+      {selection ? (
+        <BoxTable
+          label={m.wrapup_archive_title()}
+          rows={rows}
+          columns={sessionColumns}
+          getRowId={(s) => s.sessionId}
+          rowLabel={(s) => sessionName(s.sessionId)}
+          // Only what the plan moves opens: a session it leaves stays closed, with why in Status.
+          expand={{
+            render: (s) => sessionFiles(m, sessionName(s.sessionId), planned.get(s.sessionId) ?? s),
+            isExpandable: (s) => (planned.get(s.sessionId)?.files.length ?? 0) > 0,
+            defaultExpanded: rows.map((s) => s.sessionId),
+          }}
+          empty={m.wrapup_nothing_to_archive()}
+        />
+      ) : null}
       {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
     </FormDialog>
   )
