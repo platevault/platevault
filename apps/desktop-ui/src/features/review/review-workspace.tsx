@@ -259,19 +259,21 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         : `${run?.state === "interrupted" ? `${m.measure_interrupted_restart()} · ` : run?.state === "failed" ? `${m.status_failed()} · ` : ""}${leftLine}${unreadable > 0 ? ` ${m.measure_frames_unreadable({ count: unreadable })}` : ""}`
   const measureLabel = m.measure_frames_action()
   // The current frame first, then the selected ones, among the frames still waiting for a value (PIX-FR-01).
-  const waiting = new Set(frames.filter((f) => f.state.state === "not_measured" || f.state.state === "pending").map((f) => f.asset.id))
   function priorityIds(among: readonly string[]): string[] {
     const inRun = new Set(among)
     const ids = [...(currentId !== null ? [currentId] : []), ...frames.map((f) => f.asset.id).filter((id) => selection.ids.has(id))]
     return [...new Set(ids)].filter((id) => inRun.has(id))
   }
-  const selectedWaiting = priorityIds([...waiting]).filter((id) => selection.ids.has(id))
+  // The host reorders only frames already queued in the run, which it reports Pending; a not-yet-measured frame outside the run is not one.
+  const queuedInRun = frames.filter((f) => f.state.state === "pending").map((f) => f.asset.id)
+  const prioritizeIds = priorityIds(queuedInRun).filter((id) => selection.ids.has(id))
+  const selectedWaiting = prioritizeIds
   const prioritizeLabel = m.measure_selected_first()
   const prioritizeAction: Action = {
     id: "measure-prioritize",
     label: prioritizeLabel,
     unavailable: selectedWaiting.length === 0 ? { action: prioritizeLabel, reason: m.review_empty_none(), blockers: [] } : undefined,
-    run: () => measurement.prioritize(priorityIds([...waiting])),
+    run: () => measurement.prioritize(prioritizeIds),
   }
   const measureAction: Action = {
     id: "measure-frames",
@@ -766,7 +768,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       {hiddenSelected > 0 ? ` (${m.review_hidden_count({ count: hiddenSelected })})` : null}
     </>,
     <span role="status">{measureLine}</span>,
-    ...(measuring && selectedWaiting.length > 0 ? [<ActionButton key="prioritize" action={prioritizeAction} runner={measureRunner} />] : []),
+    ...(measuring ? [<ActionButton key="prioritize" action={prioritizeAction} runner={measureRunner} />] : []),
     <ActionButton key="measure" action={measuring ? cancelAction : measureAction} runner={measureRunner} />,
     measureRunner.feedback,
     runner.feedback,

@@ -962,12 +962,55 @@ describe("Review plot threshold and measurement priority (PIX-FR-15, PIX-FR-01)"
     const user = userEvent.setup()
     await user.click(screen.getByRole("button", { name: m.measure_frames_action() }))
     await screen.findByRole("button", { name: m.verb_cancel() })
-    expect(screen.queryByRole("button", { name: m.measure_selected_first() })).toBeNull()
+    expect(screen.getByRole("button", { name: m.measure_selected_first() }).getAttribute("aria-disabled")).toBe("true")
     act(() => (document.activeElement as HTMLElement | null)?.blur())
     press("a", { mod: true })
     await user.click(await screen.findByRole("button", { name: m.measure_selected_first() }))
     await waitFor(() => expect(commandsSent(host, "pix_prioritize_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1", assets: ["asset-6"] }]))
     expect(commandsSent(host, "pix_cancel_measurement")).toEqual([])
+  })
+
+  // Frame 5 is unmeasured but the host left it out of the run; frame 6 is queued in it.
+  const outsideRun = (h: ReviewHost) => {
+    const f = h.frames[4]!
+    h.frames[4] = { ...f, state: { ...f.state, state: "not_measured", measurementId: null, measuredAt: null, verification: null } }
+    h.unqueued = ["asset-5"]
+  }
+  const startRunAndSelect = async (targets: number[]) => {
+    await renderReview({ prepare: outsideRun })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.measure_frames_action() }))
+    await screen.findByRole("button", { name: m.verb_cancel() })
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    for (let at = 1; at < 6; at += 1) {
+      if (targets.includes(at)) press(" ")
+      press("j")
+    }
+    if (targets.includes(6)) press(" ")
+    return user
+  }
+
+  it("offers no priority action when the selection holds only a frame outside the run, and sends nothing", async () => {
+    const user = await startRunAndSelect([5])
+    await waitFor(() => expect(statusLine()).toContain(m.status_bar_selected({ count: 1 })))
+    const button = await screen.findByRole("button", { name: m.measure_selected_first() })
+    expect(button.getAttribute("aria-disabled") === "true" || (button as HTMLButtonElement).disabled).toBe(true)
+    await user.click(button)
+    expect(commandsSent(host, "pix_prioritize_measurement")).toEqual([])
+  })
+
+  it("sends only the selected frames the run holds, not an unqueued one or the current frame", async () => {
+    const user = await startRunAndSelect([5, 6])
+    await waitFor(() => expect(statusLine()).toContain(m.status_bar_selected({ count: 2 })))
+    await user.click(await screen.findByRole("button", { name: m.measure_selected_first() }))
+    await waitFor(() => expect(commandsSent(host, "pix_prioritize_measurement").map((c) => c.args)).toEqual([{ operationId: "run-1", assets: ["asset-6"] }]))
+  })
+
+  it("sends nothing for a queued frame that is only the current frame, not selected", async () => {
+    const user = await startRunAndSelect([5])
+    await waitFor(() => expect(statusLine()).toContain(m.status_bar_selected({ count: 1 })))
+    await user.click(await screen.findByRole("button", { name: m.measure_selected_first() }))
+    expect(commandsSent(host, "pix_prioritize_measurement")).toEqual([])
   })
 })
 

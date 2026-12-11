@@ -269,6 +269,8 @@ export interface ReviewHost {
   startHold: Promise<void> | null
   /** Each mark answers this many ms later, after a timer, as a catalog write over IPC does. */
   markDelayMs: number
+  /** Unmeasured frames the host leaves out of a started run's queue (as when one was added after the run began). */
+  unqueued: string[]
   /** Commands that answer with a refusal instead. */
   refuse: Partial<Record<string, ErrorResponse>>
   /** The measurement run `pix_start_measurement` began, as its status reads. */
@@ -307,6 +309,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     hold: null,
     startHold: null,
     markDelayMs: 0,
+    unqueued: [],
     refuse: {},
     run: null,
     finishRun: () => {
@@ -357,7 +360,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       case "pix_start_measurement": {
         const { assets } = args as { assets: string[] }
         // The host skips a frame with a valid record, a failure included (platevault-core start_measurement).
-        const fresh = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured")
+        const fresh = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured" && !host.unqueued.includes(id))
         const joined = host.run?.state === "running" ? host.run : null
         queued = joined ? [...queued, ...fresh.filter((id) => !queued.includes(id))] : fresh
         const added = { requested: fresh.length, alreadyCached: assets.length - fresh.length, measured: 0, failed: 0, unavailable: 0, remaining: fresh.length }
