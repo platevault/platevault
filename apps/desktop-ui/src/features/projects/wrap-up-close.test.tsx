@@ -184,6 +184,24 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
     expect(sent("project_close")).toHaveLength(1)
   })
 
+  it("keeps Close project's revision conflict inline with its reason and Retry, not a toast (J12 S1)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(atArchive, {
+      project_close: () => {
+        throw { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 5, successors: [], window: null, correction: null }
+      },
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openWrapUp(user)
+    await user.click(closeChoice())
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_close_project() }))
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    // The refusal stays beside Close project with its reason and Retry: no toast carries it.
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_conflict())
+    expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(document.querySelector("[data-slot=toast]")).toBeNull()
+  })
+
   it("sends nothing on Escape or Cancel", async () => {
     const user = userEvent.setup()
     const { sent } = host(atArchive)

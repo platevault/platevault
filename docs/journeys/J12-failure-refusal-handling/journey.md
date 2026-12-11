@@ -68,6 +68,12 @@ control, or a raw error code.
   reason text. A transition that is structurally forbidden from the current
   lifecycle state (e.g. `processing` → `ready`) is never offered as a
   control at all, so there is no disabled-with-no-reason case to hit.
+- **Expect (Close project):** A revision conflict on Close project stays in the
+  Wrap up dialog: the alert beside the button carries the backend's reason and
+  a Retry, and no toast repeats it. Covered by `wrap-up-close.test.tsx`.
+- **Expect (locked Project):** A closed or archived Project has no Wrap up. A
+  Reopen the policy turns off stays in the Project menu, disabled, with the
+  reason as its description.
 - **Expect (negative):** The control is never clickable-and-silent — every
   click produces a toast, a dialog, or a visible state change; the generic
   fallback toast ("Transition refused.") with no specific reason is never

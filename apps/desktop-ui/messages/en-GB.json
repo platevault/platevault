@@ -1188,7 +1188,7 @@
   "wrapup_entries_to_clean": "Entries to clean up: {count}",
   "wrapup_action": "Wrap up",
   "wrapup_reopen": "Reopen",
-  "wrapup_reopen_off": "Reopening a closed Project is off for now.",
+  "wrapup_reopen_off": "Reopening this Project is off for now.",
   "trash_title": "Trash",
   "projects_count": [
     {

@@ -1278,7 +1278,7 @@
   "wrapup_entries_to_clean": "Entradas para limpar: {count}",
   "wrapup_action": "Encerrar",
   "wrapup_reopen": "Reabrir",
-  "wrapup_reopen_off": "Reabrir um projeto fechado está desativado por enquanto.",
+  "wrapup_reopen_off": "Reabrir este projeto está desativado por enquanto.",
   "trash_title": "Lixeira",
   "projects_count": [
     {
