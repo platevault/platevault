@@ -190,7 +190,7 @@ describe("Projects list", { timeout: TEST_MS }, () => {
 })
 
 describe("Sessions groups", { timeout: TEST_MS }, () => {
-  it("marks a group as a panel at once, without a confirm, and Undo unmarks it at the new revision (063 FR-029)", async () => {
+  it("marks a group as a panel at once, without a confirm, and Undo unmarks it at the new revision with its original name (063 FR-029)", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_set_group_panel: (args) => ({ ...INPUTS.desired, revision: (args.expectedRevision as number) + 1 }) })
     renderAt(`/projects/${P}`)
@@ -199,12 +199,49 @@ describe("Sessions groups", { timeout: TEST_MS }, () => {
     expect(screen.queryByRole("alertdialog")).toBeNull()
     expect(await screen.findByText(m.project_group_marked_panel({ name: "Rig · Framing 1" }))).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+    // The library renames a group it marks; the unmark restores the original name in the same revision-checked write.
     await waitFor(() =>
-      expect(sent("project_set_group_panel").map((c) => [c.args.expectedRevision, c.args.panel])).toEqual([
-        [4, true],
-        [5, false],
+      expect(sent("project_set_group_panel").map((c) => [c.args.expectedRevision, c.args.panel, c.args.name])).toEqual([
+        [4, true, null],
+        [5, false, "Rig · Framing 1"],
       ]),
     )
+  })
+
+  /** Marks the group, then clicks Undo, whose unmark `inverse` answers; returns how often the inputs were read before the Undo. */
+  async function markThenUndo(inverse: () => unknown) {
+    const user = userEvent.setup()
+    const lib = host({
+      project_set_group_panel: (args) => {
+        if (args.panel === false) return inverse()
+        return { ...INPUTS.desired, revision: (args.expectedRevision as number) + 1 }
+      },
+    })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_group_mark_panel() }))
+    await screen.findByText(m.project_group_marked_panel({ name: "Rig · Framing 1" }))
+    const before = lib.sent("project_inputs").length
+    await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+    return { lib, before }
+  }
+
+  it("says why a refused Undo failed and re-reads the Project", async () => {
+    const { lib, before } = await markThenUndo(() => {
+      throw { code: "invalid_input", retry: "none", successors: [] }
+    })
+    expect(await screen.findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+    expect(lib.sent("project_inputs").length).toBeGreaterThan(before)
+  })
+
+  it("re-reads the Project when the Undo's reply is lost, and offers no Retry", async () => {
+    // The unmark commits in the library; only its reply never comes back.
+    const { lib, before } = await markThenUndo(() => {
+      throw "connection lost"
+    })
+    expect(await screen.findByText(m.action_undo_unconfirmed())).toBeInTheDocument()
+    expect(lib.sent("project_inputs").length).toBeGreaterThan(before)
+    expect(screen.queryByText(m.action_failure_unreachable())).toBeNull()
   })
 })
 

@@ -15,7 +15,7 @@ import { failureMessage } from "@/components/app/run-result"
 import { siteTimeRange } from "@/components/domain/sky-lines"
 import { formatHours } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { targetsWrite } from "./queries"
+import { invalidateTargetReads, targetsWrite } from "./queries"
 import { recommendationGrade, recommendationText, unknownReasonText } from "./targets-model"
 
 /** The library's recommendation as a badge beside the band badges: the same grade Pill. */
@@ -26,11 +26,17 @@ export function RecommendationBadge({ recommendation }: { recommendation: Recomm
 
 /** Add to or Remove from favourites (PLAN-TGT-FR-17): every label says Favourite, never Star. Reversible (063 FR-029): runs at once and offers Undo. */
 export function favouriteAction(m: Messages, client: QueryClient, targetId: string, favourite: boolean, name: string): Action {
+  // `targets_set_favourite` answers whether it changed the ★: a row read before another view made the same change changes nothing, and offers no Undo.
   const set = (value: boolean) => targetsWrite(client, () => library.targetsSetFavourite(targetId, value))
   return reversible(
     { id: favourite ? "favourite-remove" : "favourite-add", label: favourite ? m.targets_favourite_remove() : m.targets_favourite_add(), icon: Star },
     () => set(!favourite),
-    { message: favourite ? m.store_saved_removed_from_favourites({ name }) : m.store_saved_added_to_my_targets({ name }), run: () => set(favourite) },
+    {
+      message: favourite ? m.store_saved_removed_from_favourites({ name }) : m.store_saved_added_to_my_targets({ name }),
+      run: () => set(favourite),
+      changed: (changed) => changed,
+      reread: () => invalidateTargetReads(client),
+    },
   )
 }
 
