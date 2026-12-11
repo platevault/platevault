@@ -32,7 +32,7 @@ const PLANNING_TABLES: [&str; 7] = [
     "reminder_subscriptions",
     "target_plans",
     "reminder_lead_time",
-    "home_criteria",
+    "library_plan_criteria",
     "planning_settings",
     "observing_sites",
 ];
@@ -44,6 +44,7 @@ fn backyard_input() -> SiteInput {
         longitude_deg: 5.12,
         elevation_m: Some(5.0),
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn athens_input() -> SiteInput {
         longitude_deg: 23.73,
         elevation_m: Some(100.0),
         time_zone: "Europe/Athens".into(),
+        obstruction_floor_deg: None,
     }
 }
 
@@ -566,8 +568,9 @@ async fn reopen_restores_every_planning_record_unchanged() {
 async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl() {
     let fx = Fixture::new();
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    // The previous version's shape: every library and Project table and no planning table.
-    let older = persistence_library::SCHEMA_VERSION - 1;
+    // An older version's shape: every library and Project table and no
+    // planning table, before the oldest version a catalog is upgraded from.
+    let older = persistence_library::UPGRADE_FROM - 1;
     let mut conn = raw(&fx.db).await;
     let drops = PLANNING_TABLES.map(|table| format!("DROP TABLE {table};")).join(" ");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -586,7 +589,7 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     let mut conn = raw(&fx.db).await;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN \
-         ('observing_sites', 'planning_settings', 'home_criteria', 'reminder_lead_time', \
+         ('observing_sites', 'planning_settings', 'library_plan_criteria', 'reminder_lead_time', \
           'target_plans', 'reminder_subscriptions', 'reminder_deliveries')",
     )
     .fetch_all(&mut conn)
@@ -596,23 +599,22 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     assert!(tables.is_empty(), "no DDL of this version ran: {tables:?}");
 }
 
-/// Home's recorded criteria that are not valid criteria, or not criteria at
-/// all, fail the read as a `PersistenceFailure` naming them; a save over
-/// them still checks its revision.
+/// Recorded library criteria Home reads that are not valid criteria fail the
+/// read as a `PersistenceFailure`; a save over them still checks its
+/// revision.
 #[tokio::test]
 async fn corrupt_home_criteria_fail_the_read() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    catalog.save_home_criteria(0, &criteria()).await.unwrap();
-    let stale = catalog.save_home_criteria(0, &criteria()).await.unwrap_err();
-    conflict_at(&stale, HOME_CRITERIA_ID, 1);
+    // Home stores no flat Moon rule.
+    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria() };
+    catalog.save_home_criteria(1, &home).await.unwrap();
+    let stale = catalog.save_home_criteria(1, &home).await.unwrap_err();
+    conflict_at(&stale, HOME_CRITERIA_ID, 2);
     catalog.close().await.unwrap();
-    for stored in [
-        r#"{"minAltitudeDeg":30.0,"darkness":"astronomical","moon":{"kind":"none"},"minDurationMinutes":0}"#,
-        "not json",
-    ] {
+    for stored in [r#""not a curve set""#, "[]"] {
         let mut conn = raw(&fx.db).await;
-        sqlx::query("UPDATE home_criteria SET criteria = ?1 WHERE id = 1")
+        sqlx::query("UPDATE library_plan_criteria SET moon = ?1 WHERE id = 1")
             .bind(stored)
             .execute(&mut conn)
             .await
@@ -622,7 +624,7 @@ async fn corrupt_home_criteria_fail_the_read() {
         let error = catalog.home_criteria().await.unwrap_err();
         assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{stored}: {error:?}");
         let repair = catalog.editable_home_criteria().await.unwrap();
-        assert_eq!(repair, HomeCriteria { criteria: None, revision: 1 }, "{stored}");
+        assert_eq!(repair, HomeCriteria { criteria: None, revision: 2 }, "{stored}");
         catalog.close().await.unwrap();
     }
 }

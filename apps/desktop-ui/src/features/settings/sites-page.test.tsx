@@ -18,7 +18,7 @@ import { catalog, settingsHost } from "./__fixtures__/settings-host"
 const TEST_MS = 30_000
 
 function site(id: string, name: string): ObservingSite {
-  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 }
 
 /** The settings host, plus `planning_remove_site` as the library answers it: `sites` are in the library's name order, and the default moves to the first remaining one. */

@@ -66,7 +66,7 @@ impl Catalog {
     ) -> Result<Revision> {
         settings.validate()?;
         let saved = write_txn!(self, |conn| {
-            let (_, current) = read_workflow_settings(conn).await?;
+            let (before, current) = read_workflow_settings(conn).await?;
             if current != expected {
                 return Err(conflict(WORKFLOW_SETTINGS_ID, current));
             }
@@ -85,6 +85,14 @@ impl Catalog {
             .bind(db_revision(next)?)
             .bind(now()?)
             .execute(&mut *conn)
+            .await?;
+            // Until the Settings writer retires, an accepted Moon edit also
+            // lands in the library criteria, so the two never diverge.
+            crate::plan_criteria::sync_workflow_moon(
+                conn,
+                &before.moon_avoidance,
+                &settings.moon_avoidance,
+            )
             .await?;
             next
         });

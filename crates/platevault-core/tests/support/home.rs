@@ -42,6 +42,7 @@ pub async fn default_site(library: &Library) {
         longitude_deg: 5.12,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
     };
     let id = library.save_site(None, None, &input).await.unwrap().site.id;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
@@ -52,7 +53,10 @@ pub async fn default_site(library: &Library) {
         moon: MoonCriterion::None,
         min_duration_minutes: 30,
     };
-    library.save_home_criteria(0, &criteria).await.unwrap();
+    library
+        .save_home_criteria(library.home_criteria().await.unwrap().revision, &criteria)
+        .await
+        .unwrap();
 }
 
 fn expected_session(session: &Session) -> ExpectedSession {

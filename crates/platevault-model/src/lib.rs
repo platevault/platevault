@@ -47,6 +47,8 @@ mod equipment_record;
 pub use equipment_record::*;
 mod planning;
 pub use planning::*;
+mod plan_criteria;
+pub use plan_criteria::*;
 mod calibration;
 pub use calibration::*;
 mod project;
