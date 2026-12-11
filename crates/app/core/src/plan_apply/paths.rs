@@ -1,7 +1,7 @@
 use super::{
     active_runs, caches, first_run_repo, inventory_repo, plans_repo, ActiveRun, ActiveRunGuard,
-    CasSnapshot, ContractError, ErrorCode, ErrorSeverity, ExecutorItem, ExecutorItemAction,
-    HashMap, PlanPathSet, SqlitePool, Utf8Path, Utf8PathBuf,
+    CasSnapshot, ContractError, DbError, ErrorCode, ErrorSeverity, ExecutorItem,
+    ExecutorItemAction, HashMap, PlanPathSet, SqlitePool, Utf8Path, Utf8PathBuf,
 };
 
 // ── Overlap check (FR-017, R-Concur-1) ────────────────────────────────────────
@@ -341,17 +341,24 @@ pub(super) fn item_row_to_executor_item(
 // root_id → absolute-path mapping the apply executor uses (T023a), so an
 // archive item's `archive_path` (stored root-relative when `from_root_id`
 // is set) can be turned into a real filesystem path.
-pub async fn resolve_root_path(pool: &SqlitePool, root_id: &str) -> Option<String> {
-    if let Ok(Some(path)) = inventory_repo::get_library_root_path(pool, root_id).await {
-        return Some(path);
+//
+// astro-plan-2k9bh: a read error is not a miss. It is returned, so no caller
+// treats an unreadable root as "no root" and skips a safety check. Only a
+// successful miss on `library_root` falls through to `registered_sources`.
+pub async fn resolve_root_path(
+    pool: &SqlitePool,
+    root_id: &str,
+) -> Result<Option<String>, DbError> {
+    if let Some(path) = inventory_repo::get_library_root_path(pool, root_id).await? {
+        return Ok(Some(path));
     }
 
     let key = root_id.to_owned();
     if let Some(cached) = caches::library_root().get(&key) {
-        return Some(cached);
+        return Ok(Some(cached));
     }
 
-    let loaded = first_run_repo::get_source_path(pool, root_id).await.ok().flatten();
+    let loaded = first_run_repo::get_source_path(pool, root_id).await?;
     if let Some(path) = &loaded {
         // GFD-3: Re-check cache before insert — another concurrent caller may
         // have populated it while we were loading. The get_or_insert_with API
@@ -360,5 +367,5 @@ pub async fn resolve_root_path(pool: &SqlitePool, root_id: &str) -> Option<Strin
             caches::library_root().insert(key, path.clone());
         }
     }
-    loaded
+    Ok(loaded)
 }

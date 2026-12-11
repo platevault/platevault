@@ -115,7 +115,7 @@ pub async fn prepare_profile_detect() -> Reply<Vec<DetectedApplication>> {
 
 /// The desktop launch: the executable with its arguments, detached, so the
 /// application outlives `PlateVault` and its exit means nothing here.
-struct ProcessLauncher;
+pub(crate) struct ProcessLauncher;
 
 impl ViewLauncher for ProcessLauncher {
     fn launch(&self, launch: &ViewLaunch) -> Result<(), String> {

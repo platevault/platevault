@@ -59,7 +59,7 @@ const RIG: Rig = {
 
 const CAMERA: Camera = { id: "cam-1", model: "ASI2600MM", alias: null, noDarks: false, noBias: false, revision: 3 }
 
-const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 
@@ -438,6 +438,17 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return { settings: { defaultSiteId: state.defaultSiteId, revision: state.settingsRevision }, needsReconfirmation: [] }
       case "naming_get":
         return state.naming
+      case "naming_preview": {
+        const template = a.template as string
+        // An unknown token is an invalid template.
+        if (template.includes("{nope}")) throw refusal("invalid_input", "none")
+        // The library leaves out a token with no value; the sample has no
+        // filter, so `{filter}` alone names no folder for it.
+        if (template === "{filter}") return { template, relativePath: "", fallbacks: [], omitted: ["filter"] }
+        return { template, relativePath: "M31", fallbacks: [], omitted: ["filter"] }
+      }
+      case "naming_save":
+        return { frameType: a.frameType, template: a.template, defaultTemplate: "{target}", overridden: true }
       case "library_setup_state":
         return state.setup
       case "library_leave_setup": {

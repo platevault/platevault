@@ -5420,10 +5420,12 @@
   "picker_place_hint": "Digite pelo menos 3 caracteres",
   "picker_place_searching": "Buscando",
   "picker_place_none": "Nenhum lugar encontrado",
+  "picker_place_submit": "Buscar",
   "picker_locate": "Usar minha localização",
   "picker_locate_denied": "Acesso à localização negado",
   "picker_locate_unavailable": "Localização indisponível",
   "picker_map_unavailable": "Mapa indisponível",
+  "picker_map_show": "Mostrar mapa",
   "picker_map_label": "Mapa do local",
   "picker_map_zoom_in": "Aproximar",
   "picker_map_zoom_out": "Afastar",
@@ -6750,6 +6752,8 @@
   "equipment_rotator_yes": "Sim",
   "equipment_rotator_no": "Não",
   "naming_folder_templates": "Modelos de pasta",
+  "naming_left_out_tokens": "Omitidos: {tokens}",
+  "naming_sample_no_folder": "Nenhuma pasta para esta amostra",
   "naming_no_changes": "Sem alterações",
   "naming_keyword_group": "Grupo",
   "store_label_naming_omit": "Tokens de nomeação omitidos",
@@ -8106,6 +8110,29 @@
       }
     }
   ],
+  "apply_sheet_corrected": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{n} valores corrigidos",
+        "count=*, countPlural=one": "{n} valor corrigido",
+        "count=*, countPlural=*": "{n} valores corrigidos"
+      }
+    }
+  ],
+  "apply_sheet_corrected_none": "Nenhum valor corrigido",
+  "apply_sheet_delivery": "Entrega",
+  "apply_sheet_delivery_patched": "Cópias isoladas corrigidas",
+  "apply_field_binning_x": "Binning X",
+  "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Registrado",
   "wrapup_archive_resumes": "O arquivamento parou antes de terminar: o PlateVault o retoma na próxima abertura",
   "wrapup_kept_in_place": [
@@ -8500,5 +8527,11 @@
   "targets_filter_criteria": "Critérios de planejamento",
   "targets_filter_search_label": "Filtrar por nome ou ID de catálogo",
   "targets_filter_search_placeholder": "Nome ou ID de catálogo",
-  "targets_filter_lookup": "Pesquisar online"
+  "targets_filter_lookup": "Pesquisar online",
+  "projects_wrap_up_finish": "Concluir",
+  "projects_wrap_up_back": "Voltar",
+  "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
+  "projects_wrap_up_archive_and_close": "Arquivar e fechar",
+  "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
+  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la."
 }

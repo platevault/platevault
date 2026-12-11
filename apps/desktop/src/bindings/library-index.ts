@@ -1316,6 +1316,52 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Every raw set's calibration process; one without a process gets one
+	 *  awaiting Stack.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationProcesses: () => typedError<CalibrationProcess[], ErrorResponse>(__TAURI_INVOKE("calibration_processes")),
+	/**
+	 *  Home's Open work: every running, waiting or failed process with its
+	 *  progress and the Projects using its session.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationOpenWork: () => typedError<OpenCalibrationProcess[], ErrorResponse>(__TAURI_INVOKE("calibration_open_work")),
+	/**
+	 *  Stack: hand the raws to the profile's application with `output_folder`
+	 *  and watch it.
+	 * 
+	 *  # Errors
+	 *  `NotFound`, `InvalidInput` while stacking or once registered, or
+	 *  `SourceUnavailable` when the application does not start.
+	 */
+	calibrationStack: (processId: string, profileId: string, outputFolder: NativePathWire) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_stack", { processId, profileId, outputFolder })),
+	/**
+	 *  Detect now: look for the master once; nothing there fails Detect.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when the process is not stacking.
+	 */
+	calibrationDetectNow: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_detect_now", { processId })),
+	/**
+	 *  Cancel a running stack; nothing moves.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when the process is not stacking.
+	 */
+	calibrationCancelStack: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_cancel_stack", { processId })),
+	/**
+	 *  Retry the failed step; the raws are never handed over again.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` when no step failed.
+	 */
+	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -1404,7 +1450,8 @@ export const commands = {
 	namingRestoreDefaults: () => typedError<NamingTemplate[], ErrorResponse>(__TAURI_INVOKE("naming_restore_defaults")),
 	/**
 	 *  Live preview of an unsaved template against `sample`, or the frame type's
-	 *  built-in sample, naming every fallback token used. Stores nothing.
+	 *  built-in sample, naming every token left out for having no value. Stores
+	 *  nothing.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput`, as for [`naming_save`].
@@ -1778,6 +1825,16 @@ export const commands = {
 	 *  `Conflict` for a stale settings revision; `NotFound` for an unknown site.
 	 */
 	planningSetDefaultSite: (siteId: string | null, expectedRevision: number) => typedError<DefaultSiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_set_default_site", { siteId, expectedRevision })),
+	/**
+	 *  Remove a site at its revision and the settings revision read with it.
+	 *  Removing the default makes the first remaining site by name the default;
+	 *  `expected_next_default_id` is the one the user confirmed.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown site; `Conflict` for a stale revision or a
+	 *  different next default; `InvalidInput` when a reminder names the site.
+	 */
+	planningRemoveSite: (siteId: string, expectedRevision: number, expectedSettingsRevision: number, expectedNextDefaultId: string | null) => typedError<SiteRemoved, ErrorResponse>(__TAURI_INVOKE("planning_remove_site", { siteId, expectedRevision, expectedSettingsRevision, expectedNextDefaultId })),
 	/**
 	 *  Home's stored criteria at their revision, for the criteria dialogs: none
 	 *  at revision 0 until the user sets them, because no criterion has a
@@ -2711,6 +2768,12 @@ export type ApplyPreview_Deserialize = {
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
+	/**
+	 *  "N corrected values" (J23 S10; PREP-FR-03): each corrected value the
+	 *  new View's patched copies will carry, one per held session and
+	 *  field, worked out as Apply reports them. Absent when there are none.
+	 */
+	corrected?: CorrectedValue_Deserialize[],
 };
 
 /**  The Apply sheet's backend part, read-only. */
@@ -2743,6 +2806,12 @@ export type ApplyPreview_Serialize = {
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
+	/**
+	 *  "N corrected values" (J23 S10; PREP-FR-03): each corrected value the
+	 *  new View's patched copies will carry, one per held session and
+	 *  field, worked out as Apply reports them. Absent when there are none.
+	 */
+	corrected?: CorrectedValue_Serialize[],
 };
 
 /**  Where an unsettled Apply stands, as its journal records it. */
@@ -2790,6 +2859,11 @@ export type ApplyReport_Deserialize = {
 	 */
 	correctedValues: number,
 	/**
+	 *  Those corrected values, each with its session, field, header value
+	 *  and corrected value; absent unless Applied with corrections.
+	 */
+	corrected?: CorrectedValue_Deserialize[],
+	/**
 	 *  The isolated patched copies the installed View holds, one per held
 	 *  frame with a recorded correction; 0 unless Applied. Each was re-read
 	 *  to differ from its original only by its corrected header.
@@ -2835,6 +2909,11 @@ export type ApplyReport_Serialize = {
 	 *  them: per-tool delivery evidence is open (D-W123, J23 G10).
 	 */
 	correctedValues: number,
+	/**
+	 *  Those corrected values, each with its session, field, header value
+	 *  and corrected value; absent unless Applied with corrections.
+	 */
+	corrected?: CorrectedValue_Serialize[],
 	/**
 	 *  The isolated patched copies the installed View holds, one per held
 	 *  frame with a recorded correction; 0 unless Applied. Each was re-read
@@ -3644,6 +3723,26 @@ export type CalibrationNeed =
 /**  The pin stays, but its file changed or went missing. */
 { need: "pin_drift"; kind: InputKind; health: PinHealth };
 
+/**  One raw calibration session's process. */
+export type CalibrationProcess = {
+	id: string,
+	revision: number,
+	sessionId: string,
+	kind: InputKind,
+	/**  The stacking application Stack handed the raws to. */
+	profileId: string | null,
+	/**  The absolute folder the application writes the master into. */
+	outputFolder: NativePathWire | null,
+	detected: DetectedMaster | null,
+	/**  Where Import stored the master, absolute. */
+	stored: NativePathWire | null,
+	masterId: string | null,
+	raws: RawsOutcome | null,
+	steps: ProcessSteps,
+	createdAt: string,
+	updatedAt: string,
+};
+
 /**  The Settings › Calibration values that are not matching thresholds. */
 export type CalibrationSettings = {
 	/**
@@ -4096,6 +4195,47 @@ export type CopyBasis_Serialize = {
 	fingerprint: ObservationFingerprint_Serialize,
 };
 
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue = CorrectedValue_Serialize | CorrectedValue_Deserialize;
+
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue_Deserialize = {
+	/**  The held session; `None` when the frame is no session's light. */
+	sessionId: string | null,
+	night?: string | null,
+	/**  The capture field as the catalog names it, such as `object`. */
+	field: string,
+	/**  The value the source header holds; `None` when it holds none. */
+	header: string | null,
+	/**  The corrected catalog value; `None` when the correction clears it. */
+	corrected: string | null,
+};
+
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue_Serialize = {
+	/**  The held session; `None` when the frame is no session's light. */
+	sessionId: string | null,
+	night: string | null,
+	/**  The capture field as the catalog names it, such as `object`. */
+	field: string,
+	/**  The value the source header holds; `None` when it holds none. */
+	header: string | null,
+	/**  The corrected catalog value; `None` when the correction clears it. */
+	corrected: string | null,
+};
+
 export type CorrectionInput = {
 	assetId: string,
 	field: string,
@@ -4329,6 +4469,14 @@ export type DetectedApplication = {
 	executable: NativePathWire,
 };
 
+/**  The master Detect found in the output folder. */
+export type DetectedMaster = {
+	/**  Absolute path of the master file. */
+	path: NativePathWire,
+	/**  NCOMBINE: the number of frames the tool stacked. */
+	stackCount: number | null,
+};
+
 export type DigestEvidence = DigestEvidence_Serialize | DigestEvidence_Deserialize;
 
 export type DigestEvidence_Deserialize = {
@@ -4352,6 +4500,17 @@ export type DisplayName = {
 	path: NativePathWire,
 	/**  Every naming token that took its fallback, in template order. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Naming tokens left out of `name` for having no value, in template
+	 *  order (STO-IMP-FR-07).
+	 */
+	omitted?: string[],
+	/**
+	 *  The template named nothing for this frame (every token in it had no
+	 *  value), so `name` is the file name instead. Display only: a
+	 *  destination refuses such a frame.
+	 */
+	unnamed?: boolean,
 };
 
 /**  Whether an imported value's asset still matches its import basis. */
@@ -5454,6 +5613,11 @@ export type ImportItem = {
 	destinationPath: NativePathWire | null,
 	/**  Template tokens that resolved to their fallback. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted?: string[],
 	rig: ImportRig | null,
 	unknownFilter: UnknownFilter | null,
 	phase: ImportItemPhase,
@@ -6433,6 +6597,11 @@ export type MasterProvenance_Deserialize = {
 	source: ReviewedSource_Deserialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+	/**
+	 *  A calibration process's master: the stacking application's output
+	 *  file it was copied from (J36 S11), apart from the installed copy.
+	 */
+	toolOutput?: ToolOutput_Deserialize | null,
 };
 
 export type MasterProvenance_Serialize = {
@@ -6440,6 +6609,11 @@ export type MasterProvenance_Serialize = {
 	source: ReviewedSource_Serialize,
 	origin: MasterOrigin,
 	adoptedAt: string,
+	/**
+	 *  A calibration process's master: the stacking application's output
+	 *  file it was copied from (J36 S11), apart from the installed copy.
+	 */
+	toolOutput?: ToolOutput_Serialize | null,
 };
 
 /**  Why an offered input is not pinned automatically. */
@@ -6651,12 +6825,22 @@ export type NamingMetadata = {
 
 /**
  *  A template resolved against metadata: the forward-slash relative folder and
- *  every fallback used, in template order.
+ *  every token left out for having no value, in template order.
  */
 export type NamingResolution = {
 	template: string,
 	relativePath: string,
+	/**
+	 *  Always empty since the 2026-12-10 ruling: a missing token is left out,
+	 *  never written as its fallback. Kept for the Import and Review rows that
+	 *  carry it.
+	 */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Tokens that had no value, so they and one adjacent separator were
+	 *  dropped (STO-IMP-FR-07).
+	 */
+	omitted: string[],
 };
 
 /**  One frame type's effective template beside its built-in default. */
@@ -6922,6 +7106,11 @@ export type ObservingSite = {
 	longitudeDeg: number | null,
 	elevationM: number | null,
 	timeZone: string,
+	/**
+	 *  The site's obstruction floor in degrees, as stored; 0 for a site
+	 *  saved before the floor existed.
+	 */
+	obstructionFloorDeg: number | null,
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
@@ -6968,6 +7157,24 @@ export type ObservingWindow_Serialize = {
 	night: string,
 	siteName: string,
 	peakAltitudeDeg: number | null,
+};
+
+/**
+ *  One running, waiting or failed process for Home's Open work (PRJ-FR-17
+ *  §3), with the Projects whose sessions are pinned to its raw session.
+ */
+export type OpenCalibrationProcess = {
+	processId: string,
+	sessionId: string,
+	kind: InputKind,
+	status: ProcessStatus,
+	/**  The first step that is neither Done nor Skipped. */
+	current: ProcessStep | null,
+	failure: ProcessFailure | null,
+	/**  Steps Done or Skipped, of 5. */
+	stepsDone: number,
+	stepsTotal: number,
+	projectIds: string[],
 };
 
 export type OperationStatus = "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled" | "interrupted";
@@ -7663,6 +7870,48 @@ export type PreviousItem_Serialize = {
 	review: PreviousItemReview,
 };
 
+/**  A step that failed and why. */
+export type ProcessFailure = {
+	step: ProcessStep,
+	reason: ProcessReason | null,
+};
+
+/**  Why a step is To do again or Failed. A code, worded by the client. */
+export type ProcessReason = 
+/**  Stack: the user canceled the stack (J36 S7). */
+"canceled" | 
+/**  Detect: Detect now found no master in the output folder (J36 S6). */
+"tool_output_not_found" | 
+/**  Import: the master's storage path holds another file (J36 S4). */
+"name_taken" | 
+/**  Import: the copy into storage failed; `detail` names why. */
+"import_failed" | 
+/**  Register: the master could not be registered; `detail` names why. */
+"register_failed";
+
+/**  A process as the list and Home's Open work read it. */
+export type ProcessStatus = 
+/**  Stack is the current step: waiting for the user. */
+"awaiting_stack" | 
+/**  Detect is watching the output folder. */
+"stacking" | 
+/**  Import or Register is the current step. */
+"importing" | 
+/**  Raws is the current step: the outcome for the raws is being recorded. */
+"recording_raws" | "failed" | "done";
+
+/**  The five steps, in order. */
+export type ProcessStep = "stack" | "detect" | "import" | "register" | "raws";
+
+/**  The five step records of a process. */
+export type ProcessSteps = {
+	stack: StepRecord,
+	detect: StepRecord,
+	import: StepRecord,
+	register: StepRecord,
+	raws: StepRecord,
+};
+
 /**
  *  One row of the Output step's generated-master list (J26 S8-S9c, RES-FR-11,
  *  CAL-FR-06, CAL-FR-15): an offer with the age of the master it names. The age
@@ -8295,6 +8544,19 @@ export type QuitWork = {
 	/**  The name of each Project whose Apply runs. */
 	applies: string[],
 };
+
+/**
+ *  What the Raws step did with the raw frames. Both leave every raw frame
+ *  in place.
+ */
+export type RawsOutcome = 
+/**  Left in place: Keep raw calibration frames was on (J36 S8). */
+"kept" | 
+/**
+ *  Left in place, pending the user's review: the detection evidence
+ *  (stack count, kind, criteria) is shown, and nothing moves them.
+ */
+"pending_review";
 
 /**
  *  A session an open Project suggests and doesn't hold (PRJ-FR-09,
@@ -9570,6 +9832,8 @@ export type SiteBasis = {
 	latitudeDeg: number | null,
 	longitudeDeg: number | null,
 	elevationM: number | null,
+	/**  The obstruction floor the basis was computed under. */
+	obstructionFloorDeg: number | null,
 };
 
 /**
@@ -9583,6 +9847,23 @@ export type SiteInput = {
 	longitudeDeg: number,
 	elevationM?: number | null,
 	timeZone: string,
+	/**
+	 *  Degrees above the horizon a Target must clear to count as visible or
+	 *  rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+	 *  floor on an edit and saves 0 for a new site.
+	 */
+	obstructionFloorDeg?: number | null,
+};
+
+/**
+ *  A committed site removal: the planning settings after it (the default moves
+ *  to the first remaining site by name when the default was removed) and the
+ *  Targets whose subscriptions it moved to `needs_reconfirmation`.
+ */
+export type SiteRemoved = {
+	siteId: string,
+	settings: PlanningSettings,
+	needsReconfirmation: string[],
 };
 
 /**
@@ -9706,6 +9987,22 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  One step's state, when it last read Done, and why it is not Done. */
+export type StepRecord = {
+	state: StepState,
+	at: string | null,
+	reason: ProcessReason | null,
+	/**  An English diagnostic for a failure, never product copy. */
+	detail?: string | null,
+};
+
+export type StepState = "todo" | 
+/**
+ *  Detect: the watch on the output folder; any other step: work in
+ *  flight when the app stopped, resumed on relaunch.
+ */
+"running" | "done" | "failed" | "skipped";
 
 /**  What one storage operation does with each of its items. */
 export type StorageOperationKind = 
@@ -10546,6 +10843,46 @@ export type Tonight_Serialize = {
 	darkness: DarknessWindow_Serialize | null,
 	method: string,
 	unavailableReason: HomePlanningUnavailable | null,
+};
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput = ToolOutput_Serialize | ToolOutput_Deserialize;
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput_Deserialize = {
+	/**  Absolute path of the application's output file. */
+	path: NativePathWire,
+	fingerprint: ObservationFingerprint_Deserialize,
+	sha256: string,
+	/**
+	 *  The calibration process that registered this master (review 8,
+	 *  blocker 2). A resumed Register reuses a master only when it is this
+	 *  process's own receipt.
+	 */
+	processId?: string | null,
+};
+
+/**
+ *  The stacking application's output a process master was copied from,
+ *  as Detect read it and Register re-read it.
+ */
+export type ToolOutput_Serialize = {
+	/**  Absolute path of the application's output file. */
+	path: NativePathWire,
+	fingerprint: ObservationFingerprint_Serialize,
+	sha256: string,
+	/**
+	 *  The calibration process that registered this master (review 8,
+	 *  blocker 2). A resumed Register reuses a master only when it is this
+	 *  process's own receipt.
+	 */
+	processId?: string | null,
 };
 
 /**  One item a Trash row moves under its approval. */

@@ -152,7 +152,7 @@ async fn seed_rooted_approved_plan(
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review")
         .await
         .expect("update to ready_for_review");
-    plans_repo::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
+    support::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
         .await
         .expect("set_approved");
 
@@ -176,10 +176,14 @@ async fn resume_refused_while_item_still_stale() {
 
     // Force item 0 stale: recorded approval-time size does not match reality.
     let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
-    plans_repo::update_item_fs_snapshot(
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
-        None,
+        real_mtime.as_deref(),
         Some(real_size + 1),
     )
     .await
@@ -221,6 +225,98 @@ async fn resume_refused_while_item_still_stale() {
     assert!(!dst1.exists(), "item 1's destination must not exist");
 }
 
+/// astro_plan-h1bjk: an absolute-path item (no root id) that paused for a
+/// missing snapshot must still refuse resume; the root lookup used to skip it.
+#[tokio::test]
+async fn resume_refused_for_unrooted_item_without_snapshot() {
+    let (db, _repo, bus) = support::setup().await;
+    let plan_id = Uuid::new_v4().to_string();
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    plans_repo::insert_plan(
+        db.pool(),
+        &plans_repo::InsertPlan {
+            id: &plan_id,
+            title: "Resume Unrooted Test Plan",
+            origin: "cleanup",
+            origin_path: None,
+            plan_type: "cleanup",
+            destructive_destination: "archive",
+            parent_plan_id: None,
+            total_bytes_required: 0,
+        },
+    )
+    .await
+    .expect("insert_plan");
+    let mut paths = Vec::new();
+    for i in 0..2 {
+        let src = dir.path().join(format!("source-{i}.fits"));
+        let dst = dir.path().join(format!("processed/dest-{i}.fits"));
+        std::fs::write(&src, format!("content-{i}")).expect("write src");
+        plans_repo::insert_plan_item(
+            db.pool(),
+            &plans_repo::InsertPlanItem {
+                id: &format!("{plan_id}-item-{i}"),
+                plan_id: &plan_id,
+                item_index: i + 1,
+                name: &format!("file-{i}.fits"),
+                action: "move",
+                from_root_id: None,
+                from_relative_path: src.to_str().expect("utf-8"),
+                to_root_id: None,
+                to_relative_path: dst.to_str().expect("utf-8"),
+                reason: "integration test",
+                protection: "normal",
+                linked_entity: None,
+                provenance_json: None,
+                archive_path: None,
+                source_id: None,
+                category: None,
+            },
+        )
+        .await
+        .expect("insert_plan_item");
+        paths.push((src, dst));
+    }
+    plans_repo::update_plan_state(db.pool(), &plan_id, "ready_for_review")
+        .await
+        .expect("ready_for_review");
+    support::set_approved(db.pool(), &plan_id, "2026-07-13T00:00:00Z", "tok-test-fixed")
+        .await
+        .expect("set_approved");
+    // Item 0 has no snapshot: apply pauses on it as stale.
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &format!("{plan_id}-item-0"),
+        None,
+        None,
+    )
+    .await
+    .expect("clear snapshot");
+
+    let mut bus_events = bus.subscribe();
+    app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
+        .await
+        .expect("apply_plan should start");
+    support::wait_plan_event(&mut bus_events, TOPIC_PLAN_APPLYING_PAUSED, &plan_id).await;
+    let run_row = apply_repo::get_active_run(db.pool(), &plan_id)
+        .await
+        .expect("get_active_run")
+        .expect("paused run row");
+    assert_eq!(run_row.pause_reason.as_deref(), Some("item.stale"));
+
+    let err = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_row.id)
+        .await
+        .expect_err("resume must refuse an item with no snapshot");
+    assert_eq!(err.code, contracts_core::error_code::ErrorCode::ItemStillStale);
+
+    let plan_row = plans_repo::get_plan(db.pool(), &plan_id, false).await.expect("get_plan");
+    assert_eq!(plan_row.state, "paused", "a refused resume must not flip state");
+    let (src1, dst1) = &paths[1];
+    assert!(src1.exists(), "item 1 must not run after a refused resume");
+    assert!(!dst1.exists(), "item 1's destination must not exist");
+}
+
 /// Once the stale item's approval-time snapshot is corrected to match
 /// reality, resume must succeed, restart the executor over the plan's
 /// remaining `pending` items, and reach a terminal state. The item that
@@ -238,10 +334,14 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
     let (src1, dst1) = &paths[1];
 
     let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
-    plans_repo::update_item_fs_snapshot(
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
-        None,
+        real_mtime.as_deref(),
         Some(real_size + 1),
     )
     .await
@@ -260,10 +360,10 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
         .expect("paused run row");
 
     // Resolve the condition: correct the recorded snapshot to match reality.
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
-        None,
+        real_mtime.as_deref(),
         Some(real_size),
     )
     .await
@@ -302,6 +402,76 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
         events.iter().any(|e| e.1 == "applying" && e.2 == "partially_applied"),
         "audit trail must record the final terminal transition"
     );
+}
+
+/// astro_plan-h1bjk: Resume checks every remaining item, not just the one
+/// that paused the run. Item 0 paused and now matches, item 1 is a valid
+/// move, item 2 is pending with no snapshot: resume must refuse before item 1
+/// moves.
+#[tokio::test]
+async fn resume_refused_when_later_pending_item_has_no_snapshot() {
+    let (db, _repo, bus) = support::setup().await;
+    let plan_id = Uuid::new_v4().to_string();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root_id = register_root(db.pool(), dir.path()).await;
+
+    let paths = seed_rooted_approved_plan(db.pool(), &plan_id, &root_id, dir.path(), 3).await;
+    let (src0, _) = &paths[0];
+    let (src1, dst1) = &paths[1];
+    let item0_id = format!("{plan_id}-item-0");
+
+    let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size + 1),
+    )
+    .await
+    .expect("make item 0 stale");
+
+    let mut bus_events = bus.subscribe();
+    app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
+        .await
+        .expect("apply_plan should start");
+    support::wait_plan_event(&mut bus_events, TOPIC_PLAN_APPLYING_PAUSED, &plan_id).await;
+    let run_row = apply_repo::get_active_run(db.pool(), &plan_id)
+        .await
+        .expect("get_active_run")
+        .expect("paused run row");
+    assert_eq!(run_row.pause_reason.as_deref(), Some("item.stale"));
+
+    // Item 0 now matches; item 2 (still pending) has no snapshot.
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size),
+    )
+    .await
+    .expect("resolve item 0");
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &format!("{plan_id}-item-2"),
+        None,
+        None,
+    )
+    .await
+    .expect("clear item 2 snapshot");
+
+    let err = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_row.id)
+        .await
+        .expect_err("resume must refuse a later pending item with no snapshot");
+    assert_eq!(err.code, contracts_core::error_code::ErrorCode::ItemStillStale);
+
+    let plan_row = plans_repo::get_plan(db.pool(), &plan_id, false).await.expect("get_plan");
+    assert_eq!(plan_row.state, "paused", "a refused resume must not flip state");
+    assert!(src1.exists(), "item 1 must not move after a refused resume");
+    assert!(!dst1.exists(), "item 1's destination must not exist");
 }
 
 // ── volume.still.unavailable ──────────────────────────────────────────────────
@@ -416,9 +586,14 @@ async fn resume_refused_while_disk_still_full() {
     let run_id = Uuid::new_v4().to_string();
 
     // No real volume has an exabyte free — deterministic without faking a full disk.
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(i64::MAX / 2))
-        .await
-        .expect("update_item_fs_snapshot with an absurd required size");
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        None,
+        Some(i64::MAX / 2),
+    )
+    .await
+    .expect("update_item_fs_snapshot with an absurd required size");
 
     apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok-test-fixed", 2, 2)
         .await
@@ -459,7 +634,7 @@ async fn resume_succeeds_after_disk_space_available_again() {
     let run_id = Uuid::new_v4().to_string();
 
     // A tiny required size — any real tempdir volume satisfies this.
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(1))
+    persistence_plans::test_support::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(1))
         .await
         .expect("update_item_fs_snapshot with a small satisfiable required size");
 
@@ -664,9 +839,18 @@ async fn resume_then_retry_of_pre_pause_failed_item_reaches_terminal_state() {
 
     // Force item 0 stale, same as the other pause tests above.
     let real_size = i64::try_from(std::fs::metadata(src0).expect("stat src0").len()).unwrap();
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(real_size + 1))
-        .await
-        .expect("update_item_fs_snapshot");
+    let real_mtime = fs_executor::ops::cas_check::snapshot_from_metadata(
+        camino::Utf8Path::from_path(src0).expect("utf-8"),
+    )
+    .and_then(|s| s.approved_mtime);
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size + 1),
+    )
+    .await
+    .expect("update_item_fs_snapshot");
 
     app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
         .await
@@ -681,9 +865,14 @@ async fn resume_then_retry_of_pre_pause_failed_item_reaches_terminal_state() {
         .expect("a paused run must still have its run row");
 
     // Resolve the condition so resume succeeds.
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(real_size))
-        .await
-        .expect("update_item_fs_snapshot to resolve staleness");
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        real_mtime.as_deref(),
+        Some(real_size),
+    )
+    .await
+    .expect("update_item_fs_snapshot to resolve staleness");
 
     // Scoped to this plan, so a test running concurrently in the same binary
     // cannot consume this gate's arrival or release permits. Installed after the

@@ -45,6 +45,28 @@
 //! The offer is made from the check result alone, so nothing downloads
 //! before a click.
 //!
+//! A button pressed on a notification an earlier run of the app posted
+//! reaches this run when the OS relaunches the app to deliver it (macOS,
+//! astro-plan-fzwjn). Its request identifier names its release
+//! ([`version_of`]). A check that already settled judges it at once
+//! (`judge_launched`). Otherwise the updater binds the press to one check
+//! the moment the press is handled ([`UpdatePort::check_for_launch`]), even
+//! with automatic checks off: the check under way, a new one, or, before
+//! the startup preferences arrive, the first. The press acts when the result of that check
+//! offers its release and is dropped on any other result, then forgotten: a
+//! later check never revives or decides it. The button installs only the
+//! release it was pressed for ([`UpdatePort::install_release_now`]). The
+//! answered release is not offered again, and a choice on any alert for the
+//! release this run posts withdraws the one still posted.
+//!
+//! Each status carries the check it belongs to and its place in the order
+//! the updater published it ([`StampedStatus`]). Statuses render once each,
+//! in that order: one at or below the last rendered is dropped. An alert is
+//! keyed by the check that found its release and the release: posting,
+//! the duplicate check, the native request identifier, and what a press,
+//! its check's result or a response suppresses, withdraws or answers all
+//! use that key.
+//!
 //! [`SystemOffer`] is the seam to the OS ([`platform`]): macOS posts through
 //! `UNUserNotificationCenter` in a category carrying both actions, Windows
 //! shows a toast under the `AppUserModelID` the installer registers, and
@@ -55,6 +77,9 @@
 mod macos;
 #[cfg(not(target_os = "macos"))]
 mod notify;
+// Only macOS posts through it; every platform's tests run it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod requests;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -62,6 +87,8 @@ mod windows;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdg;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,10 +99,51 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::UpdatePort;
+use super::{LaunchCheck, StampedStatus, UpdatePort};
 use crate::channels::{Feed as _, Latest};
 use crate::locale::{self, ShippedLocale};
 use crate::AppIdentity;
+
+/// The request identifier prefix of an offer notification, which the
+/// release's version follows, after the alert's key in an identifier this
+/// version posts ([`request_for_alert`]).
+const REQUEST_PREFIX: &str = "update-offer-";
+
+/// The request identifier a release's offer notification had before alerts
+/// were keyed by their check: `update-offer-<version>`. An earlier run's
+/// notification may still carry one. Only tests post one now.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn request_for(version: &str) -> String {
+    format!("{REQUEST_PREFIX}{version}")
+}
+
+/// The request identifier of the notification for `alert`, posted by the run
+/// `run`: `update-offer-r<run>c<check>-<version>`. Each check's alert, in
+/// each run, has its own, so a later post never takes over an earlier one's
+/// responses.
+fn request_for_alert(run: u64, alert: &Alert) -> String {
+    format!("{REQUEST_PREFIX}r{run}c{}-{}", alert.check, alert.version)
+}
+
+/// The release the offer notification `request` was posted for; `None` for
+/// any other notification. Reads both [`request_for_alert`] and the older
+/// unkeyed `update-offer-<version>` form.
+#[must_use]
+pub fn version_of(request: &str) -> Option<&str> {
+    let rest = request.strip_prefix(REQUEST_PREFIX)?;
+    let keyed = rest.split_once('-').filter(|(key, _)| is_alert_key(key));
+    let version = keyed.map_or(rest, |(_, version)| version);
+    Some(version).filter(|version| !version.is_empty())
+}
+
+/// Whether `key` is the `r<run>c<check>` key of [`request_for_alert`].
+fn is_alert_key(key: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    key.strip_prefix('r')
+        .and_then(|key| key.split_once('c'))
+        .is_some_and(|(run, check)| digits(run) && digits(check))
+}
 
 /// The longest the OS may take to accept the offer, an unanswered macOS
 /// permission prompt included, before the in-app notice takes over.
@@ -213,31 +281,52 @@ pub enum Refusal {
 
 /// What the offer task handles, in order.
 enum Event {
-    Status(UpdateStatus),
+    Status(StampedStatus),
     Response {
-        version: String,
+        alert: Alert,
         response: Response,
     },
-    /// The notification for `version` shows as a heads-up.
+    /// The notification `alert` shows as a heads-up.
     HeadsUp {
+        alert: Alert,
+    },
+    /// A button on the notification for `version` that an earlier run of the
+    /// app posted, bound on receipt to the check that judges it.
+    Launch {
         version: String,
+        action: OfferAction,
+        bound: LaunchCheck,
+    },
+    /// Check `check`, which responses from an earlier run are bound to,
+    /// settled on this status; `None` when the updater ended first.
+    LaunchChecked {
+        check: u64,
+        result: Option<UpdateStatus>,
     },
     /// The update status ended with the updater.
     Ended,
+}
+
+/// Which alert: the release it offers and the check that found it. A press,
+/// a result or a response acts on an alert only when both match.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Alert {
+    version: String,
+    check: u64,
 }
 
 /// Reports what becomes of the notification for one release, from any
 /// thread.
 #[derive(Clone, Debug)]
 pub struct Responder {
-    version: String,
+    alert: Alert,
     events: mpsc::UnboundedSender<Event>,
 }
 
 impl Responder {
     /// The user responded with `response`.
     pub fn respond(&self, response: Response) {
-        self.send(Event::Response { version: self.version.clone(), response });
+        self.send(Event::Response { alert: self.alert.clone(), response });
     }
 
     /// The notification reported `identifier` ([`Response::from_identifier`]).
@@ -250,12 +339,68 @@ impl Responder {
     /// offer of its release turns in-app. A notification for an older
     /// release, or one already answered or withdrawn, changes nothing.
     pub fn heads_up(&self) {
-        self.send(Event::HeadsUp { version: self.version.clone() });
+        self.send(Event::HeadsUp { alert: self.alert.clone() });
     }
 
     fn send(&self, event: Event) {
         // A closed channel means the offer task ended with the updater.
         self.events.send(event).ok();
+    }
+}
+
+/// Reports a button pressed on an offer notification that an earlier run of
+/// the app posted, from any thread.
+#[derive(Clone)]
+pub struct LaunchResponder {
+    events: mpsc::UnboundedSender<Event>,
+    /// The port's [`UpdatePort::check_for_launch`].
+    bind: Arc<dyn Fn() -> LaunchCheck + Send + Sync>,
+}
+
+impl fmt::Debug for LaunchResponder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaunchResponder").finish_non_exhaustive()
+    }
+}
+
+impl LaunchResponder {
+    /// The notification `request` reported `identifier`. Only a button on an
+    /// offer notification counts: a body click, a close or another
+    /// notification changes nothing. The press is bound to its check here,
+    /// on receipt, under the updater's lock: however late the offer task
+    /// handles it, no later check judges it.
+    pub fn respond_identifier(&self, request: &str, identifier: &str) {
+        let (Some(version), Response::Chose(action)) =
+            (version_of(request), Response::from_identifier(identifier))
+        else {
+            return;
+        };
+        let bound = (self.bind)();
+        // A closed channel means the offer task ended with the updater.
+        self.events.send(Event::Launch { version: version.to_owned(), action, bound }).ok();
+    }
+}
+
+/// What becomes of a button pressed on an earlier run's notification under
+/// the port's status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Launched {
+    /// The in-app notice offers the button for its release: run it.
+    Act,
+    /// No check has settled yet.
+    Wait,
+    /// Stale: the release is not installable, another release is offered,
+    /// or the step already runs or is staged.
+    Drop,
+}
+
+fn judge_launched(status: &UpdateStatus, version: &str, action: OfferAction) -> Launched {
+    if allows(status, version, action) {
+        Launched::Act
+    } else if matches!(status.phase, UpdatePhase::Idle | UpdatePhase::Checking) {
+        Launched::Wait
+    } else {
+        Launched::Drop
     }
 }
 
@@ -275,6 +420,12 @@ pub trait SystemOffer: Send + Sync + 'static {
     /// Take the notification [`Self::post`] showed, or is still showing, off
     /// screen, where the OS allows it.
     fn withdraw(&self);
+
+    /// Report each button pressed on an offer notification that an earlier
+    /// run of the app posted to `responder`. Called before the app finishes
+    /// launching; `text` words the buttons. Where the OS does not relaunch
+    /// the app to deliver one, nothing.
+    fn attach_launch(&self, _responder: LaunchResponder, _text: &OfferText) {}
 }
 
 #[cfg(target_os = "macos")]
@@ -307,6 +458,9 @@ pub fn allows(status: &UpdateStatus, version: &str, action: OfferAction) -> bool
 #[derive(Clone)]
 pub struct Offers {
     published: Arc<watch::Sender<UpdateOffer>>,
+    /// How many responses from an earlier run were acted on or dropped.
+    #[cfg(test)]
+    launches_settled: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Offers {
@@ -324,29 +478,61 @@ impl Offers {
         S: SystemOffer,
     {
         let (published, _) = watch::channel(UpdateOffer::none());
+        #[cfg(test)]
+        let launches_settled = Arc::default();
         let published = Arc::new(published);
         let (events, received) = mpsc::unbounded_channel();
-        let statuses = forward_statuses(port.status(), events.clone());
+        let statuses = forward_statuses(port.stamped_status(), events.clone());
+        // The buttons' words; the version is not part of them.
+        match OfferText::new(locale(), "") {
+            Ok(text) => {
+                let binder = port.clone();
+                let bind = Arc::new(move || binder.check_for_launch());
+                system.attach_launch(LaunchResponder { events: events.clone(), bind }, &text);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a button pressed on an earlier run's alert cannot reach the offer");
+            }
+        }
         let offer = Offer {
-            status: port.status(),
+            status: port.stamped_status(),
             port,
             system,
             locale,
             events,
             published: Arc::clone(&published),
             offered: None,
+            rendered: None,
+            held: None,
+            answered: BTreeSet::new(),
             outstanding: None,
+            launched: BTreeMap::new(),
+            #[cfg(test)]
+            launches_settled: Arc::clone(&launches_settled),
         };
         let task = async move {
             tokio::join!(statuses, offer.run(received));
         };
-        (Self { published }, task)
+        (
+            Self {
+                published,
+                #[cfg(test)]
+                launches_settled,
+            },
+            task,
+        )
     }
 
     /// Where the offer for the release the last check found stands.
     #[must_use]
     pub fn current(&self) -> UpdateOffer {
         self.published.borrow().clone()
+    }
+
+    /// How many responses from an earlier run were acted on or dropped.
+    #[cfg(test)]
+    fn launches_settled(&self) -> usize {
+        self.launches_settled.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The current offer first, then each change.
@@ -356,7 +542,7 @@ impl Offers {
     }
 }
 
-async fn forward_statuses(mut status: Latest<UpdateStatus>, events: mpsc::UnboundedSender<Event>) {
+async fn forward_statuses(mut status: Latest<StampedStatus>, events: mpsc::UnboundedSender<Event>) {
     while let Some(status) = status.next().await {
         if events.send(Event::Status(status)).is_err() {
             return;
@@ -374,11 +560,27 @@ struct Offer<P, S, L> {
     published: Arc<watch::Sender<UpdateOffer>>,
     /// The port's status as it is now, which a click is judged against: the
     /// queue may not have reached the latest change yet.
-    status: Latest<UpdateStatus>,
-    /// The release last posted.
-    offered: Option<String>,
+    status: Latest<StampedStatus>,
+    /// The alert last posted: its release and the check that found it.
+    offered: Option<Alert>,
+    /// The generation of the status last rendered. Statuses render in the
+    /// order the updater published them: one at or below it is dropped.
+    rendered: Option<u64>,
+    /// The check whose alert the status last rendered held back for a press
+    /// bound to it: rendered again, once, when that check settles.
+    held: Option<u64>,
+    /// The alerts a press from an earlier run answered, kept apart from
+    /// `offered`: one of these is never posted, whatever was posted last.
+    /// Forgotten once a later check renders.
+    answered: BTreeSet<Alert>,
     /// The notification for `offered`, while it is posted and unanswered.
     outstanding: Option<Outstanding>,
+    /// The button pressed on each release's notification an earlier run
+    /// posted, by the check each press is bound to, until that check's
+    /// result settles whether it applies.
+    launched: BTreeMap<u64, BTreeMap<String, OfferAction>>,
+    #[cfg(test)]
+    launches_settled: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// A posted notification the user has not answered.
@@ -404,10 +606,16 @@ where
                 biased;
                 event = received.recv() => match event {
                     Some(Event::Status(status)) => self.on_status(status).await,
-                    Some(Event::Response { version, response }) => {
-                        self.on_response(&version, response);
+                    Some(Event::Response { alert, response }) => {
+                        self.on_response(&alert, response);
                     }
-                    Some(Event::HeadsUp { version }) => self.on_heads_up(&version),
+                    Some(Event::HeadsUp { alert }) => self.on_heads_up(&alert),
+                    Some(Event::Launch { version, action, bound }) => {
+                        self.on_launch(version, action, bound);
+                    }
+                    Some(Event::LaunchChecked { check, result }) => {
+                        self.on_launch_checked(check, result).await;
+                    }
                     Some(Event::Ended) | None => return,
                 },
                 () = at(self.carried_until()) => self.stop_carrying(),
@@ -415,19 +623,60 @@ where
         }
     }
 
-    async fn on_status(&mut self, status: UpdateStatus) {
-        let available = status.version.clone().filter(|_| status.phase == UpdatePhase::Available);
+    /// Render `stamped` unless a status at or after its generation already
+    /// rendered: statuses render once each, in the order published.
+    async fn on_status(&mut self, stamped: StampedStatus) {
+        if self.rendered.is_some_and(|rendered| stamped.generation <= rendered) {
+            return;
+        }
+        self.rendered = Some(stamped.generation);
+        self.render(stamped.check, stamped.status).await;
+    }
+
+    /// Offer the release `status` of check `check` names, or withdraw the
+    /// alert. An alert is keyed by its check and release: only the same key
+    /// counts as already posted.
+    async fn render(&mut self, check: u64, status: UpdateStatus) {
+        self.held = None;
+        self.answered.retain(|alert| alert.check >= check);
+        let available = status.version.filter(|_| status.phase == UpdatePhase::Available);
         match available {
-            Some(version) if self.offered.as_ref() == Some(&version) => {
-                // Still posted, or answered, closed or withdrawn earlier.
+            // A press from an earlier run for this release, bound to this
+            // very check, waits for the check's result to say whether it
+            // answered the release: no alert meanwhile. Another check's
+            // alert for the release is posted as usual.
+            Some(version)
+                if self
+                    .launched
+                    .get(&check)
+                    .is_some_and(|presses| presses.contains_key(&version)) =>
+            {
+                self.held = Some(check);
+            }
+            Some(version)
+                if self
+                    .offered
+                    .as_ref()
+                    .is_some_and(|alert| alert.check == check && alert.version == version) =>
+            {
+                // This check's alert: still posted, or answered, closed or
+                // withdrawn earlier. A retry within the check posts nothing.
                 if self.carried_until().is_none() {
                     self.publish(&version, OfferChannel::InApp);
                 }
             }
+            // A press answered this check's alert before it rendered: the
+            // in-app notice offers it, and another alert for it goes.
+            Some(version) if self.answered.contains(&Alert { version: version.clone(), check }) => {
+                self.withdraw();
+                self.publish(&version, OfferChannel::InApp);
+                self.offered = Some(Alert { version, check });
+            }
             Some(version) => {
                 self.withdraw();
-                self.offered = Some(version.clone());
-                let channel = match self.post(&version).await {
+                let alert = Alert { version, check };
+                self.offered = Some(alert.clone());
+                let channel = match self.post(&alert).await {
                     Ok(Delivery::Persistent) => {
                         let until = Instant::now() + PERSISTENT_OFFER_TIMEOUT;
                         self.outstanding = Some(Outstanding::Carrying { until });
@@ -438,21 +687,31 @@ where
                         OfferChannel::InApp
                     }
                     Err(refusal) => {
-                        tracing::info!(?refusal, version, "the in-app notice offers the update");
+                        tracing::info!(
+                            ?refusal,
+                            version = alert.version,
+                            "the in-app notice offers the update"
+                        );
                         OfferChannel::InApp
                     }
                 };
-                self.publish(&version, channel);
+                self.publish(&alert.version, channel);
             }
-            None => self.withdraw(),
+            None => {
+                self.withdraw();
+                // A new check starts afresh: its alert is its own.
+                if self.offered.as_ref().is_some_and(|alert| alert.check != check) {
+                    self.offered = None;
+                }
+            }
         }
     }
 
-    /// Post the offer of `version`. A notification the OS does not accept in
-    /// time is withdrawn, where the OS allows it, should it appear later.
-    async fn post(&self, version: &str) -> Result<Delivery, Refusal> {
-        let text = OfferText::new((self.locale)(), version).map_err(Refusal::Failed)?;
-        let responder = Responder { version: version.to_owned(), events: self.events.clone() };
+    /// Post `alert`. A notification the OS does not accept in time is
+    /// withdrawn, where the OS allows it, should it appear later.
+    async fn post(&self, alert: &Alert) -> Result<Delivery, Refusal> {
+        let text = OfferText::new((self.locale)(), &alert.version).map_err(Refusal::Failed)?;
+        let responder = Responder { alert: alert.clone(), events: self.events.clone() };
         let posted = tokio::time::timeout(OFFER_DEADLINE, self.system.post(&text, responder)).await;
         posted.unwrap_or_else(|_| {
             self.system.withdraw();
@@ -466,33 +725,135 @@ where
             return;
         }
         self.system.withdraw();
-        if let Some(version) = self.offered.clone() {
-            self.publish(&version, OfferChannel::InApp);
+        if let Some(alert) = self.offered.clone() {
+            self.publish(&alert.version, OfferChannel::InApp);
         }
     }
 
-    fn on_response(&mut self, version: &str, response: Response) {
-        if self.offered.as_deref() == Some(version) && self.outstanding.take().is_some() {
-            self.publish(version, OfferChannel::InApp);
+    /// The user answered `alert`, which this run posted.
+    fn on_response(&mut self, alert: &Alert, response: Response) {
+        if self.offered.as_ref() == Some(alert) && self.outstanding.take().is_some() {
+            if matches!(response, Response::Chose(_)) {
+                // The user answered an alert for this release, maybe one an
+                // earlier post or run left under the same request: take the
+                // one still posted off screen, so no second alert offers
+                // buttons for a release already answered.
+                self.system.withdraw();
+            }
+            self.publish(&alert.version, OfferChannel::InApp);
         }
-        let Response::Chose(action) = response else { return };
-        let now = self.status.current();
+        if let Response::Chose(action) = response {
+            self.act(&alert.version, action);
+        }
+    }
+
+    /// Run `action` for `version`, when the in-app notice offers it now.
+    fn act(&self, version: &str, action: OfferAction) {
+        let now = self.status.current().status;
         if !allows(&now, version, action) {
             tracing::info!(?action, version, phase = ?now.phase, "a stale offer button was ignored");
             return;
         }
         // Each on its own task, as each in-app button runs its own command.
+        // The release goes with it: the updater installs nothing else.
         let port = self.port.clone();
+        let version = version.to_owned();
         tokio::spawn(async move {
             match action {
-                OfferAction::InstallNow => port.install_now().await,
-                OfferAction::InstallOnQuit => port.install_on_quit().await,
+                OfferAction::InstallNow => port.install_release_now(&version).await,
+                OfferAction::InstallOnQuit => port.install_release_on_quit(&version).await,
             }
         });
     }
 
-    fn on_heads_up(&mut self, version: &str) {
-        if self.offered.as_deref() == Some(version) {
+    /// A button pressed on the notification for `version` an earlier run
+    /// posted, bound on receipt to `bound`: it waits for that check's result
+    /// alone, which a check settled before the press already holds.
+    fn on_launch(&mut self, version: String, action: OfferAction, bound: LaunchCheck) {
+        let check = bound.check;
+        self.launched.entry(check).or_default().insert(version, action);
+        // One wait per press: a handle that started its check runs it to
+        // the end, here on the app's runtime. Only the first result for a
+        // check settles its presses.
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let result = bound.await;
+            events.send(Event::LaunchChecked { check, result }).ok();
+        });
+    }
+
+    /// Check `check` settled on `result`: each press bound to it acts or is
+    /// dropped against that result alone, never against another check, and
+    /// is then forgotten. Presses bound to another check keep waiting.
+    /// Whatever the status shows now is offered as usual, in its order.
+    async fn on_launch_checked(&mut self, check: u64, result: Option<UpdateStatus>) {
+        let Some(presses) = self.launched.remove(&check) else { return };
+        let result = result.unwrap_or_else(UpdateStatus::idle);
+        for (version, action) in presses {
+            self.settle_launched(check, &version, action, &result);
+        }
+        let now = self.status.current();
+        if self.held == Some(check) && self.rendered == Some(now.generation) {
+            // The status rendered last held its alert for these presses:
+            // lifting the hold renders it, once, not as a replay.
+            self.render(now.check, now.status).await;
+        } else {
+            self.on_status(now).await;
+        }
+    }
+
+    /// Run the button pressed on an earlier run's notification for
+    /// `version`, bound to check `check`, when `result` offers it, else drop
+    /// it. Only an alert of that same check is the press's to withdraw or
+    /// answer: another check's alert, for the same release or not, stays.
+    fn settle_launched(
+        &mut self,
+        check: u64,
+        version: &str,
+        action: OfferAction,
+        result: &UpdateStatus,
+    ) {
+        if judge_launched(result, version, action) != Launched::Act {
+            tracing::info!(?action, version, phase = ?result.phase, "a stale offer button from an earlier run was ignored");
+            self.settled_one();
+            return;
+        }
+        let now = self.status.current().status;
+        if !allows(&now, version, action) {
+            tracing::info!(?action, version, phase = ?now.phase, "a newer check replaced the release an earlier run's button was for");
+            self.settled_one();
+            return;
+        }
+        let own = Alert { version: version.to_owned(), check };
+        // Recorded before the hold lifts, whatever alert was posted last.
+        self.answered.insert(own.clone());
+        match &self.offered {
+            // This run's alert from the press's own check is still on
+            // screen: the user answered the earlier one.
+            Some(alert) if *alert == own => self.withdraw(),
+            // A newer check's alert for the release: not this press's.
+            Some(alert) if alert.version == version && alert.check > check => {}
+            // Answered already: offered in-app, not posted. An older
+            // check's alert, or one for another release, goes.
+            _ if result.phase == UpdatePhase::Available => {
+                self.withdraw();
+                self.offered = Some(own);
+                self.publish(version, OfferChannel::InApp);
+            }
+            _ => {}
+        }
+        self.act(version, action);
+        self.settled_one();
+    }
+
+    #[allow(clippy::unused_self)] // counts only in tests
+    fn settled_one(&self) {
+        #[cfg(test)]
+        self.launches_settled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn on_heads_up(&mut self, alert: &Alert) {
+        if self.offered.as_ref() == Some(alert) {
             self.stop_carrying();
         }
     }
@@ -515,8 +876,8 @@ where
         // Still on screen, or in Notification Center, and its buttons
         // still work.
         self.outstanding = Some(Outstanding::HeadsUp);
-        if let Some(version) = self.offered.clone() {
-            self.publish(&version, OfferChannel::InApp);
+        if let Some(alert) = self.offered.clone() {
+            self.publish(&alert.version, OfferChannel::InApp);
         }
     }
 

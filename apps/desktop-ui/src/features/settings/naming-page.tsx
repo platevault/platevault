@@ -22,7 +22,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList, PathText } from "@/components/app/data"
-import { TextField } from "@/components/app/fields"
+import { type TemplateToken, TextField, TokenTable } from "@/components/app/fields"
 import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
@@ -41,6 +41,23 @@ export function frameTypeText(m: Messages, type: NamingFrameType): string {
     master_bias: m.calibration_caption_bias(),
   }
   return words[type]
+}
+
+/** The nine tokens a template may hold (STO-IMP-FR-07), each with a typical
+ * value. A token with no value is always left out, never written. */
+function namingTokens(m: Messages): TemplateToken[] {
+  const tokens: [string, string, string][] = [
+    ["target", m.domain_token_target(), "M31"],
+    ["filter", m.session_filter(), "Ha"],
+    ["date", m.session_observing_night(), "2026-04-12"],
+    ["frame_type", m.session_frame_type(), "light"],
+    ["camera", m.session_camera(), "ASI2600MM"],
+    ["exposure", m.domain_criterion_exposure(), "300"],
+    ["gain", m.domain_criterion_gain(), "100"],
+    ["binning", m.domain_criterion_binning(), "1x1"],
+    ["set_temp", m.domain_token_set_temp(), "-10"],
+  ]
+  return tokens.map(([token, label, example]) => ({ token, label, example, fallback: "" }))
 }
 
 function templateColumns(m: Messages): Column<NamingTemplate>[] {
@@ -92,6 +109,9 @@ export function NamingPage() {
           />
         )}
       </Read>
+      <Section title={m.fields_tokens()} level={3}>
+        <TokenTable tokens={namingTokens(m)} omitWhenMissing={namingTokens(m).map((t) => t.token)} />
+      </Section>
       <Section
         title={m.settings_label_group_keywords()}
         level={3}
@@ -132,7 +152,10 @@ function TemplateDialog({ template, open, onOpenChange }: { template: NamingTemp
       <TextField label={m.template_column_template()} mono value={values.template} onChange={(next) => set({ template: next })} error={shown(errors, "template")} autoFocus />
       <KeyValueList
         items={[
-          { label: m.fields_template_preview(), value: preview.data ? <PathText path={preview.data.relativePath} /> : "–" },
+          // An empty path is a valid template that names no folder for this
+          // sample: it can be saved; only an invalid template is an error.
+          { label: m.fields_template_preview(), value: preview.data ? preview.data.relativePath ? <PathText path={preview.data.relativePath} /> : m.naming_sample_no_folder() : "–" },
+          { label: m.import_phase_excluded(), value: preview.data?.omitted.length ? preview.data.omitted.join(", ") : "–" },
           { label: m.settings_default(), value: <PathText path={template.defaultTemplate} /> },
         ]}
       />

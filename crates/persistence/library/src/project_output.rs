@@ -361,17 +361,7 @@ impl Catalog {
     /// `PersistenceFailure` for a corrupt record.
     pub async fn unfinished_output_copies(&self) -> Result<Vec<OutputCopy>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT c.operation_id FROM output_copies c \
-             JOIN project_operations o ON o.id = c.operation_id ORDER BY o.reserved_at, o.id",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut copies = Vec::with_capacity(ids.len());
-        for id in ids {
-            copies.push(load_copy(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(copies)
+        read_unfinished_copies(&mut conn, || async {}).await
     }
 
     /// Hand a generated master found at `path` in the Project's `Processing/`
@@ -598,6 +588,33 @@ async fn load(
     row.map(|row| from_json(&row)).transpose()
 }
 
+// The unfinished copies, ids and rows read in one read transaction, so a
+// settle between the reads cannot leave an id without its row. `between`
+// runs after the ids are read; production passes a no-op.
+async fn read_unfinished_copies<F, Fut>(
+    conn: &mut SqliteConnection,
+    between: F,
+) -> Result<Vec<OutputCopy>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT c.operation_id FROM output_copies c \
+         JOIN project_operations o ON o.id = c.operation_id ORDER BY o.reserved_at, o.id",
+    )
+    .fetch_all(&mut *snapshot)
+    .await?;
+    between().await;
+    let mut copies = Vec::with_capacity(ids.len());
+    for id in ids {
+        copies.push(load_copy(&mut snapshot, parse_uuid(&id)?).await?);
+    }
+    snapshot.rollback().await?;
+    Ok(copies)
+}
+
 async fn load_copy(conn: &mut SqliteConnection, operation_id: Uuid) -> Result<OutputCopy> {
     let row = sqlx::query(
         "SELECT project_id, storage_operation_id, observation FROM output_copies \
@@ -759,4 +776,76 @@ async fn update(
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use platevault_model::{
+        EntryEvidence, EntryKind, FileIdentity, NativePath, ObservationFingerprint,
+        OutputObservation, OutputOrigin, OutputState, TransferDestination,
+    };
+
+    use super::*;
+    use crate::project_view::project_state_support;
+    use crate::test_support as support;
+
+    // An unfinished Copy to Output whose operation a second connection then
+    // drops (the copy settles) between the id read and the row read: the
+    // snapshot reader still lists it whole, one that reads twice errors.
+    #[tokio::test]
+    async fn unfinished_copies_read_ids_and_rows_from_one_snapshot() {
+        let world = project_state_support::world().await;
+        let project = world.project("Copy", Vec::new()).await;
+        let dir = world.fx.temp.path();
+        let source = dir.join("a.fits");
+        std::fs::write(&source, b"frame").unwrap();
+        let sha = "0".repeat(64);
+        let evidence = EntryEvidence {
+            path: NativePath::from_path(&source),
+            root: None,
+            kind: EntryKind::File,
+            fingerprint: ObservationFingerprint {
+                identity: FileIdentity { volume: support::volume(), file_id: Some("1".into()) },
+                size_bytes: 5,
+                modified_ns: 1,
+                content_sha256: None,
+            },
+            sha256: Some(sha.clone()),
+        };
+        let planned = OutputObservation {
+            path: NativePath::from_path(std::path::Path::new("stack.fits")),
+            kind: None,
+            channel: None,
+            panel_group_id: None,
+            state: OutputState::Settled,
+            size_bytes: 5,
+            fingerprint: None,
+            sha256: Some(sha),
+            origin: OutputOrigin::Copied,
+        };
+        let destination = TransferDestination {
+            root: NativePath::from_path(dir),
+            relative: NativePath::from_path(std::path::Path::new("out/stack.fits")),
+        };
+        let copy = world
+            .catalog
+            .begin_output_copy(project.id, &evidence, &destination, &planned)
+            .await
+            .unwrap();
+        let mut conn = world.catalog.reader().await.unwrap();
+        let read = read_unfinished_copies(&mut conn, || async {
+            let mut writer = world.catalog.writer().await.unwrap();
+            sqlx::query("DELETE FROM output_copies WHERE operation_id = ?1")
+                .bind(copy.operation_id.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!(world.catalog.unfinished_output_copies().await.unwrap().len(), 0);
+    }
 }

@@ -1528,6 +1528,15 @@ pub struct DisplayName {
     pub path: NativePath,
     /// Every naming token that took its fallback, in template order.
     pub fallbacks: Vec<NamingFallback>,
+    /// Naming tokens left out of `name` for having no value, in template
+    /// order (STO-IMP-FR-07).
+    #[serde(default)]
+    pub omitted: Vec<String>,
+    /// The template named nothing for this frame (every token in it had no
+    /// value), so `name` is the file name instead. Display only: a
+    /// destination refuses such a frame.
+    #[serde(default)]
+    pub unnamed: bool,
 }
 
 /// One listed frame: a logical capture (D16) shown, previewed and marked

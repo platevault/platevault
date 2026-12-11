@@ -360,8 +360,9 @@ async fn a_catalog_recorded_at_an_older_schema_version_gets_no_adoption_tables()
     let tables: Vec<String> =
         sqlx::query_scalar(ADOPTION_TABLES).fetch_all(&mut conn).await.unwrap();
     assert_eq!(tables.len(), 3, "{tables:?}");
-    // The older shape: every library table and no adoption table.
-    let older = persistence_library::SCHEMA_VERSION - 1;
+    // The older shape: every library table and no adoption table, at a
+    // version before the oldest one a catalog is upgraded from.
+    let older = persistence_library::UPGRADE_FROM - 1;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP TABLE adoption_operations; DROP TABLE adopted_masters; DROP TABLE adoption_reviews; \
          UPDATE catalog_meta SET value = {older} WHERE key = 'schema_version';"

@@ -27,6 +27,7 @@ async fn corrupt_criteria_leave_home_readable_and_a_save_repairs_them() {
         longitude_deg: 5.12,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
+        obstruction_floor_deg: None,
     };
     let id = library.save_site(None, None, &input).await.unwrap().site.id;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
@@ -37,14 +38,17 @@ async fn corrupt_criteria_leave_home_readable_and_a_save_repairs_them() {
         moon: MoonCriterion::None,
         min_duration_minutes: 30,
     };
-    library.save_home_criteria(0, &first).await.unwrap();
+    library
+        .save_home_criteria(library.home_criteria().await.unwrap().revision, &first)
+        .await
+        .unwrap();
     let revision = library.home_criteria().await.unwrap().revision;
-    assert_eq!(revision, 1);
+    assert_eq!(revision, 2);
 
     let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
         .await
         .unwrap();
-    sqlx::query("UPDATE home_criteria SET criteria = 'not json' WHERE id = 1")
+    sqlx::query("UPDATE library_plan_criteria SET moon = '[]' WHERE id = 1")
         .execute(&mut conn)
         .await
         .unwrap();
@@ -64,10 +68,10 @@ async fn corrupt_criteria_leave_home_readable_and_a_save_repairs_them() {
         moon: MoonCriterion::None,
         min_duration_minutes: 20,
     };
-    let stale = library.save_home_criteria(0, &fixed).await.unwrap_err();
-    assert!(matches!(stale, LibraryError::Conflict { current: 1, .. }), "{stale:?}");
+    let stale = library.save_home_criteria(1, &fixed).await.unwrap_err();
+    assert!(matches!(stale, LibraryError::Conflict { current: 2, .. }), "{stale:?}");
     let saved = library.save_home_criteria(revision, &fixed).await.unwrap();
-    assert_eq!(saved, HomeCriteria { criteria: Some(fixed), revision: 2 });
+    assert_eq!(saved, HomeCriteria { criteria: Some(fixed), revision: 3 });
     assert_eq!(library.home_criteria().await.unwrap(), saved);
     let home = library.home_dashboard(&tonight()).await.unwrap();
     assert_eq!(home.tonight.unavailable_reason, None);
@@ -84,13 +88,10 @@ async fn the_dialog_read_of_a_corrupt_row_gives_its_revision_for_a_repair() {
     let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO home_criteria (id, criteria, revision, updated_at) \
-         VALUES (1, 'not json', 4, '2026-01-01T00:00:00Z')",
-    )
-    .execute(&mut conn)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE library_plan_criteria SET moon = '[]', revision = 4 WHERE id = 1")
+        .execute(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
 
     let library = Library::open(&database, None).await.unwrap();

@@ -1,24 +1,26 @@
 use super::{
     active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
-    plans_repo, resolve_root_path, spawn_executor_run, ActiveRun, CancellationToken, CasSnapshot,
-    ContractError, ErrorCode, ErrorSeverity, EventBus, ExecutorItem, HashMap, PlanApplyStatus,
-    PlanApplyingResumed, PlanCancelResponse, PlanItemRetryResponse, PlanItemSkipResponse,
-    PlanResumeResponse, RetryQueue, SkipSet, Source, SpawnExecutorParams, SqlitePool, Timestamp,
-    Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
+    plans_repo, recovery_holds_plan, resolve_root_path, spawn_executor_run, ActiveRun,
+    CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
+    ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
+    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipSet, Source,
+    SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf, TOPIC_PLAN_APPLYING_RESUMED,
 };
 
 // ── startup sweep ────────────────────────────────────────────────────────────
 
-/// At boot, flip every plan left in state `applying` with no live executor to
-/// `paused` (with `pause_reason = 'crash'`), making `resume_plan` available.
+/// At boot, recover every plan left in state `applying`: pause it with
+/// `pause_reason = 'crash'` and mark its `applying` items interrupted, holding
+/// the plan's owner entry in `active_runs` while it writes
+/// (`reconcile::recover_crashed_plans`, astro_plan-x21gg). `resume_plan` is
+/// then available. Nothing is read from the disk.
 ///
-/// Called once from the desktop app's `boot()` function, before any webview
-/// command can be invoked. The `active_runs` registry is always empty at
-/// startup, so every `applying` plan qualifies: no live executor will ever
-/// advance them.
+/// Called once from the desktop app's `boot()` function. A plan that already
+/// has an owner is skipped, so a resume or cancel that races the boot task
+/// never shares the plan with it.
 ///
-/// Returns the plan ids that were transitioned.
+/// Returns the plan ids that were recovered.
 ///
 /// # Errors
 ///
@@ -27,7 +29,7 @@ use super::{
 pub async fn sweep_crashed_applying_plans(
     pool: &SqlitePool,
 ) -> Result<Vec<String>, persistence_core::DbError> {
-    apply_repo::sweep_crashed_applying_plans(pool).await
+    super::reconcile::recover_crashed_plans(pool).await
 }
 
 /// List plans interrupted by an unclean shutdown (still `applying`, or `paused`
@@ -199,26 +201,28 @@ pub(super) async fn resolve_item_probe_path(
     pool: &SqlitePool,
     item: &plans_repo::PlanItemRow,
     prefer_source: bool,
-) -> Option<Utf8PathBuf> {
+) -> Result<Option<Utf8PathBuf>, persistence_core::DbError> {
     let (first, second) = if prefer_source {
         (item.from_root_id.as_deref(), item.to_root_id.as_deref())
     } else {
         (item.to_root_id.as_deref(), item.from_root_id.as_deref())
     };
 
+    // astro-plan-2k9bh: only a genuine miss moves on to the next candidate;
+    // a lookup error is returned, so resume never skips the probe.
     for root_id in [first, second].into_iter().flatten() {
-        if let Some(root) = resolve_root_path(pool, root_id).await {
-            return Some(Utf8PathBuf::from(root));
+        if let Some(root) = resolve_root_path(pool, root_id).await? {
+            return Ok(Some(Utf8PathBuf::from(root)));
         }
     }
 
     if let Some(archive) = item.archive_path.as_deref().filter(|a| !a.is_empty()) {
         let p = Utf8PathBuf::from(archive);
         if p.is_absolute() {
-            return Some(nearest_existing_ancestor(&p));
+            return Ok(Some(nearest_existing_ancestor(&p)));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Walk up from `path` to the nearest ancestor that exists on disk.
@@ -234,6 +238,38 @@ pub(super) fn nearest_existing_ancestor(path: &Utf8Path) -> Utf8PathBuf {
         }
     }
     candidate
+}
+
+/// Refuse resume when a remaining (`pending`) item that reads a source file
+/// has no complete approval-time snapshot (astro_plan-h1bjk). The executor
+/// would pause on that item anyway, but only after moving the items before
+/// it. Destination-only items (empty source path) take no source CAS check.
+///
+/// # Errors
+///
+/// Returns `ContractError` with `item.still.stale` naming the first such item.
+fn refuse_missing_snapshots(
+    plan_id: &str,
+    item_rows: &[plans_repo::PlanItemRow],
+) -> Result<(), ContractError> {
+    let missing = item_rows.iter().find(|r| {
+        r.item_state == "pending"
+            && !r.from_relative_path.is_empty()
+            && (r.approved_mtime.is_none() || r.approved_size_bytes.is_none())
+    });
+    match missing {
+        None => Ok(()),
+        Some(item) => Err(ContractError::new(
+            ErrorCode::ItemStillStale,
+            format!(
+                "item {} in plan {plan_id} has no approval-time snapshot; cancel the apply, \
+                 then rebuild and approve the plan again",
+                item.id
+            ),
+            ErrorSeverity::Blocking,
+            false,
+        )),
+    }
 }
 
 /// Re-validate the pause condition recorded on a paused run before allowing
@@ -271,8 +307,26 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
+            // astro_plan-h1bjk: a missing snapshot is stale whatever the
+            // root, so check it before any root lookup can skip the item.
+            if item.approved_mtime.is_none() || item.approved_size_bytes.is_none() {
+                return Err(ContractError::new(
+                    ErrorCode::ItemStillStale,
+                    format!(
+                        "item {} in plan {plan_id} has no approval-time snapshot; cancel the \
+                         apply, then rebuild and approve the plan again",
+                        item.id
+                    ),
+                    ErrorSeverity::Blocking,
+                    false,
+                ));
+            }
             let Some(root_id) = item.from_root_id.as_deref() else { return Ok(()) };
-            let Some(root) = resolve_root_path(pool, root_id).await else { return Ok(()) };
+            // astro-plan-2k9bh: a lookup error refuses resume; only a genuine
+            // miss skips the check.
+            let Some(root) = resolve_root_path(pool, root_id).await.map_err(db_err)? else {
+                return Ok(());
+            };
             let abs = Utf8PathBuf::from(root).join(&item.from_relative_path);
             let snapshot = CasSnapshot {
                 approved_mtime: item.approved_mtime.clone(),
@@ -295,7 +349,9 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
-            let Some(probe_path) = resolve_item_probe_path(pool, &item, true).await else {
+            let Some(probe_path) =
+                resolve_item_probe_path(pool, &item, true).await.map_err(db_err)?
+            else {
                 return Ok(());
             };
             fs_executor::ops::recheck_volume_available(&probe_path).map_err(|failure| {
@@ -315,7 +371,9 @@ pub(super) async fn revalidate_pause_condition(
             else {
                 return Ok(());
             };
-            let Some(probe_path) = resolve_item_probe_path(pool, &item, false).await else {
+            let Some(probe_path) =
+                resolve_item_probe_path(pool, &item, false).await.map_err(db_err)?
+            else {
                 return Ok(());
             };
             let required_bytes = u64::try_from(item.approved_size_bytes.unwrap_or(0)).unwrap_or(0);
@@ -403,13 +461,18 @@ pub async fn resume_plan(
     // root map (mirrors apply_plan's item preparation, T023a).
     let item_rows = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
 
+    // astro_plan-h1bjk: the pause check above re-validates only the item that
+    // paused the run. Refuse resume while any other remaining item lacks its
+    // snapshot, before the run state changes, so no earlier item moves first.
+    refuse_missing_snapshots(plan_id, &item_rows)?;
+
     let mut root_map: HashMap<String, Utf8PathBuf> = HashMap::new();
     for row in &item_rows {
         for rid in [row.from_root_id.as_ref(), row.to_root_id.as_ref()].into_iter().flatten() {
             if root_map.contains_key(rid) {
                 continue;
             }
-            if let Some(path) = resolve_root_path(pool, rid).await {
+            if let Some(path) = resolve_root_path(pool, rid).await.map_err(db_err)? {
                 root_map.insert(rid.clone(), Utf8PathBuf::from(path));
             }
         }
@@ -571,13 +634,19 @@ pub async fn skip_plan_item(
     // already finished fabricates new_state=skipped with nothing to execute it.
     // The SkipSet handle is cloned out so no registry guard is held across the
     // write below.
+    //
+    // Boot recovery's entry is no executor: nothing would consume the skip, so
+    // refuse while it holds the plan, before the write below (x21gg).
     let skip_set = {
         let registry = active_runs();
-        let handle = registry.get(plan_id).map(|run| run.skip_set.clone());
+        let handle = registry.get(plan_id).map(|run| (run.is_recovery(), run.skip_set.clone()));
         drop(registry);
         handle
+    };
+    if matches!(skip_set, Some((true, _))) {
+        return Err(recovery_holds_plan(plan_id));
     }
-    .ok_or_else(|| {
+    let skip_set = skip_set.map(|(_, set)| set).ok_or_else(|| {
         ContractError::new(
             ErrorCode::RunNotFound,
             format!("no active run found for plan {plan_id}; the run may have already finished"),
@@ -672,7 +741,13 @@ pub async fn retry_plan_item(
     // run could still finish between this check and the DB write below),
     // but it closes the common case: retrying against a plan whose run has
     // already reached a terminal state.
-    if !active_runs().contains_key(plan_id) {
+    // Boot recovery's entry is no executor: refuse while it holds the plan,
+    // before the write below clears the item's failure reason (x21gg).
+    let owner_is_recovery = active_runs().get(plan_id).map(|run| run.is_recovery());
+    if owner_is_recovery == Some(true) {
+        return Err(recovery_holds_plan(plan_id));
+    }
+    if owner_is_recovery.is_none() {
         return Err(ContractError::new(
             ErrorCode::RunNotFound,
             format!(
