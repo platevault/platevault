@@ -300,7 +300,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
 
   it.each([
     ["no_site", () => m.home_no_site_yet()],
-    ["no_criteria", () => m.home_no_criteria_yet()],
+    ["criteria_unreadable", () => m.home_no_criteria_yet()],
   ] as const)("names the calendar's %s without a second set of buttons", async (reason, title) => {
     renderHome(tonight(), calendar({ nights: [], unavailableReason: reason }))
     const cal = await region(m.home_calendar())

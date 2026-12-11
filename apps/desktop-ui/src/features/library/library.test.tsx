@@ -821,7 +821,7 @@ describe("Home", () => {
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") {
         asked.push(args)
-        return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "no_criteria" })
+        return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
       }
       if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
       return emptyHome(command)
@@ -875,7 +875,7 @@ describe("Home", () => {
   it("repairs criteria the dialog read reports unusable, saving at the stored row's revision", async () => {
     const saved: { criteria: unknown; expectedRevision: unknown }[] = []
     eventHost((command, args) => {
-      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "no_criteria" })
+      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
       // A corrupt stored row: no usable criteria, but its own revision.
       if (command === "planning_home_criteria") return { criteria: null, revision: 3 }
       if (command === "planning_save_home_criteria") {

@@ -12,7 +12,7 @@
  *   Targets in its plan, and its card lists those goals, best first, the
  *   goals the Moon rules out and the Targets in the plan by name.
  *
- * Both read `no_site` or `no_criteria` while the default site or Home's
+ * Both read `no_site` or `criteria_unreadable` while the default site or Home's
  * criteria are missing. Tonight offers to set them; the calendar under it
  * names the same gap without a second set of buttons. A night's plan comes
  * as Target ids; their designations come from the My targets read at the

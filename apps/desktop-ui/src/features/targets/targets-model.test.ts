@@ -103,7 +103,6 @@ describe("planning words", () => {
     expect(fitText(m, { state: "unknown", reason: "field_of_view_unknown" })).toEqual({ text: m.domain_fov_unknown(), unknown: true })
     expect(capturedText(m, [{ channel: null, seconds: 3600, frames: 12 }])).toBe(`${m.palette_session_no_filter()} 1h`)
     expect(unknownReasonText(m, "no_site")).toBe(m.targets_reason_no_site())
-    expect(unknownReasonText(m, "no_criteria")).toBe(m.targets_reason_no_criteria())
     expect(presetName(m, "best_tonight_broadband")).toBe(m.targets_preset_best())
   })
 })
