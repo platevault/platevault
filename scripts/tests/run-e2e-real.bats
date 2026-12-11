@@ -66,6 +66,11 @@ case "${PREVIEW_MODE:-'exit'}" in
   # No ss: the macOS socket table lists ours, lsof names us as owner.
   netstat-own) printf 'tcp4 0 0 127.0.0.1.5173 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
     printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
+  # ss and netstat succeed with empty tables; only lsof names the preview.
+  lsof-only) printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
+  # The fallback table lists ours plus an IPv4 wildcard that lsof misses.
+  netstat-v4-foreign) printf 'tcp4 0 0 127.0.0.1.5173 *.* LISTEN\ntcp4 0 0 *.5173 *.* LISTEN\n' >"$TEST_ROOT/netstat.out"
+    printf 'p%s\nf20\nn127.0.0.1:5173\n' $$ >"$TEST_ROOT/lsof.out" ;;
   hang) ;;
 esac
 sleep 30 >/dev/null 2>&1 &
@@ -244,4 +249,46 @@ teardown() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"cannot read the socket table"* ]]
   run ! grep -q '^cargo' "$CALLS"
+}
+
+@test "empty successful socket tables never prove readiness, even when lsof names the preview" {
+  PREVIEW_MODE=lsof-only run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not own"* ]]
+  run ! grep -q '^cargo' "$CALLS"
+}
+
+@test "control: ss empty, the fallback table lists only the preview, so the run passes" {
+  PREVIEW_MODE=netstat-own run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "an IPv6 competitor in the fallback table stops the run even when ss succeeds empty" {
+  PREVIEW_MODE=netstat-own BUILD_MODE=netstat-foreign run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"after the build"* ]]
+  grep -q '^cargo build' "$CALLS"
+  run ! grep -q '^cargo nextest' "$CALLS"
+}
+
+@test "an IPv4 wildcard competitor in the fallback table keeps cargo from starting" {
+  PREVIEW_MODE=netstat-v4-foreign run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  run ! grep -q '^cargo' "$CALLS"
+}
+
+@test "preflight: a listener only the fallback table shows stops the run before the build" {
+  echo 'tcp6 0 0 ::1.5173 *.* LISTEN' >"$TEST_ROOT/netstat.out"
+  PREVIEW_MODE=own run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already in use"* ]]
+  run ! grep -q '^pnpm' "$CALLS"
+  run ! grep -q '^cargo' "$CALLS"
+}
+
+@test "preflight: a free port with readable tables proceeds" {
+  PREVIEW_MODE=own run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q '^pnpm build' "$CALLS"
 }

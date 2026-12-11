@@ -33,39 +33,6 @@ repo_root="$(cd "$desktop_dir/../.." && pwd)"
 # local run silently exercised another worktree's build and reported errors
 # that had nothing to do with the branch under test.
 e2e_port=5173
-if (command -v ss >/dev/null 2>&1 && grep -q ":${e2e_port} " <<<"$(ss -ltn 2>/dev/null)") ||
-   (command -v lsof >/dev/null 2>&1 && lsof -iTCP:"${e2e_port}" -sTCP:LISTEN >/dev/null 2>&1); then
-  holder=""
-  if command -v ss >/dev/null 2>&1; then
-    holder_pid="$(ss -ltnp 2>/dev/null | grep ":${e2e_port} " | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2 || true)"
-    [ -n "${holder_pid:-}" ] && holder="$(readlink "/proc/${holder_pid}/cwd" 2>/dev/null || true)"
-  fi
-  echo "ERROR: port ${e2e_port} is already in use${holder:+ by a process in ${holder}}." >&2
-  echo "" >&2
-  echo "The real-UI suite cannot use a different port: the app binary's devUrl" >&2
-  echo "is compiled in as http://localhost:${e2e_port}. Running anyway would test" >&2
-  echo "whatever build currently holds that port, not this worktree's." >&2
-  echo "" >&2
-  echo "Stop that server (often a 'pnpm dev' in another worktree) and retry." >&2
-  exit 1
-fi
-
-(cd "$desktop_dir" && VITE_E2E=1 pnpm build)
-
-# --strictPort: never silently drift to another port. Belt-and-braces with the
-# preflight above, which cannot close the race between check and bind.
-# `set -m` puts the preview in its own process group, so cleanup can stop
-# pnpm and the node server it starts, not only the pnpm wrapper.
-set -m
-(cd "$desktop_dir" && exec pnpm exec vite preview --port "$e2e_port" --strictPort --host 127.0.0.1) &
-preview_pid=$!
-set +m
-# shellcheck disable=SC2329 # invoked by the EXIT trap
-cleanup() { kill -TERM -- "-$preview_pid" 2>/dev/null || kill -TERM "$preview_pid" 2>/dev/null || true; }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
 # True when $1 is the preview child or one of its descendants (pnpm -> node).
 is_preview_pid() {
   local pid="$1"
@@ -89,22 +56,24 @@ normalize_addresses() {
 }
 
 # Every :5173 listening address, one per line, read from the kernel socket
-# table: `ss -ltn` on Linux, `netstat -an` on macOS or wherever ss is missing
-# or refused. Neither depends on seeing the owning process, so a listener whose
-# owner lsof cannot see still shows up. Fails when no socket table can be read.
+# tables: `ss -ltn` (Linux) AND `netstat -an` (macOS, and Linux where
+# installed). Both are read whenever they answer, because one can succeed with
+# an empty or partial table (ss prints only a header when its proc table is
+# unavailable). Neither depends on seeing the owning process, so a listener
+# whose owner lsof cannot see still shows up. Fails when no table can be read.
 listening_addresses() {
   # ss puts the state first; netstat puts it last.
-  local out tool
+  local out rows="" readable=0
   if command -v ss >/dev/null 2>&1 && out="$(ss -ltn 2>/dev/null)"; then
-    tool=ss
-  elif command -v netstat >/dev/null 2>&1 && out="$(netstat -an 2>/dev/null)"; then
-    tool=netstat
-  else
-    return 1
+    readable=1
+    rows+="$(awk -v port="${e2e_port}" '$1 == "LISTEN" && $4 ~ ("[:.]" port "$") { print $4 }' <<<"$out")"$'\n'
   fi
-  awk -v port="${e2e_port}" -v tool="$tool" '
-    (tool == "ss" ? $1 : $NF) == "LISTEN" && $4 ~ ("[:.]" port "$") { print $4 }' <<<"$out" |
-    normalize_addresses | sort -u
+  if command -v netstat >/dev/null 2>&1 && out="$(netstat -an 2>/dev/null)"; then
+    readable=1
+    rows+="$(awk -v port="${e2e_port}" '$NF == "LISTEN" && $4 ~ ("[:.]" port "$") { print $4 }' <<<"$out")"$'\n'
+  fi
+  [ "$readable" = 1 ] || return 1
+  printf '%s' "$rows" | sed '/^$/d' | normalize_addresses | sort -u
 }
 
 # One "address pid" line per owner of each :5173 listener that ss or lsof can
@@ -139,10 +108,13 @@ preview_ready() {
   kill -0 "$preview_pid" 2>/dev/null || return 1
   local addrs owners addr pids pid
   addrs="$(listening_addresses)" || return 2
+  # The intended listener must be in a socket table itself. Owner evidence
+  # (ss -p, lsof) can only veto readiness, never establish it: an empty table
+  # proves nothing, and lsof can miss a competing listener.
+  grep -qx "127\.0\.0\.1:${e2e_port}" <<<"$addrs" || return 1
   owners="$(listener_owners)"
   # An address lsof or ss reports is a listener too, even if the table missed it.
   addrs="$(printf '%s\n%s\n' "$addrs" "$(awk '{ print $1 }' <<<"$owners")" | sed '/^$/d' | sort -u)"
-  grep -qx "127\.0\.0\.1:${e2e_port}" <<<"$addrs" || return 1
   while read -r addr; do
     pids="$(awk -v a="$addr" '$1 == a && $2 != "" { print $2 }' <<<"$owners")"
     [ -n "$pids" ] || return 1
@@ -156,6 +128,43 @@ no_socket_table() {
   echo "ERROR: cannot read the socket table (need a working 'ss' or 'netstat'), so ownership of :${e2e_port} cannot be proven; not running the suite." >&2
   exit 1
 }
+
+# Preflight: any :${e2e_port} listener in either socket table, or one that ss
+# or lsof names, means the port is taken. An unreadable table fails closed.
+# An empty table does not prove the port free; readiness below still requires
+# the preview to appear in a table and own every listener.
+taken="$(listening_addresses)" || no_socket_table
+owners="$(listener_owners)"
+taken="$(printf '%s\n%s\n' "$taken" "$(awk '{ print $1 }' <<<"$owners")" | sed '/^$/d' | sort -u)"
+if [ -n "$taken" ]; then
+  holder=""
+  holder_pid="$(awk 'NF > 1 { print $2; exit }' <<<"$owners")"
+  [ -n "${holder_pid:-}" ] && holder="$(readlink "/proc/${holder_pid}/cwd" 2>/dev/null || true)"
+  echo "ERROR: port ${e2e_port} is already in use (${taken//$'\n'/, })${holder:+ by a process in ${holder}}." >&2
+  echo "" >&2
+  echo "The real-UI suite cannot use a different port: the app binary's devUrl" >&2
+  echo "is compiled in as http://localhost:${e2e_port}. Running anyway would test" >&2
+  echo "whatever build currently holds that port, not this worktree's." >&2
+  echo "" >&2
+  echo "Stop that server (often a 'pnpm dev' in another worktree) and retry." >&2
+  exit 1
+fi
+
+(cd "$desktop_dir" && VITE_E2E=1 pnpm build)
+
+# --strictPort: never silently drift to another port. Belt-and-braces with the
+# preflight above, which cannot close the race between check and bind.
+# `set -m` puts the preview in its own process group, so cleanup can stop
+# pnpm and the node server it starts, not only the pnpm wrapper.
+set -m
+(cd "$desktop_dir" && exec pnpm exec vite preview --port "$e2e_port" --strictPort --host 127.0.0.1) &
+preview_pid=$!
+set +m
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+cleanup() { kill -TERM -- "-$preview_pid" 2>/dev/null || kill -TERM "$preview_pid" 2>/dev/null || true; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 ready=0
 for _ in $(seq 1 "${E2E_PREVIEW_WAIT_TENTHS:-300}"); do
