@@ -286,10 +286,33 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
     const { user } = renderAt("/import")
     const row = (await screen.findByText("STICK")).closest("tr")!
     await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
-    await user.click(screen.getByRole("button", { name: m.import_preview() }))
+    await user.click(screen.getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(previewed).toHaveLength(1))
     expect(previewed[0]).toEqual({ kind: "folder", path: RAW_ROOT })
     expect((previewed[0] as { path: NativePathWire }).path.payload).toEqual([0x2f, 0x56, 0x6f, 0x6c, 0x2f, 0xff, 0xfe, 0x31])
+  })
+
+  it("adds an existing library folder as a Captures location, with no Copy or Move and no preview", async () => {
+    const calls: { command: string; args: unknown }[] = []
+    mockIPC((command, args) => {
+      calls.push({ command, args })
+      if (command === "import_devices_list") return []
+      if (command === "import_sources_list") return []
+      if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
+      if (command === "library_register_location") return { id: "loc-9" }
+      return null
+    })
+    const { user } = renderAt("/import")
+    const section = (await screen.findByRole("heading", { name: m.import_add_library_folder() })).closest("section")!
+    expect(screen.queryByText(m.import_copy())).toBeNull()
+    await user.click(within(section).getByRole("button", { name: `${m.import_choose_a_folder()}…` }))
+    expect(await within(section).findByDisplayValue("Archive-2025")).toBeInTheDocument()
+    await user.click(within(section).getByRole("button", { name: m.verb_add() }))
+    await waitFor(() => expect(calls.some((c) => c.command === "library_register_location")).toBe(true))
+    const register = calls.find((c) => c.command === "library_register_location")!
+    expect(register.args).toMatchObject({ displayName: "Archive-2025", role: "captures" })
+    expect(calls.some((c) => c.command === "import_preview")).toBe(false)
+    expect(await within(section).findByRole("status")).toHaveTextContent("Archive-2025")
   })
 
   it("reads a saved source on a pulled card as Offline and blocks Preview, then Online again once it is back (STO-IMP-AC-15)", async () => {
@@ -303,7 +326,7 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
     const { user } = renderAt("/import")
     const row = (await screen.findByText("Card-1 source")).closest("tr")!
     await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
-    const preview = () => screen.getByRole("button", { name: m.import_preview() })
+    const preview = () => screen.getByRole("button", { name: m.stepflow_proceed() })
     await waitFor(() => expect(preview()).not.toHaveAttribute("aria-disabled", "true"))
     await waitFor(() => expect(host.listening("import_devices")).toBe(true))
     mounted = false
