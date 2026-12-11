@@ -47,6 +47,7 @@ import {
   type SessionSummary,
   type SkyCoordinates,
   type TargetRow_Serialize,
+  type TargetsQuery_Deserialize,
   type TargetsBasis_Serialize,
   type WindowSet_Serialize,
 } from "@/api/ipc"
@@ -73,7 +74,7 @@ import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, win
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
-import { bandGrades, capturedText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
+import { bandGrades, capturedText, fitText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
 export function TargetPage() {
   const m = useMessages()
@@ -109,7 +110,7 @@ export function TargetPage() {
     )
   }
   if (!detail) return <DetailSkeleton label={m.common_loading()} />
-  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} path={path} />
+  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
 }
 
 function TargetBody({
@@ -118,6 +119,7 @@ function TargetBody({
   moon,
   darkness,
   rigs,
+  context,
   path,
 }: {
   row: TargetRow_Serialize
@@ -126,6 +128,8 @@ function TargetBody({
   darkness: DarknessWindow_Serialize | null
   /** The page's rig selection: the Plan area windows take its bands' curves, as Img time does (PLAN-FR-02). */
   rigs: RigSelection
+  /** The list's planning context: Fit is read under it for each saved rig. */
+  context: TargetsQuery_Deserialize
   path: PathItem[]
 }) {
   const m = useMessages()
@@ -137,6 +141,10 @@ function TargetBody({
   const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria, moonCurves: rigs } : null
   const windows = useQuery(libraryQueryWhen("planningComputeWindows", windowQuery ? [windowQuery] : null))
   const gaps = useQuery(gapsQuery(target.id))
+  // One read per saved rig: the Target's Fit on every rig, whichever rig the list selected (PLAN-TGT-FR-11).
+  const savedRigs = useQuery(equipmentQuery()).data ?? []
+  const rigReads = useQueries({ queries: savedRigs.map((rig) => libraryQueryWhen("targetsGet", [target.id, { ...context, rigs: { kind: "rig", equipmentId: rig.id } }])) })
+  const fits: RigFitRead[] = savedRigs.map((rig, i) => ({ rig, read: rigReads[i]! }))
   const tonight = useQuery(libraryQueryWhen("planningTonight", basis ? [{ night: basis.night }] : null))
   const coverage = useQuery(libraryQueryWhen("libraryTargetCoverage", [target.id]))
   const projects = useQuery(openProjectsQuery())
@@ -178,7 +186,7 @@ function TargetBody({
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 
   const sections: DetailSection[] = [
-    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades)} /> },
+    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
     goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
@@ -245,6 +253,7 @@ function tonightItems(
   moon: NightMoon_Serialize | null,
   darkness: DarknessWindow_Serialize | null,
   grades: ReturnType<typeof goalGradesFor> | null,
+  fits: RigFitRead[],
 ): KeyValueItem[] {
   const unknown = <Unknown reason={row.unknownReason} />
   const items: KeyValueItem[] = [
@@ -264,6 +273,7 @@ function tonightItems(
           </>
         ),
     },
+    ...fits.map(({ rig, read }) => ({ label: fits.length > 1 ? m.targets_fit_rig({ rig: rig.name }) : m.targets_fit(), value: fitValue(m, rig.id, read) })),
     { label: m.tonight_lunar(), value: row.lunarSeparationDeg === null ? unknown : formatDegrees(row.lunarSeparationDeg, 0) },
   ]
   const moonLine = moon ? moonTonight(moon) : null
@@ -274,6 +284,20 @@ function tonightItems(
     items.push({ label: m.targets_goal_grades(), value: <GradeBadges grades={badges.length > 0 ? badges : null} wrap /> })
   }
   return items
+}
+
+interface RigFitRead {
+  rig: { id: string; name: string }
+  read: { data?: { row: TargetRow_Serialize }; error: unknown }
+}
+
+function fitValue(m: Messages, rigId: string, read: RigFitRead["read"]) {
+  if (read.error) return "–"
+  if (!read.data) return m.common_loading()
+  const fit = read.data.row.fit.find((f) => f.equipmentId === rigId)?.fit
+  if (!fit) return "–"
+  const words = fitText(m, fit)
+  return words.unknown ? <Unknown reason={null} /> : words.text
 }
 
 function noWindowText(m: Messages, reason: NoWindowReason): string {
