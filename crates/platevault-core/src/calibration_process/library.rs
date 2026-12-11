@@ -2137,7 +2137,7 @@ impl InstallFolder {
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use rustix::fs::{linkat, renameat_with, unlinkat, AtFlags, RenameFlags};
+            use rustix::fs::{linkat, renameat_with, AtFlags, RenameFlags};
             use rustix::io::Errno;
             let renamed = if lacks >= 1 {
                 Err(Errno::INVAL)
@@ -2171,9 +2171,9 @@ impl InstallFolder {
                 }
                 Err(error) => return Err(error.into()),
             }
-            // The stage's second name only; the install keeps the object. A
-            // failure leaves that name, which a resumed Import removes.
-            let _ = unlinkat(&self.handle, from, AtFlags::empty());
+            // The stage's name stays: no call removes a name only while it
+            // names this object, so removing it could take a replacement
+            // (review 2113-1, blocker 3). [`drop_stage`] logs the leftover.
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -2331,17 +2331,21 @@ fn claim_copy(
     staged: &crate::ObservationFingerprint,
     current: &CalibrationProcess,
 ) -> Result<CalibrationProcess, StepError> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mode = {
-        use std::os::unix::fs::PermissionsExt;
-        fs::symlink_metadata(staging).map_err(import_error)?.permissions().mode()
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let mode = {
-        let _ = staging;
-        0
-    };
-    let file = match opened.create_new(name, mode) {
+    // A claim is resumed only through a handle whose file ID matches it, so
+    // an ID that can't tell a reused number apart could authorize writing
+    // into another file after a stop: refuse before creating anything
+    // (review 2113-1, blocker 1). The stage is on the same volume.
+    if !tells_reuse_apart(staged.identity.file_id.as_deref()) {
+        return Err(import_error(format!(
+            "this volume's file IDs can't tell a reused one apart, so a copy into {} could not \
+             be resumed safely; {} stays and the attempt needs attention",
+            target.display(),
+            staging.display()
+        )));
+    }
+    // Private and owner-writable until the copy is complete: the final mode
+    // is applied through the proven handle ([`complete_copy`], blocker 4).
+    let file = match opened.create_new(name, 0o600) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(StepError::new(
@@ -2353,7 +2357,11 @@ fn claim_copy(
     };
     opened.verify()?;
     let now = InventoryProbe::default().fingerprint(target).map_err(import_error)?;
-    let provable = now.identity.file_id.is_some()
+    // The identity journaled is the one read through the creating handle
+    // itself (review 2113-1, blocker 2).
+    let held = held_file_id(&file);
+    let provable = tells_reuse_apart(held.as_deref())
+        && now.identity.file_id == held
         && now.identity.volume == root.location.identity.volume
         && handle_names(&file, target);
     if !provable {
@@ -2368,6 +2376,10 @@ fn claim_copy(
         content_sha256: staged.content_sha256.clone(),
         ..now
     });
+    // An install receipt from before the target disappeared names another
+    // object; it goes in the transaction that journals this claim (review
+    // 2113-1, blocker 5).
+    next.import_installed = None;
     Ok(next)
 }
 
@@ -2391,12 +2403,26 @@ fn complete_copy(
     require_contained(&root.path, target).map_err(import_error)?;
     let not_claimed =
         || import_error(format!("{} is not the file this install claimed", target.display()));
-    if !same_identity(target, claimed) {
-        return Err(not_claimed());
+    // Only an ID that tells a reused number apart proves the file is the
+    // claim after a stop (review 2113-1, blocker 1).
+    if !tells_reuse_apart(claimed.identity.file_id.as_deref()) {
+        return Err(import_error(format!(
+            "{} can't be proved the file this install claimed; both files stay and the \
+             attempt needs attention",
+            target.display()
+        )));
     }
-    let mut into =
-        fs::OpenOptions::new().read(true).write(true).open(target).map_err(import_error)?;
-    if !handle_names(&into, target) || !same_identity(target, claimed) {
+    // Every write goes through a handle proved to be the claim by its own
+    // file ID, never by a path read next to it (blocker 2).
+    let proven = |file: &fs::File| {
+        held_file_id(file).is_some_and(|id| Some(id) == claimed.identity.file_id)
+            && handle_names(file, target)
+            && InventoryProbe::default()
+                .fingerprint(target)
+                .is_ok_and(|now| now.identity == claimed.identity)
+    };
+    let held = fs::File::open(target).map_err(import_error)?;
+    if !proven(&held) {
         return Err(not_claimed());
     }
     let mut from = fs::File::open(staging).map_err(import_error)?;
@@ -2406,33 +2432,124 @@ fn complete_copy(
             staging.display()
         )));
     }
-    into.set_len(0).map_err(import_error)?;
-    into.seek(std::io::SeekFrom::Start(0)).map_err(import_error)?;
-    std::io::copy(&mut from, &mut into).map_err(import_error)?;
+    let mode = from.metadata().map_err(import_error)?.permissions();
+    let filled = sha256_of_file(&held).ok() == staged.content_sha256;
+    let into = if filled {
+        // A stop after the copy, maybe after its mode too: nothing to write.
+        held
+    } else {
+        // The claim stays owner-writable while it is filled (blocker 4); a
+        // stop after the final mode below makes it so again.
+        set_mode(&held, owner_writable(&held.metadata().map_err(import_error)?.permissions()))?;
+        let mut into =
+            fs::OpenOptions::new().read(true).write(true).open(target).map_err(import_error)?;
+        if !proven(&into) {
+            return Err(not_claimed());
+        }
+        into.set_len(0).map_err(import_error)?;
+        into.seek(std::io::SeekFrom::Start(0)).map_err(import_error)?;
+        std::io::copy(&mut from, &mut into).map_err(import_error)?;
+        into
+    };
     fs_pathsafe::sync::sync(&into).map_err(import_error)?;
     let sha256 = sha256_of_file(&into).map_err(import_error)?;
     if staged.content_sha256.as_deref() != Some(sha256.as_str()) {
         return Err(import_error(format!("{} does not hold the master's bytes", target.display())));
     }
+    // The master's mode, applied through the proven handle (blocker 4).
+    set_mode(&into, mode)?;
+    fs_pathsafe::sync::sync(&into).map_err(import_error)?;
     opened.verify()?;
     opened.sync()?;
     let now = InventoryProbe::default().fingerprint(target).map_err(import_error)?;
-    if now.identity != claimed.identity || !handle_names(&into, target) {
+    if now.identity != claimed.identity || !proven(&into) {
         return Err(not_claimed());
     }
     Ok(crate::ObservationFingerprint { content_sha256: Some(sha256), ..now })
 }
 
-/// Remove the journaled stage's name once the install is journaled and
-/// verified, only while it is the journaled stage: the copy path leaves it
-/// behind, a link's failed unlink too. Best effort: a stage that stays is
-/// left alone and costs only its space.
+/// The journaled stage's name after a linked or copied install: it stays,
+/// because no call removes a name only while it names one object, so a
+/// removal could take a file that replaced the stage (review 2113-1, blocker
+/// 3). The leftover holds the master's bytes and is logged for clearing.
 fn drop_stage(staging: Option<&Path>, staged: Option<&crate::ObservationFingerprint>) {
-    if let (Some(staging), Some(staged)) = (staging, staged) {
-        if same_object(staging, staged) {
-            let _ = fs::remove_file(staging);
+    if let (Some(staging), Some(_)) = (staging, staged) {
+        if fs::symlink_metadata(staging).is_ok() {
+            tracing::info!(
+                stage = %staging.display(),
+                "the Import stage's name stays beside the install; clear it by hand"
+            );
         }
     }
+}
+
+/// Whether the stable file ID `id` tells an entry made under a reused
+/// number apart from the one recorded: on Unix only with the kernel file
+/// handle part, whose inode generation changes on reuse
+/// ([`crate::FileIdentity::unix_file_id`]); an NTFS file index carries a
+/// reuse sequence.
+fn tells_reuse_apart(id: Option<&str>) -> bool {
+    #[cfg(unix)]
+    {
+        id.is_some_and(|id| id.contains(':'))
+    }
+    #[cfg(not(unix))]
+    {
+        id.is_some()
+    }
+}
+
+/// The stable file ID of the object `file` holds open, read through that
+/// handle itself: on Unix its inode number and, on Linux, the kernel file
+/// handle read from it; on Windows its file index. `None` when it can't be
+/// read.
+fn held_file_id(file: &fs::File) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(test)]
+        if crate::inventory::reads_inode_only() {
+            return Some(crate::FileIdentity::unix_file_id(1, None));
+        }
+        let inode = file.metadata().ok()?.ino();
+        let kernel = fs_file_handle_linux::of_file(file).ok()?;
+        Some(crate::FileIdentity::unix_file_id(inode, kernel.as_deref()))
+    }
+    #[cfg(windows)]
+    {
+        let info = winapi_util::file::information(file).ok()?;
+        Some(format!("{:016X}", info.file_index()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// `current` made writable for its owner only (`0600` on Unix).
+fn owner_writable(current: &fs::Permissions) -> fs::Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = current;
+        fs::Permissions::from_mode(0o600)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut writable = current.clone();
+        writable.set_readonly(false);
+        writable
+    }
+}
+
+/// Give the object `file` holds the permissions `mode` through that handle,
+/// only when it has others.
+fn set_mode(file: &fs::File, mode: fs::Permissions) -> Result<(), StepError> {
+    if file.metadata().map_err(import_error)?.permissions() != mode {
+        file.set_permissions(mode).map_err(import_error)?;
+    }
+    Ok(())
 }
 
 /// The placed install's last checks, on the journaled object itself: below
@@ -3479,7 +3596,7 @@ mod tests {
         let installed = placed.import_installed.expect("the linked install is journaled");
         assert_eq!(installed.identity, staged.identity, "the link keeps the stage's identity");
         assert_eq!(placed.import_copy, None);
-        assert!(!staging.exists(), "only the stage's own name is removed");
+        assert!(staging.exists(), "the stage's own name stays (review 2113-1, blocker 3)");
         assert_eq!(fs::read(&target).unwrap(), b"master bytes");
     }
 
@@ -3487,6 +3604,8 @@ mod tests {
     /// placement claims the target and journals that file before a byte is
     /// copied; a stop before the receipt commits (before or after the copy)
     /// resumes the copy into that file, and the install is it.
+    // macOS file IDs carry no handle, so its copies refuse (blocker 1).
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_copied_install_resumes_after_a_stop_before_its_receipt() {
         let temp = tempfile::tempdir().unwrap();
@@ -3543,6 +3662,8 @@ mod tests {
 
     /// astro_plan-z7hm8: a file with the master's bytes that replaced the
     /// claimed copy is not this install, journaled claim or not.
+    // macOS file IDs carry no handle, so its copies refuse (blocker 1).
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_copied_install_never_takes_a_lookalike() {
         let temp = tempfile::tempdir().unwrap();
@@ -3579,6 +3700,8 @@ mod tests {
 
     /// astro_plan-z7hm8: a claimed copy whose stage changed is not filled
     /// from it; the attempt needs attention and both files stay.
+    // macOS file IDs carry no handle, so its copies refuse (blocker 1).
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_claimed_copy_with_a_changed_stage_stays() {
         let temp = tempfile::tempdir().unwrap();
@@ -3607,5 +3730,138 @@ mod tests {
         assert_eq!(error.reason, ProcessReason::ImportFailed, "{}", error.detail);
         assert_eq!(fs::read(&staging).unwrap(), b"other bytes!");
         assert_eq!(fs::read(&target).unwrap(), b"", "the claimed file is not filled");
+    }
+
+    /// Review 2113-1, blocker 1: on a volume whose file IDs can't tell a
+    /// reused number apart, a copy is never claimed: no claim could be proved
+    /// the same file after a stop.
+    #[cfg(unix)]
+    #[test]
+    fn an_indistinguishable_volume_never_claims_a_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        crate::inventory::with_inode_only_ids(|| {
+            let root = root_at(temp.path());
+            let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+            let placed = lacking(2, || {
+                place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+            });
+            assert!(placed.is_err(), "a claim it could not prove later is refused");
+            assert!(!target.exists(), "no claim is created");
+            assert!(staging.exists(), "the stage stays");
+        });
+    }
+
+    /// Review 2113-1, blocker 1: a journaled claim whose ID can't tell a
+    /// reused number apart never authorizes a write into the file that holds
+    /// the target name now; both files stay.
+    #[cfg(unix)]
+    #[test]
+    fn an_indistinguishable_claim_never_overwrites_a_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        crate::inventory::with_inode_only_ids(|| {
+            let root = root_at(temp.path());
+            let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+            fs::write(&target, b"replacement").unwrap();
+            let copying = crate::ObservationFingerprint {
+                content_sha256: staged.content_sha256.clone(),
+                ..InventoryProbe::default().fingerprint(&target).unwrap()
+            };
+            let resumed = resume_journaled(
+                &root,
+                &target,
+                Some(&staging),
+                Some(&staged),
+                None,
+                Some(&copying),
+                sync_install,
+            );
+            if let Ok(Resume::Copy(stage_path, stage_fp, claim)) = resumed {
+                let _ = complete_copy(&root, &stage_path, &stage_fp, &target, &claim);
+            }
+            assert!(complete_copy(&root, &staging, &staged, &target, &copying).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"replacement", "the replacement is untouched");
+            assert!(staging.exists(), "the stage stays");
+        });
+    }
+
+    /// Review 2113-1, blocker 3: removing the stage's name can't be bound to
+    /// the staged object, so cleanup leaves the name; a replacement that took
+    /// it survives.
+    #[cfg(unix)]
+    #[test]
+    fn stage_cleanup_never_removes_a_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        crate::inventory::with_inode_only_ids(|| {
+            let root = root_at(temp.path());
+            let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+            fs::remove_file(&staging).unwrap();
+            fs::write(&staging, b"master bytes").unwrap();
+            drop_stage(Some(&staging), Some(&staged));
+            assert_eq!(fs::read(&staging).unwrap(), b"master bytes", "the replacement survives");
+        });
+    }
+
+    /// Review 2113-1, blocker 4: a read-only master's copy is filled through
+    /// a private, owner-writable claim and gets the master's mode through the
+    /// proven handle; a stop after that resumes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_only_master_finishes_its_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let claimed = lacking(2, || {
+            place(&root, &staging, &target, &staged, &journaled(&target, &staging, &staged))
+        })
+        .unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&target), 0o600, "the unfinished claim is private and owner-writable");
+        let copying = claimed.import_copy.unwrap();
+        // The second run is a resume after a stop once the mode was applied.
+        for _ in 0..2 {
+            let installed = complete_copy(&root, &staging, &staged, &target, &copying).unwrap();
+            assert_eq!(installed.content_sha256, staged.content_sha256);
+            assert_eq!(mode(&target), 0o444, "the install has the master's mode");
+            assert_eq!(fs::read(&target).unwrap(), b"master bytes");
+        }
+    }
+
+    /// Review 2113-1, blocker 5: an install receipt left from before the
+    /// target disappeared is cleared in the transaction that claims the new
+    /// copy, so the new claim is the one checked and resumed.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_new_copy_claim_clears_a_stale_install_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let mut current = journaled(&target, &staging, &staged);
+        current.import_installed = Some(staged.clone());
+        let claimed = lacking(2, || place(&root, &staging, &target, &staged, &current)).unwrap();
+        assert_eq!(claimed.import_installed, None, "the stale receipt is cleared with the claim");
+        let copying = claimed.import_copy.expect("the new claim is journaled");
+        let resumed = resume_journaled(
+            &root,
+            &target,
+            Some(&staging),
+            Some(&staged),
+            claimed.import_installed.as_ref(),
+            Some(&copying),
+            sync_install,
+        )
+        .unwrap();
+        assert!(matches!(resumed, Resume::Copy(..)), "the new claim resumes");
     }
 }
