@@ -1404,7 +1404,8 @@ export const commands = {
 	namingRestoreDefaults: () => typedError<NamingTemplate[], ErrorResponse>(__TAURI_INVOKE("naming_restore_defaults")),
 	/**
 	 *  Live preview of an unsaved template against `sample`, or the frame type's
-	 *  built-in sample, naming every fallback token used. Stores nothing.
+	 *  built-in sample, naming every token left out for having no value. Stores
+	 *  nothing.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput`, as for [`naming_save`].
@@ -4362,6 +4363,17 @@ export type DisplayName = {
 	path: NativePathWire,
 	/**  Every naming token that took its fallback, in template order. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Naming tokens left out of `name` for having no value, in template
+	 *  order (STO-IMP-FR-07).
+	 */
+	omitted?: string[],
+	/**
+	 *  The template named nothing for this frame (every token in it had no
+	 *  value), so `name` is the file name instead. Display only: a
+	 *  destination refuses such a frame.
+	 */
+	unnamed?: boolean,
 };
 
 /**  Whether an imported value's asset still matches its import basis. */
@@ -5464,6 +5476,11 @@ export type ImportItem = {
 	destinationPath: NativePathWire | null,
 	/**  Template tokens that resolved to their fallback. */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted?: string[],
 	rig: ImportRig | null,
 	unknownFilter: UnknownFilter | null,
 	phase: ImportItemPhase,
@@ -6661,12 +6678,22 @@ export type NamingMetadata = {
 
 /**
  *  A template resolved against metadata: the forward-slash relative folder and
- *  every fallback used, in template order.
+ *  every token left out for having no value, in template order.
  */
 export type NamingResolution = {
 	template: string,
 	relativePath: string,
+	/**
+	 *  Always empty since the 2026-12-10 ruling: a missing token is left out,
+	 *  never written as its fallback. Kept for the Import and Review rows that
+	 *  carry it.
+	 */
 	fallbacks: NamingFallback[],
+	/**
+	 *  Tokens that had no value, so they and one adjacent separator were
+	 *  dropped (STO-IMP-FR-07).
+	 */
+	omitted: string[],
 };
 
 /**  One frame type's effective template beside its built-in default. */

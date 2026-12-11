@@ -198,10 +198,15 @@ function measurementColumn(m: Messages): Column<Frame> {
   }
 }
 
+/** A frame's name with the naming tokens it left out (STO-IMP-FR-07). */
+function FrameName({ m, display }: { m: Messages; display: Frame["display"] }) {
+  return display.omitted?.length ? `${display.name} · ${m.naming_left_out_tokens({ tokens: display.omitted.join(", ") })}` : display.name
+}
+
 /** Every column of the frame table; the Frame column is the row header. */
 export function frameColumns(m: Messages): Column<Frame>[] {
   return [
-    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => f.display.name },
+    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => <FrameName m={m} display={f.display} /> },
     { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => (f.asset.effective.dateObs ? formatTime(f.asset.effective.dateObs) : "–") },
     { id: "filter", header: m.session_filter(), sortValue: (f) => f.asset.effective.filter, cell: (f) => f.asset.effective.filter ?? "–", hideable: true },
     {

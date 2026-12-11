@@ -438,6 +438,17 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return { settings: { defaultSiteId: state.defaultSiteId, revision: state.settingsRevision }, needsReconfirmation: [] }
       case "naming_get":
         return state.naming
+      case "naming_preview": {
+        const template = a.template as string
+        // An unknown token is an invalid template.
+        if (template.includes("{nope}")) throw refusal("invalid_input", "none")
+        // The library leaves out a token with no value; the sample has no
+        // filter, so `{filter}` alone names no folder for it.
+        if (template === "{filter}") return { template, relativePath: "", fallbacks: [], omitted: ["filter"] }
+        return { template, relativePath: "M31", fallbacks: [], omitted: ["filter"] }
+      }
+      case "naming_save":
+        return { frameType: a.frameType, template: a.template, defaultTemplate: "{target}", overridden: true }
       case "library_setup_state":
         return state.setup
       case "library_leave_setup": {
