@@ -385,6 +385,18 @@ mod tests {
     }
 
     #[test]
+    fn sampling_a_file_on_disk_reads_about_the_sampled_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.fits");
+        std::fs::write(&path, fits_u16(2000, 1500, 500.0, 500.0)).unwrap();
+        let mut reader = Counting { inner: std::fs::File::open(&path).unwrap(), read: 0 };
+        let level =
+            sample_level(Container::Fits, &mut reader, SampleGrid::DEFAULT, &NOT_CANCELED).unwrap();
+        // One 2880-byte header block plus 2 bytes per sampled value.
+        assert_eq!(reader.read, 2880 + 2 * level.samples, "bytes read");
+    }
+
+    #[test]
     fn sampling_reads_a_small_part_of_the_file() {
         let bytes = fits_u16(2000, 1500, 500.0, 500.0);
         let size = bytes.len();

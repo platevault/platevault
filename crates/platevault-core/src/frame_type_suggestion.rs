@@ -13,7 +13,6 @@
 //! (FR-013): [`SuggestedFrameType`] has no such variant.
 
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -206,6 +205,14 @@ pub fn suggest(measured: Measured) -> Suggestion {
         );
     }
     let full_scale = level.full_scale.unwrap_or(FLOAT_RAW_FULL_SCALE);
+    if !full_scale.is_finite() || full_scale <= 0.0 {
+        return build(
+            Verdict::OneOf(vec![Light, Dark, Flat, Bias]),
+            Confidence::Low,
+            None,
+            format!("scaled full scale {full_scale} is not positive: no level rule applies"),
+        );
+    }
     let fraction = level.median / full_scale;
     let measured_text = format!(
         "median {:.1}% of full scale ({:.0} of {full_scale:.0}), {exposure_text}",
@@ -331,9 +338,17 @@ fn measure(
     let container = container(path).ok_or_else(|| {
         PixelError::Unsupported("only FITS and XISF pixel data can be sampled".into())
     })?;
-    // A small buffer: each patch row is a short positioned read.
-    let mut reader = BufReader::with_capacity(4096, File::open(path)?);
-    sample_level(container, &mut reader, grid, canceled)
+    // Unbuffered: each patch row is one short positioned read, and a buffer
+    // would refill on every seek (FR-011).
+    let mut file = File::open(path)?;
+    let level = sample_level(container, &mut file, grid, canceled)?;
+    if level.full_scale.is_some_and(|full| !full.is_finite() || full <= 0.0) {
+        return Err(PixelError::Unsupported(format!(
+            "scaled full scale {:?} is not positive",
+            level.full_scale
+        )));
+    }
+    Ok(level)
 }
 
 #[cfg(test)]
@@ -401,6 +416,26 @@ mod tests {
             camera_min_exposure_s: None,
         });
         assert_eq!(suggestion.verdict, Verdict::MasterOrProcessed);
+    }
+
+    #[test]
+    fn a_nonpositive_full_scale_suggests_nothing_in_particular() {
+        // I16 with BZERO -32768: the scaled maximum is -1.
+        let suggestion = suggest(Measured {
+            level: LevelSample {
+                median: -500.0,
+                min: -600.0,
+                max: -400.0,
+                samples: 4096,
+                full_scale: Some(-1.0),
+            },
+            exposure_s: Some(1.0),
+            camera_min_exposure_s: None,
+        });
+        assert_eq!(suggestion.confidence, Confidence::Low);
+        assert_eq!(suggestion.candidates().len(), 4);
+        assert!(!suggestion.preselect());
+        assert!(suggestion.median_fraction.is_none());
     }
 
     #[test]
@@ -584,6 +619,32 @@ mod tests {
             for outcome in &outcomes[2..] {
                 assert!(matches!(outcome, FrameOutcome::CouldNotMeasure(_)), "{outcome:?}");
             }
+        }
+
+        #[test]
+        fn a_negative_full_scale_frame_is_not_measured() {
+            let dir = tempfile::tempdir().unwrap();
+            let scaling = Scaling { zero: -32768.0, scale: 1.0 };
+            let samples = quantize(&vec![-500.0; 400 * 300], SampleFormat::I16, scaling);
+            let bytes = write_fits(&FitsImage {
+                width: 400,
+                height: 300,
+                channels: 1,
+                samples: &samples,
+                scaling,
+                blank: None,
+                cards: &[],
+            })
+            .unwrap();
+            let path = dir.path().join("signed.fits");
+            std::fs::write(&path, bytes).unwrap();
+            let frames = [FrameToMeasure { path, exposure_s: Some(1.0) }];
+            let report = deep_classify(&request(), &frames, &AtomicBool::new(false));
+            assert!(
+                matches!(&report.outcomes[0], FrameOutcome::CouldNotMeasure(reason) if reason.contains("not positive")),
+                "{:?}",
+                report.outcomes
+            );
         }
 
         #[test]
