@@ -78,7 +78,13 @@ export function HomePage() {
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
     dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
+  const calibration = useQuery({ ...sessionsQuery("needs_calibration"), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
   const work = data ? pendingWork(data) : []
+  const pendingRows = pendingWithCalibration(work, calibration.data ?? [])
+  const jobs = data ? data.runningWork.filter((w) => w.kind !== "import") : []
+  const activeLocations = (locations.data ?? []).filter((s) => s.location.lifecycle === "active")
+  const shownJobs = Math.min(jobs.length, activeLocations.length > 0 ? ROWS - 1 : ROWS)
+  const shownLocations = Math.min(activeLocations.length, ROWS - shownJobs)
   const sections: DetailSection[] = [
     {
       id: "home-ingestions",
@@ -93,7 +99,8 @@ export function HomePage() {
       title: m.home_pending_work(),
       count: data ? work.length + data.topLine.needsCalibration : undefined,
       flush: data !== null,
-      content: dashboardBody((d) => <PendingTable dashboard={d} rows={work} follow={follow} />),
+      actions: data ? allAction(m, follow, "home-pending", work.length + data.topLine.needsCalibration, { to: "/sessions" }) : [],
+      content: dashboardBody((d) => <PendingTable dashboard={d} rows={pendingRows} calibration={calibration} follow={follow} />),
     },
     {
       id: "home-open",
@@ -110,10 +117,14 @@ export function HomePage() {
       id: "home-status",
       title: m.home_status(),
       flush: true,
+      actions: [
+        ...(activeLocations.length > shownLocations ? [{ id: "home-status-locations-all", label: m.home_all_locations({ count: formatCount(activeLocations.length) }), run: () => follow({ to: "/settings/locations" }) }] : []),
+        ...(jobs.length > shownJobs ? [{ id: "home-status-jobs-all", label: m.home_all_jobs({ count: formatCount(jobs.length) }), run: () => follow({ to: "/activity" }) }] : []),
+      ],
       content: (
         <>
-          <LocationsTable locations={locations.data ?? []} loading={locations.isPending} error={locations.error ? { message: readError(m, locations.error), onRetry: () => void locations.refetch() } : undefined} follow={follow} />
-          {data ? <JobsTable work={data.runningWork} follow={follow} /> : null}
+          <LocationsTable locations={activeLocations} limit={shownLocations} loading={locations.isPending} error={locations.error ? { message: readError(m, locations.error), onRetry: () => void locations.refetch() } : undefined} follow={follow} />
+          {data ? <JobsTable jobs={jobs} limit={shownJobs} follow={follow} /> : null}
         </>
       ),
     },
@@ -187,13 +198,16 @@ function pendingGroup(m: Messages, kind: PendingKind): string {
 const workKey = (w: WorkRow) => `${w.kind}:${w.sessionId}${w.kind === "ready-to-add" || w.kind === "unreviewed" ? `:${w.item.projectId}` : ""}`
 const expectedOf = (summary: SessionSummary): ExpectedSession => ({ sessionId: summary.session.id, groupingRevision: summary.session.groupingRevision, decisionRevision: summary.session.decisionRevision })
 
-function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: HomeDashboard_Serialize; rows: WorkRow[]; follow: Follow }) {
+/** Dashboard rows plus the Library's needs-calibration sessions, in Home's order. */
+function pendingWithCalibration(dashboardRows: WorkRow[], calibrationSessions: SessionSummary[]): WorkRow[] {
+  const calibrationRows = calibrationSessions.map((summary): WorkRow => ({ kind: "needs-calibration", sessionId: summary.session.id, summary, actions: [] }))
+  return [...dashboardRows, ...calibrationRows].sort((a, b) => PENDING_KINDS.indexOf(a.kind) - PENDING_KINDS.indexOf(b.kind))
+}
+
+function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard: HomeDashboard_Serialize; rows: WorkRow[]; calibration: { isPending: boolean; error: unknown; refetch: () => unknown }; follow: Follow }) {
   const m = useMessages()
   const client = useQueryClient()
   const [adding, setAdding] = useState<{ session: ExpectedSession; name: string } | null>(null)
-  const calibration = useQuery({ ...sessionsQuery("needs_calibration"), enabled: dashboard.topLine.needsCalibration > 0 })
-  const calibrationRows = (calibration.data ?? []).map((summary): WorkRow => ({ kind: "needs-calibration", sessionId: summary.session.id, summary, actions: [] }))
-  const all = [...dashboardRows, ...calibrationRows].sort((a, b) => PENDING_KINDS.indexOf(a.kind) - PENDING_KINDS.indexOf(b.kind))
   const shown = all.slice(0, ROWS)
   // Unreviewed and ready rows name only their session: read each shown one for its label.
   const summaries = new Map(useSessionSummaries(shown.filter((w) => w.kind === "unreviewed" || w.kind === "ready-to-add").map((w) => w.sessionId)))
@@ -258,7 +272,10 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
     { id: "item", header: m.session_label(), rowHeader: true, truncate: true, sortValue: name, cell: name },
     { id: "needs", header: m.home_column_needs(), sortValue: needsText, cell: needsText },
   ]
-  const firstRun = dashboard.topLine.needsTarget + dashboard.topLine.notInAnyProject === 0 && all.length === 0
+  // A known calibration count with an unread list is not a first run: say so, never "import to start".
+  const calibrationUnread = dashboard.topLine.needsCalibration > 0 && all.every((w) => w.kind !== "needs-calibration")
+  const firstRun = dashboard.topLine.needsTarget + dashboard.topLine.notInAnyProject + dashboard.topLine.needsCalibration === 0 && all.length === 0
+  const unreadEmpty = calibrationUnread && all.length === 0
   return (
     <>
       <BoxTable
@@ -271,6 +288,8 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
         primaryRowAction={(w) => actions(w)[0] ?? null}
         rowActions={(w): MenuItem[] => [...actions(w).slice(1), { id: "open", label: m.project_open_session(), run: () => follow(sessionLink(w.sessionId)) }]}
         onRowClick={(w) => follow(sessionLink(w.sessionId))}
+        loading={unreadEmpty && calibration.isPending}
+        error={unreadEmpty && calibration.error ? { message: readError(m, calibration.error), onRetry: () => void calibration.refetch() } : undefined}
         empty={firstRun ? <EmptyState icon={Import} title={m.home_import_to_start()} action={<ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />} /> : m.home_nothing_to_sort()}
       />
       {adding ? <AddToProjectDialog session={adding.session} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
@@ -317,9 +336,8 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
 
 // Status -----------------------------------------------------------------------
 
-function LocationsTable({ locations, loading, error, follow }: { locations: LocationState[]; loading: boolean; error?: { message: string; onRetry: () => void }; follow: Follow }) {
+function LocationsTable({ locations: active, limit, loading, error, follow }: { locations: LocationState[]; limit: number; loading: boolean; error?: { message: string; onRetry: () => void }; follow: Follow }) {
   const m = useMessages()
-  const active = locations.filter((s) => s.location.lifecycle === "active")
   const link = (id: string): StepLink => ({ to: "/settings/locations", search: { locationId: id } })
   const columns: Column<LocationState>[] = [
     { id: "location", header: m.home_column_location(), rowHeader: true, truncate: true, sortValue: (r) => r.location.name, cell: (r) => r.location.name },
@@ -344,7 +362,7 @@ function LocationsTable({ locations, loading, error, follow }: { locations: Loca
   return (
     <BoxTable
       label={m.home_locations()}
-      rows={active.slice(0, ROWS)}
+      rows={active.slice(0, limit)}
       columns={columns}
       getRowId={(r) => r.location.id}
       rowLabel={(r) => r.location.name}
@@ -384,9 +402,8 @@ function workLink(w: RunningWork): StepLink {
 }
 
 /** Background jobs other than imports, which show in Pending ingestions (PRJ-FR-17 section 4). */
-function JobsTable({ work, follow }: { work: RunningWork[]; follow: Follow }) {
+function JobsTable({ jobs, limit, follow }: { jobs: RunningWork[]; limit: number; follow: Follow }) {
   const m = useMessages()
-  const jobs = work.filter((w) => w.kind !== "import")
   const id = (w: RunningWork) => (w.kind === "project" ? w.operation.id : w.kind === "import" ? w.importId : w.operationId)
   const columns: Column<RunningWork>[] = [
     { id: "job", header: m.home_column_job(), rowHeader: true, truncate: true, sortValue: (w) => workTitle(m, w), cell: (w) => workTitle(m, w) },
@@ -395,7 +412,7 @@ function JobsTable({ work, follow }: { work: RunningWork[]; follow: Follow }) {
   return (
     <BoxTable
       label={m.home_jobs()}
-      rows={jobs.slice(0, ROWS)}
+      rows={jobs.slice(0, limit)}
       columns={columns}
       getRowId={id}
       rowLabel={(w) => workTitle(m, w)}
