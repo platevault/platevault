@@ -42,7 +42,19 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// or the host app's own layers.
 fn cites_monorepo(doc: &str) -> bool {
     let lower = doc.to_ascii_lowercase();
-    let words = ["spec ", "specs/", "issue", "tauri", "data-model", "invariant 3", "inbox"];
+    let words = [
+        "spec ",
+        "specs/",
+        "issue",
+        "tauri",
+        "data-model",
+        "invariant 3",
+        "inbox",
+        "contract",
+        "settings",
+        "matching_settings_revision",
+        "candidateevidence",
+    ];
     if words.iter().any(|w| lower.contains(w)) {
         return true;
     }
@@ -90,7 +102,10 @@ fn public_docs_cite_no_monorepo_specs() {
 #[test]
 fn sources_carry_the_crate_licence() {
     let mut files = Vec::new();
-    rust_files(Path::new(MANIFEST_DIR), &mut files);
+    // Only what `cargo package` ships: never `target/` or `OUT_DIR`.
+    for dir in ["src", "tests"] {
+        rust_files(&Path::new(MANIFEST_DIR).join(dir), &mut files);
+    }
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
         assert!(

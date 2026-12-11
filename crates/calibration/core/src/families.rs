@@ -131,7 +131,7 @@ pub enum RecipeCompatibility {
 // ── Automatic eligibility ─────────────────────────────────────────────────────
 
 /// Whether a calibration candidate can be selected automatically by the
-/// handoff creation command (contract `CalibrationCandidateEvidence.automaticEligibility`).
+/// caller's automatic selection step.
 ///
 /// `Blocked` overrides `ReviewRequired`; review cannot override blocked.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -427,7 +427,7 @@ pub const FLAT_ORIENTATION_RED_UDEG_DEFAULT: u32 = 5_000_000;
 
 /// Evaluate dark regulated thermal severity from p95 absolute deviation.
 ///
-/// `moderate_millic` / `severe_millic` come from `matching_settings_revision`.
+/// `moderate_millic` / `severe_millic` are the caller-supplied thresholds (milli-°C).
 #[must_use]
 pub fn dark_thermal_state_from_p95(
     p95_millic: Option<i32>,
@@ -485,7 +485,7 @@ pub struct EligibilityInput {
 
 /// Evaluate automatic eligibility from pre-computed evidence fields.
 ///
-/// The returned eligibility follows the contract priority: `Blocked` ≥
+/// The returned eligibility follows a fixed priority: `Blocked` ≥
 /// `ReviewRequired` ≥ `Eligible`.
 #[must_use]
 pub fn automatic_eligibility(input: &EligibilityInput) -> AutomaticEligibility {

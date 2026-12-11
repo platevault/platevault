@@ -78,9 +78,7 @@ impl SoftDimConfig {
 
 /// User-configurable tolerances consumed by the matcher.
 ///
-/// Loaded from the settings keys `calibrationDarkTempTolerance`,
-/// `calibrationDarkOverridePenalty`, `calibrationFlatOverridePenalty`,
-/// `calibrationBiasOverridePenalty`, `calibrationPrefillSuggestion`.
+/// The caller builds it from its own configuration; every field has a default.
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)] // Distinct orthogonal per-field match-required flags
 pub struct MatchingRuleConfig {

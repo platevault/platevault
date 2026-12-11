@@ -11,7 +11,7 @@
 //!
 //! Hard dimensions: `filter`, `binning`, `optic_train`, `gain` (exact, 2026-05-23 decision).
 //! `binning` and `gain` become soft penalties when the user clears their
-//! Settings "match required" toggles; `filter` and `optic_train` stay exact.
+//! the "match required" flags; `filter` and `optic_train` stay exact.
 //! Soft dimensions: `rotation` ±0.5° (default), `observing_night_proximity` (±7 nights default).
 //!
 //! Selection reasons prioritize same_session > same_night > compatible_fallback.

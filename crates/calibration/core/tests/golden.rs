@@ -184,5 +184,7 @@ fn output_matches_golden() {
         return;
     }
     let expected = std::fs::read_to_string(path).expect("golden file missing");
+    // A checkout may convert line endings; the fixture is LF.
+    let expected = expected.replace("\r\n", "\n");
     assert_eq!(actual, expected, "engine output drifted from tests/golden/engine.txt");
 }

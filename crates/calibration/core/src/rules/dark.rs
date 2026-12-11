@@ -4,7 +4,7 @@
 //! Dark frame matching rule.
 //!
 //! Hard dimensions: `gain`, `offset` — exact match required unless the user
-//! clears the corresponding Settings toggle, which turns the dimension into a
+//! clears the corresponding match-required flag, which turns the dimension into a
 //! soft penalty instead of an exclusion.
 //! Soft dimensions: `exposure` ±5% (default), `temperature` ±2°C (default),
 //! `date_proximity` (master age) ±365 days (default), the last evaluated only

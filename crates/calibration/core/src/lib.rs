@@ -69,7 +69,7 @@ pub enum Dimension {
 }
 
 impl CalibrationKind {
-    /// Lowercase string name used in DB and contracts.
+    /// Lowercase string name used for storage and serialization.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -217,7 +217,7 @@ pub struct MasterInfo {
 /// callers map that to `"no_match"` status.
 ///
 /// # Errors
-/// Returns `Err` with a contract error code string on hard-guard violations.
+/// Returns `Err` with an error code string on hard-guard violations.
 pub fn suggest(
     session: &SessionInfo,
     masters: &[MasterInfo],

@@ -184,7 +184,7 @@ fn compute_assign_confidence(
 
 // ── Mismatch dim helper for assign response DTOs ──────────────────────────────
 
-/// Extract dimension name strings for contract DTOs.
+/// Extract dimension name strings for callers.
 #[must_use]
 pub fn dimension_names(dims: &[Dimension]) -> Vec<String> {
     dims.iter().map(|d| d.as_str().to_owned()).collect()
