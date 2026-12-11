@@ -702,27 +702,6 @@ pub async fn soft_delete_plan(
     Ok(())
 }
 
-/// Update per-item FS snapshot fields (R-FS-1).
-///
-/// # Errors
-///
-/// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn update_item_fs_snapshot(
-    pool: &SqlitePool,
-    item_id: &str,
-    approved_mtime: Option<&str>,
-    approved_size_bytes: Option<i64>,
-) -> DbResult<()> {
-    sqlx::query("UPDATE plan_items SET approved_mtime = ?, approved_size_bytes = ? WHERE id = ?")
-        .bind(approved_mtime)
-        .bind(approved_size_bytes)
-        .bind(item_id)
-        .execute(pool)
-        .await?;
-
-    Ok(())
-}
-
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

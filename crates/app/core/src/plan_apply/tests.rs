@@ -24,7 +24,14 @@ async fn stamp_snapshots(db: &Database, plan_id: &str) {
             Some(s) => (s.approved_mtime, s.approved_size_bytes),
             None => (Some("2026-01-01T00:00:00Z".to_owned()), Some(1)),
         };
-        repo::update_item_fs_snapshot(db.pool(), &item.id, mtime.as_deref(), size).await.unwrap();
+        persistence_plans::test_support::update_item_fs_snapshot(
+            db.pool(),
+            &item.id,
+            mtime.as_deref(),
+            size,
+        )
+        .await
+        .unwrap();
     }
 }
 

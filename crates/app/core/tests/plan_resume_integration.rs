@@ -180,7 +180,7 @@ async fn resume_refused_while_item_still_stale() {
         camino::Utf8Path::from_path(src0).expect("utf-8"),
     )
     .and_then(|s| s.approved_mtime);
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
         real_mtime.as_deref(),
@@ -285,9 +285,14 @@ async fn resume_refused_for_unrooted_item_without_snapshot() {
         .await
         .expect("set_approved");
     // Item 0 has no snapshot: apply pauses on it as stale.
-    plans_repo::update_item_fs_snapshot(db.pool(), &format!("{plan_id}-item-0"), None, None)
-        .await
-        .expect("clear snapshot");
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &format!("{plan_id}-item-0"),
+        None,
+        None,
+    )
+    .await
+    .expect("clear snapshot");
 
     let mut bus_events = bus.subscribe();
     app_core::plan_apply::apply_plan(db.pool(), &bus, &plan_id, "tok-test-fixed", None)
@@ -333,7 +338,7 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
         camino::Utf8Path::from_path(src0).expect("utf-8"),
     )
     .and_then(|s| s.approved_mtime);
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
         real_mtime.as_deref(),
@@ -355,7 +360,7 @@ async fn resume_succeeds_after_stale_item_resolved_and_drains_remaining_pending(
         .expect("paused run row");
 
     // Resolve the condition: correct the recorded snapshot to match reality.
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
         real_mtime.as_deref(),
@@ -420,7 +425,7 @@ async fn resume_refused_when_later_pending_item_has_no_snapshot() {
         camino::Utf8Path::from_path(src0).expect("utf-8"),
     )
     .and_then(|s| s.approved_mtime);
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &item0_id,
         real_mtime.as_deref(),
@@ -441,7 +446,7 @@ async fn resume_refused_when_later_pending_item_has_no_snapshot() {
     assert_eq!(run_row.pause_reason.as_deref(), Some("item.stale"));
 
     // Item 0 now matches; item 2 (still pending) has no snapshot.
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &item0_id,
         real_mtime.as_deref(),
@@ -449,9 +454,14 @@ async fn resume_refused_when_later_pending_item_has_no_snapshot() {
     )
     .await
     .expect("resolve item 0");
-    plans_repo::update_item_fs_snapshot(db.pool(), &format!("{plan_id}-item-2"), None, None)
-        .await
-        .expect("clear item 2 snapshot");
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &format!("{plan_id}-item-2"),
+        None,
+        None,
+    )
+    .await
+    .expect("clear item 2 snapshot");
 
     let err = app_core::plan_apply::resume_plan(db.pool(), &bus, &plan_id, &run_row.id)
         .await
@@ -576,9 +586,14 @@ async fn resume_refused_while_disk_still_full() {
     let run_id = Uuid::new_v4().to_string();
 
     // No real volume has an exabyte free — deterministic without faking a full disk.
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(i64::MAX / 2))
-        .await
-        .expect("update_item_fs_snapshot with an absurd required size");
+    persistence_plans::test_support::update_item_fs_snapshot(
+        db.pool(),
+        &item0_id,
+        None,
+        Some(i64::MAX / 2),
+    )
+    .await
+    .expect("update_item_fs_snapshot with an absurd required size");
 
     apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "tok-test-fixed", 2, 2)
         .await
@@ -619,7 +634,7 @@ async fn resume_succeeds_after_disk_space_available_again() {
     let run_id = Uuid::new_v4().to_string();
 
     // A tiny required size — any real tempdir volume satisfies this.
-    plans_repo::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(1))
+    persistence_plans::test_support::update_item_fs_snapshot(db.pool(), &item0_id, None, Some(1))
         .await
         .expect("update_item_fs_snapshot with a small satisfiable required size");
 
@@ -828,7 +843,7 @@ async fn resume_then_retry_of_pre_pause_failed_item_reaches_terminal_state() {
         camino::Utf8Path::from_path(src0).expect("utf-8"),
     )
     .and_then(|s| s.approved_mtime);
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &item0_id,
         real_mtime.as_deref(),
@@ -850,7 +865,7 @@ async fn resume_then_retry_of_pre_pause_failed_item_reaches_terminal_state() {
         .expect("a paused run must still have its run row");
 
     // Resolve the condition so resume succeeds.
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &item0_id,
         real_mtime.as_deref(),

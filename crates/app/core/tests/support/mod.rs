@@ -229,7 +229,13 @@ pub async fn set_approved(
             .iter()
             .find(|s| s.item_id == item.id)
             .map_or((None, None), |s| (s.approved_mtime.clone(), s.approved_size_bytes));
-        repo::update_item_fs_snapshot(pool, &item.id, mtime.as_deref(), size).await?;
+        persistence_plans::test_support::update_item_fs_snapshot(
+            pool,
+            &item.id,
+            mtime.as_deref(),
+            size,
+        )
+        .await?;
         // Snapshotting warmed the process-wide root cache; some tests break the
         // root lookup afterwards and need a cold cache.
         if let Some(rid) = item.from_root_id.as_deref() {

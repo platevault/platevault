@@ -23,5 +23,10 @@ persistence_core = { path = "../core", features = ["test-fixture"] }
 tempfile.workspace = true
 tokio.workspace = true
 
+[features]
+# Enables `test_support` helpers for crates that depend on persistence_plans
+# in their dev-dependencies. Must NOT be enabled in production builds.
+test-fixture = []
+
 [lints]
 workspace = true

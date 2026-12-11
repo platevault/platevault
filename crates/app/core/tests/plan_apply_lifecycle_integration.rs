@@ -191,7 +191,7 @@ async fn apply_pauses_on_stale_item_cas_mismatch() {
     // Snapshot a size that does NOT match the real file (approval-time size
     // was wrong / the file changed after approval) — forces a CAS mismatch.
     let real_size = i64::try_from(std::fs::metadata(src).expect("stat src").len()).unwrap();
-    plans_repo::update_item_fs_snapshot(
+    persistence_plans::test_support::update_item_fs_snapshot(
         db.pool(),
         &format!("{plan_id}-item-0"),
         None,
