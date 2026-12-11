@@ -272,12 +272,35 @@ impl MatchingSettings {
         effective
     }
 
+    /// The twelve threshold decimals in their stored integer units, in
+    /// `validate` index order.
+    fn stored_units(&self) -> [i64; 12] {
+        [
+            stored(self.same_session.coverage_min_percent, 10_000.0),
+            stored(self.same_session.center_separation_max_percent, 10_000.0),
+            stored(self.same_session.rotation_max_deg, 1e6),
+            stored(self.sibling.coverage_min_percent, 10_000.0),
+            stored(self.sibling.center_separation_max_percent, 10_000.0),
+            stored(self.sibling.rotation_max_deg, 1e6),
+            stored(self.mosaic.overlap_min_percent, 10_000.0),
+            stored(self.mosaic.overlap_max_percent, 10_000.0),
+            stored(self.dark_thermal.moderate_deg, 1_000.0),
+            stored(self.dark_thermal.severe_deg, 1_000.0),
+            stored(self.flat_orientation.normal_through_deg, 1e6),
+            stored(self.flat_orientation.red_above_deg, 1e6),
+        ]
+    }
+
     /// Every red and yellow issue. Identical issues are reported once, so
     /// the list stays far below its bound even for 500 overrides; if it
     /// ever overflowed, the list is cut and `valid` still reports the reds.
     #[must_use]
     pub fn validate(&self) -> SettingsValidation {
-        /// (`field_path`, value index, min, max, optional warning boundary + direction)
+        /// (`field_path`, value index, min, max, optional warning boundary + direction).
+        /// The bounds are inclusive on the given decimal. `matching_settings`
+        /// validates values already rounded to their stored unit, and a
+        /// rounded value equals each bound exactly when the stored integer
+        /// does, so these match the `matching_settings_revision` SQL checks.
         const RANGE_CHECKS: &[(&str, usize, f64, f64, Option<(f64, bool)>)] = &[
             ("sameSession.coverageMinPercent", 0, 90.0, 99.5, Some((93.0, false))),
             ("sameSession.centerSeparationMaxPercent", 1, 0.5, 5.0, Some((3.0, true))),
@@ -367,7 +390,7 @@ impl MatchingSettings {
         if self.fixed_rules != FixedMatchingRules::default() {
             issues.push(issue("settings.fixed_rule_changed", SettingsSeverity::Red, "fixedRules"));
         }
-        cross_constraints(self, &mut issues);
+        cross_constraints(&self.stored_units(), &mut issues);
         let valid = !issues.iter().any(|item| item.severity == SettingsSeverity::Red);
         SettingsValidation { valid, issues: bounded(issues), effective: self.clone() }
     }
@@ -441,59 +464,28 @@ fn check_range(
     }
 }
 
-fn cross_constraints(settings: &MatchingSettings, issues: &mut Vec<SettingsIssue>) {
-    if settings.sibling.coverage_min_percent > settings.same_session.coverage_min_percent {
-        issues.push(issue(
-            "settings.sibling_coverage_stricter",
-            SettingsSeverity::Red,
-            "sibling.coverageMinPercent",
-        ));
-    }
-    if settings.sibling.center_separation_max_percent
-        < settings.same_session.center_separation_max_percent
-    {
-        issues.push(issue(
-            "settings.sibling_center_stricter",
-            SettingsSeverity::Red,
-            "sibling.centerSeparationMaxPercent",
-        ));
-    }
-    if settings.sibling.rotation_max_deg < settings.same_session.rotation_max_deg {
-        issues.push(issue(
-            "settings.sibling_rotation_stricter",
-            SettingsSeverity::Red,
-            "sibling.rotationMaxDeg",
-        ));
-    }
-    if settings.mosaic.overlap_min_percent >= settings.mosaic.overlap_max_percent {
-        issues.push(issue(
-            "settings.mosaic_overlap_order",
-            SettingsSeverity::Red,
-            "mosaic.overlapMinPercent",
-        ));
-    }
-    if settings.mosaic.overlap_max_percent.get()
-        > settings.sibling.coverage_min_percent.get() - 10.0
-    {
-        issues.push(issue(
-            "settings.mosaic_sibling_gap",
-            SettingsSeverity::Red,
-            "mosaic.overlapMaxPercent",
-        ));
-    }
-    if settings.dark_thermal.severe_deg.get() < settings.dark_thermal.moderate_deg.get() + 0.5 {
-        issues.push(issue(
-            "settings.dark_thermal_gap",
-            SettingsSeverity::Red,
-            "darkThermal.severeDeg",
-        ));
-    }
-    if settings.flat_orientation.red_above_deg <= settings.flat_orientation.normal_through_deg {
-        issues.push(issue(
-            "settings.flat_orientation_order",
-            SettingsSeverity::Red,
-            "flatOrientation.redAboveDeg",
-        ));
+/// A decimal in its stored integer unit, rounded as storage rounds it.
+#[allow(clippy::cast_possible_truncation)]
+fn stored(value: FiniteDecimal, scale: f64) -> i64 {
+    (value.get() * scale).round() as i64
+}
+
+/// The SQL cross checks of `matching_settings_revision`, on the stored
+/// integer units, so a sum such as `0.189 + 0.5` cannot drift past `0.689`.
+fn cross_constraints(v: &[i64; 12], issues: &mut Vec<SettingsIssue>) {
+    let checks: [(bool, &str, &str); 7] = [
+        (v[3] > v[0], "settings.sibling_coverage_stricter", "sibling.coverageMinPercent"),
+        (v[4] < v[1], "settings.sibling_center_stricter", "sibling.centerSeparationMaxPercent"),
+        (v[5] < v[2], "settings.sibling_rotation_stricter", "sibling.rotationMaxDeg"),
+        (v[6] >= v[7], "settings.mosaic_overlap_order", "mosaic.overlapMinPercent"),
+        (v[7] > v[3] - 100_000, "settings.mosaic_sibling_gap", "mosaic.overlapMaxPercent"),
+        (v[9] < v[8] + 500, "settings.dark_thermal_gap", "darkThermal.severeDeg"),
+        (v[11] <= v[10], "settings.flat_orientation_order", "flatOrientation.redAboveDeg"),
+    ];
+    for (failed, code, field) in checks {
+        if failed {
+            issues.push(issue(code, SettingsSeverity::Red, field));
+        }
     }
 }
 

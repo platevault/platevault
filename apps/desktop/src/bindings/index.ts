@@ -7708,8 +7708,8 @@ export type MutationContext = MutationContext_Serialize | MutationContext_Deseri
 
 export type MutationContext_Deserialize = {
 	commandId: CanonicalUuid,
-	reason: SafeText | null,
-	approvalDigest: Digest | null,
+	reason?: SafeText | null,
+	approvalDigest?: Digest | null,
 };
 
 export type MutationContext_Serialize = {

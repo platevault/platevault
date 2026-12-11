@@ -9,10 +9,12 @@
 //! `head_generation`, all in one tracked `BEGIN IMMEDIATE` transaction with
 //! its command row, audit entry and `matching_settings.updated` event. The
 //! transaction rolls back when it is dropped uncommitted. A refused update
-//! writes only its audit entry, in a transaction of its own.
+//! commits in the same transaction: the command row as `refused` and one
+//! audit entry; the head is untouched.
 //!
-//! Validation and update share [`check`]: it applies the patch, rounds every
-//! value to the stored unit and validates what would be stored.
+//! Validation and update share [`evaluate`]: it checks every override camera,
+//! applies the patch, rounds every value to the stored unit and validates
+//! what would be stored.
 //!
 //! Before the first update no revision exists. `get` then returns the shipped
 //! defaults as revision 0, and an update with `expectedRevision = 0` writes
@@ -259,7 +261,23 @@ pub async fn matching_settings_validate(
 ) -> Result<SettingsValidation, ContractError> {
     let mut conn = pool.acquire().await.map_err(|e| storage(e.into()))?;
     let base = load(&mut conn, Some(request.base_revision)).await?;
-    check(&base, &request.patch)
+    evaluate(&mut conn, &base, &request.patch)
+        .await
+        .map(|(checked, _)| checked)
+        .map_err(|f| f.error)
+}
+
+/// The check `validate` and `update` share: every override camera must
+/// exist (else `validation.request_invalid`), then the settings issues.
+/// Returns the issues and the override rows to store.
+async fn evaluate(
+    conn: &mut SqliteConnection,
+    base: &MatchingSettings,
+    patch: &MatchingSettingsPatch,
+) -> Result<(SettingsValidation, Vec<CameraPolicyRow>), Failure> {
+    let checked = check(base, patch)?;
+    let cameras = camera_rows(conn, &checked.effective).await?;
+    Ok((checked, cameras))
 }
 
 fn round_to(value: FiniteDecimal, scale: f64, field: &str) -> Result<FiniteDecimal, ContractError> {
@@ -390,8 +408,8 @@ fn details(value: &SafeErrorDetails) -> Result<serde_json::Value, ContractError>
     serde_json::to_value(value).map_err(|e| ContractError::internal(e.to_string()))
 }
 
-/// A failed update: the error to return and, for a refused guard, the issue
-/// codes to audit once the update transaction has rolled back.
+/// A failed update: the error to return and, for a refusal, the codes to
+/// audit in the same transaction before it commits.
 struct Failure {
     error: ContractError,
     audit: Option<Vec<String>>,
@@ -407,7 +425,25 @@ fn refused(error: ContractError, codes: Vec<String>) -> Failure {
     Failure { error, audit: Some(codes) }
 }
 
+/// The wire name of an error code, such as `concurrency.stale_revision`.
+fn code_name(code: ErrorCode) -> String {
+    serde_json::to_value(code).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// A refusal whose only audit code is its error code.
+fn refused_as_code(error: ContractError) -> Failure {
+    let code = code_name(error.code);
+    refused(error, vec![code])
+}
+
 /// `matching_settings.update`, made by the trusted `actor`.
+///
+/// One `BEGIN IMMEDIATE` transaction holds the write lock from start to
+/// finish: it records the command, runs the guards against the head read
+/// in that transaction, writes either the revision or the refusal (command
+/// state and one audit row), and commits. A replay of the same command and
+/// payload returns its recorded response or refusal; a changed payload is
+/// refused with `idempotency.payload_mismatch`.
 ///
 /// # Errors
 ///
@@ -416,6 +452,7 @@ fn refused(error: ContractError, codes: Vec<String>) -> Failure {
 /// - `matching_settings.warning_unacknowledged` with the unacknowledged codes.
 /// - `idempotency.payload_mismatch` when `commandId` was used for other input.
 /// - `validation.request_invalid` for an unknown override camera.
+/// - a storage error when the refusal audit cannot be written.
 pub async fn matching_settings_update(
     pool: &SqlitePool,
     actor: &CanonicalId,
@@ -423,44 +460,45 @@ pub async fn matching_settings_update(
 ) -> Result<MatchingSettingsUpdateResponse, ContractError> {
     let mut conn = pool.acquire().await.map_err(|e| storage(e.into()))?;
     repo::enable_foreign_keys(&mut conn).await.map_err(storage)?;
-    let failure = {
-        // Rolls back on drop, so a cancelled or failed update never returns
-        // an open transaction to the pool.
-        let mut txn = conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| storage(e.into()))?;
-        match update_inner(&mut txn, actor, request).await {
-            Ok(response) => {
-                txn.commit().await.map_err(|e| storage(e.into()))?;
-                return Ok(response);
-            }
-            Err(failure) => {
-                let _ = txn.rollback().await;
-                failure
-            }
+    // Rolls back on drop, so a cancelled or failed update never returns an
+    // open transaction to the pool.
+    let mut txn = conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| storage(e.into()))?;
+    let outcome = update_inner(&mut txn, actor, request).await;
+    match outcome {
+        Ok(Outcome::Applied(response)) => {
+            txn.commit().await.map_err(|e| storage(e.into()))?;
+            Ok(response)
         }
-    };
-    if let Some(codes) = &failure.audit {
-        if let Err(e) = record_refusal(&mut conn, request, &failure.error, codes).await {
-            tracing::warn!(error = %e.message, "matching settings refusal audit failed");
+        Ok(Outcome::Refused(error)) => {
+            txn.commit().await.map_err(|e| storage(e.into()))?;
+            Err(error)
+        }
+        Err(error) => {
+            let _ = txn.rollback().await;
+            Err(error)
         }
     }
-    Err(failure.error)
 }
 
-/// Audit a refused update in its own transaction; the head is untouched.
+/// What an update transaction commits: a new revision or a refusal.
+enum Outcome {
+    Applied(MatchingSettingsUpdateResponse),
+    Refused(ContractError),
+}
+
+/// The audit row of a refused update, against the head `actual` read in
+/// the same transaction; the head is untouched.
 async fn record_refusal(
     conn: &mut SqliteConnection,
+    actor: &CanonicalId,
     request: &MatchingSettingsUpdateRequest,
+    actual: u64,
     error: &ContractError,
     codes: &[String],
 ) -> Result<(), ContractError> {
-    let reason = serde_json::to_value(error.code)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let mut txn = conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| storage(e.into()))?;
-    let actual = load(&mut txn, None).await?.revision;
     let audit_id = uuid_v7();
     let payload = json!({
+        "actorId": actor.as_str(),
         "expectedRevision": request.expected_revision,
         "actualRevision": actual,
         "issueCodes": codes,
@@ -468,7 +506,7 @@ async fn record_refusal(
     .to_string();
     let from = actual.to_string();
     repo::insert_settings_audit(
-        &mut txn,
+        conn,
         &repo::SettingsAudit {
             audit_id: &audit_id,
             entity_id: SETTINGS_ENTITY_ID,
@@ -479,12 +517,11 @@ async fn record_refusal(
             command_id: request.mutation_context.command_id.as_str(),
             at: &now(),
             payload: &payload,
-            reason_code: &reason,
+            reason_code: &code_name(error.code),
         },
     )
     .await
-    .map_err(storage)?;
-    txn.commit().await.map_err(|e| storage(e.into()))
+    .map_err(storage)
 }
 
 /// The red issues, or the unacknowledged warnings, as a refusal.
@@ -529,7 +566,7 @@ fn guard(
 async fn camera_rows(
     conn: &mut SqliteConnection,
     effective: &MatchingSettings,
-) -> Result<Vec<(i64, &'static str, i64, i64)>, Failure> {
+) -> Result<Vec<CameraPolicyRow>, Failure> {
     let mut rows = Vec::new();
     let mut unknown = Vec::new();
     for (index, policy) in effective.calibration_age.as_slice().iter().enumerate() {
@@ -555,10 +592,14 @@ async fn camera_rows(
     }
     let fields =
         BoundedList::try_new(unknown).map_err(|e| ContractError::internal(e.reason_code))?;
-    Err(blocking(ErrorCode::ValidationRequestInvalid, "unknown camera")
-        .with_details(details(&SafeErrorDetails::FieldErrors { fields })?)
-        .into())
+    Err(refused_as_code(
+        blocking(ErrorCode::ValidationRequestInvalid, "unknown camera")
+            .with_details(details(&SafeErrorDetails::FieldErrors { fields })?),
+    ))
 }
+
+/// `(camera_row_id, kind, fresh_age_days, red_age_days)` of one override.
+type CameraPolicyRow = (i64, &'static str, i64, i64);
 
 fn stored_values(s: &MatchingSettings) -> [i64; 13] {
     [
@@ -591,12 +632,13 @@ fn stale(expected: u64, actual: u64) -> Result<ContractError, ContractError> {
     ))
 }
 
-#[allow(clippy::too_many_lines)]
+/// The update transaction body. A refusal is recorded (command state and
+/// audit row) here, so the caller only commits; any `Err` rolls back.
 async fn update_inner(
     conn: &mut SqliteConnection,
     actor: &CanonicalId,
     request: &MatchingSettingsUpdateRequest,
-) -> Result<MatchingSettingsUpdateResponse, Failure> {
+) -> Result<Outcome, ContractError> {
     let payload =
         serde_json::to_value(request).map_err(|e| ContractError::internal(e.to_string()))?;
     let payload_digest = digest(&json!({
@@ -605,33 +647,28 @@ async fn update_inner(
         "request": payload,
     }));
     let command_id = request.mutation_context.command_id.as_str();
-
-    // Idempotent retry: the same command and actor return the stored response.
-    if let Some((prior_digest, response)) =
-        repo::find_command(conn, command_id).await.map_err(storage)?
-    {
-        if prior_digest != payload_digest {
-            let command_id = CanonicalId::try_new(command_id)
-                .map_err(|e| ContractError::internal(e.reason_code))?;
-            return Err(blocking(ErrorCode::IdempotencyPayloadMismatch, "commandId reused")
-                .with_details(details(&SafeErrorDetails::Idempotency { command_id })?)
-                .into());
-        }
-        let response =
-            response.ok_or_else(|| ContractError::internal("command has no response"))?;
-        return serde_json::from_str(&response)
-            .map_err(|e| ContractError::internal(e.to_string()).into());
-    }
-
     let base = load(conn, None).await?;
-    if base.revision != request.expected_revision {
-        let error = stale(request.expected_revision, base.revision)?;
-        return Err(refused(error, vec!["concurrency.stale_revision".to_owned()]));
+
+    // A retry: the same command and payload replay the recorded outcome.
+    if let Some(prior) = repo::find_command(conn, command_id).await.map_err(storage)? {
+        if prior.digest != payload_digest {
+            let error = blocking(ErrorCode::IdempotencyPayloadMismatch, "commandId reused")
+                .with_details(details(&SafeErrorDetails::Idempotency {
+                    command_id: request.mutation_context.command_id.clone(),
+                })?);
+            let codes = vec![code_name(error.code)];
+            record_refusal(conn, actor, request, base.revision, &error, &codes).await?;
+            return Ok(Outcome::Refused(error));
+        }
+        let recorded =
+            prior.response.ok_or_else(|| ContractError::internal("command has no response"))?;
+        let parse = |e: serde_json::Error| ContractError::internal(e.to_string());
+        return match prior.state.as_str() {
+            "applied" => Ok(Outcome::Applied(serde_json::from_str(&recorded).map_err(parse)?)),
+            "refused" => Err(serde_json::from_str(&recorded).map_err(parse)?),
+            other => Err(ContractError::internal(format!("command state {other}"))),
+        };
     }
-    let checked = check(&base, &request.patch)?;
-    guard(&checked, request)?;
-    let effective = checked.effective.clone();
-    let camera_policies = camera_rows(conn, &effective).await?;
 
     let at = now();
     let actor_row = ensure_spec062_actor(conn, actor.as_str(), &at).await.map_err(storage)?;
@@ -645,7 +682,48 @@ async fn update_inner(
     )
     .await
     .map_err(storage)?;
-    let sequence = insert_repository_change(conn, Some(command_row), &at).await.map_err(storage)?;
+
+    match apply(conn, actor, request, &base, actor_row, command_row, &at).await {
+        Ok(response) => Ok(Outcome::Applied(response)),
+        Err(Failure { error, audit: Some(codes) }) => {
+            let error_json = serde_json::to_string(&error)
+                .map_err(|e| ContractError::internal(e.to_string()))?;
+            repo::finish_command_refused(
+                conn,
+                command_row,
+                &now(),
+                &code_name(error.code),
+                &error_json,
+            )
+            .await
+            .map_err(storage)?;
+            record_refusal(conn, actor, request, base.revision, &error, &codes).await?;
+            Ok(Outcome::Refused(error))
+        }
+        Err(Failure { error, audit: None }) => Err(error),
+    }
+}
+
+/// Guard the command against `base` and write the new revision.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+async fn apply(
+    conn: &mut SqliteConnection,
+    actor: &CanonicalId,
+    request: &MatchingSettingsUpdateRequest,
+    base: &MatchingSettings,
+    actor_row: i64,
+    command_row: i64,
+    at: &str,
+) -> Result<MatchingSettingsUpdateResponse, Failure> {
+    let command_id = request.mutation_context.command_id.as_str();
+    if base.revision != request.expected_revision {
+        return Err(refused_as_code(stale(request.expected_revision, base.revision)?));
+    }
+    let (checked, camera_policies) = evaluate(conn, base, &request.patch).await?;
+    guard(&checked, request)?;
+    let effective = checked.effective.clone();
+
+    let sequence = insert_repository_change(conn, Some(command_row), at).await.map_err(storage)?;
 
     let revision = base.revision + 1;
     let revision_number = i64::try_from(revision).map_err(|_| bad_value("revision"))?;
@@ -667,7 +745,7 @@ async fn update_inner(
             actor_row_id: actor_row,
             command_row_id: command_row,
             created_sequence: sequence,
-            created_at: &at,
+            created_at: at,
             camera_policies,
         },
     )
@@ -675,18 +753,19 @@ async fn update_inner(
     .map_err(storage)?;
     let base_number = i64::try_from(base.revision).map_err(|_| bad_value("revision"))?;
     if !repo::move_settings_head(conn, base_number, revision_row).await.map_err(storage)? {
-        return Err(stale(request.expected_revision, base.revision + 1)?.into());
+        return Err(refused_as_code(stale(request.expected_revision, base.revision + 1)?));
     }
 
     let settings = load(conn, None).await?;
     let warnings: Vec<SettingsIssue> =
         checked.issues.iter().filter(|i| i.severity == SettingsSeverity::Yellow).cloned().collect();
     let warning_codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
-    let changed = changed_paths(&base, &settings);
+    let changed = changed_paths(base, &settings);
     let audit_id = uuid_v7();
     let from = base.revision.to_string();
     let to = settings.revision.to_string();
     let audit_payload = json!({
+        "actorId": actor.as_str(),
         "previousRevision": base.revision,
         "revision": settings.revision,
         "changedFieldPaths": changed,
@@ -702,7 +781,7 @@ async fn update_inner(
             trigger: OPERATION,
             outcome: "applied",
             command_id,
-            at: &at,
+            at,
             payload: &audit_payload.to_string(),
             reason_code: "settings_updated",
         },
@@ -721,7 +800,7 @@ async fn update_inner(
         "changedFieldPaths": changed,
         "warningCodes": warning_codes,
     });
-    insert_event_conn(conn, "matching_settings.updated", "user", &at, &event.to_string())
+    insert_event_conn(conn, "matching_settings.updated", "user", at, &event.to_string())
         .await
         .map_err(storage)?;
 
@@ -734,6 +813,6 @@ async fn update_inner(
     };
     let response_json =
         serde_json::to_string(&response).map_err(|e| ContractError::internal(e.to_string()))?;
-    repo::finish_command_applied(conn, command_row, &at, &response_json).await.map_err(storage)?;
+    repo::finish_command_applied(conn, command_row, at, &response_json).await.map_err(storage)?;
     Ok(response)
 }

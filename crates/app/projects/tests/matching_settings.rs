@@ -275,8 +275,9 @@ async fn head_revision(pool: &sqlx::SqlitePool) -> u64 {
 #[tokio::test]
 async fn validate_with_500_failing_overrides_returns_bounded_issues() {
     let db = support::setup_db().await;
+    let cam = insert_camera(db.pool()).await;
     let policies: Vec<_> =
-        (0..500).map(|_| policy(&uid7(), CalibrationAgeKind::Dark, 1_800, 1_826)).collect();
+        (0..500).map(|_| policy(&cam, CalibrationAgeKind::Dark, 1_800, 1_826)).collect();
     let v = matching_settings_validate(
         db.pool(),
         &MatchingSettingsValidateRequest { base_revision: 0, patch: ages(policies) },
@@ -292,7 +293,7 @@ async fn validate_with_500_failing_overrides_returns_bounded_issues() {
 #[tokio::test]
 async fn validate_enforces_the_stored_limits_keys_and_rounding() {
     let db = support::setup_db().await;
-    let cam = uid7();
+    let cam = insert_camera(db.pool()).await;
     for (fresh, red) in [(0, 30), (0, 400), (1, 30)] {
         let v = matching_settings_validate(
             db.pool(),
@@ -501,4 +502,154 @@ async fn the_trusted_actor_is_stored_and_bound_to_the_command() {
     assert_eq!(res.settings.updated_by, other);
     let err = matching_settings_update(db.pool(), &actor(), &req).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::IdempotencyPayloadMismatch);
+}
+
+/// The refused audit rows for one command ID: `(reason_code, payload)`.
+async fn refusal_audits(pool: &sqlx::SqlitePool, command_id: &str) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT reason_code, payload FROM audit_log_entry
+         WHERE entity_type = 'matching_settings' AND outcome = 'refused' AND request_id = ?",
+    )
+    .bind(command_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn with_command(mut req: MatchingSettingsUpdateRequest, id: &str) -> MatchingSettingsUpdateRequest {
+    req.mutation_context.command_id = CanonicalUuid::try_new(id).unwrap();
+    req
+}
+
+/// Round 3, blocker 1: a refused command ID stays refused. A changed
+/// payload is a payload mismatch; the same payload replays the refusal.
+#[tokio::test]
+async fn a_refused_command_id_cannot_later_change_settings() {
+    let db = support::setup_db().await;
+    let refused = update(0, coverage(80.0), &[]);
+    let id = refused.mutation_context.command_id.as_str().to_owned();
+    let err = matching_settings_update(db.pool(), &actor(), &refused).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::MatchingSettingsOutOfBounds);
+
+    let changed = with_command(update(0, coverage(96.0), &[]), &id);
+    let err = matching_settings_update(db.pool(), &actor(), &changed).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::IdempotencyPayloadMismatch);
+    assert_eq!(head_revision(db.pool()).await, 0);
+
+    let replay = matching_settings_update(db.pool(), &actor(), &refused).await.unwrap_err();
+    assert_eq!(replay, err_of(db.pool(), &refused).await);
+    assert_eq!(replay.code, ErrorCode::MatchingSettingsOutOfBounds);
+    assert_eq!(head_revision(db.pool()).await, 0);
+}
+
+async fn err_of(
+    pool: &sqlx::SqlitePool,
+    req: &MatchingSettingsUpdateRequest,
+) -> contracts_core::ContractError {
+    matching_settings_update(pool, &actor(), req).await.unwrap_err()
+}
+
+/// Round 3, blocker 2: a `UUIDv4` command ID gets a typed payload mismatch
+/// whose details carry that same ID.
+#[tokio::test]
+async fn a_uuid_v4_retry_with_a_changed_payload_is_a_payload_mismatch() {
+    let db = support::setup_db().await;
+    let v4 = uuid::Uuid::new_v4().hyphenated().to_string();
+    let first = with_command(update(0, coverage(96.0), &[]), &v4);
+    matching_settings_update(db.pool(), &actor(), &first).await.unwrap();
+    let changed = with_command(update(0, coverage(97.0), &[]), &v4);
+    let err = matching_settings_update(db.pool(), &actor(), &changed).await.unwrap_err();
+    let wire = serde_json::to_value(&err).unwrap();
+    assert_eq!(wire["code"], "idempotency.payload_mismatch");
+    assert_eq!(wire["details"]["kind"], "idempotency");
+    assert_eq!(wire["details"]["commandId"], v4);
+}
+
+/// Round 3, blocker 3: every refusal writes exactly one audit row, with the
+/// actor and the head revision the refusal was decided against.
+#[tokio::test]
+async fn every_refusal_writes_one_audit_row_with_the_actor() {
+    let db = support::setup_db().await;
+    let applied = update(0, coverage(96.0), &[]);
+    matching_settings_update(db.pool(), &actor(), &applied).await.unwrap();
+
+    let unknown_camera =
+        update(1, ages(vec![policy(&uid7(), CalibrationAgeKind::Dark, 10, 100)]), &[]);
+    let stale = update(0, coverage(97.0), &[]);
+    let mismatch =
+        with_command(update(1, coverage(95.0), &[]), applied.mutation_context.command_id.as_str());
+    let cases =
+        [(&unknown_camera, "validation.request_invalid"), (&stale, "concurrency.stale_revision")];
+    for (req, code) in cases {
+        matching_settings_update(db.pool(), &actor(), req).await.unwrap_err();
+        let rows = refusal_audits(db.pool(), req.mutation_context.command_id.as_str()).await;
+        assert_eq!(rows.len(), 1, "{code}: one audit row");
+        assert_eq!(rows[0].0, code);
+        let payload: serde_json::Value = serde_json::from_str(&rows[0].1).unwrap();
+        assert_eq!(payload["actorId"], app_core_projects::matching_settings::LOCAL_ACTOR_ID);
+        assert_eq!(payload["actualRevision"], 1);
+    }
+    let err = matching_settings_update(db.pool(), &actor(), &mismatch).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::IdempotencyPayloadMismatch);
+    let rows = refusal_audits(db.pool(), mismatch.mutation_context.command_id.as_str()).await;
+    assert_eq!(rows.len(), 1, "payload mismatch: one audit row");
+    assert_eq!(rows[0].0, "idempotency.payload_mismatch");
+    let payload: serde_json::Value = serde_json::from_str(&rows[0].1).unwrap();
+    assert_eq!(payload["actorId"], app_core_projects::matching_settings::LOCAL_ACTOR_ID);
+    assert_eq!(head_revision(db.pool()).await, 1);
+}
+
+async fn validate_base0(
+    pool: &sqlx::SqlitePool,
+    patch: MatchingSettingsPatch,
+) -> contracts_core::sessions::heterogeneity::settings::SettingsValidation {
+    matching_settings_validate(pool, &MatchingSettingsValidateRequest { base_revision: 0, patch })
+        .await
+        .unwrap()
+}
+
+/// Round 3, blocker 4: the thermal gap is compared in stored millidegrees,
+/// exactly as the SQL check `severe >= moderate + 500`.
+#[tokio::test]
+async fn the_thermal_gap_boundary_matches_the_stored_check() {
+    let db = support::setup_db().await;
+    let thermal = |moderate: f64, severe: f64| -> MatchingSettingsPatch {
+        serde_json::from_value(serde_json::json!({
+            "darkThermal": { "moderateDeg": moderate, "severeDeg": severe }
+        }))
+        .unwrap()
+    };
+    let v = validate_base0(db.pool(), thermal(0.189, 0.689)).await;
+    assert!(v.valid, "{:?}", codes(&v));
+    let v = validate_base0(db.pool(), thermal(0.189, 0.688)).await;
+    assert!(codes(&v).contains(&"settings.dark_thermal_gap".to_owned()));
+    let res =
+        matching_settings_update(db.pool(), &actor(), &update(0, thermal(0.189, 0.689), &[])).await;
+    assert_eq!(res.unwrap().settings.revision, 1);
+}
+
+/// Round 3, blocker 5: an unknown camera fails preview exactly as it fails save.
+#[tokio::test]
+async fn validate_refuses_an_unknown_camera_like_update() {
+    let db = support::setup_db().await;
+    let patch = ages(vec![policy(&uid7(), CalibrationAgeKind::Dark, 10, 100)]);
+    let preview = matching_settings_validate(
+        db.pool(),
+        &MatchingSettingsValidateRequest { base_revision: 0, patch: patch.clone() },
+    )
+    .await
+    .unwrap_err();
+    let save =
+        matching_settings_update(db.pool(), &actor(), &update(0, patch, &[])).await.unwrap_err();
+    assert_eq!(preview.code, ErrorCode::ValidationRequestInvalid);
+    assert_eq!(preview.code, save.code);
+    assert_eq!(preview.details, save.details);
+}
+
+/// Round 3, blocker 6: a mutation context with only `commandId` decodes.
+#[test]
+fn a_mutation_context_with_only_a_command_id_decodes() {
+    let ctx: MutationContext =
+        serde_json::from_value(serde_json::json!({ "commandId": uid7() })).unwrap();
+    assert_eq!((ctx.reason, ctx.approval_digest), (None, None));
 }

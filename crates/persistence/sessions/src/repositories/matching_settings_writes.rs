@@ -56,7 +56,18 @@ pub async fn settings_head_exists(conn: &mut SqliteConnection) -> DbResult<bool>
     Ok(n > 0)
 }
 
-/// The stored digest and response of a prior command with this public ID.
+/// A prior command with the same public ID.
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct PriorCommand {
+    /// `canonical_payload_digest`.
+    pub digest: String,
+    /// `applied`, `refused`, ...
+    pub state: String,
+    /// The recorded response, or the recorded refusal error, as JSON.
+    pub response: Option<String>,
+}
+
+/// The prior command with this public ID, if any.
 ///
 /// # Errors
 ///
@@ -64,9 +75,10 @@ pub async fn settings_head_exists(conn: &mut SqliteConnection) -> DbResult<bool>
 pub async fn find_command(
     conn: &mut SqliteConnection,
     public_id: &str,
-) -> DbResult<Option<(String, Option<String>)>> {
+) -> DbResult<Option<PriorCommand>> {
     Ok(sqlx::query_as(
-        "SELECT canonical_payload_digest, response_json FROM command_execution WHERE public_id = ?",
+        "SELECT canonical_payload_digest AS digest, state, response_json AS response
+         FROM command_execution WHERE public_id = ?",
     )
     .bind(public_id)
     .fetch_optional(&mut *conn)
@@ -119,6 +131,33 @@ pub async fn finish_command_applied(
     )
     .bind(at)
     .bind(response_json)
+    .bind(row_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Mark a command refused with its error code and the refusal as JSON, so
+/// a replay returns the same refusal.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on SQL errors.
+pub async fn finish_command_refused(
+    conn: &mut SqliteConnection,
+    row_id: i64,
+    at: &str,
+    error_code: &str,
+    error_json: &str,
+) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE command_execution
+         SET state = 'refused', finished_at = ?, error_code = ?, response_json = ?
+         WHERE row_id = ?",
+    )
+    .bind(at)
+    .bind(error_code)
+    .bind(error_json)
     .bind(row_id)
     .execute(&mut *conn)
     .await?;
