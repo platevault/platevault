@@ -69,7 +69,7 @@ use desktop_services::captures::NewCapturesFeed;
 use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
 use desktop_services::locale::ActiveLocale;
 use desktop_services::notifications::Notifier;
-use desktop_services::update::LaunchedApp;
+use desktop_services::update::{LaunchedApp, Updater, UpdaterConfig};
 use desktop_services::AppIdentity;
 use platevault_core::catalog_owner::CatalogOwner;
 use platevault_core::import::devices::DeviceWatch;
@@ -499,8 +499,7 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // library. It is managed before any window opens, and each window's first
     // frame paints with it (`FirstFrame`).
     let preferences = PreferenceStore::open(preferences_path(&app)?);
-    start_updates(app.handle(), preferences.view().preferences.language, launched);
-    app.manage(Arc::new(preferences));
+    manage_preferences_and_updates(app.handle(), preferences, launched, Updater::new);
     app.manage(managed_data_directory(&data_dir));
     // Managed state holds the lock until the app exits.
     app.manage(owner);
@@ -606,19 +605,44 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Manage the settings store and start the updates, as `run` does at startup;
+/// `build` makes the updater (see [`crate::updater::register`]).
+pub fn manage_preferences_and_updates<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    preferences: PreferenceStore,
+    launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        crate::updater::TauriHost<R>,
+        ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
+) {
+    start_updates(app, preferences.view().preferences.language, launched, build);
+    app.manage(Arc::new(preferences));
+}
+
 /// Start the signed updater and its offer as the legacy shell does
 /// (`plugins.updater` in this shell's config); without a usable feed the
 /// update commands answer `provider_unavailable`. Its text follows the
 /// `language` stored at start.
 // shortcut: a language change takes effect for update text at the next start;
 // pass the active locale here once the library host keeps one.
-fn start_updates(app: &tauri::AppHandle, language: Language, launched: LaunchedApp) {
+fn start_updates<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    language: Language,
+    launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        crate::updater::TauriHost<R>,
+        ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
+) {
     let locale = ActiveLocale::new();
     locale.set_locale(language.as_str());
     let identity =
         AppIdentity { identifier: app.config().identifier.clone(), development: tauri::is_dev() };
     let notifier = Notifier::new(&identity, locale.clone());
-    crate::updater::register(app, notifier, locale, &identity, launched);
+    crate::updater::register(app, notifier, locale, &identity, launched, build);
 }
 
 /// Forward scan and measurement progress from `library` to the webview as

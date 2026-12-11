@@ -41,7 +41,7 @@ pub const UPDATE_STATUS_EVENT: &str = "update:status";
 pub const UPDATE_OFFER_EVENT: &str = "update:offer";
 
 /// Hands installs back to the Tauri app.
-struct TauriHost<R: Runtime> {
+pub struct TauriHost<R: Runtime> {
     app: AppHandle<R>,
     notifier: Notifier,
 }
@@ -67,12 +67,20 @@ impl<R: Runtime> UpdateHost for TauriHost<R> {
 /// the user once the window is gone, the offer posts under `identity`, and
 /// an install replaces the app `launched` names or nothing. A configuration
 /// the updater cannot use is logged, and the app runs without updates.
+///
+/// `build` makes the updater from the config and host; the shell passes
+/// [`Updater::new`], a test a loopback-feed constructor.
 pub fn register<R: Runtime>(
     app: &AppHandle<R>,
     notifier: Notifier,
     locale: desktop_services::locale::ActiveLocale,
     identity: &AppIdentity,
     launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        TauriHost<R>,
+        desktop_services::locale::ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
 ) {
     let config = match updater_config(app.config(), current_version(app), launched) {
         Ok(config) => config,
@@ -81,7 +89,7 @@ pub fn register<R: Runtime>(
             return;
         }
     };
-    let updater = match Updater::new(config, TauriHost { app: app.clone(), notifier }, locale) {
+    let updater = match build(config, TauriHost { app: app.clone(), notifier }, locale) {
         Ok(updater) => updater,
         Err(error) => {
             tracing::error!(%error, "updates are off");

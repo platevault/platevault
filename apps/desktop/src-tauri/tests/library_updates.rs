@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The library host's updater (astro-plan-ut6sr, spec 051 FR-029, J17 S1):
-//! started as `library_shell::run` starts it, a manual check through the
+//! started by the library host's own startup step, a manual check through the
 //! library update commands reads a feed this test serves on the loopback
 //! address and shows the release it announces, and nothing is downloaded.
 //! Without an updater the commands answer `provider_unavailable`.
@@ -12,21 +12,14 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 use contracts_core::updates::UpdatePhase;
-use desktop_services::locale::ActiveLocale;
-use desktop_services::update::{LaunchedApp, Platform, UpdateHost, Updater, UpdaterConfig};
-use desktop_services::AppIdentity;
+use desktop_services::update::offer::Offers;
+use desktop_services::update::{LaunchedApp, Updater};
 use desktop_shell::commands::library_update;
-use semver::Version;
+use desktop_shell::library_shell;
+use platevault_core::preferences::{PreferenceStore, PREFERENCES_FILE};
 use serde_json::json;
 use tauri::test::{mock_builder, mock_context, noop_assets};
-
-struct NoHost;
-
-impl UpdateHost for NoHost {
-    fn relaunch(&self) {}
-    fn exit(&self) {}
-    fn notify(&self, _title: &str, _body: &str) {}
-}
+use tauri::Manager;
 
 /// Serve `manifest` at `/latest.json` and 404 elsewhere; returns the feed URL
 /// and every path requested.
@@ -82,27 +75,48 @@ fn public_key() -> String {
 }
 
 #[test]
-fn a_manual_check_reaches_the_feed_and_shows_the_release_without_downloading() {
+fn library_startup_registers_updates_and_a_manual_check_makes_the_offer() {
     let (endpoint, requests) = serve(manifest());
-    let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
-    let config = UpdaterConfig {
-        current_version: Version::new(0, 1, 0),
-        endpoints: vec![endpoint],
-        public_key: public_key(),
-        platform: Platform::current(None),
-        launched: LaunchedApp::record(),
-    };
-    let updater = Updater::for_local_feed(config, NoHost, ActiveLocale::new()).expect("updater");
-    let identity = AppIdentity { identifier: "dev.astro-plan.test".to_owned(), development: true };
-    desktop_shell::updater::start(app.handle(), updater, &identity);
+    // The library host reads its feed from the app config; point it at the
+    // loopback feed, keeping the shipped key.
+    let mut context = mock_context(noop_assets());
+    context
+        .config_mut()
+        .plugins
+        .0
+        .insert("updater".to_owned(), json!({ "pubkey": public_key(), "endpoints": [endpoint] }));
+    let app = mock_builder().build(context).expect("mock app");
+    let store = tempfile::tempdir().expect("store dir");
+    let preferences = PreferenceStore::open(store.path().join(PREFERENCES_FILE));
+
+    // The host's own startup step, as `library_shell::run` calls it.
+    library_shell::manage_preferences_and_updates(
+        app.handle(),
+        preferences,
+        LaunchedApp::record(),
+        Updater::for_local_feed,
+    );
+
     let handle = app.handle();
     assert_eq!(library_update::status(handle).expect("status").phase, UpdatePhase::Idle);
+    assert_eq!(handle.state::<Offers>().current().version, None);
 
     tauri::async_runtime::block_on(library_update::check(handle, false)).expect("check");
 
     let status = library_update::status(handle).expect("status");
     assert_eq!(status.phase, UpdatePhase::Available, "{status:?}");
     assert_eq!(status.version.as_deref(), Some("9.9.9"));
+    // The offer is produced by the task the startup spawned.
+    let offers = handle.state::<Offers>();
+    let mut offered = None;
+    for _ in 0..100 {
+        offered = offers.current().version;
+        if offered.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(offered.as_deref(), Some("9.9.9"), "the startup's offer names the release");
     assert_eq!(
         *requests.lock().expect("requests"),
         ["/latest.json"],
