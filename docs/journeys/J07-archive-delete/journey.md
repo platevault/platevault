@@ -2,7 +2,7 @@
 id: J07
 title: Archive a completed project, then trash or permanently delete it
 version: 7
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [archive, projects, plans, audit]
@@ -26,6 +26,8 @@ trace:
 ---
 
 ## Goal
+
+Deprecated 2026-12-11: this legacy journey describes the pre-rebuild app and is no longer validated. See J28 (verified archive transfer) and J34 (Archive on Wrap up Finish); permanent delete has no successor. The body below is kept for history.
 
 An astrophotographer who considers a project's imaging work finished moves
 that project's files out of the active library into a reviewable, audited

@@ -2,7 +2,7 @@
 id: J02
 title: Move newly-arrived frames from an inbox drop folder into the library
 version: 9
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [inbox-confirm, plans, audit]
@@ -45,6 +45,8 @@ trace:
 ---
 
 ## Goal
+
+Deprecated 2026-12-11: this legacy journey describes the pre-rebuild app and is no longer validated. See J31 (Import; not equivalent to the inbox move) and J37 (confirm and cull a new night). The body below is kept for history.
 
 The user has raw frame files sitting unorganized in an inbox drop folder and
 wants them safely relocated into the registered light-frames library, with

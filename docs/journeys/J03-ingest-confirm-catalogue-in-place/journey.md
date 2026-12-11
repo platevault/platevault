@@ -2,7 +2,7 @@
 id: J03
 title: Catalogue an already-organized folder without moving files
 version: 6
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [inbox-confirm, plans, sessions, audit]
@@ -27,6 +27,8 @@ trace:
 ---
 
 ## Goal
+
+Deprecated 2026-12-11: this legacy journey describes the pre-rebuild app and is no longer validated. See J19 (index captures in place). The body below is kept for history.
 
 The user has a light-frames (or similar) folder that is already organized
 exactly the way they want it, and wants PlateVault to know about those files
