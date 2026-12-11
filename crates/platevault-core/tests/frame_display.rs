@@ -368,7 +368,7 @@ async fn thumbnail_renders_the_requested_display_stretch() {
         (applied.kind, applied.shadows, applied.midtones, applied.highlights),
         (StretchKind::Mtf, 0.1, 0.25, 0.9)
     );
-    let back = ready(settled_under(shelf.review(), &ids, &Stretch::Auto).await);
+    let back = ready(shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap());
     assert_eq!(
         back.iter().map(|thumbnail| &thumbnail.image.gray).collect::<Vec<_>>(),
         auto.iter().map(|thumbnail| &thumbnail.image.gray).collect::<Vec<_>>()
@@ -385,6 +385,74 @@ async fn thumbnail_renders_the_requested_display_stretch() {
     }
     assert_eq!(shelf.library_state().await, before, "no asset, digest or session changes");
     assert_eq!(shelf.manifest(), manifest, "sources are only read");
+}
+
+/// A Linear request names its points by value: `-0.0` and `0.0` are one
+/// black point, so a render cached under either sign serves the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thumbnail_stretch_points_match_by_value_across_signs() {
+    let shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let ids = shelf.assets();
+    let positive = Stretch::Linear { black: 0.0, white: 4000.0 };
+    let negative = Stretch::Linear { black: -0.0, white: 4000.0 };
+    for (asset, cached, asked) in [(ids[0], positive, negative), (ids[1], negative, positive)] {
+        let stored = ready(settled_under(shelf.review(), &[asset], &cached).await);
+        let served = ready(shelf.review().thumbnails(&[asset], &asked).await.unwrap());
+        assert_eq!(served, stored, "{asked:?} served from the render under {cached:?}");
+    }
+    assert_eq!(shelf.thumbnail_rows().await, 2);
+}
+
+/// Auto, then Linear, then Auto again: the last request is served from the
+/// earlier render and reads no source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thumbnail_returning_to_a_stretch_reads_no_source() {
+    let shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let ids = shelf.assets();
+    let linear = Stretch::Linear { black: 0.0, white: 4000.0 };
+    let auto = ready(settled(shelf.review(), &ids).await);
+    let stretched = ready(settled_under(shelf.review(), &ids, &linear).await);
+    // Gone from disk: a decode could only fail now.
+    for index in 0..ids.len() {
+        std::fs::remove_file(shelf.path(index)).unwrap();
+    }
+    let back = ready(shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap());
+    assert_eq!(back, auto, "the Auto render, without a decode");
+    let forth = ready(shelf.review().thumbnails(&ids, &linear).await.unwrap());
+    assert_eq!(forth, stretched, "the Linear render, without a decode");
+    assert_eq!(shelf.thumbnail_rows().await, 2, "one catalog row per frame");
+}
+
+/// A frame that cannot be read serves only a render under the requested
+/// stretch; without one it reads Unavailable, never another stretch's render.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offline_thumbnail_serves_only_the_requested_stretch() {
+    let mut shelf = Shelf::new(|root| write_star_frames(root, 2)).await;
+    let ids = shelf.assets();
+    let linear = Stretch::Linear { black: 0.0, white: 4000.0 };
+    let auto = ready(settled(shelf.review(), &ids).await);
+    let stretched = ready(settled_under(shelf.review(), &ids[..1], &linear).await);
+    for index in 0..ids.len() {
+        std::fs::remove_file(shelf.path(index)).unwrap();
+    }
+    shelf.scan().await;
+    for asset in shelf.library().catalog().location_assets(shelf.location).await.unwrap() {
+        assert_ne!(asset.availability, Availability::Available, "{asset:?}");
+    }
+
+    let under_linear = shelf.review().thumbnails(&ids, &linear).await.unwrap();
+    assert_eq!(
+        under_linear[0].state,
+        ThumbnailState::Ready { thumbnail: Box::new(stretched[0].clone()) },
+        "the render under the requested stretch"
+    );
+    assert!(
+        matches!(under_linear[1].state, ThumbnailState::Unavailable { .. }),
+        "only Auto is rendered: {:?}",
+        under_linear[1].state
+    );
+    let under_auto = ready(shelf.review().thumbnails(&ids, &Stretch::Auto).await.unwrap());
+    assert_eq!(under_auto, auto, "the Auto renders, not the later Linear one");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

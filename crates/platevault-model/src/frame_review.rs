@@ -803,6 +803,31 @@ pub struct AppliedStretch {
     pub highlights: f64,
 }
 
+impl AppliedStretch {
+    /// The stretch request this mapping renders. Auto and MTF resolve their
+    /// plane range from the bytes, so their kind and points alone name them.
+    #[must_use]
+    pub const fn requested(&self) -> Stretch {
+        match self.kind {
+            StretchKind::Linear => Stretch::Linear { black: self.black, white: self.white },
+            StretchKind::Mtf => Stretch::Mtf {
+                shadows: self.shadows,
+                midtones: self.midtones,
+                highlights: self.highlights,
+            },
+            StretchKind::Auto => Stretch::Auto,
+        }
+    }
+
+    /// Whether this mapping shows `requested`: the same kind with numerically
+    /// equal points, so `-0.0` and `0.0` name one point. Every lookup and write
+    /// of a rendered stretch compares through this one key.
+    #[must_use]
+    pub fn shows(&self, requested: &Stretch) -> bool {
+        self.requested() == *requested
+    }
+}
+
 fn check_side(field: &str, value: u32, min: u32, max: u32) -> Result<(), LibraryError> {
     if value < min || value > max {
         return Err(LibraryError::invalid_field(
