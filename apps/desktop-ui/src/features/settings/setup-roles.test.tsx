@@ -1,0 +1,68 @@
+/**
+ * First-run setup roles (J19 S4; LIB-AC-01): Captures is required and shows
+ * its unset prompt while empty; Calibration and Results are optional, so an
+ * empty table reads Not set with no warning badge.
+ */
+import { createMemoryHistory } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { act, cleanup, render, waitFor, within } from "@testing-library/react"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { createQueryClient } from "@/api/query"
+import { setLocale } from "@/app/preferences"
+import { AppRoot } from "@/app/root"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
+import { createAppRouter } from "@/routes"
+import { catalog, location, settingsHost } from "./__fixtures__/settings-host"
+
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Element.prototype.scrollIntoView = () => {}
+})
+afterAll(() => {
+  globalThis.ResizeObserver = original.resizeObserver
+  Element.prototype.scrollIntoView = original.scrollIntoView
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  cleanup()
+  clearMocks()
+  act(() => setLocale(DEFAULT_LOCALE))
+})
+
+async function openSetup(locations: ReturnType<typeof location>[]) {
+  const host = settingsHost(catalog({ locations, setup: "not_started", scans: [] }))
+  mockIPC(host.handler)
+  const history = createMemoryHistory({ initialEntries: ["/setup"] })
+  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+}
+
+describe("First-run setup roles", () => {
+  it("J19 S4: an empty optional role reads Not set, not a failed setup", async () => {
+    await openSetup([location("loc-cap", "Astro-T7 captures", "captures")])
+    const section = await waitForSection("setup-calibration")
+    const scoped = within(section)
+    expect(scoped.getByText(m.site_optional())).toBeTruthy()
+    expect(await scoped.findByText(m.status_not_set())).toBeTruthy()
+    expect(scoped.queryByText(m.setup_captures_needed())).toBeNull()
+  })
+
+  it("J19 S4: the required Captures role keeps its unset prompt while empty", async () => {
+    await openSetup([location("loc-cal", "Astro-T7 calibration", "calibration")])
+    const captures = await waitForSection("setup-captures")
+    expect(await within(captures).findByText(m.setup_captures_needed())).toBeTruthy()
+    expect(within(captures).getByText(m.setup_required())).toBeTruthy()
+  })
+})
+
+async function waitForSection(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const section = document.getElementById(`${id}-title`)?.closest("section")
+    if (!section) throw new Error(`no ${id}`)
+    return section
+  })
+}

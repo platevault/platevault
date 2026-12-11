@@ -34,6 +34,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 const criteria: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "min_separation", minSeparationDeg: 40 }, minDurationMinutes: 60 }

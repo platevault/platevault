@@ -321,6 +321,46 @@ async fn transfer_rows_read_as_their_outcome_and_exclude_imports_and_unreviewed(
 }
 
 #[tokio::test]
+async fn the_running_read_lists_every_running_transfer_however_old_and_nothing_else() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let old = transfer(&mut conn, "running", &[None], "2026-01-01T00:00:00Z").await;
+    for _ in 0..30 {
+        transfer(&mut conn, "settled", &[Some("copied")], "2026-12-01T12:00:00Z").await;
+    }
+    let rows = catalog.running_activity_operations().await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![old]);
+    assert_eq!(rows[0].status, OperationStatus::Running);
+}
+
+#[tokio::test]
+async fn the_running_read_uses_the_open_index_not_a_scan_of_settled_history() {
+    let fx = Fixture::new();
+    let _catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    transfer(&mut conn, "running", &[None], "2026-12-01T00:00:00Z").await;
+    for _ in 0..200 {
+        transfer(&mut conn, "settled", &[Some("copied")], "2026-12-01T12:00:00Z").await;
+    }
+    let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        persistence_library::RUNNING_IDS_SQL
+    )))
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| sqlx::Row::get::<String, _>(row, "detail"))
+    .collect();
+    assert!(
+        plan.iter().any(|line| line.contains("storage_operations_open")),
+        "plan did not use the open index: {plan:?}"
+    );
+    assert!(plan.iter().all(|line| line != "SCAN o"), "full table scan: {plan:?}");
+}
+
+#[tokio::test]
 async fn feed_is_one_ordered_page_across_kinds() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();

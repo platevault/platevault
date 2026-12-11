@@ -8,16 +8,19 @@
  *   tonight, a note above the table says when one next does.
  * - Calendar: tonight through the end of the fifth week from the start of
  *   this week (the locale's first day), one `planning_calendar` read. Each
- *   night shows its Moon, its hours of darkness and the goals it suits, and
- *   its card lists those goals, best first, and the goals the Moon rules out.
+ *   night shows its Moon, its hours of darkness, the goals it suits and the
+ *   Targets in its plan, and its card lists those goals, best first, the
+ *   goals the Moon rules out and the Targets in the plan by name.
  *
  * Both read `no_site` or `no_criteria` while the default site or Home's
  * criteria are missing. Tonight offers to set them; the calendar under it
- * names the same gap without a second set of buttons. The Targets in each
- * night's plan are not served yet (astro-plan-wre19.14) and read as
- * unavailable, never as none.
+ * names the same gap without a second set of buttons. A night's plan comes
+ * as Target ids; their designations come from the My targets read at the
+ * same site, and a planned Target outside My targets is named by its own
+ * `targets_get` read, one per id, cached. The id stands in until that read
+ * answers or when it fails.
  */
-import { useQuery } from "@tanstack/react-query"
+import { useQueries, useQuery } from "@tanstack/react-query"
 import { FolderPlus, MapPin, SlidersHorizontal } from "lucide-react"
 import type {
   CalendarNight_Serialize,
@@ -42,6 +45,7 @@ import { type MoonTonight, siteTime, siteTimeRange } from "@/components/domain/s
 import { formatCount, formatList, formatNight } from "@/lib/format"
 import { getLocale, type MessageRef, type Messages, msg } from "@/lib/i18n"
 import { dayInWeek, WEEK_START } from "@/lib/week"
+import { libraryQuery } from "@/api/query"
 import { ROWS } from "./ingestions"
 import { readError } from "./parts"
 import { calendarQuery } from "./queries"
@@ -217,15 +221,35 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
   const m = useMessages()
   const span = tonight ? calendarSpan(tonight) : null
   const calendar = useQuery({ ...calendarQuery(span?.firstNight ?? "", span?.nights ?? 0), enabled: span !== null })
+  const data = calendar.data
+  const siteId = data?.site?.id ?? null
+  const planned = data?.nights.some((n) => n.plannedTargets.length > 0) ?? false
+  const plannedRows = useQuery({ ...libraryQuery("planningTargetRows", { show: "my_targets", siteId, night: null, limit: null }), enabled: planned && siteId !== null })
+  const known = new Map((plannedRows.data?.rows ?? []).map((r) => [r.target.id, r.target.designation]))
+  // Ids the plans name that My targets lacks, once, in first-seen order.
+  const missing = plannedRows.data ? [...new Set((data?.nights ?? []).flatMap((n) => n.plannedTargets))].filter((id) => !known.has(id)) : []
+  const extra = useQueries({ queries: missing.map((id) => libraryQuery("targetsGet", id, null)) })
   if (!tonight) return reason ? <PlanningUnavailable reason={reason} /> : null
   if (calendar.error) return <ActionError message={readError(m, calendar.error)} onRetry={() => void calendar.refetch()} />
-  const data = calendar.data
   if (!data) return null
   if (data.unavailableReason) return <PlanningUnavailable reason={data.unavailableReason} />
   const { site, timeZone } = data
   // The library computes nights only at a site, so a reply with nights names it.
   if (!site || !timeZone) return <PlanningUnavailable reason="no_site" />
   const names = (goals: GoalGrade_Serialize[]) => (goals.length === 0 ? "–" : formatList(goals.map((g) => goalName(m, g))))
+  const designations = new Map(known)
+  missing.forEach((id, i) => {
+    const name = extra[i]?.data?.row.target.designation
+    if (name) designations.set(id, name)
+  })
+  // A night's plan in schedule order; its names wait on their read.
+  const plannedNames = (ids: string[]) => {
+    if (ids.length === 0) return "–"
+    if (plannedRows.error) return <ActionError message={readError(m, plannedRows.error)} onRetry={() => void plannedRows.refetch()} />
+    if (!plannedRows.data) return <UnknownValue label={m.calendar_plan_unknown()} />
+    // Every planned Target is listed: one not yet named, or whose read failed, shows its id.
+    return formatList(ids.map((id) => designations.get(id) ?? id))
+  }
   const nights = data.nights.map((n: CalendarNight_Serialize): CalendarNight => {
     const moon = moonTonight(n.moon)
     return {
@@ -234,8 +258,7 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
       waxing: WAXING.has(n.moon.phase),
       darkS: n.darkness ? n.darkSeconds : null,
       goals: n.suitedGoals.length,
-      // astro-plan-wre19.14: planning_calendar carries no plannedTargets yet.
-      planned: null,
+      planned: n.plannedTargets.length,
       link: targetsLink(n.night, tonight),
       card: (
         <KeyValueList
@@ -244,7 +267,7 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
             { label: m.tonight_moon(), value: moonText(m, moon, timeZone) },
             { label: m.calendar_legend_goals(), value: names(n.suitedGoals) },
             { label: m.home_moon_rules_out(), value: names(n.moonRuledOutGoals) },
-            { label: m.calendar_legend_planned(), value: <UnknownValue label={m.calendar_plan_unknown()} /> },
+            { label: m.calendar_legend_planned(), value: plannedNames(n.plannedTargets) },
           ]}
         />
       ),
@@ -253,8 +276,6 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
   return (
     <>
       <NightCalendar label={m.home_calendar_label({ site: site.name })} today={tonight} nights={nights} />
-      {/* astro-plan-wre19.14: the Targets in each night's plan (plannedTargets). */}
-      <Notice tone="info" title={m.home_planned_unavailable()} className="mt-3" />
     </>
   )
 }

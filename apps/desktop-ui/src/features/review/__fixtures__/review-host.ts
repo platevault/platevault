@@ -269,6 +269,8 @@ export interface ReviewHost {
   startHold: Promise<void> | null
   /** Each mark answers this many ms later, after a timer, as a catalog write over IPC does. */
   markDelayMs: number
+  /** Unmeasured frames the host leaves out of a started run's queue (as when one was added after the run began). */
+  unqueued: string[]
   /** Commands that answer with a refusal instead. */
   refuse: Partial<Record<string, ErrorResponse>>
   /** The measurement run `pix_start_measurement` began, as its status reads. */
@@ -307,6 +309,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     hold: null,
     startHold: null,
     markDelayMs: 0,
+    unqueued: [],
     refuse: {},
     run: null,
     finishRun: () => {
@@ -357,7 +360,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       case "pix_start_measurement": {
         const { assets } = args as { assets: string[] }
         // The host skips a frame with a valid record, a failure included (platevault-core start_measurement).
-        const fresh = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured")
+        const fresh = assets.filter((id) => host.frames.find((f) => f.asset.id === id)?.state.state === "not_measured" && !host.unqueued.includes(id))
         const joined = host.run?.state === "running" ? host.run : null
         queued = joined ? [...queued, ...fresh.filter((id) => !queued.includes(id))] : fresh
         const added = { requested: fresh.length, alreadyCached: assets.length - fresh.length, measured: 0, failed: 0, unavailable: 0, remaining: fresh.length }
@@ -383,6 +386,13 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         return host.run ? [structuredClone(host.run)] : []
       case "pix_measurement_status":
         return structuredClone(host.run)
+      case "pix_prioritize_measurement": {
+        // The host moves the named frames of a Running run to the front of its queue (platevault-core prioritize).
+        const { assets } = args as { assets: string[] }
+        queued = [...assets.filter((id) => queued.includes(id)), ...queued.filter((id) => !assets.includes(id))]
+        host.run = { ...host.run!, revision: host.run!.revision + 1 }
+        return structuredClone(host.run)
+      }
       case "pix_cancel_measurement": {
         host.run = { ...host.run!, revision: host.run!.revision + 1, state: "canceled", finishedAt: "2026-10-13T08:16:00Z" }
         return structuredClone(host.run)
@@ -408,7 +418,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
           scaling: { zero: 32768, scale: 1 },
           blank: null,
           saturation: { level: 65535, source: "type_maximum" },
-          planes: [],
+          planes: [{ index: 0, basis: { kind: "mono" }, masks: { nan: 3, posInf: 0, negInf: 0, blank: 5, saturated: 12 }, statistics: { valid: 1079980, min: 0, max: 60000, median: 1500, mad: 200, histogram: [900,5000,40000,200000,500000,300000,30000,4000,900,80,20,5] } }],
           matchesRecord: true,
         }
         return preview
