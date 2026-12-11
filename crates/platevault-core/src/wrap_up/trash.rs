@@ -173,6 +173,7 @@ impl Library {
                         group,
                         plan.processing.as_deref(),
                         tag,
+                        plan.refused.get(&group).map_or(&[][..], Vec::as_slice),
                         current.values(),
                     ));
                     continue;
@@ -716,6 +717,7 @@ fn refusal<'a>(
     group: TrashGroup,
     processing: Option<&Path>,
     tag: Option<TokenTag>,
+    planner_refused: &[TrashRefusal],
     current: impl IntoIterator<Item = &'a Planned>,
 ) -> Vec<TrashRefusal> {
     let id = tag.as_ref().and_then(|tag| tag.id);
@@ -740,6 +742,10 @@ fn refusal<'a>(
         path: NativePath::from_path(path),
         reason: ItemReason::new(code, detail),
     };
+    // The copy the planner refused for this item, when it dropped out of the plan.
+    let failing = id.and_then(|id| {
+        planner_refused.iter().find(|r| r.id == Some(id) && named.contains(&r.path))
+    });
     let mut out = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         match fs::symlink_metadata(path) {
@@ -759,7 +765,8 @@ fn refusal<'a>(
             Ok(_) => {
                 let Some(reviewed) = copies.get(index) else { continue };
                 let planned = now.and_then(|row| copy_hash(row, &named[index]));
-                if planned.as_ref() != Some(reviewed) {
+                let culprit = now.is_none() && failing.is_some_and(|r| r.path != named[index]);
+                if planned.as_ref() != Some(reviewed) && !culprit {
                     out.push(refused(
                         path,
                         ReasonCode::SourceDrift,
