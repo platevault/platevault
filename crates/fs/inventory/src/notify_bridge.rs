@@ -35,16 +35,17 @@ pub fn classify(kind: EventKind) -> Option<SimpleEventKind> {
 /// `notify` yields `std::path::PathBuf`, which can be non-UTF-8 on a raw
 /// disk. We never lossy-convert (that would corrupt a path that later
 /// crosses the IPC boundary as a wire string) — a non-UTF-8 path is skipped
-/// with a `diagnostic_source`-tagged stderr diagnostic instead. Constitution
+/// with a `diagnostic_source`-tagged `tracing` warning instead. Constitution
 /// §I (Local-First custody): never silently mangle a user path.
 #[must_use]
 pub fn utf8_path_or_skip(path: &std::path::Path, diagnostic_source: &str) -> Option<Utf8PathBuf> {
     if let Some(utf8) = Utf8Path::from_path(path) {
         Some(utf8.to_owned())
     } else {
-        eprintln!(
-            "{diagnostic_source}: skipping non-UTF-8 path (cannot emit faithful UTF-8 event): {}",
-            path.to_string_lossy()
+        tracing::warn!(
+            source = diagnostic_source,
+            path = %path.to_string_lossy(),
+            "skipping non-UTF-8 path (cannot emit faithful UTF-8 event)"
         );
         None
     }

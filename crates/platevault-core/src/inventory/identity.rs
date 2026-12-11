@@ -359,6 +359,10 @@ pub fn file_id(
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        #[cfg(test)]
+        if inode_only::reads_inode_only() {
+            return Ok(Some(FileIdentity::unix_file_id(1, None)));
+        }
         let handle = fs_file_handle_linux::of_path(path)?;
         Ok(Some(FileIdentity::unix_file_id(meta.ino(), handle.as_deref())))
     }
@@ -1246,6 +1250,32 @@ pub fn run_bounded(
         return Err(format!("exited with {status}"));
     }
     Ok(output)
+}
+
+/// A test switch for Unix file IDs that can't tell a reused number apart
+/// (astro_plan-z7hm8).
+#[cfg(test)]
+pub mod inode_only {
+    thread_local! {
+        /// Whether this thread's Unix file IDs read as one inode number
+        /// without a kernel file handle: every entry then looks alike, as a
+        /// reused number does on a volume that encodes no handle.
+        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether [`with_inode_only_ids`] is on for this thread.
+    pub fn reads_inode_only() -> bool {
+        ON.get()
+    }
+
+    /// Run `run` with this thread's Unix file IDs read as one inode number
+    /// without a kernel file handle.
+    pub fn with_inode_only_ids<T>(run: impl FnOnce() -> T) -> T {
+        ON.set(true);
+        let out = run();
+        ON.set(false);
+        out
+    }
 }
 
 #[cfg(test)]

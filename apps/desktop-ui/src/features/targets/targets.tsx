@@ -61,6 +61,7 @@ import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } fr
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
+import { type Cone, CONE_LIMIT, CoordinateSearchBar, coordinateColumns, hitResult } from "./coordinate-search"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
 import {
@@ -135,6 +136,9 @@ export function TargetsPage() {
   const presets = useQuery(presetsQuery(state.rigs))
   const equipment = useQuery(equipmentQuery())
   const results = useQuery(libraryQueryWhen("targetsSearch", searching ? [query] : null))
+  // Coordinate search: the local cone read, never the online lookup (LIB-FR-13).
+  const [coordinates, setCoordinates] = useState<{ cone: Cone | null } | null>(null)
+  const cone = useQuery(libraryQueryWhen("librarySearchTargets", coordinates?.cone ? [null, coordinates.cone, CONE_LIMIT] : null))
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
@@ -201,7 +205,7 @@ export function TargetsPage() {
     setParams({ q: undefined, lookup: undefined, cat: undefined, good: undefined, fav: undefined, preset: undefined, saved: undefined })
   }
 
-  const barActions: Action[] = []
+  const barActions: Action[] = [{ id: "coordinate-search", label: m.targets_coordinates_search_by(), icon: Crosshair, run: () => setCoordinates({ cone: null }) }]
   // Clear Project leaves a single chosen rig; only "this Project's rigs" goes with the Project.
   if (projectId) barActions.push({ id: "clear-project", label: m.targets_clear_project(), run: () => setParams({ project: undefined, rig: state.rigs.kind === "project" ? undefined : search.rig }) })
 
@@ -338,6 +342,33 @@ export function TargetsPage() {
       ) : null}
     </>
   )
+
+  if (coordinates) {
+    const hits = cone.data ?? []
+    const named = coordinates.cone
+    return (
+      <>
+        <ListPage
+          {...header}
+          views={{ ...views, lead: <CoordinateSearchBar onSearch={(next) => setCoordinates({ cone: next })} onClose={() => setCoordinates(null)} /> }}
+          table={{
+            label: m.targets_coordinates(),
+            rows: hits,
+            columns: coordinateColumns(m, result.pending),
+            getRowId: (h) => h.candidate.id,
+            onRowClick: (h) => void result.act(hitResult(h)),
+            rowLabel: (h) => h.candidate.designation,
+            loading: cone.isLoading,
+            error: cone.error ? { message: readFailure(m, cone.error), onRetry: () => void cone.refetch() } : undefined,
+            toolbar: { matchCount: hits.length },
+            empty: named ? <EmptyState icon={Crosshair} title={m.targets_coordinates_none({ radius: formatDegrees(named.radiusDeg, 2) })} action={null} /> : <EmptyState icon={Crosshair} title={m.targets_coordinates()} action={null} />,
+            columnsId: "targets-coordinates",
+          }}
+        />
+        {dialogs}
+      </>
+    )
+  }
 
   if (searching) {
     const found = results.data?.results ?? []

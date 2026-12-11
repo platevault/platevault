@@ -52,6 +52,7 @@ function inputsAt(revision: number): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   }
 }
 
