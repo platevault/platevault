@@ -173,6 +173,7 @@ pub fn begin_stack(
         || process.import_staged.is_some()
         || process.import_installed.is_some()
         || process.import_linking
+        || process.import_copy.is_some()
     {
         return Err(refuse(
             "the last attempt still holds Import files; retry it or resolve it first",
@@ -189,6 +190,7 @@ pub fn begin_stack(
     process.import_staged = None;
     process.import_installed = None;
     process.import_linking = false;
+    process.import_copy = None;
     process.raws = None;
     process.steps.stack = StepRecord { state: StepState::Running, ..StepRecord::todo() };
     for step in [ProcessStep::Detect, ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws]
