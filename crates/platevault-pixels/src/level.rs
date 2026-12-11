@@ -47,6 +47,10 @@ pub struct LevelSample {
     pub full_scale: Option<f64>,
 }
 
+/// A frame whose plane has fewer than this many samples per sampled one is
+/// too small to sample: the pass would read most of it.
+const MIN_SAMPLES_PER_SAMPLED: u64 = 16;
+
 /// Fixed seed, so a frame always samples the same places.
 const SEED: u64 = 0x5EED_0053_F7A7_0001;
 
@@ -63,7 +67,8 @@ fn next(state: &mut u64) -> u64 {
 ///
 /// # Errors
 ///
-/// `Malformed` when the inner 80% cannot hold one sample per cell.
+/// `Malformed` when the inner 80% cannot hold one sample per cell, or when
+/// the patches would cover more than 1/16 of the plane.
 pub fn patch_origins(
     width: u32,
     height: u32,
@@ -74,7 +79,9 @@ pub fn patch_origins(
     let cell_x = span_x / grid.patches_x.max(1);
     let cell_y = span_y / grid.patches_y.max(1);
     let patch = grid.patch.min(cell_x).min(cell_y);
-    if patch == 0 {
+    let sampled = u64::from(grid.patches_x) * u64::from(grid.patches_y) * u64::from(patch).pow(2);
+    let plane = u64::from(width) * u64::from(height);
+    if patch == 0 || sampled.saturating_mul(MIN_SAMPLES_PER_SAMPLED) > plane {
         return Err(PixelError::Malformed(format!(
             "frame {width}x{height} is too small to sample"
         )));
@@ -104,8 +111,16 @@ pub fn sample_level<R: Read + Seek>(
     grid: SampleGrid,
     canceled: &AtomicBool,
 ) -> Result<LevelSample, PixelError> {
+    let file_len = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
     let layout = layout(container, reader, canceled)?;
+    let end = layout.offset.checked_add(layout.data_bytes);
+    if end.is_none_or(|end| end > file_len) {
+        return Err(PixelError::Malformed(format!(
+            "data of {} bytes at offset {} runs past the {file_len}-byte file",
+            layout.data_bytes, layout.offset
+        )));
+    }
     let (origins, patch) = patch_origins(layout.width, layout.height, grid)?;
     let mut values = Vec::with_capacity(origins.len() * (patch * patch) as usize);
     for (x, y) in origins {
@@ -181,8 +196,8 @@ mod tests {
     fn fits_u16(width: u32, height: u32, level: f64, centre: f64) -> Vec<u8> {
         let mut values = vec![level; (width * height) as usize];
         let (cx, cy) = (width / 2, height / 2);
-        for y in cy.saturating_sub(3)..cy + 3 {
-            for x in cx.saturating_sub(3)..cx + 3 {
+        for y in cy.saturating_sub(40)..cy + 40 {
+            for x in cx.saturating_sub(40)..cx + 40 {
                 values[(y * width + x) as usize] = centre;
             }
         }
@@ -235,8 +250,104 @@ mod tests {
 
     #[test]
     fn a_frame_too_small_to_sample_is_refused() {
-        let error = patch_origins(4, 4, SampleGrid::DEFAULT).unwrap_err();
-        assert!(matches!(error, PixelError::Malformed(_)), "{error}");
+        for (width, height) in [(4, 4), (8, 8), (100, 100)] {
+            let error = patch_origins(width, height, SampleGrid::DEFAULT).unwrap_err();
+            assert!(matches!(error, PixelError::Malformed(_)), "{width}x{height}: {error}");
+        }
+        assert!(patch_origins(400, 300, SampleGrid::DEFAULT).is_ok());
+    }
+
+    /// A value that differs at every coordinate of a 400x300 plane.
+    fn ramp(x: u32, y: u32) -> f64 {
+        f64::from(y * 400 + x) / 4.0 + 100.0
+    }
+
+    /// Min, median and max of `value` over exactly the sampled positions.
+    fn expected_at_patches(value: impl Fn(u32, u32) -> f64) -> (f64, f64, f64) {
+        let (origins, patch) = patch_origins(400, 300, SampleGrid::DEFAULT).unwrap();
+        let mut values: Vec<f64> = origins
+            .iter()
+            .flat_map(|&(x, y)| {
+                (y..y + patch).flat_map(move |row| (x..x + patch).map(move |column| (column, row)))
+            })
+            .map(|(x, y)| value(x, y))
+            .collect();
+        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (min, crate::stats::median_in_place(&mut values).unwrap(), max)
+    }
+
+    fn assert_samples_the_ramp(level: &LevelSample) {
+        let (min, median, max) = expected_at_patches(ramp);
+        assert_eq!((level.min, level.median, level.max), (min, median, max));
+    }
+
+    #[test]
+    fn fits_samples_are_read_at_their_coordinates() {
+        let values: Vec<f64> = (0..300).flat_map(|y| (0..400).map(move |x| ramp(x, y))).collect();
+        // Quarter steps stored exactly as I32 with BSCALE 0.25 and a BZERO.
+        let scaling = Scaling { zero: -1000.0, scale: 0.25 };
+        let samples = quantize(&values, SampleFormat::I32, scaling);
+        let bytes = write_fits(&FitsImage {
+            width: 400,
+            height: 300,
+            channels: 1,
+            samples: &samples,
+            scaling,
+            blank: None,
+            cards: &[],
+        })
+        .unwrap();
+        let level = sample(Container::Fits, bytes);
+        assert_samples_the_ramp(&level);
+    }
+
+    #[test]
+    fn fits_blank_samples_are_left_out() {
+        let mut values = vec![500.0; 400 * 300];
+        let (origins, _) = patch_origins(400, 300, SampleGrid::DEFAULT).unwrap();
+        let (x, y) = origins[0];
+        values[(y * 400 + x) as usize] = 1.0;
+        let scaling = Scaling { zero: 32768.0, scale: 1.0 };
+        let mut samples = quantize(&values, SampleFormat::I16, scaling);
+        let blank_stored = (1.0 - scaling.zero) as i64;
+        assert!(crate::fixtures::set_integer(&mut samples, (y * 400 + x) as usize, blank_stored));
+        let bytes = write_fits(&FitsImage {
+            width: 400,
+            height: 300,
+            channels: 1,
+            samples: &samples,
+            scaling,
+            blank: Some(blank_stored),
+            cards: &[],
+        })
+        .unwrap();
+        let level = sample(Container::Fits, bytes);
+        assert_eq!(level.samples, 64 * 64 - 1);
+        assert_eq!(level.min, 500.0);
+    }
+
+    /// The ramp on channel 0 of a three-channel XISF; the others far brighter.
+    fn xisf_three_channels(storage: PixelStorage) -> Vec<u8> {
+        let mut values: Vec<f64> =
+            (0..300).flat_map(|y| (0..400).map(move |x| ramp(x, y))).collect();
+        values.extend(vec![60000.0; 400 * 300 * 2]);
+        let samples = quantize(&values, SampleFormat::F32, Scaling::IDENTITY);
+        let mut image = XisfImage::new(400, 300, 3, &samples);
+        image.storage = storage;
+        write_xisf(&image).unwrap()
+    }
+
+    #[test]
+    fn xisf_planar_samples_the_first_channel_at_its_coordinates() {
+        let level = sample(Container::Xisf, xisf_three_channels(PixelStorage::Planar));
+        assert_samples_the_ramp(&level);
+    }
+
+    #[test]
+    fn xisf_normal_samples_the_first_channel_at_its_coordinates() {
+        let level = sample(Container::Xisf, xisf_three_channels(PixelStorage::Normal));
+        assert_samples_the_ramp(&level);
     }
 
     #[test]
@@ -254,6 +365,11 @@ mod tests {
         assert_eq!(level.samples, 64 * 64);
     }
 
+    fn sample(container: Container, bytes: Vec<u8>) -> LevelSample {
+        sample_level(container, &mut Cursor::new(bytes), SampleGrid::DEFAULT, &NOT_CANCELED)
+            .unwrap()
+    }
+
     #[test]
     fn a_saturated_centre_does_not_move_the_median() {
         let bytes = fits_u16(400, 300, 200.0, 65535.0);
@@ -264,6 +380,7 @@ mod tests {
             &NOT_CANCELED,
         )
         .unwrap();
+        assert_eq!(level.max, 65535.0, "the centre was sampled");
         assert!((level.median - 200.0).abs() < 0.5, "median={}", level.median);
     }
 
@@ -278,11 +395,11 @@ mod tests {
 
     #[test]
     fn normalized_float_data_keeps_its_range_and_has_no_full_scale() {
-        let values = vec![0.035; 200 * 200];
+        let values = vec![0.035; 400 * 300];
         let samples = quantize(&values, SampleFormat::F32, Scaling::IDENTITY);
         let bytes = write_fits(&FitsImage {
-            width: 200,
-            height: 200,
+            width: 400,
+            height: 300,
             channels: 1,
             samples: &samples,
             scaling: Scaling::IDENTITY,
@@ -302,29 +419,9 @@ mod tests {
     }
 
     #[test]
-    fn xisf_normal_storage_samples_the_first_channel() {
-        let plane = 200 * 200;
-        let mut values = vec![1000.0; plane];
-        values.extend(vec![60000.0; plane * 2]);
-        let samples = quantize(&values, SampleFormat::U16, Scaling::IDENTITY);
-        let mut image = XisfImage::new(200, 200, 3, &samples);
-        image.storage = PixelStorage::Normal;
-        let bytes = write_xisf(&image).unwrap();
-        let level = sample_level(
-            Container::Xisf,
-            &mut Cursor::new(bytes),
-            SampleGrid::DEFAULT,
-            &NOT_CANCELED,
-        )
-        .unwrap();
-        assert!((level.median - 1000.0).abs() < 0.5, "median={}", level.median);
-        assert_eq!(level.full_scale, Some(65535.0));
-    }
-
-    #[test]
     fn compressed_xisf_is_not_sampled() {
-        let samples = StoredSamples::U16(vec![1000; 200 * 200]);
-        let mut image = XisfImage::new(200, 200, 1, &samples);
+        let samples = StoredSamples::U16(vec![1000; 400 * 300]);
+        let mut image = XisfImage::new(400, 300, 1, &samples);
         image.codec = Some(Codec::Zlib);
         let bytes = write_xisf(&image).unwrap();
         let error = sample_level(
@@ -341,6 +438,21 @@ mod tests {
     fn a_truncated_data_unit_is_malformed() {
         let mut bytes = fits_u16(400, 300, 500.0, 500.0);
         bytes.truncate(2880 + 1000);
+        let error = sample_level(
+            Container::Fits,
+            &mut Cursor::new(bytes),
+            SampleGrid::DEFAULT,
+            &NOT_CANCELED,
+        )
+        .unwrap_err();
+        assert!(matches!(error, PixelError::Malformed(_)), "{error}");
+    }
+
+    #[test]
+    fn a_data_unit_missing_only_unsampled_rows_is_malformed() {
+        let mut bytes = fits_u16(400, 300, 500.0, 500.0);
+        // The last 10 rows lie outside the inner 80%, so no patch reads them.
+        bytes.truncate(2880 + 400 * 290 * 2);
         let error = sample_level(
             Container::Fits,
             &mut Cursor::new(bytes),

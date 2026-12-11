@@ -104,6 +104,8 @@ pub fn decode_admitted<G>(
 pub(crate) struct RawLayout {
     /// Byte offset of the first plane's first sample.
     pub offset: u64,
+    /// Bytes of the whole data unit or attachment from `offset`.
+    pub data_bytes: u64,
     pub width: u32,
     pub height: u32,
     pub format: SampleFormat,

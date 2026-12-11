@@ -308,6 +308,7 @@ struct Basics {
     format: SampleFormat,
     position: u64,
     size: u64,
+    compression: Option<Compression>,
     storage: PixelStorage,
     byte_order: ByteOrder,
 }
@@ -339,6 +340,7 @@ fn basics(image: &ImageElement) -> Result<Basics, PixelError> {
     )?;
     let (position, size) =
         attachment(attribute("location").ok_or_else(|| malformed("XISF Image without location"))?)?;
+    let compression = attribute("compression").map(compression).transpose()?;
     let storage = match attribute("pixelStorage").unwrap_or("Planar") {
         "Planar" => PixelStorage::Planar,
         "Normal" => PixelStorage::Normal,
@@ -349,7 +351,18 @@ fn basics(image: &ImageElement) -> Result<Basics, PixelError> {
         "big" => ByteOrder::Big,
         other => return Err(malformed(format!("XISF byte order {other:?}"))),
     };
-    Ok(Basics { geometry, width, height, channels, format, position, size, storage, byte_order })
+    Ok(Basics {
+        geometry,
+        width,
+        height,
+        channels,
+        format,
+        position,
+        size,
+        compression,
+        storage,
+        byte_order,
+    })
 }
 
 /// Where the first plane's samples sit, from the header alone (spec 053).
@@ -358,13 +371,26 @@ pub(super) fn layout(
     reader: &mut dyn Read,
     canceled: &AtomicBool,
 ) -> Result<RawLayout, PixelError> {
-    let (header_bytes, _) = read_header(reader, canceled)?;
+    let (header_bytes, xml_len) = read_header(reader, canceled)?;
     let image = image_element(header_xml(&header_bytes)?)?;
-    if image.attributes.contains_key("compression") {
+    let Basics {
+        width,
+        height,
+        channels,
+        format,
+        position,
+        size,
+        compression,
+        storage,
+        byte_order,
+        ..
+    } = basics(&image)?;
+    if compression.is_some() {
         return Err(unsupported("XISF compressed data cannot be sampled without a full read"));
     }
-    let Basics { width, height, channels, format, position, size, storage, byte_order, .. } =
-        basics(&image)?;
+    if position < 16 + xml_len as u64 {
+        return Err(malformed("XISF attachment overlaps the header"));
+    }
     let expected =
         data_len(u64::from(width), u64::from(height), u64::from(channels), format, "XISF")?;
     if size != expected as u64 {
@@ -379,6 +405,7 @@ pub(super) fn layout(
     };
     Ok(RawLayout {
         offset: position,
+        data_bytes: size,
         width,
         height,
         format,
@@ -400,9 +427,18 @@ pub(super) fn decode<G>(
         .map_err(|error| malformed(format!("XISF header: {error}")))?;
     let image = image_element(header_xml(&header_bytes)?)?;
     let attribute = |name: &str| image.attributes.get(name).map(String::as_str);
-    let Basics { geometry, width, height, channels, format, position, size, storage, byte_order } =
-        basics(&image)?;
-    let compression = attribute("compression").map(compression).transpose()?;
+    let Basics {
+        geometry,
+        width,
+        height,
+        channels,
+        format,
+        position,
+        size,
+        compression,
+        storage,
+        byte_order,
+    } = basics(&image)?;
     let color_space = attribute("colorSpace").unwrap_or("Gray").to_owned();
     let recorded_bounds = attribute("bounds").map(bounds).transpose()?;
     let subblocks = attribute("subblocks").map(subblocks).transpose()?;

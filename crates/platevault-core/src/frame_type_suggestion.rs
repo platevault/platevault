@@ -35,9 +35,12 @@ pub const NORMALIZED_MAX: f64 = 1.5;
 /// Exposure at or below this is "at the camera minimum" when the camera's own
 /// minimum is unknown.
 pub const BIAS_MAX_EXPOSURE_S: f64 = 0.01;
-/// Flats in the research corpus ran 0.1-7 s; a flat-level frame exposed
-/// longer than this is anomalous and stays low confidence.
+/// Flats in the research corpus ran 0.1-7 s. A flat-level frame exposed
+/// longer than this is still a high-confidence flat (FR-003: the level is a
+/// lower bound, exposure only a confirmer), but its reason says so.
 pub const FLAT_MAX_EXPOSURE_S: f64 = 60.0;
+/// Sampled values below this rule out normalized [0,1] data.
+pub const NORMALIZED_MIN: f64 = -0.5;
 /// Float data above [0,1] is read against a 16-bit container.
 /// shortcut: assumes 16-bit raws stored as floats; upgrade when a float raw
 /// records its own range (research 078 open item #1).
@@ -187,7 +190,10 @@ pub fn suggest(measured: Measured) -> Suggestion {
         median_fraction,
         measured,
     };
-    if level.full_scale.is_none() && level.max <= NORMALIZED_MAX {
+    // Measured range, not BITPIX: float data or integers scaled by BSCALE
+    // into [0, 1] are both normalized (research 078 §4.3).
+    let container_fits_unit = level.full_scale.is_none_or(|full| full <= NORMALIZED_MAX);
+    if container_fits_unit && level.min >= NORMALIZED_MIN && level.max <= NORMALIZED_MAX {
         return build(
             Verdict::MasterOrProcessed,
             Confidence::Medium,
@@ -209,9 +215,9 @@ pub fn suggest(measured: Measured) -> Suggestion {
     let (verdict, confidence, conclusion) = if fraction >= FLAT_MIN_FRACTION {
         if exposure.is_some_and(|value| value > FLAT_MAX_EXPOSURE_S) {
             (
-                Verdict::OneOf(vec![Flat, Light]),
-                Confidence::Low,
-                "flat level at a long exposure: flat or light",
+                Verdict::Type(Flat),
+                Confidence::High,
+                "flat, at an unusually long exposure for a flat",
             )
         } else {
             (Verdict::Type(Flat), Confidence::High, "flat")
@@ -273,6 +279,13 @@ pub enum FrameOutcome {
     Skipped,
 }
 
+/// One session's deep-classify results, in frame order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeepClassifyReport {
+    pub session_id: String,
+    pub outcomes: Vec<FrameOutcome>,
+}
+
 /// Measures each frame with a sampled read and suggests its type. A frame it
 /// cannot measure is reported, not guessed; cancellation skips the rest.
 #[must_use]
@@ -280,8 +293,8 @@ pub fn deep_classify(
     request: &DeepClassifyRequest,
     frames: &[FrameToMeasure],
     canceled: &AtomicBool,
-) -> Vec<FrameOutcome> {
-    frames
+) -> DeepClassifyReport {
+    let outcomes = frames
         .iter()
         .map(|frame| {
             if canceled.load(Ordering::Acquire) {
@@ -297,7 +310,8 @@ pub fn deep_classify(
                 Err(error) => FrameOutcome::CouldNotMeasure(error.to_string()),
             }
         })
-        .collect()
+        .collect();
+    DeepClassifyReport { session_id: request.session_id.clone(), outcomes }
 }
 
 fn container(path: &Path) -> Option<Container> {
@@ -365,14 +379,44 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_level_at_a_long_exposure_stays_low_confidence() {
+    fn a_flat_level_at_a_long_exposure_is_a_flat_whose_reason_says_so() {
         let suggestion = suggest(raw(0.5 * 65535.0, Some(300.0)));
-        assert_eq!(
-            suggestion.verdict,
-            Verdict::OneOf(vec![SuggestedFrameType::Flat, SuggestedFrameType::Light])
-        );
-        assert_eq!(suggestion.confidence, Confidence::Low);
-        assert!(!suggestion.preselect());
+        assert_eq!(suggestion.verdict, Verdict::Type(SuggestedFrameType::Flat));
+        assert_eq!(suggestion.confidence, Confidence::High);
+        assert!(suggestion.reason.contains("unusually long"), "{}", suggestion.reason);
+    }
+
+    #[test]
+    fn integers_scaled_into_the_unit_range_are_normalized() {
+        // I16 with BZERO 0.5 and BSCALE 1/65535: full scale 1.0.
+        let suggestion = suggest(Measured {
+            level: LevelSample {
+                median: 0.03,
+                min: 0.01,
+                max: 0.8,
+                samples: 4096,
+                full_scale: Some(1.0),
+            },
+            exposure_s: Some(2.0),
+            camera_min_exposure_s: None,
+        });
+        assert_eq!(suggestion.verdict, Verdict::MasterOrProcessed);
+    }
+
+    #[test]
+    fn negative_float_data_is_not_called_normalized() {
+        let suggestion = suggest(Measured {
+            level: LevelSample {
+                median: -5.0,
+                min: -20.0,
+                max: -1.0,
+                samples: 4096,
+                full_scale: None,
+            },
+            exposure_s: Some(120.0),
+            camera_min_exposure_s: None,
+        });
+        assert_ne!(suggestion.verdict, Verdict::MasterOrProcessed);
     }
 
     #[test]
@@ -489,10 +533,10 @@ mod tests {
 
         fn write(dir: &Path, name: &str, level: f64) -> PathBuf {
             let scaling = Scaling { zero: 32768.0, scale: 1.0 };
-            let samples = quantize(&vec![level; 300 * 200], SampleFormat::I16, scaling);
+            let samples = quantize(&vec![level; 400 * 300], SampleFormat::I16, scaling);
             let bytes = write_fits(&FitsImage {
-                width: 300,
-                height: 200,
+                width: 400,
+                height: 300,
                 channels: 1,
                 samples: &samples,
                 scaling,
@@ -529,7 +573,9 @@ mod tests {
                 FrameToMeasure { path: raw, exposure_s: Some(1.0) },
                 FrameToMeasure { path: dir.path().join("missing.fits"), exposure_s: None },
             ];
-            let outcomes = deep_classify(&request(), &frames, &AtomicBool::new(false));
+            let report = deep_classify(&request(), &frames, &AtomicBool::new(false));
+            assert_eq!(report.session_id, "session-1");
+            let outcomes = report.outcomes;
             assert_eq!(outcomes.len(), 5);
             let FrameOutcome::Suggested(first) = &outcomes[0] else { panic!("{outcomes:?}") };
             assert_eq!(first.verdict, Verdict::Type(SuggestedFrameType::Flat));
@@ -545,8 +591,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let flat = write(dir.path(), "a.fits", 33000.0);
             let frames = [FrameToMeasure { path: flat, exposure_s: Some(1.0) }];
-            let outcomes = deep_classify(&request(), &frames, &AtomicBool::new(true));
-            assert_eq!(outcomes, vec![FrameOutcome::Skipped]);
+            let report = deep_classify(&request(), &frames, &AtomicBool::new(true));
+            assert_eq!(report.outcomes, vec![FrameOutcome::Skipped]);
         }
     }
 }

@@ -157,8 +157,16 @@ pub(super) fn layout(
     let Some(image) = primary(&header)? else {
         return Err(PixelError::Unsupported("FITS file without a primary image".into()));
     };
+    let data_bytes = data_len(
+        u64::from(image.width),
+        u64::from(image.height),
+        u64::from(image.channels),
+        image.format,
+        "FITS",
+    )? as u64;
     Ok(RawLayout {
         offset: header_len as u64,
+        data_bytes,
         width: image.width,
         height: image.height,
         format: image.format,
