@@ -374,6 +374,20 @@ pub fn position_unavailable(target: &TargetRecord) -> Option<WindowUnavailableRe
     position(target).err()
 }
 
+/// `target`'s separation from the Moon at `at` seen from `site`, in degrees;
+/// `None` when the Target has no usable position.
+///
+/// # Errors
+/// `InvalidInput` for an invalid site position.
+pub fn moon_separation_deg(
+    target: &TargetRecord,
+    site: &ObservingSite,
+    at: OffsetDateTime,
+) -> Result<Option<f64>, LibraryError> {
+    let Ok(position) = position(target) else { return Ok(None) };
+    Ok(Some(lunar_separation(position, at, &location(site)?).degrees()))
+}
+
 fn location(site: &ObservingSite) -> Result<Location, LibraryError> {
     // Elevation only moves the topocentric Moon by meters of parallax; an
     // unknown elevation computes at sea level.

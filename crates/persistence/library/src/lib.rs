@@ -222,6 +222,11 @@ pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
     InputQuery, ProjectDarkBasis,
 };
+#[cfg(all(test, unix))]
+extern crate self as persistence_library;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
 mod trash;
 pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedQuery};
 mod frame_thumbnails;
@@ -239,6 +244,8 @@ mod session_filters;
 mod storage;
 mod storage_overview;
 pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
+mod location_inventory;
+pub use location_inventory::LocationFootprint;
 mod targets_list;
 // Handoff profiles: the application a Project's View opens in.
 mod home;
@@ -1361,11 +1368,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_sessions(&self, query: &SessionQuery) -> Result<Vec<SessionSummary>> {
         let mut conn = self.reader().await?;
-        let mut rows = Vec::new();
-        for id in session_page(&mut conn, query).await? {
-            rows.push(load_session_row(&mut conn, id).await?);
-        }
-        summarize_rows(&mut conn, rows, Members::of(query.filter)).await
+        read_session_page(&mut conn, query, || async {}).await
     }
 
     /// The ids of the sessions [`Self::list_sessions`] returns for `query`, in
@@ -1375,7 +1378,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_session_ids(&self, query: &SessionQuery) -> Result<Vec<Uuid>> {
         let mut conn = self.reader().await?;
-        session_page(&mut conn, query).await
+        read_session_ids(&mut conn, query, || async {}).await
     }
 
     /// One session over its live frames: a Trashed frame is in none of its
@@ -1385,23 +1388,18 @@ impl Catalog {
     /// `NotFound` for an unknown session.
     pub async fn session(&self, id: Uuid) -> Result<SessionDetail> {
         let mut conn = self.reader().await?;
-        let mut row = load_session_row(&mut conn, id).await?;
-        let assets: Vec<Asset> = scoped_members(&mut conn, &mut row, Members::Live).await?;
-        let view = CaptureView::read(&mut conn, &[id], &assets).await?;
-        let members = view.members(&assets);
-        let associations = load_associations(&mut conn, id).await?;
-        let lineage = session_lineage(&mut conn, id).await?;
-        let successors = successors_of(&mut conn, &row).await?;
-        let summary = view.summary(row, &assets, successors, Members::Live);
-        Ok(SessionDetail { summary, assets, members, associations, lineage })
+        read_session_detail(&mut conn, id, || async {}).await
     }
 
     /// # Errors
     /// `NotFound` for an unknown session.
     pub async fn associations(&self, session_id: Uuid) -> Result<Vec<Association>> {
         let mut conn = self.reader().await?;
-        load_session_row(&mut conn, session_id).await?;
-        load_associations(&mut conn, session_id).await
+        let mut tx = conn.begin().await?;
+        load_session_row(&mut tx, session_id).await?;
+        let associations = load_associations(&mut tx, session_id).await?;
+        tx.commit().await?;
+        Ok(associations)
     }
 }
 
@@ -1489,11 +1487,22 @@ async fn listed_sessions(
     Ok(listed)
 }
 
-/// The page of listed session ids `query` selects, in list order.
-async fn session_page(conn: &mut SqliteConnection, query: &SessionQuery) -> Result<Vec<Uuid>> {
+/// The page of listed session ids `query` selects, in list order. The caller
+/// holds one read transaction across the listing and the filter reads.
+/// `between` runs after the listing; production passes a no-op.
+async fn session_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &SessionQuery,
+    between: F,
+) -> Result<Vec<Uuid>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let members = Members::of(query.filter);
     let listed =
         listed_sessions(conn, query.include_superseded, query.location_id, members).await?;
+    between().await;
     let listed = session_filters::retain(conn, query.filter, listed).await?;
     let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
     Ok(listed
@@ -1855,7 +1864,10 @@ impl Catalog {
     /// `NotFound` for an unknown target.
     pub async fn target(&self, id: Uuid) -> Result<TargetRecord> {
         let mut conn = self.reader().await?;
-        load_target(&mut conn, id).await
+        let mut tx = conn.begin().await?;
+        let record = load_target(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(record)
     }
 
     /// Saved targets matching every supplied filter: exact normalized alias keys
@@ -1873,7 +1885,9 @@ impl Catalog {
             area.validate()?;
         }
         let limit = usize::try_from(limit.min(MAX_PAGE)).unwrap_or(usize::MAX);
-        let mut conn = self.reader().await?;
+        // One snapshot: the ids and each target's row and aliases agree.
+        let mut reader = self.reader().await?;
+        let mut conn = reader.begin().await?;
         let mut ids: Option<BTreeSet<Uuid>> = None;
         if !alias_keys.is_empty() {
             let rows: Vec<String> = sqlx::query_scalar(
@@ -1908,6 +1922,7 @@ impl Catalog {
                 .cmp(&(&b.candidate.designation, b.candidate.id))
         });
         records.truncate(limit);
+        conn.commit().await?;
         Ok(records)
     }
 
@@ -2069,80 +2084,97 @@ impl Catalog {
     /// `NotFound` for an unknown target.
     pub async fn target_coverage(&self, target_id: Uuid) -> Result<TargetCoverage> {
         let mut conn = self.reader().await?;
-        load_target(&mut conn, target_id).await?;
-        let rows = sqlx::query(
-            "SELECT s.id, s.date_basis, a.state, a.evidence FROM associations a \
-             JOIN sessions s ON s.id = a.session_id WHERE a.kind = 'target' \
-             AND a.target_id = ?1 AND s.superseded_by IS NULL ORDER BY s.date_basis, s.id",
-        )
-        .bind(target_id.to_string())
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut counted = Vec::new();
-        let mut sessions = Vec::new();
-        for row in &rows {
-            let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-            let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
-            if !counts_as_confirmed(&state, &evidence) {
-                continue;
-            }
-            let session_id = parse_uuid(&row.try_get::<String, _>("id")?)?;
-            let date_basis: Option<String> = row.try_get("date_basis")?;
-            sessions.push(session_id);
-            // Retired copies stay as history and count toward no total.
-            for asset in current_member_assets(&mut conn, session_id).await? {
-                if asset.availability != Availability::Retired {
-                    counted.push((date_basis.clone(), session_id, asset));
-                }
-            }
-        }
-        let placement: HashMap<Uuid, (Option<String>, Uuid)> = counted
-            .iter()
-            .map(|(date, session, asset)| (asset.id, (date.clone(), *session)))
-            .collect();
-        let assets: Vec<Asset> = counted.into_iter().map(|(_, _, asset)| asset).collect();
-        let view = CaptureView::read(&mut conn, &sessions, &assets).await?;
-        let mut locations = BTreeSet::new();
-        let mut by_session: BTreeMap<(Option<String>, Uuid), Vec<CountedCapture>> = BTreeMap::new();
-        for (key, present) in view.group(&assets) {
-            locations.extend(present.iter().map(|asset| asset.location_id));
-            // Each logical capture counts once, on an available copy when there is one.
-            let Some(primary) = present.iter().min_by_key(|asset| {
-                (asset.availability != Availability::Available, asset.location_id, asset.id)
-            }) else {
-                continue;
-            };
-            let place = placement[&primary.id].clone();
-            let quality = view.quality(&key);
-            let verified_at =
-                if quality == ApplicableQuality::Usable { view.verified_at(&key) } else { None };
-            by_session.entry(place).or_default().push(CountedCapture {
-                asset: (*primary).clone(),
-                quality,
-                verified_at,
-            });
-        }
-        let mut contributions = Vec::new();
-        for ((date_basis, session_id), entries) in &by_session {
-            contributions.extend(contributions_for(
-                *session_id,
-                date_basis.as_ref(),
-                entries,
-                &view.candidates,
-            ));
-        }
-        let provisional = locations.iter().any(|id| view.location_provisional(*id))
-            || assets.iter().any(|asset| view.candidates.contains(&asset.id));
-        let last_verified_at =
-            oldest(contributions.iter().filter_map(|c| c.last_verified_at.as_ref()));
-        Ok(TargetCoverage {
-            target_id,
-            covered_location_ids: locations.into_iter().collect(),
-            provisional,
-            last_verified_at,
-            contributions,
-        })
+        read_target_coverage(&mut conn, target_id, || async {}).await
     }
+}
+
+// A target's coverage from one snapshot: the target, its sessions, their
+// members and quality evidence are read in one transaction, which ends before
+// the totals are computed, so a session that switches Target or a decision made
+// mid-read cannot count toward a total that never existed. `between` runs after
+// the sessions are selected; production passes a no-op.
+async fn read_target_coverage<F, Fut>(
+    conn: &mut SqliteConnection,
+    target_id: Uuid,
+    between: F,
+) -> Result<TargetCoverage>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    load_target(&mut tx, target_id).await?;
+    let rows = sqlx::query(
+        "SELECT s.id, s.date_basis, a.state, a.evidence FROM associations a \
+         JOIN sessions s ON s.id = a.session_id WHERE a.kind = 'target' \
+         AND a.target_id = ?1 AND s.superseded_by IS NULL ORDER BY s.date_basis, s.id",
+    )
+    .bind(target_id.to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    between().await;
+    let mut counted = Vec::new();
+    let mut sessions = Vec::new();
+    for row in &rows {
+        let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
+        let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
+        if !counts_as_confirmed(&state, &evidence) {
+            continue;
+        }
+        let session_id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        let date_basis: Option<String> = row.try_get("date_basis")?;
+        sessions.push(session_id);
+        // Retired copies stay as history and count toward no total.
+        for asset in current_member_assets(&mut tx, session_id).await? {
+            if asset.availability != Availability::Retired {
+                counted.push((date_basis.clone(), session_id, asset));
+            }
+        }
+    }
+    let placement: HashMap<Uuid, (Option<String>, Uuid)> =
+        counted.iter().map(|(date, session, asset)| (asset.id, (date.clone(), *session))).collect();
+    let assets: Vec<Asset> = counted.into_iter().map(|(_, _, asset)| asset).collect();
+    let view = CaptureView::read(&mut tx, &sessions, &assets).await?;
+    tx.commit().await?;
+    let mut locations = BTreeSet::new();
+    let mut by_session: BTreeMap<(Option<String>, Uuid), Vec<CountedCapture>> = BTreeMap::new();
+    for (key, present) in view.group(&assets) {
+        locations.extend(present.iter().map(|asset| asset.location_id));
+        // Each logical capture counts once, on an available copy when there is one.
+        let Some(primary) = present.iter().min_by_key(|asset| {
+            (asset.availability != Availability::Available, asset.location_id, asset.id)
+        }) else {
+            continue;
+        };
+        let place = placement[&primary.id].clone();
+        let quality = view.quality(&key);
+        let verified_at =
+            if quality == ApplicableQuality::Usable { view.verified_at(&key) } else { None };
+        by_session.entry(place).or_default().push(CountedCapture {
+            asset: (*primary).clone(),
+            quality,
+            verified_at,
+        });
+    }
+    let mut contributions = Vec::new();
+    for ((date_basis, session_id), entries) in &by_session {
+        contributions.extend(contributions_for(
+            *session_id,
+            date_basis.as_ref(),
+            entries,
+            &view.candidates,
+        ));
+    }
+    let provisional = locations.iter().any(|id| view.location_provisional(*id))
+        || assets.iter().any(|asset| view.candidates.contains(&asset.id));
+    let last_verified_at = oldest(contributions.iter().filter_map(|c| c.last_verified_at.as_ref()));
+    Ok(TargetCoverage {
+        target_id,
+        covered_location_ids: locations.into_iter().collect(),
+        provisional,
+        last_verified_at,
+        contributions,
+    })
 }
 
 impl Catalog {
@@ -3729,18 +3761,7 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn list_targets(&self, offset: u32, limit: u32) -> Result<Vec<TargetRecord>> {
         let mut conn = self.reader().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM targets ORDER BY designation, id LIMIT ?1 OFFSET ?2",
-        )
-        .bind(i64::from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) }))
-        .bind(i64::from(offset))
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut records = Vec::with_capacity(ids.len());
-        for id in ids {
-            records.push(load_target(&mut conn, parse_uuid(&id)?).await?);
-        }
-        Ok(records)
+        read_target_page(&mut conn, offset, limit, || async {}).await
     }
 }
 
@@ -4650,6 +4671,101 @@ where
     }
     tx.commit().await?;
     Ok(operations)
+}
+
+// One page of Sessions read in one read transaction, so a commit between the
+// page query and the session rows (an association, a regroup) cannot mix them.
+// `between` runs after the page query; production passes a no-op.
+async fn read_session_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &SessionQuery,
+    between: F,
+) -> Result<Vec<SessionSummary>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let ids = session_page(&mut tx, query, || async {}).await?;
+    between().await;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.push(load_session_row(&mut tx, id).await?);
+    }
+    let summaries = summarize_rows(&mut tx, rows, Members::of(query.filter)).await?;
+    tx.commit().await?;
+    Ok(summaries)
+}
+
+// One page of Sessions ids from one snapshot, so a filter (a confirmed Target,
+// a Project, calibration) is judged on the same commit as the listing. `between`
+// runs after the listing; production passes a no-op.
+async fn read_session_ids<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &SessionQuery,
+    between: F,
+) -> Result<Vec<Uuid>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let ids = session_page(&mut tx, query, between).await?;
+    tx.commit().await?;
+    Ok(ids)
+}
+
+// One session's row, members and associations from one snapshot (see
+// `read_session_page`). `between` runs after the session row is read.
+async fn read_session_detail<F, Fut>(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    between: F,
+) -> Result<SessionDetail>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let mut row = load_session_row(&mut tx, id).await?;
+    between().await;
+    let assets: Vec<Asset> = scoped_members(&mut tx, &mut row, Members::Live).await?;
+    let view = CaptureView::read(&mut tx, &[id], &assets).await?;
+    let members = view.members(&assets);
+    let associations = load_associations(&mut tx, id).await?;
+    let lineage = session_lineage(&mut tx, id).await?;
+    let successors = successors_of(&mut tx, &row).await?;
+    tx.commit().await?;
+    let summary = view.summary(row, &assets, successors, Members::Live);
+    Ok(SessionDetail { summary, assets, members, associations, lineage })
+}
+
+// One page of saved targets, their rows and aliases from one snapshot (see
+// `read_session_page`). `between` runs after the id query.
+async fn read_target_page<F, Fut>(
+    conn: &mut SqliteConnection,
+    offset: u32,
+    limit: u32,
+    between: F,
+) -> Result<Vec<TargetRecord>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM targets ORDER BY designation, id LIMIT ?1 OFFSET ?2")
+            .bind(i64::from(if limit == 0 { MAX_PAGE } else { limit.min(MAX_PAGE) }))
+            .bind(i64::from(offset))
+            .fetch_all(&mut *tx)
+            .await?;
+    between().await;
+    let mut records = Vec::with_capacity(ids.len());
+    for id in ids {
+        records.push(load_target(&mut tx, parse_uuid(&id)?).await?);
+    }
+    tx.commit().await?;
+    Ok(records)
 }
 
 // One read transaction for the whole Activity page: a scan's state, issues and
@@ -8431,6 +8547,220 @@ mod tests {
         let detail = catalog.session(sessions[0].session.id).await.unwrap();
         assert!(detail.members.iter().all(|member| member.duplicate_candidate));
         assert_eq!((reads("location_provisional"), reads("candidates")), (2, 1));
+    }
+
+    fn snapshot_target(designation: &str) -> TargetCandidate {
+        TargetCandidate {
+            id: Uuid::new_v4(),
+            designation: designation.into(),
+            aliases: vec![platevault_model::TargetAlias {
+                text: designation.into(),
+                normalized: designation.to_lowercase(),
+                kind: "designation".into(),
+                provenance: Provenance::User,
+            }],
+            common_name: None,
+            object_type: "nebula".into(),
+            coordinates: None,
+            provenance: Provenance::User,
+            provider_id: None,
+            angular_size: None,
+            catalogues: Vec::new(),
+        }
+    }
+
+    /// A Target confirmed between a Sessions read's queries must not show: the
+    /// listed and detailed session keep the revision and associations it had
+    /// when the read began.
+    #[tokio::test]
+    async fn session_reads_take_one_snapshot_across_a_concurrent_association() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let before =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let expected = || ExpectedSession {
+            session_id: before.id,
+            grouping_revision: before.grouping_revision,
+            decision_revision: before.decision_revision,
+        };
+
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_session_page(&mut conn, &SessionQuery::default(), || async {
+            catalog.associate_target(&[expected()], target.candidate.id).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            listed[0].session.decision_revision, before.decision_revision,
+            "the page lists a revision committed after its query"
+        );
+
+        let current = catalog.session(before.id).await.unwrap().summary.session;
+        let mut conn = catalog.reader().await.unwrap();
+        let detail = read_session_detail(&mut conn, before.id, || async {
+            let again = ExpectedSession {
+                session_id: current.id,
+                grouping_revision: current.grouping_revision,
+                decision_revision: current.decision_revision,
+            };
+            let other = catalog.save_target(&snapshot_target("M 31"), None).await.unwrap();
+            catalog.associate_target(&[again], other.candidate.id).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(detail.summary.session.decision_revision, current.decision_revision);
+        assert_eq!(
+            detail.associations.iter().map(|a| a.subject_id).collect::<Vec<_>>(),
+            vec![Some(target.candidate.id)],
+            "the detail carries an association committed after its row"
+        );
+        let fresh = catalog.session(before.id).await.unwrap();
+        assert_ne!(
+            fresh.associations[0].subject_id,
+            Some(target.candidate.id),
+            "a fresh read sees the replacement"
+        );
+        catalog.close().await.unwrap();
+    }
+
+    /// A filtered Sessions id page judges each listed session on the commit
+    /// its listing read: a Target confirmed, or calibration declined, after the
+    /// listing must not drop the session from its "Needs a Target" or "Needs
+    /// calibration" page.
+    #[tokio::test]
+    async fn filtered_session_ids_take_one_snapshot_across_a_concurrent_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let session =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let needs_target =
+            SessionQuery { filter: Some(SessionFilter::NeedsTarget), ..SessionQuery::default() };
+        assert_eq!(catalog.list_session_ids(&needs_target).await.unwrap(), vec![session.id]);
+
+        let mut conn = catalog.reader().await.unwrap();
+        let ids = read_session_ids(&mut conn, &needs_target, || async {
+            let expected = ExpectedSession {
+                session_id: session.id,
+                grouping_revision: session.grouping_revision,
+                decision_revision: session.decision_revision,
+            };
+            catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(ids, vec![session.id], "the filter read a Target confirmed after the listing");
+        assert_eq!(catalog.list_session_ids(&needs_target).await.unwrap(), Vec::<Uuid>::new());
+
+        let needs_calibration = SessionQuery {
+            filter: Some(SessionFilter::NeedsCalibration),
+            ..SessionQuery::default()
+        };
+        assert_eq!(catalog.list_session_ids(&needs_calibration).await.unwrap(), vec![session.id]);
+        let mut conn = catalog.reader().await.unwrap();
+        let ids = read_session_ids(&mut conn, &needs_calibration, || async {
+            for kind in [
+                platevault_model::InputKind::Bias,
+                platevault_model::InputKind::Dark,
+                platevault_model::InputKind::Flat,
+            ] {
+                let generation =
+                    catalog.session_calibration(session.id).await.unwrap().calibration.generation;
+                catalog.decline_calibration(&[(session.id, generation)], kind).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(ids, vec![session.id], "the filter read calibration declined after the listing");
+        assert_eq!(catalog.list_session_ids(&needs_calibration).await.unwrap(), Vec::<Uuid>::new());
+        catalog.close().await.unwrap();
+    }
+
+    /// Coverage read across a session switching Target and a quality change
+    /// totals the target as it stood when the read began.
+    #[tokio::test]
+    async fn target_coverage_reads_one_snapshot_across_a_target_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let other = catalog.save_target(&snapshot_target("M 31"), None).await.unwrap();
+        let session =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let expected = ExpectedSession {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
+        };
+        catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+        let before = catalog.target_coverage(target.candidate.id).await.unwrap();
+        assert!(!before.contributions.is_empty(), "the session counts toward the target");
+        let as_json = |coverage: &TargetCoverage| serde_json::to_value(coverage).unwrap();
+
+        let mut conn = catalog.reader().await.unwrap();
+        let during = read_target_coverage(&mut conn, target.candidate.id, || async {
+            let current = catalog.session(session.id).await.unwrap().summary.session;
+            let again = ExpectedSession {
+                session_id: current.id,
+                grouping_revision: current.grouping_revision,
+                decision_revision: current.decision_revision,
+            };
+            catalog.associate_target(&[again], other.candidate.id).await.unwrap();
+            let mut writer = catalog.writer.lock().await;
+            sqlx::query("UPDATE assets SET quality = ?1")
+                .bind(to_text(&Quality::Unusable).unwrap())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(as_json(&during), as_json(&before), "coverage mixed commits");
+        let switched = catalog.target_coverage(other.candidate.id).await.unwrap();
+        assert_ne!(
+            as_json(&switched)["contributions"],
+            as_json(&before)["contributions"],
+            "the writer moved the session and changed its quality"
+        );
+        assert!(catalog
+            .target_coverage(target.candidate.id)
+            .await
+            .unwrap()
+            .contributions
+            .is_empty());
+        catalog.close().await.unwrap();
+    }
+
+    /// A target edited between the Targets page's id query and its record reads
+    /// must not show: the page lists each target as it was when the read began.
+    #[tokio::test]
+    async fn target_page_reads_one_snapshot_across_a_concurrent_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+        let saved = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let mut conn = catalog.reader().await.unwrap();
+        let listed = read_target_page(&mut conn, 0, 10, || async {
+            let mut edited = saved.candidate.clone();
+            edited.designation = "NGC 7000 edited".into();
+            edited.aliases.push(platevault_model::TargetAlias {
+                text: "North America".into(),
+                normalized: "north america".into(),
+                kind: "common".into(),
+                provenance: Provenance::User,
+            });
+            catalog.save_target(&edited, Some(saved.decision_revision)).await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(listed, vec![saved], "the page lists a target edited after its query");
+        catalog.close().await.unwrap();
     }
 
     fn observed_asset(location_id: Uuid, last_observed_at: &str) -> Asset {

@@ -168,3 +168,14 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
     }
     Ok(normalized)
 }
+
+/// A FILTER value a rig's Not now set aside (PLAN-EQ-FR-04, PLAN-EQ-AC-04):
+/// Settings → Equipment lists it under Hidden instead of as a notice. It
+/// changes no filter list, session or observation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RigHiddenFilter {
+    pub equipment_id: Uuid,
+    pub value: String,
+}

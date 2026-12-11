@@ -67,10 +67,10 @@ pub struct SiteInput {
     pub elevation_m: Option<f64>,
     pub time_zone: String,
     /// Degrees above the horizon a Target must clear to count as visible or
-    /// rising (contract `plan-criteria-ipc.md` v3); a request without it
-    /// saves 0.
+    /// rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+    /// floor on an edit and saves 0 for a new site.
     #[serde(default)]
-    pub obstruction_floor_deg: f64,
+    pub obstruction_floor_deg: Option<f64>,
 }
 
 impl SiteInput {
@@ -112,15 +112,13 @@ impl SiteInput {
                 "timeZone: a site needs an IANA time-zone name",
             ));
         }
-        if !self.obstruction_floor_deg.is_finite()
-            || !(0.0..90.0).contains(&self.obstruction_floor_deg)
+        if let Some(floor) = self
+            .obstruction_floor_deg
+            .filter(|floor| !floor.is_finite() || !(0.0..90.0).contains(floor))
         {
             return Err(LibraryError::invalid_field(
                 "obstructionFloorDeg",
-                format!(
-                    "obstructionFloorDeg {} is not a finite altitude in [0, 90)",
-                    self.obstruction_floor_deg
-                ),
+                format!("obstructionFloorDeg {floor} is not a finite altitude in [0, 90)"),
             ));
         }
         Ok(())
@@ -1037,7 +1035,88 @@ pub struct CalendarExportReview {
     pub suggested_file_name: String,
 }
 
-/// The synced calendar file an export wrote.
+/// The Planned view's export request (PLAN-FR-04): every Planned Target's
+/// windows at one site over one night range, under explicit criteria.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlanCalendarQuery {
+    pub site_id: Uuid,
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub first_night: Date,
+    pub nights: u32,
+    pub criteria: PlanCriteria,
+    /// As [`WindowQuery::moon_curves`].
+    #[serde(default)]
+    pub moon_curves: Option<crate::RigSelection>,
+}
+
+impl PlanCalendarQuery {
+    /// One Planned Target's window request.
+    #[must_use]
+    pub fn for_target(&self, target_id: Uuid) -> WindowQuery {
+        WindowQuery {
+            target_id,
+            site_id: self.site_id,
+            first_night: self.first_night,
+            nights: self.nights,
+            criteria: self.criteria,
+            moon_curves: self.moon_curves,
+        }
+    }
+}
+
+/// A Planned Target by id and designation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlannedTarget {
+    pub target_id: Uuid,
+    pub designation: String,
+}
+
+/// A read-only review of the Planned view's export (PLAN-FR-04): one snapshot
+/// per Planned Target with a window, all at one site and night range, written
+/// as one `.ics`. Export repeats the request with its digest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlanCalendarReview {
+    /// Every Planned Target, with a window in these nights or not, in id order.
+    pub planned: Vec<PlannedTarget>,
+    /// One per Planned Target with a window; each snapshot's windows in time order.
+    pub snapshots: Vec<CalendarSnapshot>,
+    pub snapshot_digest: String,
+    pub suggested_file_name: String,
+    /// Each night of the range, in order, with its darkness at the query's
+    /// site and darkness level: where the Planned view draws each window.
+    pub nights: Vec<PlanNight>,
+    /// Each window's separation from the Moon at its midpoint, by key.
+    pub moon_separations: Vec<WindowMoonSeparation>,
+}
+
+/// One night of a [`PlanCalendarReview`]'s range.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlanNight {
+    /// The site-local evening date.
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub night: Date,
+    /// Absent on a night never dark at the criteria's level.
+    pub darkness: Option<DarknessWindow>,
+}
+
+/// A planned window's separation from the Moon at the window's midpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct WindowMoonSeparation {
+    pub key: WindowKey,
+    pub moon_separation_deg: f64,
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]

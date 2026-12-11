@@ -322,6 +322,7 @@ version = "0.1.0"
 dependencies = [
  "app_core_cache",
  "app_core_errors",
+ "async-trait",
  "audit",
  "contracts_core",
  "domain_core",
@@ -1575,6 +1576,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "winreg 0.56.0",
  "workflow_artifacts",
  "workflow_profiles",
 ]

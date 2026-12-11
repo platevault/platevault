@@ -44,7 +44,7 @@ fn backyard_input() -> SiteInput {
         longitude_deg: 5.12,
         elevation_m: Some(5.0),
         time_zone: "Europe/Amsterdam".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     }
 }
 
@@ -55,7 +55,7 @@ fn athens_input() -> SiteInput {
         longitude_deg: 23.73,
         elevation_m: Some(100.0),
         time_zone: "Europe/Athens".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     }
 }
 
@@ -528,8 +528,10 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
 async fn corrupt_home_criteria_fail_the_read() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    catalog.save_home_criteria(1, &criteria()).await.unwrap();
-    let stale = catalog.save_home_criteria(1, &criteria()).await.unwrap_err();
+    // Home stores no flat Moon rule.
+    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria() };
+    catalog.save_home_criteria(1, &home).await.unwrap();
+    let stale = catalog.save_home_criteria(1, &home).await.unwrap_err();
     conflict_at(&stale, HOME_CRITERIA_ID, 2);
     catalog.close().await.unwrap();
     for stored in [r#""not a curve set""#, "[]"] {

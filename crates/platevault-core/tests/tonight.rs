@@ -35,7 +35,7 @@ async fn site(library: &Library, name: &str) -> Uuid {
         longitude_deg: BACKYARD.1,
         elevation_m: None,
         time_zone: "Europe/Amsterdam".into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     };
     library.save_site(None, None, &input).await.unwrap().site.id
 }

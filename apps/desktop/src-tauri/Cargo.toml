@@ -107,6 +107,8 @@ gtk = "0.18"
 # it, through the Windows removal notices of the dedicated FFI crate.
 [target.'cfg(windows)'.dependencies]
 platevault_eject_windows = { path = "../../../crates/platevault-eject-windows" }
+# astro_plan-y03ah: the read-only Developer Mode status.
+winreg = "0.56.0"
 
 [dev-dependencies]
 # The `test` feature gates the `tauri::test` module (mock runtime, IPC

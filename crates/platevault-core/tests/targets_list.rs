@@ -132,7 +132,7 @@ async fn site(library: &Library, name: &str, (lat, lon): (f64, f64), zone: &str)
         longitude_deg: lon,
         elevation_m: None,
         time_zone: zone.into(),
-        obstruction_floor_deg: 0.0,
+        obstruction_floor_deg: None,
     };
     library.save_site(None, None, &input).await.unwrap().site.id
 }
@@ -147,9 +147,12 @@ fn criteria(moon: MoonCriterion) -> PlanCriteria {
 }
 
 /// Store `criteria` as Home's criteria, the one source the Targets list reads.
+/// Home stores no flat Moon rule (the library's band curves grade the Moon),
+/// so a flat rule here is dropped before the save, which refuses one.
 async fn store_criteria(library: &Library, criteria: PlanCriteria) {
     let current = library.home_criteria().await.unwrap().revision;
-    library.save_home_criteria(current, &criteria).await.unwrap();
+    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria };
+    library.save_home_criteria(current, &home).await.unwrap();
 }
 
 fn query(show: TargetsShow, site: Option<Uuid>, night: Date) -> TargetsQuery {

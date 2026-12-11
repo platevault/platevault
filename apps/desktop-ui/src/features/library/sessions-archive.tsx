@@ -104,7 +104,10 @@ export function ArchiveSessionsDialog({
   })
   const offline = target !== undefined && target.availability !== "available"
   const lowOnSpace = target?.freeBytes != null && target.freeBytes < bytes
-  const refusal = target && offline ? m.wrapup_destination_refused({ name: target.name, reason: m.wrapup_destination_not_online() }) : null
+  // The review names the destination's own refusal (unwritable, another volume at its path); sessions never carry it.
+  const own = selection?.destinationRefusal ?? null
+  const reason = offline ? m.wrapup_destination_not_online() : own ? reasonText(m, own.code) : null
+  const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const label = m.wrapup_archive_title()
   const blocked = (reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
   const unavailable: Action["unavailable"] = !locations.data

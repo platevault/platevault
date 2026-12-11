@@ -15,10 +15,18 @@
  *   link is the way in.
  * - A legend under the grid names the four figures, so the cells need no
  *   tooltips.
+ *
+ * NightWeek (astro_plan-wht8p) is the same calendar for a plan: a run of
+ * nights side by side, one column each, every column listing its lines (a
+ * Target's window on the Planned view) in the NightCalendar cell's frame.
+ * Each line shows its colour beside its name, so colour is never the only
+ * cue, its detail and time, and a bar placing it inside the night's dark
+ * period; hover and focus open its card. Columns keep a minimum width, so
+ * a narrow window scrolls sideways and never folds the nights (Q35).
  */
 import { Link } from "@tanstack/react-router"
 import { CalendarCheck, Clock, Goal } from "lucide-react"
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import type { StepLink } from "@/components/app/contracts"
 import { Preview } from "@/components/app/previews"
@@ -108,6 +116,56 @@ function nightName(m: Messages, n: CalendarNight, date: string): string {
   })
 }
 
+/** A calendar cell's frame: the size, padding and type every night shares. */
+const CELL = "min-h-16 rounded-md p-1.5 text-xs tabular-nums"
+
+interface CalendarFrameProps {
+  label: string
+  /** The nights, one array per row; every row has the same length. */
+  rows: string[][]
+  /** Each row's column template, a Tailwind `grid-cols-*` class. */
+  columns: string
+  /** A column's heading from the first row's night: its visible text and its accessible name. */
+  header: (night: string) => { text: string; name: string }
+  cell: (night: string) => ReactNode
+  /**
+   * With a key handler the frame is a WAI-ARIA grid that owns the arrow keys
+   * (NightCalendar); without one it is a table whose cells hold ordinary
+   * controls (NightWeek).
+   */
+  onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void
+  frameRef?: RefObject<HTMLDivElement | null>
+  style?: CSSProperties
+}
+
+/** The calendar grid NightCalendar and NightWeek share: a header row of nights, then one row per run of nights. */
+function CalendarFrame({ label, rows, columns, header, cell, onKeyDown, frameRef, style }: CalendarFrameProps) {
+  const grid = onKeyDown !== undefined
+  return (
+    <div ref={frameRef} role={grid ? "grid" : "table"} aria-label={label} onKeyDown={onKeyDown} className="grid gap-1" style={style}>
+      <div role="row" className={cn("grid gap-1", columns)}>
+        {rows[0]!.map((night) => {
+          const { text, name } = header(night)
+          return (
+            <span key={night} role="columnheader" aria-label={name} className="truncate text-center text-xs text-muted-foreground">
+              {text}
+            </span>
+          )
+        })}
+      </div>
+      {rows.map((row) => (
+        <div key={row[0]} role="row" className={cn("grid gap-1", columns)}>
+          {row.map((night) => (
+            <span key={night} role={grid ? "gridcell" : "cell"} className="flex min-w-0 flex-col">
+              {cell(night)}
+            </span>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function NightCalendar({ label, today, nights }: NightCalendarProps) {
   const m = useMessages()
   const weekStart = WEEK_START[getLocale()]
@@ -140,67 +198,51 @@ export function NightCalendar({ label, today, nights }: NightCalendarProps) {
   if (weeks.length === 0) return null
   return (
     <div className="grid gap-2" data-night-calendar="">
-      <div ref={grid} role="grid" aria-label={label} onKeyDown={onKeyDown} className="grid gap-1">
-        <div role="row" className="grid grid-cols-7 gap-1">
-          {weeks[0]!.map((night) => (
-            <span key={night} role="columnheader" aria-label={weekdayLong.format(atNoon(night))} className="truncate text-center text-xs text-muted-foreground">
-              {weekday.format(atNoon(night))}
-            </span>
-          ))}
-        </div>
-        {weeks.map((week) => (
-          <div key={week[0]} role="row" className="grid grid-cols-7 gap-1">
-            {week.map((night) => {
-              const entry = byNight.get(night)
-              const day = Number(night.slice(8, 10))
-              if (!entry) {
-                return (
-                  <span key={night} role="gridcell" className="flex min-h-16 items-start rounded-md p-1.5 text-xs text-muted-foreground tabular-nums">
-                    {day}
-                  </span>
-                )
-              }
-              const date = full.format(atNoon(night))
-              const trigger = (
-                <Link
-                  to={entry.link.to as never}
-                  params={entry.link.params as never}
-                  search={entry.link.search as never}
-                  data-night={night}
-                  tabIndex={night === current ? 0 : -1}
-                  aria-label={nightName(m, entry, date)}
-                  aria-current={night === today ? "date" : undefined}
-                  onFocus={() => setFocus(night)}
-                  className={cn(
-                    "flex min-h-16 min-w-0 flex-col gap-0.5 rounded-md border p-1.5 text-xs tabular-nums transition-colors hover:bg-muted",
-                    night === today ? "border-ring" : "border-border",
-                  )}
-                >
-                  <span className="flex items-center justify-between gap-1">
-                    <span className="font-medium">{day}</span>
-                    <MoonPhase illuminationPct={entry.moon.illuminationPct} waxing={entry.waxing} />
-                  </span>
-                  <span className="flex min-w-0 items-center gap-0.5 text-muted-foreground">
-                    <Clock aria-hidden="true" className="size-3 shrink-0" />
-                    <span className="truncate">{entry.darkS === null ? "–" : formatHours(entry.darkS)}</span>
-                  </span>
-                  <span className="flex flex-wrap items-center gap-x-1.5">
-                    <Figure icon={Goal} value={entry.goals} />
-                    <Figure icon={CalendarCheck} value={entry.planned} />
-                  </span>
-                </Link>
-              )
-              return (
-                <span key={night} role="gridcell" className="min-w-0">
-                  <Preview trigger={trigger} title={date}>
-                    {entry.card}
-                  </Preview>
-                </span>
-              )
-            })}
-          </div>
-        ))}
-      </div>
+      <CalendarFrame
+        label={label}
+        rows={weeks}
+        frameRef={grid}
+        onKeyDown={onKeyDown}
+        columns="grid-cols-7"
+        header={(night) => ({ text: weekday.format(atNoon(night)), name: weekdayLong.format(atNoon(night)) })}
+        cell={(night) => {
+          const entry = byNight.get(night)
+          const day = Number(night.slice(8, 10))
+          if (!entry) return <span className={cn(CELL, "flex items-start text-muted-foreground")}>{day}</span>
+          const date = full.format(atNoon(night))
+          const trigger = (
+            <Link
+              to={entry.link.to as never}
+              params={entry.link.params as never}
+              search={entry.link.search as never}
+              data-night={night}
+              tabIndex={night === current ? 0 : -1}
+              aria-label={nightName(m, entry, date)}
+              aria-current={night === today ? "date" : undefined}
+              onFocus={() => setFocus(night)}
+              className={cn(CELL, "flex min-w-0 flex-col gap-0.5 border transition-colors hover:bg-muted", night === today ? "border-ring" : "border-border")}
+            >
+              <span className="flex items-center justify-between gap-1">
+                <span className="font-medium">{day}</span>
+                <MoonPhase illuminationPct={entry.moon.illuminationPct} waxing={entry.waxing} />
+              </span>
+              <span className="flex min-w-0 items-center gap-0.5 text-muted-foreground">
+                <Clock aria-hidden="true" className="size-3 shrink-0" />
+                <span className="truncate">{entry.darkS === null ? "–" : formatHours(entry.darkS)}</span>
+              </span>
+              <span className="flex flex-wrap items-center gap-x-1.5">
+                <Figure icon={Goal} value={entry.goals} />
+                <Figure icon={CalendarCheck} value={entry.planned} />
+              </span>
+            </Link>
+          )
+          return (
+            <Preview trigger={trigger} title={date}>
+              {entry.card}
+            </Preview>
+          )
+        }}
+      />
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground" data-calendar-legend="">
         <span className="inline-flex items-center gap-1">
           <MoonPhase illuminationPct={50} waxing />
@@ -252,5 +294,105 @@ export function MoonPhase({ illuminationPct, waxing }: { illuminationPct: number
       <circle r={r} className="fill-muted stroke-muted-foreground" strokeWidth={1} />
       {lit > 0.01 ? <path d={`M 0 ${-r} A ${r} ${r} 0 0 ${limb} 0 ${r} A ${rx} ${r} 0 0 ${terminator} 0 ${-r} Z`} className="fill-muted-foreground" /> : null}
     </svg>
+  )
+}
+
+/**
+ * The chart palette for NightWeek's lines: a line's colour is its index here.
+ * Only the chart entries that reach 3:1 against the cell and the bar's track
+ * in the light and dark themes (scripts/contrast-pairs.test.mjs); the name
+ * beside each colour tells two lines apart when they share one.
+ */
+export const WEEK_COLOURS = ["bg-chart-1", "bg-chart-3", "bg-chart-5"] as const
+
+export interface WeekLine {
+  /** Unique in the week. */
+  id: string
+  name: string
+  /** Beside the name: a band. */
+  detail: string | null
+  /** The time range, in the site's zone. */
+  time: string
+  /** Index into WEEK_COLOURS: keep it per thing, so it reads the same on every night. */
+  colour: number
+  /** Where the line sits in the night's dark period, in percent of the track; null draws no bar. */
+  bar: { left: number; width: number } | null
+  card: ReactNode
+  onOpen: () => void
+}
+
+export interface WeekNight {
+  /** `YYYY-MM-DD`. */
+  night: string
+  lines: WeekLine[]
+}
+
+/** Where `span` sits inside `dark`, in percent of the dark period, clipped to it. */
+export function darkPlacement(span: { startUtc: string; endUtc: string }, dark: { startUtc: string; endUtc: string }): { left: number; width: number } {
+  const start = Date.parse(dark.startUtc)
+  const length = Date.parse(dark.endUtc) - start
+  if (!(length > 0)) return { left: 0, width: 100 }
+  const at = (iso: string) => Math.min(100, Math.max(0, ((Date.parse(iso) - start) / length) * 100))
+  const left = at(span.startUtc)
+  return { left, width: Math.max(at(span.endUtc) - left, 1) }
+}
+
+export function NightWeek({ label, nights }: { label: string; nights: WeekNight[] }) {
+  const short = dateFormat({ weekday: "short", day: "numeric", month: "short" })
+  const long = dateFormat({ weekday: "long", day: "numeric", month: "long" })
+  if (nights.length === 0) return null
+  const byNight = new Map(nights.map((n) => [n.night, n]))
+  return (
+    // A scrolling region takes focus, so the keyboard scrolls it too (WCAG 2.1.1).
+    <section aria-label={label} tabIndex={0} data-night-week="" className="min-h-0 overflow-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring">
+      {/* 12rem keeps a readable name beside its band and time; narrower, the week scrolls instead. */}
+      <div className="min-w-[calc(var(--week-nights)*12rem+(var(--week-nights)-1)*0.25rem)]" style={{ "--week-nights": nights.length } as CSSProperties}>
+        <CalendarFrame
+          label={label}
+          rows={[nights.map((n) => n.night)]}
+          columns="grid-cols-[repeat(var(--week-nights),minmax(0,1fr))]"
+          header={(night) => ({ text: short.format(atNoon(night)), name: long.format(atNoon(night)) })}
+          cell={(night) => (
+            <div data-week-night={night} className="flex flex-1 flex-col">
+              <ul data-week-cell="" className={cn(CELL, "flex flex-1 flex-col gap-1 border border-border")}>
+                {byNight.get(night)!.lines.map((line) => (
+                  <li key={line.id}>
+                    <WeekLineButton line={line} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        />
+      </div>
+    </section>
+  )
+}
+
+function WeekLineButton({ line }: { line: WeekLine }) {
+  const colour = WEEK_COLOURS[line.colour % WEEK_COLOURS.length]!
+  const trigger = (
+    <button type="button" onClick={line.onOpen} data-week-line={line.id} className="flex w-full min-w-0 flex-col gap-1 rounded-sm p-1 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span aria-hidden="true" data-week-colour={colour} className={cn("size-2.5 shrink-0 rounded-full", colour)} />
+        <span data-week-name="" className="min-w-0 truncate font-medium">
+          {line.name}
+        </span>
+        {line.detail ? <span className="shrink-0 text-muted-foreground">{line.detail}</span> : null}
+        <span data-week-time="" className="ms-auto shrink-0 text-muted-foreground">
+          {line.time}
+        </span>
+      </span>
+      {line.bar ? (
+        <span aria-hidden="true" data-week-track="" className="relative block h-1.5 w-full rounded-full bg-muted">
+          <span data-week-bar="" className={cn("absolute inset-y-0 rounded-full", colour)} style={{ left: `${line.bar.left}%`, width: `${line.bar.width}%` }} />
+        </span>
+      ) : null}
+    </button>
+  )
+  return (
+    <Preview trigger={trigger} title={line.name}>
+      {line.card}
+    </Preview>
   )
 }

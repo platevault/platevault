@@ -12,8 +12,9 @@
 //! save clears every field, so its revision never resets.
 
 use platevault_model::{
-    Band, Darkness, EffectivePlanCriteria, LibraryError, LibraryPlanCriteria, MoonAvoidanceCurve,
-    MoonAvoidanceOverride, PlanCriteriaOverride, PlanCriteriaValues, ProjectPlanCriteria, Revision,
+    Band, Darkness, EffectivePlanCriteria, LibraryError, LibraryPlanCriteria, MoonAvoidance,
+    MoonAvoidanceCurve, MoonAvoidanceOverride, PlanCriteriaOverride, PlanCriteriaValues,
+    ProjectPlanCriteria, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -205,18 +206,38 @@ pub async fn seed_library(
         .await?
         .and_then(|settings| settings.get("moonAvoidance").cloned())
     {
-        for (band, key) in BANDS {
-            let curve = moon
-                .get(key)
-                .and_then(|curve| serde_json::from_value::<MoonAvoidanceCurve>(curve.clone()).ok())
-                .filter(|curve| curve.validate_band(key).is_ok());
-            if let Some(curve) = curve {
-                seed.moon.set(band, curve);
-            }
-        }
+        seed.moon = repair_moon(&moon);
     }
     write_library(conn, &seed, 1).await?;
     Ok(())
+}
+
+/// Moon curves read from a stored document: each band whose curve parses
+/// and is in range keeps it, any other band takes the seed's.
+fn repair_moon(moon: &serde_json::Value) -> MoonAvoidance {
+    let mut repaired = PlanCriteriaValues::SEED.moon;
+    for (band, key) in BANDS {
+        let curve = moon
+            .get(key)
+            .and_then(|curve| serde_json::from_value::<MoonAvoidanceCurve>(curve.clone()).ok())
+            .filter(|curve| curve.validate_band(key).is_ok());
+        if let Some(curve) = curve {
+            repaired.set(band, curve);
+        }
+    }
+    repaired
+}
+
+/// The library row's Moon curves for a save that repairs the row: a band
+/// whose recorded curve is not valid takes the seed's, a valid band keeps
+/// its own, and a missing row or a document that is not JSON reads the seed.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+pub async fn repaired_library_moon(conn: &mut SqliteConnection) -> Result<MoonAvoidance> {
+    Ok(stored_json(conn, "SELECT moon FROM library_plan_criteria WHERE id = 1")
+        .await?
+        .map_or(PlanCriteriaValues::SEED.moon, |moon| repair_moon(&moon)))
 }
 
 /// Each of Home's scalar criteria that is valid on its own replaces the
@@ -293,15 +314,58 @@ pub async fn library_revision(conn: &mut SqliteConnection) -> Result<Revision> {
 /// The library row in the caller's transaction.
 ///
 /// # Errors
-/// `PersistenceFailure` for a missing row or recorded values that are not
-/// valid.
+/// `PersistenceFailure` for an unreadable catalog, a missing row or recorded
+/// values that are not valid.
 pub async fn read_library(conn: &mut SqliteConnection) -> Result<LibraryPlanCriteria> {
-    let row = sqlx::query("SELECT * FROM library_plan_criteria WHERE id = 1")
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or_else(|| {
-            LibraryError::PersistenceFailure("the library planning criteria row is missing".into())
-        })?;
+    match library_row(conn).await? {
+        LibraryRow::Valid(library) => Ok(library),
+        LibraryRow::Invalid { error, .. } => Err(error),
+        LibraryRow::Missing => Err(LibraryError::PersistenceFailure(
+            "the library planning criteria row is missing".into(),
+        )),
+    }
+}
+
+/// The library row as read by one query.
+pub enum LibraryRow {
+    /// No row is recorded.
+    Missing,
+    /// The row's revision is valid and its values are not: the repairable case.
+    Invalid {
+        /// The row's own revision, for a save that replaces it.
+        revision: Revision,
+        /// Why the values are not valid, as a `PersistenceFailure`.
+        error: LibraryError,
+    },
+    /// The row and its values are valid.
+    Valid(LibraryPlanCriteria),
+}
+
+/// The library row, fetched once by its named columns: a query failure, such
+/// as a missing column, or a revision that is not valid is an error; recorded
+/// values that are not valid are [`LibraryRow::Invalid`].
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog, a schema without a
+/// required column, or a revision that is not valid.
+pub async fn library_row(conn: &mut SqliteConnection) -> Result<LibraryRow> {
+    let Some(row) = sqlx::query(
+        "SELECT revision, min_altitude_deg, darkness, moon, min_duration_minutes \
+         FROM library_plan_criteria WHERE id = 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(LibraryRow::Missing);
+    };
+    let revision = revision(row.try_get("revision")?)?;
+    Ok(match library_values(&row) {
+        Ok(criteria) => LibraryRow::Valid(LibraryPlanCriteria { criteria, revision }),
+        Err(error) => LibraryRow::Invalid { revision, error },
+    })
+}
+
+fn library_values(row: &SqliteRow) -> Result<PlanCriteriaValues> {
     let criteria = PlanCriteriaValues {
         min_altitude_deg: row.try_get("min_altitude_deg")?,
         darkness: from_text(&row.try_get::<String, _>("darkness")?)?,
@@ -311,7 +375,39 @@ pub async fn read_library(conn: &mut SqliteConnection) -> Result<LibraryPlanCrit
     criteria.validate().map_err(|error| {
         LibraryError::PersistenceFailure(format!("recorded library planning criteria: {error}"))
     })?;
-    Ok(LibraryPlanCriteria { criteria, revision: revision(row.try_get("revision")?)? })
+    Ok(criteria)
+}
+
+/// Carry an accepted edit of the workflow settings' Moon curves into the
+/// library criteria, in the caller's write transaction, until the Settings
+/// writer retires: each band whose curve changed from `before` to `after`
+/// replaces the library's, other bands keep theirs, and the library
+/// revision moves. Nothing changes when no band changed.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog, or, when a band changed,
+/// a missing library row or a recorded one that is not valid (repair it
+/// through the library criteria first), so the caller's transaction rolls
+/// back the Settings edit too.
+pub async fn sync_workflow_moon(
+    conn: &mut SqliteConnection,
+    before: &MoonAvoidance,
+    after: &MoonAvoidance,
+) -> Result<()> {
+    let changed: Vec<Band> = BANDS
+        .iter()
+        .map(|(band, _)| *band)
+        .filter(|band| before.curve(*band) != after.curve(*band))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let mut library = read_library(conn).await?;
+    for band in changed {
+        library.criteria.moon.set(band, after.curve(band));
+    }
+    write_library(conn, &library.criteria, library.revision + 1).await?;
+    Ok(())
 }
 
 async fn override_revision(conn: &mut SqliteConnection, project: Uuid) -> Result<Revision> {
@@ -356,7 +452,7 @@ fn override_row(row: &SqliteRow) -> Result<(PlanCriteriaOverride, Revision)> {
     let stored = PlanCriteriaOverride {
         min_altitude_deg: row.try_get("min_altitude_deg")?,
         darkness: darkness.as_deref().map(from_text).transpose()?,
-        moon: from_json::<MoonAvoidanceOverride>(&moon)?,
+        moon: stored_override_moon(&moon)?,
         min_duration_minutes: row
             .try_get::<Option<i64>, _>("min_duration_minutes")?
             .map(minutes)
@@ -366,6 +462,27 @@ fn override_row(row: &SqliteRow) -> Result<(PlanCriteriaOverride, Revision)> {
         LibraryError::PersistenceFailure(format!("recorded Project planning criteria: {error}"))
     })?;
     Ok((stored, revision(row.try_get("revision")?)?))
+}
+
+/// A stored Project Moon override: a band left out inherits, but a band set
+/// to null or a key that names no band is not a valid record (contract v3
+/// tells absent from null), so it is refused rather than read as
+/// inheritance.
+fn stored_override_moon(text: &str) -> Result<MoonAvoidanceOverride> {
+    let map: serde_json::Map<String, serde_json::Value> = from_json(text)?;
+    for (key, value) in &map {
+        if !BANDS.iter().any(|(_, name)| name == key) {
+            return Err(LibraryError::PersistenceFailure(format!(
+                "recorded Project Moon override names unknown band {key:?}"
+            )));
+        }
+        if value.is_null() {
+            return Err(LibraryError::PersistenceFailure(format!(
+                "recorded Project Moon override sets band {key} to null"
+            )));
+        }
+    }
+    from_json(text)
 }
 
 /// The Project's lifecycle text; `NotFound` when there is no such Project.

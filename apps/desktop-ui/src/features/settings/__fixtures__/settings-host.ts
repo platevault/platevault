@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, SetupState, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilterInput, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
@@ -58,7 +58,7 @@ const RIG: Rig = {
 
 const CAMERA: Camera = { id: "cam-1", model: "ASI2600MM", alias: null, noDarks: false, noBias: false, revision: 3 }
 
-const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 
@@ -88,6 +88,10 @@ const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", execu
 export interface Catalog {
   locations: LocationState[]
   scans: ScanOperation[]
+  /** What `library_unread_scopes` answers, by location id. */
+  unread: Record<string, NativePathWire[]>
+  /** What `library_location_footprints` answers. */
+  footprints: LocationFootprint[]
   criteria: HomeCriteria
   workflow: WorkflowSettingsRecord_Serialize
   rigs: Rig[]
@@ -100,6 +104,10 @@ export interface Catalog {
   profiles: Profile[]
   /** What the next `library_pick_folder` / `library_pick_file` answers: a path, or `null` for Cancel. */
   picked: NativePathWire | null
+  /** What the read-only Developer Mode status answers: null is unknown (not Windows or unreadable). */
+  developerMode: boolean | null
+  /** What the writing folder probe `library_check_symlinks` answers. */
+  symlinks: SymlinkCapability
   /** What the next `library_review_remap` blocks; the reviews it made, by id. */
   remapBlocked: RemapBlock[]
   reviews: RemapReview_Serialize[]
@@ -116,6 +124,8 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
   return {
     locations: [],
     scans: [],
+    unread: {},
+    footprints: [],
     criteria: { criteria: null, revision: 0 },
     workflow: structuredClone(WORKFLOW),
     rigs: [structuredClone(RIG)],
@@ -127,6 +137,8 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     templates: TEMPLATES,
     profiles: [PROFILE],
     picked: null,
+    developerMode: null,
+    symlinks: "developer_mode_off",
     remapBlocked: [],
     reviews: [],
     setup: "finished",
@@ -167,12 +179,18 @@ export function settingsHost(state: Catalog = catalog()) {
         const listed = a.locationId ? state.scans.filter((s) => s.locationId === a.locationId) : state.scans
         return listed.slice(a.offset as number, (a.offset as number) + (a.limit as number))
       }
+      case "library_unread_scopes":
+        return state.unread[a.locationId as string] ?? []
+      case "library_location_footprints":
+        return state.footprints
       case "library_data_location":
         return nativePath("/PlateVault/Data")
       case "library_open_developer_settings":
         return null
+      case "library_developer_mode":
+        return state.developerMode
       case "library_check_symlinks":
-        return "developer_mode_off"
+        return state.symlinks
       case "library_pick_folder":
       case "library_pick_file":
         return state.picked
@@ -254,6 +272,10 @@ export function settingsHost(state: Catalog = catalog()) {
         return state.rigs
       case "library_list_cameras":
         return state.cameras
+      // Settings › Equipment's unknown FILTER values: none until a test answers its own.
+      case "rig_unknown_filters":
+      case "rig_hidden_filters":
+        return []
       case "library_list_equipment":
         return state.rigs.map((r) => r.equipment)
       case "library_save_equipment": {

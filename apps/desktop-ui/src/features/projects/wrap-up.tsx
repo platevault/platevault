@@ -1,12 +1,15 @@
 /**
- * Wrap up (`?stage=wrap-up`; 065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to 08,
- * 13 to 17; D-W owner 2026-12-10): one Wrap up menu with Clean up, Move to
- * Trash and Archive. Each item opens its own dialog holding only the settings
- * that action needs and one confirm button. Each dialog opens on the
+ * Wrap up (065 PRJ-FR-14/15/25/32, 071 STO-FR-01 to 08, 13 to 17; D-W174,
+ * owner 2026-12-10): one Wrap up ▾ menu in the Project header with Close,
+ * Clean up, Move to Trash and Archive; there is no Wrap up stage. Each item
+ * opens its own dialog holding only the settings that action needs and one
+ * confirm button. Each dialog opens on the
  * library's review of its action and its confirm echoes that review (its
  * revision, generation or digest), so a review that moved is refused with
  * `conflict` and re-read, never carried out blind.
  *
+ * - Close (`wrap-up-close.tsx`): closes the Project with no archive; every
+ *   file stays where it is.
  * - Clean up: which intermediates go: the entries still in the installed
  *   View (Copies ticked, Symlinks unticked) and the files `View (previous)/`
  *   holds (unticked). A link is deleted, a copy or leftover goes to the OS
@@ -17,26 +20,28 @@
  *   happens to the originals (the library retires them to the OS Trash once
  *   each copy verifies). Confirming closes the Project for good.
  *
- * The library runs them in order (Clean up, Trash, Archive): an item whose
- * turn has not come, or that is recorded, is unavailable and says so.
+ * The library runs them in order (Clean up, Trash, Archive), and closes only on
+ * Archive's turn: an item whose turn has not come, or that is recorded, is
+ * unavailable and says so.
  * Confirming with nothing ticked records the action Skipped. A pending
  * change or a running operation holds every item (WrapUpBlocker). A
- * Closing, Closed or Archived Project reads its recorded steps; a running
- * archive offers Stop, and the next start resumes it.
+ * Closing, Closed or Archived Project has no Wrap up menu; a running
+ * archive shows above the tabs with Stop, and the next start resumes it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Square } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import {
+  type ArchiveDestinationCheck,
   type ArchiveProgress,
   type ArchiveFile,
   type ArchiveSessionOffer,
   type CleanUpEntry,
+  type ItemReason,
   type CleanUpReport,
   failureOf,
   type KeptViewLink,
   library,
-  type ReasonCode,
   type TrashGroup,
   type TrashGroupOffer,
   type TrashReport,
@@ -46,21 +51,21 @@ import {
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
-import { ActionButton, ActionMenu } from "@/components/app/actions"
+import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import { DigestText, PathText } from "@/components/app/data"
+import { DigestText, KeyValueList, PathText } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { FileReview } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { DetailPage } from "@/components/templates/detail-page"
+import type { ObjectMenu } from "@/components/templates/parts"
 import { startClose, stopClose, useCloseRun } from "./close-run"
+import { closeUnavailable, WrapUpCloseDialog } from "./wrap-up-close"
 import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import { operationText } from "./apply-words"
 import type { Messages } from "@/lib/i18n"
-import type { ProjectTabProps } from "./project-page"
 import { closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
 import { pathText, reasonText } from "./words"
 
@@ -91,63 +96,66 @@ export function wrapUpItemUnavailable(m: Messages, status: WrapUpStatus, step: W
   return undefined
 }
 
-export function WrapUpPage({ header, chrome }: ProjectTabProps) {
-  const m = useMessages()
-  const status = useQuery(wrapUpStatusQuery(header.id))
-  // Loading and a failed read keep the Project's header and tabs.
-  if (!status.data) return <DetailPage {...chrome} title={header.name} sections={[{ id: "wrap-up", title: m.wrapup_action(), content: <Reviewed read={status}>{() => null}</Reviewed> }]} />
-  return <WrapUpFlow header={header} chrome={chrome} status={status.data} />
+/** Wrap up in the Project header: its menu (none once the Project is locked), what its actions leave on the page, and its dialogs. */
+export interface WrapUpChrome {
+  menu: ObjectMenu | null
+  lead: ReactNode
+  dialogs: ReactNode
 }
 
-function WrapUpFlow({ header, chrome, status }: { header: ProjectHeader; chrome: ProjectTabProps["chrome"]; status: WrapUpStatus }) {
+/** Close first, then the library's own order. */
+type WrapUpItem = "close" | WrapUpStep
+const WRAP_UP_ITEMS: readonly WrapUpItem[] = ["close", ...WRAP_UP_STEPS]
+
+export function useWrapUp(header: ProjectHeader): WrapUpChrome {
   const m = useMessages()
+  const read = useQuery(wrapUpStatusQuery(header.id))
+  // Until the status arrives every item is shown, held with why.
+  const status: WrapUpStatus = read.data ?? { projectId: header.id, lifecycle: header.lifecycle, desiredRevision: header.revision, blocker: null, records: [], current: null }
   const locked = isLocked(status.lifecycle)
   const viewLink: StepLink = { to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view" } }
-  const [open, setOpen] = useState<WrapUpStep | null>(null)
+  const [open, setOpen] = useState<WrapUpItem | null>(null)
   const gate = wrapUpGate(m, status, viewLink)
   const views: Record<WrapUpStep, WrapUpActionView> = {
     clean_up: useCleanUpAction(header, !locked && open === "clean_up"),
     trash: useTrashAction(header, !locked && open === "trash"),
     archive: useArchiveAction(header, status, !locked && open === "archive"),
   }
-  const items: Action[] = WRAP_UP_STEPS.map((step) => ({
-    id: `wrap-up-${step}`,
-    label: stepLabel(m, step),
-    opensDialog: true,
-    unavailable: wrapUpItemUnavailable(m, status, step, gate),
-    run: () => setOpen(step),
-  }))
+  const label = (item: WrapUpItem) => (item === "close" ? m.wrapup_close_title() : stepLabel(m, item))
+  const readFailure = read.error ? failureOf(read.error) : null
+  const readError = read.error ? (readFailure ? failureMessage(m, readFailure) : m.action_failure_unreachable()) : null
+  const unavailable = (item: WrapUpItem): Action["unavailable"] => {
+    if (!read.data) return { action: m.actions_blocked({ action: label(item) }), reason: readError ?? m.common_loading(), blockers: [] }
+    // The library closes only on Archive's turn, so Close is held as Archive is.
+    return item === "close" ? closeUnavailable(m, wrapUpItemUnavailable(m, status, "archive", gate)) : wrapUpItemUnavailable(m, status, item, gate)
+  }
+  const items: Action[] = WRAP_UP_ITEMS.map((item) => ({ id: `wrap-up-${item}`, label: label(item), opensDialog: true, unavailable: unavailable(item), run: () => setOpen(item) }))
   const closing = views.archive.closing
-  const content =
-    closing !== null && closing !== undefined ? (
+  const lead =
+    readError && !read.data ? (
+      // Every item stays held until the status reads; Retry reads it again.
+      <ActionError message={readError} onRetry={() => void read.refetch()} />
+    ) : closing !== null && closing !== undefined ? (
       views.archive.closingView
-    ) : locked ? (
-      <WrapUpRecord status={status} />
+    ) : status.lifecycle === "closing" ? (
+      <ClosingNotice projectId={header.id} />
     ) : (
       <>
-        <ActionMenu label={m.wrapup_action()} items={items} />
         {views.clean_up.result}
         {views.trash.result}
-        {status.records.length > 0 ? <RecordTable status={status} /> : null}
       </>
     )
-  return (
+  const dialogs = locked ? null : (
     <>
-      <DetailPage {...chrome} title={header.name} sections={[{ id: "wrap-up", title: m.wrapup_action(), content }]} />
+      <WrapUpCloseDialog header={header} status={status} open={open === "close"} onOpenChange={(next) => setOpen(next ? "close" : null)} />
       {WRAP_UP_STEPS.map((step) => (
-        <FormDialog
-          key={step}
-          open={open === step}
-          onOpenChange={(next) => setOpen(next ? step : null)}
-          title={stepLabel(m, step)}
-          size="lg"
-          confirm={views[step].confirm}
-        >
+        <FormDialog key={step} open={open === step} onOpenChange={(next) => setOpen(next ? step : null)} title={stepLabel(m, step)} size="lg" confirm={views[step].confirm}>
           {open === step ? views[step].fields : null}
         </FormDialog>
       ))}
     </>
   )
+  return { menu: locked ? null : { label: m.wrapup_action(), items }, lead, dialogs }
 }
 
 /** One action's dialog: its confirm and its settings. */
@@ -161,31 +169,14 @@ interface WrapUpActionView {
   closingView?: ReactNode
 }
 
-/** The steps recorded so far, each with its outcome and when. */
-function RecordTable({ status }: { status: WrapUpStatus }) {
+/** A Project left Closing: its archive finishes, or resumes at the next start; Stop halts it. */
+function ClosingNotice({ projectId }: { projectId: string }) {
   const m = useMessages()
-  const rows = status.records.map((r) => ({ ...r, id: r.step }))
-  const columns: Column<(typeof rows)[number]>[] = [
-    { id: "step", header: m.project_col_step(), cell: (r) => stepLabel(m, r.step), sortValue: (r) => WRAP_UP_STEPS.indexOf(r.step), rowHeader: true },
-    { id: "outcome", header: m.dialog_col_status(), cell: (r) => (r.outcome === "skipped" ? m.stepflow_skip() : m.status_done()), sortValue: (r) => r.outcome },
-    { id: "at", header: m.wrapup_recorded_at(), cell: (r) => formatDateTime(r.recordedAt), sortValue: (r) => r.recordedAt },
-  ]
-  return <BoxTable label={m.wrapup_steps()} rows={rows} columns={columns} getRowId={(r) => r.id} />
-}
-
-/** A locked Project's Wrap up: each step as recorded, for good. */
-function WrapUpRecord({ status }: { status: WrapUpStatus }) {
-  const m = useMessages()
-  const stop: Action = { id: "stop-archive", label: m.wrapup_stop_archive(), icon: Square, run: () => stopClose(status.projectId) }
+  const stop: Action = { id: "stop-archive", label: m.wrapup_stop_archive(), icon: Square, run: () => stopClose(projectId) }
   return (
-    <>
-      {status.lifecycle === "closing" ? (
-        <Notice tone="info" title={m.wrapup_closing_state()}>
-          <ActionButton action={stop} />
-        </Notice>
-      ) : null}
-      <RecordTable status={status} />
-    </>
+    <Notice tone="info" title={m.wrapup_closing_state()}>
+      <ActionButton action={stop} />
+    </Notice>
   )
 }
 
@@ -436,11 +427,23 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
 
 const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 
-/**
- * Hold codes only the destination itself produces (STO-FR-06). `write_failed` is not one: the planner also uses it for a
- * file it can't name (archive.rs), so it says nothing about the destination on its own.
- */
-const DESTINATION_REFUSALS: ReadonlySet<ReasonCode> = new Set<ReasonCode>(["destination_changed"])
+/** The destination's own refusal, in its words: another volume at its path, not writable, or its reason code. */
+function destinationReason(m: Messages, refusal: ItemReason, check: ArchiveDestinationCheck): string {
+  if (check.identityMatches === false) return m.wrapup_destination_other_volume()
+  if (check.writability.state !== "writable" && check.identityMatches === true) return m.wrapup_destination_not_writable({ detail: check.writability.detail })
+  return reasonText(m, refusal.code)
+}
+
+/** The destination's volume, identity, free space against the checked sessions, and writability (J28 S2, S3). */
+function destinationFacts(m: Messages, check: ArchiveDestinationCheck, needed: number) {
+  const { volume, identityMatches, freeBytes, writability } = check
+  return [
+    { label: m.wrapup_volume(), value: [volume.filesystem, volume.stableId].filter(Boolean).join(" · "), mono: true },
+    { label: m.wrapup_volume_identity(), value: identityMatches === null ? m.status_not_checked() : identityMatches ? m.wrapup_identity_matches() : m.wrapup_identity_differs() },
+    { label: m.run_check_space(), value: m.wrapup_free_needed({ free: freeBytes === null ? "—" : formatBytes(freeBytes), needed: formatBytes(needed) }) },
+    { label: m.import_writable(), value: writability.state === "writable" ? m.import_writable() : writability.state === "not_writable" ? m.import_not_writable() : m.wrapup_writable_unknown() },
+  ]
+}
 
 /** A kept-View link the archive repoints, with the file it points at. */
 interface LinkRow {
@@ -497,13 +500,11 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const label = m.wrapup_archive_title()
   const blocked = (reason: string, blockers: Blocker[] = []): Action["unavailable"] => ({ action: m.actions_blocked({ action: label }), reason, blockers })
   const target = destinations.find((l) => l.location.id === chosen)?.location
-  // A destination the archive can't write to: told by the location itself (offline), or by a hold only a destination
-  // gives. A session's own hold (a naming error, a source offline) never blames it, and can't hide it (J28 S2).
-  // shortcut: an online but unwritable destination shows only as per-session write_failed holds; the planner should
-  // name a destination refusal itself (astro_plan-rdq5a).
-  const held = review?.sessions.find((s) => s.keptBy.length === 0 && s.hold !== null && DESTINATION_REFUSALS.has(s.hold.code))?.hold
+  // A destination the archive can't write to: told by the location itself (offline), or by the review's own
+  // destination refusal. A session's own hold (a naming error, a source offline) never blames it (J28 S2).
+  const own = review?.destinationRefusal ?? null
   const offline = target !== undefined && target.availability !== "available"
-  const reason = offline ? m.wrapup_destination_not_online() : held ? reasonText(m, held.code) : null
+  const reason = offline ? m.wrapup_destination_not_online() : own && review ? destinationReason(m, own, review.destinationCheck) : null
   const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
   const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
@@ -517,7 +518,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         ? blocked(m.wrapup_choose_destination())
         : !review
           ? blocked(m.common_loading())
-          : refusal && archivable.length > 0
+          : refusal && (archivable.length > 0 || own)
             ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
             : unmoved
               ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : firstHold ? reasonText(m, firstHold.code) : m.wrapup_nothing_to_archive())
@@ -570,6 +571,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
       />
       {/* shortcut: the library always retires originals to the OS Trash; a keep option waits on astro_plan-zi72k.1. */}
       <SelectField label={m.wrapup_originals()} value="trash" options={[{ value: "trash", label: m.common_move_to_trash() }]} onChange={() => undefined} disabled />
+      {review ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {chosen !== "" ? (
         <Reviewed read={read}>
