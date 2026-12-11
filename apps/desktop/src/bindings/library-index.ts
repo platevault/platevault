@@ -5437,10 +5437,15 @@ export type HeldFrameState =
 /**  The copy is live: not Retired and not Trashed. */
 "resolved" | 
 /**
- *  The copy is history only (its location retired, or it was Trashed). The
- *  Project keeps holding it by name; no decision transfers to a new copy.
+ *  The copy is history only (its location retired). The Project keeps
+ *  holding it by name; no decision transfers to a new copy.
  */
-"unresolved";
+"unresolved" | 
+/**
+ *  The frame went to the OS Trash. The Project still lists it, marked
+ *  "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
+ */
+"trashed";
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
