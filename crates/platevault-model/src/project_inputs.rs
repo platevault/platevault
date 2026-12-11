@@ -364,6 +364,29 @@ pub struct CopyBasis {
     pub fingerprint: ObservationFingerprint,
 }
 
+/// Whether a held copy still stands for a frame in the Library. Typed so the
+/// Project reads it without parsing prose (J28 S13, astro_plan-d3t9w).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum HeldFrameState {
+    /// The copy is live: not Retired and not Trashed.
+    Resolved,
+    /// The copy is history only (its location retired, or it was Trashed). The
+    /// Project keeps holding it by name; no decision transfers to a new copy.
+    Unresolved,
+}
+
+/// One copy a Project holds and whether it resolves to a live frame.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct HeldFrame {
+    pub capture_key: Uuid,
+    pub asset_id: Uuid,
+    pub state: HeldFrameState,
+}
+
 /// Why an included capture is included (VSEL-FR-15).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

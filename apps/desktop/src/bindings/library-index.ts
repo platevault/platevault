@@ -5422,6 +5422,26 @@ export type GroupName = string;
  */
 export type GroupOrigin = "framing" | "user";
 
+/**  One copy a Project holds and whether it resolves to a live frame. */
+export type HeldFrame = {
+	captureKey: string,
+	assetId: string,
+	state: HeldFrameState,
+};
+
+/**
+ *  Whether a held copy still stands for a frame in the Library. Typed so the
+ *  Project reads it without parsing prose (J28 S13, astro_plan-d3t9w).
+ */
+export type HeldFrameState = 
+/**  The copy is live: not Retired and not Trashed. */
+"resolved" | 
+/**
+ *  The copy is history only (its location retired, or it was Trashed). The
+ *  Project keeps holding it by name; no decision transfers to a new copy.
+ */
+"unresolved";
+
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
 
@@ -8335,6 +8355,8 @@ export type ProjectInputs_Deserialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**
@@ -8350,6 +8372,8 @@ export type ProjectInputs_Serialize = {
 	suggestions: ProjectSuggestion[],
 	panels: PanelOutline[],
 	panelOffers: PanelOffer[],
+	/**  Every held copy and whether it still resolves to a live frame. */
+	heldFrames: HeldFrame[],
 };
 
 /**  Where a Project is in its life. */
