@@ -2722,6 +2722,12 @@ export type ApplyPreview_Deserialize = {
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
+	/**
+	 *  "N corrected values" (J23 S10; PREP-FR-03): each corrected value the
+	 *  new View's patched copies will carry, one per held session and
+	 *  field, worked out as Apply reports them. Absent when there are none.
+	 */
+	corrected?: CorrectedValue_Deserialize[],
 };
 
 /**  The Apply sheet's backend part, read-only. */
@@ -2754,6 +2760,12 @@ export type ApplyPreview_Serialize = {
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
+	/**
+	 *  "N corrected values" (J23 S10; PREP-FR-03): each corrected value the
+	 *  new View's patched copies will carry, one per held session and
+	 *  field, worked out as Apply reports them. Absent when there are none.
+	 */
+	corrected?: CorrectedValue_Serialize[],
 };
 
 /**  Where an unsettled Apply stands, as its journal records it. */
@@ -2801,6 +2813,11 @@ export type ApplyReport_Deserialize = {
 	 */
 	correctedValues: number,
 	/**
+	 *  Those corrected values, each with its session, field, header value
+	 *  and corrected value; absent unless Applied with corrections.
+	 */
+	corrected?: CorrectedValue_Deserialize[],
+	/**
 	 *  The isolated patched copies the installed View holds, one per held
 	 *  frame with a recorded correction; 0 unless Applied. Each was re-read
 	 *  to differ from its original only by its corrected header.
@@ -2846,6 +2863,11 @@ export type ApplyReport_Serialize = {
 	 *  them: per-tool delivery evidence is open (D-W123, J23 G10).
 	 */
 	correctedValues: number,
+	/**
+	 *  Those corrected values, each with its session, field, header value
+	 *  and corrected value; absent unless Applied with corrections.
+	 */
+	corrected?: CorrectedValue_Serialize[],
 	/**
 	 *  The isolated patched copies the installed View holds, one per held
 	 *  frame with a recorded correction; 0 unless Applied. Each was re-read
@@ -4105,6 +4127,47 @@ export type CopyBasis_Serialize = {
 	assetId: string,
 	decisionRevision: number,
 	fingerprint: ObservationFingerprint_Serialize,
+};
+
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue = CorrectedValue_Serialize | CorrectedValue_Deserialize;
+
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue_Deserialize = {
+	/**  The held session; `None` when the frame is no session's light. */
+	sessionId: string | null,
+	night?: string | null,
+	/**  The capture field as the catalog names it, such as `object`. */
+	field: string,
+	/**  The value the source header holds; `None` when it holds none. */
+	header: string | null,
+	/**  The corrected catalog value; `None` when the correction clears it. */
+	corrected: string | null,
+};
+
+/**
+ *  One corrected value a View's patched copies carry (PREP-FR-03): a held
+ *  session's field, as its frames' header holds it and as the catalog
+ *  corrected it. One per session and field.
+ */
+export type CorrectedValue_Serialize = {
+	/**  The held session; `None` when the frame is no session's light. */
+	sessionId: string | null,
+	night: string | null,
+	/**  The capture field as the catalog names it, such as `object`. */
+	field: string,
+	/**  The value the source header holds; `None` when it holds none. */
+	header: string | null,
+	/**  The corrected catalog value; `None` when the correction clears it. */
+	corrected: string | null,
 };
 
 export type CorrectionInput = {

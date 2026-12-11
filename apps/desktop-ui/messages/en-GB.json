@@ -7584,6 +7584,27 @@
       }
     }
   ],
+  "apply_sheet_corrected": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} corrected value",
+        "countPlural=*": "{n} corrected values"
+      }
+    }
+  ],
+  "apply_sheet_corrected_none": "No corrected values",
+  "apply_sheet_delivery": "Delivery",
+  "apply_sheet_delivery_patched": "Isolated patched copies",
+  "apply_field_binning_x": "Binning X",
+  "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Recorded",
   "wrapup_archive_resumes": "The archive stopped before it finished: PlateVault resumes it at the next start",
   "wrapup_kept_in_place": [

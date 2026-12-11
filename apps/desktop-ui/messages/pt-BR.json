@@ -8110,6 +8110,29 @@
       }
     }
   ],
+  "apply_sheet_corrected": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{n} valores corrigidos",
+        "count=*, countPlural=one": "{n} valor corrigido",
+        "count=*, countPlural=*": "{n} valores corrigidos"
+      }
+    }
+  ],
+  "apply_sheet_corrected_none": "Nenhum valor corrigido",
+  "apply_sheet_delivery": "Entrega",
+  "apply_sheet_delivery_patched": "Cópias isoladas corrigidas",
+  "apply_field_binning_x": "Binning X",
+  "apply_field_binning_y": "Binning Y",
   "wrapup_recorded_at": "Registrado",
   "wrapup_archive_resumes": "O arquivamento parou antes de terminar: o PlateVault o retoma na próxima abertura",
   "wrapup_kept_in_place": [
