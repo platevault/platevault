@@ -3,7 +3,7 @@ id: J05
 title: Run a project from creation through tool launch and output tracking
 version: 7
 status: draft
-last_reviewed: 2026-12-11
+last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [projects, plans, audit]
 interfaces: [desktop-ui, desktop-ui-macos]
@@ -63,15 +63,18 @@ safe-by-construction or was explicitly reviewed.
 - **Do:** On the project's Sessions step, choose Add sessions… and pick
   sessions from the picker, or add one from the suggestions. To remove a
   session, select it and choose Remove.
-- **Expect:** Edit… does not edit sources (065 PRJ-FR-08 lists the places a session joins a project; PRJ-FR-07
-  puts Sessions on the Sessions step). The picker offers only Ready sessions
-  with settled calibration. Removal asks for confirmation.
+- **Expect:** Edit… does not edit sources. The picker offers only Ready sessions
+  with settled calibration. Removing a source takes effect immediately, except
+  the last confirmed source, which asks for confirmation first.
 - **Expect (negative):** Not-yet-confirmed inbox data never appears as an
-  attachable source. A Closed or Archived project refuses source edits with
-  an explicit reason (PRJ-FR-25).
+  attachable source. Removing the last confirmed source without confirmation
+  fails (`confirmLastSource` must be true). A Closed or Archived project refuses
+  source edits with an explicit reason.
 - **Trace:** e2e-agentic-test/008-.../edit-project-sources/scenario.md;
-  `apps/desktop-ui/src/features/projects/sessions-tab.tsx`; astro_plan-nezfu
-  (source editing lives on the Sessions step, not in Edit…).
+  spec 008 `project.source.remove` contract, `confirmLastSource` (lines 80–83);
+  spec 065 PRJ-FR-07, PRJ-FR-08, PRJ-FR-25 (sources join a project on the
+  Sessions step, not in Edit…); `apps/desktop-ui/src/features/projects/sessions-tab.tsx`;
+  astro_plan-nezfu. The Add sessions picker is not yet built on main; see G3.
 
 ### S3 — Review real per-channel numbers {#S3}
 - **Do:** Open the project detail view at the 1280×640 minimum window size,
@@ -168,6 +171,9 @@ safe-by-construction or was explicitly reviewed.
   the backend but has no dedicated UI path to trigger it today (carried
   from legacy doc). (accepted by user, 2026-07-15)
 - G2: (dissolved 2026-07-15) — tracked as issue #887 (also #719); dialog-vs-wizard design review.
+- G3: The Sessions step has no "Add sessions…" picker on main yet (its actions
+  add all eligible suggestions or one row). Tracked by bead astro_plan-e0r0d.
+  S2's picker expectation stands as the spec states it; do not treat it as built.
 
 ## Delta log
 
@@ -204,3 +210,10 @@ safe-by-construction or was explicitly reviewed.
   The app's minimum window is now 1280×640 on macOS, Windows and Linux; the
   project detail remains fully reachable at that minimum in bottom-dock mode.
   Evidence: D-W163, astro-plan-ocyuc.2, PR #1889 · by: WindowDocs (intent-gated)
+
+- **Δ7** 2026-12-11 · S2 · behavior-change
+  Sources join a project on the Sessions step (Add sessions…, suggestions, a
+  session row's Add to Project), not in Edit…. Removing the last confirmed
+  source asks for confirmation. The Add sessions picker is not built yet (G3).
+  Evidence: PR #2153 (astro_plan-nezfu); spec 065 PRJ-FR-07, PRJ-FR-08;
+  spec 008 project.source.remove · by: agent (intent-gated)
