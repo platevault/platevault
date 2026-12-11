@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
     value INTEGER NOT NULL
 ) STRICT;
 
-INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 32);
+INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 33);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('grouping_revision', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('scan_sequence', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('target_generation', 0);
@@ -105,7 +105,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- without pointing and for other frame types.
     framing TEXT CHECK (framing IS NULL OR json_valid(framing)),
     superseded_by INTEGER REFERENCES session_lineage (id),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    -- The user's name and notes (LIB-FR-28); a NULL name reads as the derived
+    -- label and NULL notes as none. A regroup carries both to the successor
+    -- holding the first frame.
+    name TEXT CHECK (name IS NULL OR length(trim(name)) > 0),
+    notes TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS sessions_current_key ON sessions (capture_key) WHERE superseded_by IS NULL;

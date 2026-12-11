@@ -94,6 +94,18 @@ export const commands = {
 	 */
 	librarySession: (sessionId: string) => typedError<LibrarySession_Serialize, ErrorResponse>(__TAURI_INVOKE("library_session", { sessionId })),
 	/**
+	 *  Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
+	 *  name then reads as the derived label. Works whichever Project holds the
+	 *  session, a Closed or Archived one included; only a Trashed session is
+	 *  refused. The edit does not change the session's decision revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision or a superseded session; `NotFound` for an
+	 *  unknown session; `InvalidInput` for a Trashed session or a name or notes
+	 *  text past its limit.
+	 */
+	librarySessionUpdate: (sessionId: string, expectedDecisionRevision: number, name: string | null, notes: string | null) => typedError<Session, ErrorResponse>(__TAURI_INVOKE("library_session_update", { sessionId, expectedDecisionRevision, name, notes })),
+	/**
 	 *  Durable correction plan setting `field` to `value` on every expected asset;
 	 *  proposed sessions/lineage are computed without changing the catalog.
 	 * 
@@ -9610,6 +9622,10 @@ export type Session = {
 	dateBasis: string | null,
 	/**  The framing the session was split by at intake; `None` without pointing. */
 	framing?: SessionFraming | null,
+	/**  The user's name for the session (LIB-FR-28); `None` reads as the derived label. */
+	name?: string | null,
+	/**  The user's notes; `None` is no notes. */
+	notes?: string | null,
 };
 
 /**  A new-sessions row's one-click action (PRJ-FR-17 section 2, PRJ-FR-19). */

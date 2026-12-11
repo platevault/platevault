@@ -135,13 +135,16 @@ const SCHEMA: &str = schema_modules![
 /// D-W151) and drops the per-Target `target_plans` mark, which names no
 /// night: a version 31 catalog is upgraded to it
 /// (`planning::upgrade_from_31`), its marks not carried into any night's
-/// plan. Every schema change takes the next version, and an older
+/// plan.
+/// Version 33 adds the editable session name and notes (`sessions.name`,
+/// `sessions.notes`, LIB-FR-28): a version 32 catalog is upgraded to it
+/// (`session_edit::upgrade_from_32`), every name and note unset. Every schema change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -242,6 +245,7 @@ macro_rules! asset_sql {
 mod naming;
 mod planning;
 mod rigs;
+mod session_edit;
 mod snapshot;
 mod submissions;
 pub use planning::{
@@ -643,6 +647,8 @@ struct SessionRow {
 }
 
 struct PriorSession {
+    name: Option<String>,
+    notes: Option<String>,
     key: CaptureKey,
     members: BTreeSet<Uuid>,
     framing: Option<SessionFraming>,
@@ -2852,6 +2858,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
+        32 => session_edit::upgrade_from_32(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -4989,7 +4996,13 @@ where
         }
         prior.insert(
             *id,
-            PriorSession { key: row.session.key, members, framing: row.session.framing },
+            PriorSession {
+                name: row.session.name,
+                notes: row.session.notes,
+                key: row.session.key,
+                members,
+                framing: row.session.framing,
+            },
         );
     }
     let closure_assets = load_assets(conn, &closure).await?;
@@ -5158,6 +5171,7 @@ async fn commit_plan(
         let members: BTreeSet<Uuid> = candidate.asset_ids.iter().copied().collect();
         insert_session(conn, id, candidate, grouping_revision, &created_at).await?;
         attach_members(conn, id, &members).await?;
+        session_edit::carry_text(conn, id, &members, &plan.superseded, context).await?;
         let mut successor = false;
         for asset in &members {
             if let Some(old) = context.old_session_of.get(asset) {
@@ -5454,7 +5468,7 @@ async fn current_member_assets(
 async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<SessionRow> {
     let row = sqlx::query(
         "SELECT id, capture_key, grouping_revision, decision_revision, provisional, date_basis, \
-         framing, superseded_by FROM sessions WHERE id = ?1",
+         framing, name, notes, superseded_by FROM sessions WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -5482,6 +5496,8 @@ async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<Sessi
                 .as_deref()
                 .map(from_json)
                 .transpose()?,
+            name: row.try_get("name")?,
+            notes: row.try_get("notes")?,
         },
         superseded_by: row.try_get("superseded_by")?,
     })
