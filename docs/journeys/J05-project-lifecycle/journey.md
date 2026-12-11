@@ -102,8 +102,9 @@ safe-by-construction or was explicitly reviewed.
   the project.
 - **Expect:** Each lifecycle-relevant change appends a new manifest
   snapshot to an append-only list; opening "reveal" on a manifest opens its
-  folder. Notes autosave a few seconds after typing stops, showing a live
-  byte counter against a hard size cap.
+  folder. Notes are edited in the Project's Edit… dialog (spec 065
+  PRJ-FR-01, PRJ-FR-05) and written when the user chooses Save, against the
+  record's revision. There is no autosave and no byte counter.
 - **Expect (negative):** No manifest is ever overwritten or removed by a
   later change — the history of prior snapshots stays intact.
 - **Trace:** e2e-agentic-test/024-project-manifests-and-notes/manifests-notes-reveal-labels/scenario.md
@@ -220,11 +221,12 @@ safe-by-construction or was explicitly reviewed.
   Evidence: PR #2153 (astro_plan-nezfu); spec 065 PRJ-FR-07, PRJ-FR-08;
   spec 008 project.source.remove · by: agent (intent-gated)
 
-- **Δ8** 2026-12-11 · S1, S3, SC1, SC2, SC4 · behavior-change
+- **Δ8** 2026-12-11 · S1, S3, S4, SC1, SC2, SC4 · behavior-change
   S1: New Project takes a name, subjects and rigs (goals, notes optional) and
   opens the new Project; folders are not created at creation. S3: the Project
   is a tabbed page with no adaptive dock, and goals show "in project" and
   "captured". The older wizard, folder-outcome toast, duplicate-name-on-submit
-  error and dock text are gone from S1 and S3. See G4.
-  Evidence: specs 063 FR-022/FR-023, 065 PRJ-FR-01; new-project-dialog.tsx:57,
+  error and dock text are gone from S1 and S3. S4: notes are saved from Edit… with Save; no
+  autosave or byte counter. See G4.
+  Evidence: specs 063 FR-022/FR-023, 065 PRJ-FR-01/05 (astro_plan-qegxd); new-project-dialog.tsx:57,
   project-page.tsx:130-151 · by: agent (intent-gated)
