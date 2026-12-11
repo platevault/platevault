@@ -8035,5 +8035,15 @@
   "projects_wrap_up_close_without_archive": "Close without archive",
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
-  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "held_status_read_failed": "Couldn't read this session",
+  "held_status_no_live_copy": "No live copy",
+  "held_status_last_observed": "Last observed: {live} of {total} frames, {date}",
+  "held_status_target_changed": "Target changed",
+  "held_status_evidence_alias": "Name matches",
+  "held_status_evidence_coordinates": "Coordinates",
+  "held_status_evidence_footprint": "Sky footprint",
+  "held_status_evidence_header": "File header",
+  "held_status_evidence_unknown": "Unknown field",
+  "held_status_evidence_conflict": "Conflicting evidence"
 }

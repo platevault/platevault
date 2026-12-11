@@ -8585,5 +8585,15 @@
   "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
   "projects_wrap_up_archive_and_close": "Arquivar e fechar",
   "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
-  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la."
+  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la.",
+  "held_status_read_failed": "Não foi possível ler esta sessão",
+  "held_status_no_live_copy": "Sem cópia ativa",
+  "held_status_last_observed": "Última observação: {live} de {total} quadros, {date}",
+  "held_status_target_changed": "Alvo alterado",
+  "held_status_evidence_alias": "Nome coincide",
+  "held_status_evidence_coordinates": "Coordenadas",
+  "held_status_evidence_footprint": "Área do céu",
+  "held_status_evidence_header": "Cabeçalho do arquivo",
+  "held_status_evidence_unknown": "Campo desconhecido",
+  "held_status_evidence_conflict": "Evidência conflitante"
 }
