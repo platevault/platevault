@@ -112,14 +112,13 @@ jobs:
     needs: [candidate, prerelease]
     uses: ./.github/workflows/build-installers.yml
     permissions:
-      contents: write # tauri-action uploads bundles to the prerelease
+      contents: write # the publish job uploads bundles to the prerelease
       id-token: write # OIDC identity that signs the attestation
       attestations: write # publish the attestation to this repo
       actions: read # the SignPath connector reads the job's artifacts
     secrets: inherit
     with:
       tag_name: ${{ needs.candidate.outputs.tag }}
-      release_body: ${{ needs.candidate.outputs.notes }}
       prerelease: true
       app_version: ${{ needs.candidate.outputs.app_version }}
   # Announce an RC only after all suites and the candidate build succeed.

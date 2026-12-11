@@ -1,0 +1,8 @@
+# SHA-256 fingerprint of the DER leaf certificate of PlateVault's self-signed
+# macOS code signing identity ("PlateVault Self-Signed", valid to 2051-10-07).
+# Public value: `openssl x509 -inform DER -in codesign0 -noout -fingerprint -sha256`
+# over `codesign -d --extract-certificates` of a signed PlateVault.app.
+# scripts/macos-check-app-signature.sh fails the macOS leg when the .app or
+# .dmg is signed by any other certificate. A certificate rotation
+# (docs/release/macos-signing.md) changes this line in the same PR.
+E9:6A:01:D4:3D:87:F8:BA:86:94:53:71:09:15:28:B6:BB:A4:E6:D1:38:93:D9:5A:70:9F:41:64:26:33:1B:D9
