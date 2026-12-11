@@ -1,9 +1,9 @@
 ---
 id: J05
 title: Run a project from creation through tool launch and output tracking
-version: 6
+version: 7
 status: draft
-last_reviewed: 2026-07-14
+last_reviewed: 2026-12-11
 actors: [astrophotographer]
 surfaces: [projects, plans, audit]
 interfaces: [desktop-ui, desktop-ui-macos]
@@ -60,23 +60,18 @@ safe-by-construction or was explicitly reviewed.
 - **Trace:** e2e-agentic-test/008-.../create-wizard-field-errors/scenario.md; e2e-agentic-test/008-.../project-mkdir-auto-apply/scenario.md; e2e-agentic-test/008-.../project-path-root-anchoring/scenario.md; correction — navigation target verified against `apps/desktop/src/features/projects/wizard/WizardPage.tsx` (`handleCreate` calls `navigate({ to: '/projects' })` with no `selected` search param) and `WizardPage.test.tsx` ("shows success toast and navigates to /projects after successful create"); duplicate-name-at-submit verified against the same `handleCreate` (`findDuplicateProjectName` runs inside `handleCreate`, not on keystroke), consistent with `docs/product/journeys/J05-project-lifecycle/deltas/2026-07-14-jval-docdrift.md`
 
 ### S2 — Attach sources {#S2}
-- **Do:** From the project's edit view, add sources from a picker and, when
-  needed, remove a previously attached source.
-- **Expect:** The edit view opens as a real dialog (`role=dialog`, an
-  accessible name, backdrop, Escape-to-close, and a focus trap) centred over
-  the page — not a full-window overlay covering the sidebar, list, and
-  action bars. The picker offers only unlinked, already-confirmed sessions;
-  removing any source except the last one takes effect immediately.
+- **Do:** On the project's Sessions step, choose Add sessions… and pick
+  sessions from the picker, or add one from the suggestions. To remove a
+  session, select it and choose Remove.
+- **Expect:** Edit… does not edit sources (065 PRJ-FR-08 lists the places a session joins a project; PRJ-FR-07
+  puts Sessions on the Sessions step). The picker offers only Ready sessions
+  with settled calibration. Removal asks for confirmation.
 - **Expect (negative):** Not-yet-confirmed inbox data never appears as an
-  attachable source. Removing the *last* remaining source is blocked behind
-  an inline confirmation, because it would drop the project back to an
-  incomplete-setup state.
-- **Expect (negative):** A project in a locked lifecycle state (e.g.
-  archived) refuses source edits with an explicit message rather than
-  silently no-op-ing.
+  attachable source. A Closed or Archived project refuses source edits with
+  an explicit reason (PRJ-FR-25).
 - **Trace:** e2e-agentic-test/008-.../edit-project-sources/scenario.md;
-  `apps/desktop/src/features/projects/edit/EditProjectPane.tsx` (rendered
-  through the shared `Modal`, PR #1290, closes #660).
+  `apps/desktop-ui/src/features/projects/sessions-tab.tsx`; astro_plan-nezfu
+  (source editing lives on the Sessions step, not in Edit…).
 
 ### S3 — Review real per-channel numbers {#S3}
 - **Do:** Open the project detail view at the 1280×640 minimum window size,
