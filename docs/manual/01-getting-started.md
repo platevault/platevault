@@ -31,7 +31,7 @@ system's native folder picker. For each folder you also choose its
 organization state:
 
 - **Already organized** — files stay in place; PlateVault will only catalogue
-  them (see [Catalogue-in-place](./02-inbox.md#confirming-catalogue-in-place)).
+  them (see [Catalogue-in-place](./02-inbox.md#confirming--catalogue-in-place)).
 - **Needs organizing** — files will be moved into a library structure when
   you confirm them from the Inbox.
 

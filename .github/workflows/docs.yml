@@ -1,0 +1,70 @@
+name: Docs
+
+# Builds the Starlight docs site (apps/docs) from docs/manual, and deploys it
+# to GitHub Pages on main. The build fails on a broken internal link.
+# Pages must be set to "GitHub Actions" as its source in the repo settings.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "apps/docs/**"
+      - "docs/manual/**"
+      - ".github/workflows/docs.yml"
+      - "pnpm-lock.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/docs/**"
+      - "docs/manual/**"
+      - ".github/workflows/docs.yml"
+      - "pnpm-lock.yaml"
+  workflow_dispatch: {}
+
+concurrency:
+  group: docs-${{ github.ref }}
+  # Never cancel a Pages deploy half way; cancel superseded PR builds.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: Build docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile --filter @platevault/docs...
+      - name: Test the manual copy step
+        run: pnpm --filter @platevault/docs test
+      - name: Build (with link check)
+        run: pnpm --filter @platevault/docs build
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: github.event_name != 'pull_request'
+        with:
+          path: apps/docs/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

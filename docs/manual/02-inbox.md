@@ -82,7 +82,7 @@ you marked **Needs organizing**) produces a *move plan*:
 
 Each planned file's destination is resolved from your per-frame-type folder
 pattern (for example `{target}/{filter}/{date}/light/` — configurable under
-[Settings → Naming](./08-settings.md#naming--folder-structure)) and shown in
+[Settings → Naming](./08-settings.md#naming--structure)) and shown in
 full before anything happens.
 
 ## Confirming — catalogue-in-place
