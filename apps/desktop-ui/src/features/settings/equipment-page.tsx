@@ -7,11 +7,12 @@
  * - A rig picks its camera, telescope and reducer from their records
  *   (rig-dialog.tsx) and shows the field of view the library returns, or
  *   Unknown (PLAN-EQ-FR-05), and its dated versions (rig-history.tsx).
- * - Edit filters… replaces a rig's filter list over the list's revision
- *   (`rig_filters_save`; rig-filters-dialog.tsx).
+ * - Edit filters… picks the rig's filters from the filter records
+ *   (`rig_filters_save` selecting each record by id; rig-dialog.tsx); a
+ *   filter's own fields are edited only on the filter (PLAN-EQ-FR-01).
  * - Add camera… and Edit… save a camera over its revision
  *   (`library_save_camera`); telescopes, reducers and filter records the
- *   same way (equipment-sections.tsx). Each record shows the rigs that use it.
+ *   the rigs that use it, each linked to its row (`?rigId=`).
  * - Each unknown FILTER value on a rig's confirmed sessions is a notice with
  *   Add filter and Not now (equipment-unknown-filters.tsx).
  * - Delete removes a record nothing refers to. The library refuses one a
@@ -19,8 +20,9 @@
  *   beside the row's menu and nothing changes.
  */
 import { type UseQueryResult, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useSearch } from "@tanstack/react-router"
 import { Plus } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { type Camera, type ColorKind, type FilterRecord, library, type Reducer, type Rig, type RigVersion_Serialize, type Telescope } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionMenu } from "@/components/app/actions"
@@ -34,10 +36,9 @@ import { filterRecordsQuery, reducersQuery, rigVersionsQuery, telescopesQuery } 
 import { deleteItem, FilterDialog, filterColumns, RecordSection, type RecordAt, ReducerDialog, reducerColumns, sameValue, TelescopeDialog, telescopeColumns, UsedBy } from "./equipment-sections"
 import { UnknownFilters } from "./equipment-unknown-filters"
 import { useHeldSave } from "./held-save"
-import { DeletedElsewhere } from "./parts"
+import { DeletedElsewhere, readError } from "./parts"
 import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
-import { RigDialog } from "./rig-dialog"
-import { RigFiltersDialog } from "./rig-filters-dialog"
+import { RigDialog, RigFilterPicker } from "./rig-dialog"
 import { type Components, currentVersion, usedBy, VersionsCell } from "./rig-history"
 
 function colorText(m: Messages, kind: ColorKind | null): string {
@@ -107,9 +108,23 @@ function opened<T>(editing: Editing<T>, rows: readonly T[] | undefined, same: (a
 const byRig = (a: Rig, b: Rig) => a.equipment.id === b.equipment.id
 const byId = (a: { id: string }, b: { id: string }) => a.id === b.id
 
+/**
+ * Why Edit… waits on a rig: its camera, telescope and reducer pick lists and
+ * its versions must be read, or the dialog would start from a partial draft
+ * and a save could drop a component's name or record the wrong optics.
+ * Undefined once every read has data.
+ */
+function notReady(m: Messages, label: string, reads: readonly (UseQueryResult<unknown> | undefined)[]): Action["unavailable"] {
+  const failed = reads.find((read) => read?.isError)
+  if (failed) return { action: m.actions_blocked({ action: label }), reason: readError(m, failed.error), blockers: [] }
+  if (reads.some((read) => read?.data === undefined)) return { action: m.actions_blocked({ action: label }), reason: m.common_loading(), blockers: [] }
+  return undefined
+}
+
 export function EquipmentPage() {
   const m = useMessages()
   const client = useQueryClient()
+  const search = useSearch({ strict: false }) as Record<string, string | undefined>
   const rigs = useQuery(rigsQuery())
   const cameras = useQuery(camerasQuery())
   const telescopes = useQuery(telescopesQuery())
@@ -133,6 +148,12 @@ export function EquipmentPage() {
   const reducer = opened(editingReducer, reducers.data, byId)
   const filter = opened(editingFilter, filters.data, byId)
   const filtersRig = opened(filtersOf, rigs.data, byRig)
+  // A Used by link names one rig: its row is marked current and takes focus once it is listed; an unknown id opens none.
+  const openRigId = search.rigId && rigs.data?.some((r) => r.equipment.id === search.rigId) ? search.rigId : null
+  useEffect(() => {
+    if (!openRigId) return
+    document.querySelector<HTMLElement>('#main tr[aria-current] button, #main tr[aria-current] [tabindex="0"]')?.focus()
+  }, [openRigId])
   const add = {
     rig: { id: "add-rig", label: m.settings_add_rig(), icon: Plus, opensDialog: true, run: () => setEditing("new") },
     camera: { id: "add-camera", label: m.equipment_add_camera(), icon: Plus, opensDialog: true, run: () => setEditingCamera("new") },
@@ -148,11 +169,15 @@ export function EquipmentPage() {
     { ...add.rig, label: m.equipment_rig() },
   ]
   const write = (run: () => ReturnType<typeof library.libraryDeleteCamera>) => () => settingsWrite(client, run)
-  const rigActions = (r: Rig): MenuItem[] => [
-    { id: "edit-rig", label: m.settings_edit(), opensDialog: true, run: () => setEditing(r) },
-    { id: "edit-rig-filters", label: m.equipment_edit_filters(), opensDialog: true, run: () => setFiltersOf(r) },
-    ...deleteItem(m, r.equipment.name, write(() => library.libraryDeleteEquipment(r.equipment.id, r.equipment.decisionRevision))),
-  ]
+  const rigActions = (r: Rig): MenuItem[] => {
+    const editLabel = m.settings_edit()
+    const filtersLabel = m.equipment_edit_filters()
+    return [
+      { id: "edit-rig", label: editLabel, opensDialog: true, unavailable: notReady(m, editLabel, [cameras, telescopes, reducers, versions.get(r.equipment.id)]), run: () => setEditing(r) },
+      { id: "edit-rig-filters", label: filtersLabel, opensDialog: true, unavailable: notReady(m, filtersLabel, [filters]), run: () => setFiltersOf(r) },
+      ...deleteItem(m, r.equipment.name, write(() => library.libraryDeleteEquipment(r.equipment.id, r.equipment.decisionRevision))),
+    ]
+  }
   const cameraActions = (c: Camera): MenuItem[] => [
     { id: "edit-camera", label: m.settings_edit(), opensDialog: true, run: () => setEditingCamera(c) },
     ...deleteItem(m, cameraName(c), write(() => library.libraryDeleteCamera(c.id, c.revision))),
@@ -174,7 +199,7 @@ export function EquipmentPage() {
   }
   return (
     <SettingsPage title={m.settings_equipment()} actions={<ActionMenu label={m.equipment_add_menu()} items={menu} />}>
-      <RecordSection query={rigs} title={m.project_rigs()} add={add.rig} empty={m.equipment_no_rigs()} columns={rigColumns(m, versions, components)} getRowId={(r) => r.equipment.id} rowLabel={(r) => r.equipment.name} rowActions={rigActions} />
+      <RecordSection query={rigs} title={m.project_rigs()} add={add.rig} empty={m.equipment_no_rigs()} columns={rigColumns(m, versions, components)} getRowId={(r) => r.equipment.id} rowLabel={(r) => r.equipment.name} rowActions={rigActions} activeRowId={openRigId} />
       {rigs.data ? <UnknownFilters rigs={rigs.data} /> : null}
       <RecordSection query={cameras} title={m.equipment_cameras()} add={add.camera} empty={m.equipment_no_cameras()} columns={cameraColumns(m, users)} getRowId={(c) => c.id} rowLabel={cameraName} rowActions={cameraActions} />
       <RecordSection query={telescopes} title={m.equipment_telescopes()} add={add.telescope} empty={m.equipment_no_telescopes()} columns={telescopeColumns(m, users)} getRowId={(t) => t.id} rowLabel={(t) => t.name} rowActions={telescopeActions} />
@@ -185,7 +210,7 @@ export function EquipmentPage() {
       {reducer.open ? <ReducerDialog record={reducer.record} gone={reducer.gone} open onOpenChange={close(setEditingReducer)} /> : null}
       {filter.open ? <FilterDialog record={filter.record} gone={filter.gone} open onOpenChange={close(setEditingFilter)} /> : null}
       {rig.open ? <RigDialog rig={rig.record} gone={rig.gone} open onOpenChange={close(setEditing)} components={components} versions={rig.record ? versions.get(rig.record.equipment.id)?.data : []} /> : null}
-      {filtersRig.record ? <RigFiltersDialog rig={filtersRig.record} gone={filtersRig.gone} open onOpenChange={close(setFiltersOf)} /> : null}
+      {filtersRig.record && filters.data ? <RigFilterPicker rig={filtersRig.record} gone={filtersRig.gone} open onOpenChange={close(setFiltersOf)} records={filters.data} /> : null}
     </SettingsPage>
   )
 }

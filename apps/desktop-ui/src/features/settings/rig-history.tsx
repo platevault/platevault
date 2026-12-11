@@ -47,8 +47,8 @@ export function sameOptics(a: OpticsSignature, b: OpticsSignature): boolean {
   return a.cameraId === b.cameraId && a.telescopeId === b.telescopeId && a.focalLengthMm === b.focalLengthMm && a.reducerId === b.reducerId
 }
 
-// shortcut: links open the equipment page, not the rig's row; DataTable gives rows no element id to focus yet.
-export const rigLink = (_rig: Rig): StepLink => ({ to: "/settings/equipment" })
+/** Opens the rig's row on Settings › Equipment: `?rigId=` marks it current and focuses it (equipment-page.tsx), as Locations does `?locationId=`. */
+export const rigLink = (rig: Rig): StepLink => ({ to: "/settings/equipment", search: { rigId: rig.equipment.id } })
 
 /** Each record id with the rigs that select it: cameras, telescopes and reducers through any version, filters through the list. */
 export function usedBy(rigs: readonly Rig[], versions: ReadonlyMap<string, readonly RigVersion_Serialize[]>): Map<string, Rig[]> {

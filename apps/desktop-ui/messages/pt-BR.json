@@ -6730,6 +6730,7 @@
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
   "equipment_error_date": "Uma data, AAAA-MM-DD",
+  "equipment_error_version_date": "Este setup já tem uma versão a partir desta data",
   "equipment_fov_value": "{width} × {height}",
   "equipment_used_by_rigs": [
     {

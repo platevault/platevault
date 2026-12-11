@@ -21,15 +21,30 @@ import { today } from "./rig-history"
 
 const TEST_MS = 30_000
 
-/** The settings host, with telescope saves and version adds answered here; `fail` makes a read refuse. */
-function serve(opts: { fail?: string; fieldOfView?: Rig["fieldOfView"] } = {}) {
+/**
+ * The settings host, with telescope saves and version adds answered here;
+ * `fail` makes a command refuse, `failOnce` only its first call, and `hold`
+ * keeps a command's answers until `release()`. `extraRigs` adds rigs after
+ * RedCat 51.
+ */
+function serve(opts: { fail?: string; failOnce?: string; hold?: string; fieldOfView?: Rig["fieldOfView"]; extraRigs?: Rig[] } = {}) {
   const base = catalog()
   const rig = base.rigs[0] as Rig
-  base.rigs = [{ ...rig, fieldOfView: opts.fieldOfView ?? null }]
+  base.rigs = [{ ...rig, fieldOfView: opts.fieldOfView ?? null }, ...(opts.extraRigs ?? [])]
   const host = settingsHost(base)
   const saved: { telescopes: TelescopeSaveInput[]; versions: RigVersion_Deserialize[] } = { telescopes: [], versions: [] }
-  mockIPC((command, args) => {
+  let failedOnce = false
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  mockIPC(async (command, args) => {
     if (command === opts.fail) throw refusal("persistence_failure")
+    if (command === opts.failOnce && !failedOnce) {
+      failedOnce = true
+      throw refusal("persistence_failure")
+    }
+    if (command === opts.hold) await held
     const a = (args ?? {}) as { input?: TelescopeSaveInput; version?: RigVersion_Deserialize }
     if (command === "library_save_telescope" && a.input) {
       saved.telescopes.push(a.input)
@@ -41,7 +56,7 @@ function serve(opts: { fail?: string; fieldOfView?: Rig["fieldOfView"] } = {}) {
     }
     return host.handler(command, args)
   })
-  return { host, saved }
+  return { host, saved, release }
 }
 
 function renderAt(url: string) {
@@ -203,6 +218,133 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       await waitFor(() => expect(saved.versions).toHaveLength(1))
       expect(saved.versions[0]).toMatchObject({ rigId: "rig-1", validFrom: "2026-11-02", optics: { cameraId: "cam-1", telescopeId: "tel-esprit", focalLengthMm: "550", reducerId: null } })
       expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "Esprit 100", focalLengthMm: 550 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a start date the rig already has a version from is refused before any write, and the rig stays as it was",
+    async () => {
+      const { saved, host } = serve()
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-09-01")
+      const save = within(dialog).getByRole("button", { name: m.settings_save() })
+      expect(save).toHaveAttribute("aria-disabled", "true")
+      await user.click(save)
+      expect(await within(dialog).findByText(m.equipment_error_version_date())).toBeInTheDocument()
+      expect(host.sent("library_save_equipment")).toEqual([])
+      expect(saved.versions).toEqual([])
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "RedCat 51", focalLengthMm: 250 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "after a refused version, a Save with a changed draft saves the rig again before the version",
+    async () => {
+      const { saved, host } = serve({ failOnce: "library_add_rig_version" })
+      const { user } = renderAt("/settings/equipment")
+      const dialog = await editRig(user)
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
+      const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
+      await user.clear(from)
+      await user.type(from, "2026-11-02")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(host.sent("library_save_equipment")).toHaveLength(1)
+      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "RedCat B")
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
+      await waitFor(() => expect(saved.versions).toHaveLength(1))
+      expect(host.sent("library_save_equipment")).toHaveLength(2)
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat B", telescope: "Esprit 100" })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "Edit… waits for a failed camera read and for the rig's versions before it opens",
+    async () => {
+      serve({ fail: "library_list_cameras" })
+      const { user } = renderAt("/settings/equipment")
+      const row = (await screen.findByRole("rowheader", { name: "RedCat 51" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /RedCat 51/ }))
+      const edit = await screen.findByRole("menuitem", { name: named(m.settings_edit()) })
+      expect(edit).toHaveAttribute("aria-disabled", "true")
+      await user.click(edit)
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      cleanup()
+
+      const { release } = serve({ hold: "library_list_rig_versions" })
+      const late = renderAt("/settings/equipment")
+      const heldRow = (await screen.findByRole("rowheader", { name: "RedCat 51" })).closest("tr") as HTMLElement
+      await late.user.click(within(heldRow).getByRole("button", { name: /RedCat 51/ }))
+      expect(await screen.findByRole("menuitem", { name: named(m.settings_edit()) })).toHaveAttribute("aria-disabled", "true")
+      await late.user.keyboard("{Escape}")
+      release()
+      await within(heldRow).findByRole("link", { name: formatNight("2026-09-01", true) })
+      const dialog = await editRig(late.user)
+      // The draft starts from the current version: the reducer and telescope as recorded, so a rename adds no version.
+      expect(within(dialog).queryByRole("textbox", { name: m.equipment_version_from() })).not.toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a new rig without a focal length is refused inline before any write",
+    async () => {
+      const { host } = serve()
+      const { user } = renderAt("/settings/equipment")
+      await screen.findByRole("rowheader", { name: "RedCat 51" })
+      const dialog = await addFromMenu(user, m.equipment_rig())
+      await user.type(within(dialog).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit")
+      // A focal length typed and then cleared: blank is an error, not Unknown.
+      const focal = within(dialog).getByRole("spinbutton", { name: m.equipment_native_focal_length() })
+      await user.type(focal, "5")
+      await user.clear(focal)
+      const save = within(dialog).getByRole("button", { name: m.settings_save() })
+      expect(save).toHaveAttribute("aria-disabled", "true")
+      await user.click(save)
+      expect(await within(dialog).findByText(m.equipment_error_mm())).toBeInTheDocument()
+      expect(host.sent("library_save_equipment")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a Used by link opens the rig's own row, and ?rigId= marks that row; an unknown id marks none",
+    async () => {
+      const second: Rig = {
+        ...structuredClone(catalog().rigs[0] as Rig),
+        equipment: { ...(catalog().rigs[0] as Rig).equipment, id: "rig-2", name: "Esprit rig", telescope: "Esprit 100" },
+        filters: { equipmentId: "rig-2", revision: 1, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] }] },
+      }
+      serve({ extraRigs: [second] })
+      const { user } = renderAt("/settings/equipment")
+      const current = () => screen.getAllByRole("row").filter((r) => r.getAttribute("aria-current") === "true").map((r) => within(r).queryByRole("rowheader")?.textContent)
+      const ha = (await screen.findByRole("rowheader", { name: "Ha" }, { timeout: 5000 })).closest("tr") as HTMLElement
+      await user.hover(await within(ha).findByRole("link", { name: m.equipment_used_by_rigs({ count: 2 }) }))
+      await user.click(await screen.findByRole("link", { name: "Esprit rig" }))
+      await waitFor(() => expect(current()).toEqual(["Esprit rig"]))
+      cleanup()
+
+      serve({ extraRigs: [second] })
+      renderAt("/settings/equipment?rigId=rig-2")
+      await screen.findByRole("rowheader", { name: "Esprit rig" })
+      await waitFor(() => expect(current()).toEqual(["Esprit rig"]))
+      cleanup()
+
+      serve({ extraRigs: [second] })
+      renderAt("/settings/equipment?rigId=nope")
+      await screen.findByRole("rowheader", { name: "Esprit rig" })
+      expect(current()).toEqual([])
     },
     TEST_MS,
   )

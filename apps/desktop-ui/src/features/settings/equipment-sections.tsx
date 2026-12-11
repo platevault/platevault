@@ -65,6 +65,7 @@ export function RecordSection<T>({
   getRowId,
   rowLabel,
   rowActions,
+  activeRowId,
 }: {
   query: UseQueryResult<T[]>
   title: string
@@ -74,6 +75,8 @@ export function RecordSection<T>({
   getRowId: (row: T) => string
   rowLabel: (row: T) => string
   rowActions: (row: T) => MenuItem[]
+  /** The row a link opened (`?rigId=`), marked current; null for none. */
+  activeRowId?: string | null
 }) {
   const id = useId()
   if (query.data === undefined) {
@@ -89,7 +92,7 @@ export function RecordSection<T>({
   return (
     <ListSection
       title={title}
-      table={{ label: title, rows: query.data, columns, getRowId, rowLabel, rowActions, empty: <EmptyState icon={Plus} title={empty} action={<ActionButton action={{ ...add, kind: "standard" }} />} /> }}
+      table={{ label: title, rows: query.data, columns, getRowId, rowLabel, rowActions, activeRowId, empty: <EmptyState icon={Plus} title={empty} action={<ActionButton action={{ ...add, kind: "standard" }} />} /> }}
     />
   )
 }
