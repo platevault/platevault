@@ -13,10 +13,11 @@ use std::collections::HashMap;
 
 use platevault_model::{
     CaptureMetadata, EntryEvidence, ExpectedSession, FileIdentity, ImportBlock, ImportChoice,
-    ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode,
-    ImportRecord, ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError,
-    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode,
-    Revision, SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
+    ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportKindChoice,
+    ImportMode, ImportRecord, ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason,
+    LibraryError, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, ReasonCode, Revision, SavedSource, SettleObservation, SplitLimits,
+    StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -40,6 +41,10 @@ struct StoredDetail {
     framing_label: Option<String>,
     #[serde(default)]
     target_choice: Option<ImportTargetChoice>,
+    #[serde(default)]
+    calibration_choice: Vec<ImportKindChoice>,
+    #[serde(default)]
+    repin_opt_ins: Vec<Uuid>,
     #[serde(default)]
     target_id: Option<Uuid>,
     role: Option<LocationRole>,
@@ -597,6 +602,8 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         excluded: item.excluded,
         framing_label: item.framing_label.clone(),
         target_choice: item.target_choice,
+        calibration_choice: item.calibration_choice.clone(),
+        repin_opt_ins: item.repin_opt_ins.clone(),
         target_id: item.target_id,
         role: item.role,
         fallbacks: item.fallbacks.clone(),
@@ -791,6 +798,8 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
             excluded: detail.excluded,
             framing_label: detail.framing_label,
             target_choice: detail.target_choice,
+            calibration_choice: detail.calibration_choice,
+            repin_opt_ins: detail.repin_opt_ins,
             target_id: detail.target_id,
             role: detail.role,
             destination_location_id: row

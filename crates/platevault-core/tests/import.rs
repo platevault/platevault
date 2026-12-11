@@ -2115,3 +2115,150 @@ async fn a_location_is_low_under_the_saved_share_of_its_volume_which_defaults_to
     );
     assert!(probed(reopened.list_locations().await.unwrap()), "probed after a reopen");
 }
+
+// ── Calibration in import review (LIB-FR-24, LIB-FR-25, LIB-FR-29) ──────────
+
+fn kind_review(session: &ImportSession, kind: InputKind) -> &ImportKindReview {
+    session.calibration.iter().find(|review| review.kind == kind).expect("each kind is shown")
+}
+
+async fn session_flat(fixture: &Fixture) -> (Uuid, SessionCalibration) {
+    let sessions = light_sessions(fixture).await;
+    assert_eq!(sessions.len(), 1, "one light session");
+    let status = fixture.library.catalog().session_calibration(sessions[0].id).await.unwrap();
+    (sessions[0].id, status.calibration)
+}
+
+#[tokio::test]
+async fn review_shows_each_new_sessions_calibration_before_anything_is_written() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    light(&card.join("lights/ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    light(&card.join("lights/ha_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
+    flat(&card.join("flats/flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+
+    let preview = fixture.preview().await;
+    let [session] = preview.sessions.as_slice() else { panic!("one light session") };
+    let flat_seq = item(&preview, "flats/flat_Ha_001.fits").seq;
+    match &kind_review(session, InputKind::Flat).state {
+        ImportKindState::Pinned { input } | ImportKindState::Suggested { input, .. } => {
+            assert_eq!(input.input_id, None, "the import's own flats");
+            assert_eq!(input.items, [flat_seq]);
+        }
+        other => panic!("the import's flats match: {other:?}"),
+    }
+    assert_eq!(kind_review(session, InputKind::Bias).state, ImportKindState::NotFound);
+    assert_eq!(kind_review(session, InputKind::Bias).choice, None);
+    assert!(
+        preview.receiving.iter().all(|set| set.used_for.is_empty()),
+        "no library session waits yet"
+    );
+    assert!(files_below(&fixture.captures).is_empty(), "the preview writes nothing");
+}
+
+#[tokio::test]
+async fn a_no_chosen_in_review_is_recorded_on_the_imported_session() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let stale = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            0,
+            seq,
+            InputKind::Bias,
+            Some(ImportCalibrationChoice::No),
+        )
+        .await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+    let chosen = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Bias,
+            Some(ImportCalibrationChoice::No),
+        )
+        .await
+        .unwrap();
+    let bias = kind_review(&chosen.sessions[0], InputKind::Bias);
+    assert_eq!(bias.choice, Some(ImportCalibrationChoice::No));
+
+    let trash = fixture.trash();
+    let done = fixture.run(&chosen, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(
+        matches!(calibration.bias, PinState::Declined { .. }),
+        "No bias, as chosen: {:?}",
+        calibration.bias
+    );
+    assert_eq!(calibration.flat, PinState::Unresolved, "an unanswered kind waits");
+}
+
+#[tokio::test]
+async fn later_flats_list_the_sessions_they_fill_and_offer_a_no_session_unticked() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    let trash = fixture.trash();
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    fixture.run(&first, ImportMode::Move, &trash).await;
+    let (session_id, calibration) = session_flat(&fixture).await;
+    assert_eq!(calibration.flat, PinState::Unresolved);
+
+    flat(&card.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let second = fixture.preview().await;
+    let [set] = second.receiving.as_slice() else { panic!("one incoming flat set") };
+    assert_eq!(set.kind, InputKind::Flat);
+    let listed: Vec<Uuid> = set
+        .used_for
+        .iter()
+        .chain(&set.suggested_for)
+        .map(|receiver| receiver.session_id)
+        .collect();
+    assert_eq!(listed, [session_id], "Used for: the waiting session");
+    assert!(set.also_use_for.is_empty() && set.better_for.is_empty());
+
+    // Set the session to No flats: the same flats are then only an opt-in.
+    fixture
+        .library
+        .catalog()
+        .decline_calibration(&[(session_id, calibration.generation)], InputKind::Flat)
+        .await
+        .unwrap();
+    let declined = fixture.library.recheck_import(second.id, second.revision, CHECK).await.unwrap();
+    let [set] = declined.receiving.as_slice() else { panic!("one incoming flat set") };
+    assert!(set.used_for.is_empty() && set.suggested_for.is_empty());
+    assert_eq!(
+        set.also_use_for.iter().map(|receiver| receiver.session_id).collect::<Vec<_>>(),
+        [session_id],
+        "Also use for these sessions"
+    );
+    assert!(set.opted_in.is_empty(), "unticked");
+
+    let ticked = fixture
+        .library
+        .choose_import_repin(declined.id, declined.revision, set.items[0], session_id, true)
+        .await
+        .unwrap();
+    assert_eq!(ticked.receiving[0].opted_in, [session_id]);
+    let refused = fixture
+        .library
+        .choose_import_repin(ticked.id, ticked.revision, set.items[0], Uuid::new_v4(), true)
+        .await;
+    assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
+
+    let done = fixture.run(&ticked, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(
+        matches!(&calibration.flat, PinState::Pinned { origin: PinOrigin::Reassigned, .. }),
+        "the ticked session takes the new flats: {:?}",
+        calibration.flat
+    );
+}

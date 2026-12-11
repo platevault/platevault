@@ -15,9 +15,9 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::{
-    Availability, CaptureKey, CaptureMetadata, EntryEvidence, FileIdentity, ItemReason,
-    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, Revision,
-    SplitLimits,
+    Availability, CaptureKey, CaptureMetadata, DeclineOrigin, EntryEvidence, FileIdentity,
+    InputKind, ItemReason, LocationRole, MatchCaution, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -211,6 +211,16 @@ pub struct ImportItem {
     /// `None` keeps the one its pointing matches (D-W129).
     #[serde(default)]
     pub target_choice: Option<ImportTargetChoice>,
+    /// What the user chose in import review for each calibration kind of
+    /// the light's session (LIB-FR-24); a kind not listed is left to
+    /// matching.
+    #[serde(default)]
+    pub calibration_choice: Vec<ImportKindChoice>,
+    /// The library sessions the user ticked to repin to the raw set this
+    /// calibration frame forms: an "Also use for" or "Better for" opt-in
+    /// (LIB-FR-25, LIB-FR-29).
+    #[serde(default)]
+    pub repin_opt_ins: Vec<Uuid>,
     /// The Target the light's session files under, as its route named
     /// `{target}` from it; `None` is Unclassified. Never OBJECT.
     #[serde(default)]
@@ -256,6 +266,103 @@ impl ImportItem {
 pub enum ImportTargetChoice {
     Unclassified,
     Target { target_id: Uuid },
+}
+
+/// What the user chose for one calibration kind of a new light session in
+/// import review (LIB-FR-24): confirm its suggestion, set it to No, or leave
+/// it for later, when the session waits in "Needs calibration".
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ImportCalibrationChoice {
+    Accept,
+    No,
+    Later,
+}
+
+/// One kind's choice, as a light records it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportKindChoice {
+    pub kind: InputKind,
+    pub choice: ImportCalibrationChoice,
+}
+
+/// The calibration a new light session's kind will use: a library input, or
+/// a raw set this import brings in (its `items`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCalibrationInput {
+    /// The library input's id; `None` for a raw set of this import.
+    pub input_id: Option<Uuid>,
+    /// The import's items forming it; empty for a library input.
+    pub items: Vec<u32>,
+    #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
+    #[serde(default, with = "crate::iso_date::option")]
+    pub captured: Option<Date>,
+}
+
+/// How one kind of a new light session reads in import review (LIB-FR-24).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ImportKindState {
+    /// Pinned automatically once imported.
+    Pinned { input: ImportCalibrationInput },
+    /// Suggested for the user to confirm, with why it is not pinned.
+    Suggested { input: ImportCalibrationInput, cautions: Vec<MatchCaution> },
+    /// Nothing matches: add calibration files, choose No, or leave it.
+    NotFound,
+    /// No by a camera's "Don't use" setting.
+    Declined { origin: DeclineOrigin },
+}
+
+/// One calibration kind of a new light session in import review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportKindReview {
+    pub kind: InputKind,
+    pub state: ImportKindState,
+    /// The user's answer; `None` leaves the kind to matching.
+    pub choice: Option<ImportCalibrationChoice>,
+}
+
+/// A library session an incoming raw set is offered to, as "Ha · 12 Oct".
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportReceiver {
+    pub session_id: Uuid,
+    pub filter: Option<String>,
+    #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
+    #[serde(default, with = "crate::iso_date::option")]
+    pub night: Option<Date>,
+}
+
+/// What one raw set this import brings in will calibrate (LIB-FR-25,
+/// LIB-FR-29): the waiting library sessions it will pin and those it only
+/// suggests itself to, and the unticked opt-ins to repin sessions set to No
+/// or pinned to a strictly worse match. A pin never changes silently.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportReceiving {
+    pub kind: InputKind,
+    /// The items forming the raw set; the first stands for it in an opt-in.
+    pub items: Vec<u32>,
+    /// "Used for: …".
+    pub used_for: Vec<ImportReceiver>,
+    /// Matches outside the window or with unknown rotation.
+    pub suggested_for: Vec<ImportReceiver>,
+    /// "Also use for these sessions", unticked unless opted in.
+    pub also_use_for: Vec<ImportReceiver>,
+    /// "Better for: …", unticked unless opted in.
+    pub better_for: Vec<ImportReceiver>,
+    /// The sessions the user ticked.
+    pub opted_in: Vec<Uuid>,
 }
 
 /// The last settle check of a source file.
@@ -465,6 +572,9 @@ pub struct ImportSession {
     /// its field centre, offered for one choice. Unclassified stays
     /// preselected and nothing files under it until the user chooses it.
     pub recommended: Option<ImportSessionTarget>,
+    /// Its darks, flats and bias (LIB-FR-24).
+    #[serde(default)]
+    pub calibration: Vec<ImportKindReview>,
 }
 
 /// A session's Target as import review names it.
@@ -500,6 +610,10 @@ pub struct ImportOperation {
     /// The sessions the import's lights form; merge and re-split change them
     /// until the import starts.
     pub sessions: Vec<ImportSession>,
+    /// What each raw set this import brings in will calibrate (LIB-FR-25,
+    /// LIB-FR-29).
+    #[serde(default)]
+    pub receiving: Vec<ImportReceiving>,
     /// The centre and rotation limits the sessions split with: the import's
     /// own when `split_overridden`, else the Settings default (CF2).
     pub split_limits: SplitLimits,

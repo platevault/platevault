@@ -29,6 +29,7 @@
 //! Import review shows the sessions the lights form, split by framing, and
 //! the user can merge or re-split them before the import starts.
 
+mod calibration;
 pub mod devices;
 mod review;
 
@@ -55,16 +56,16 @@ use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, CaptureMetadata,
     CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
-    FramingMargins, ImageTypeEvidence, ImportBlock, ImportChoice, ImportDestination, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry,
-    ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRig, ImportSession,
-    ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice,
-    InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location,
-    LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata, NativePath,
-    ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource, SavedSourceView,
-    ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem, StorageItemDraft,
-    StorageOperation, StorageOperationKind, StorageOperationState, StorageRef, TargetCandidate,
-    TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    FramingMargins, ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportChoice,
+    ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
+    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRig,
+    ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
+    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
+    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
+    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
+    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 
 /// How far apart the two settle checks of a source file are, at least.
@@ -315,6 +316,79 @@ impl Library {
         };
         self.revise_preview(id, expected_revision, |record, margins| {
             review::choose_target(&mut record.items, seq, margins, choice)
+        })
+        .await
+    }
+
+    /// Answer one calibration kind of the new light session holding `seq`
+    /// (LIB-FR-24): Accept its suggestion, No, or Later; `None` takes the
+    /// answer back and leaves the kind to matching. Applied once the
+    /// session's lights are indexed.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an item in no session; otherwise as
+    /// [`Self::set_import_type`].
+    pub async fn choose_import_calibration(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        seq: u32,
+        kind: InputKind,
+        choice: Option<ImportCalibrationChoice>,
+    ) -> Result<ImportOperation, LibraryError> {
+        self.revise_preview(id, expected_revision, |record, margins| {
+            review::choose_calibration(&mut record.items, seq, margins, kind, choice)
+        })
+        .await
+    }
+
+    /// Tick (or untick) one library session to repin to the raw set the
+    /// import's calibration frame `seq` belongs to: an "Also use for" or
+    /// "Better for" opt-in (LIB-FR-25, LIB-FR-29). Applied once the raw set
+    /// is indexed; a session the raw set no longer passes is left as it is.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an item that is not a calibration frame of this
+    /// import, or a session the review does not offer it; otherwise as
+    /// [`Self::set_import_type`].
+    pub async fn choose_import_repin(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        seq: u32,
+        session_id: Uuid,
+        ticked: bool,
+    ) -> Result<ImportOperation, LibraryError> {
+        let current = self.import_operation(id).await?;
+        let set =
+            current.receiving.iter().find(|set| set.items.contains(&seq)).ok_or_else(|| {
+                LibraryError::InvalidInput(format!(
+                    "item {seq} is in no calibration set of the import"
+                ))
+            })?;
+        let offered = set
+            .also_use_for
+            .iter()
+            .chain(&set.better_for)
+            .any(|receiver| receiver.session_id == session_id);
+        if ticked && !offered {
+            return Err(LibraryError::InvalidInput(format!(
+                "session {session_id} is not offered this calibration set"
+            )));
+        }
+        let lead = set.items[0];
+        self.revise_preview(id, expected_revision, |record, _| {
+            let item = record
+                .items
+                .iter_mut()
+                .find(|record| record.item.seq == lead)
+                .map(|record| &mut record.item)
+                .ok_or_else(|| LibraryError::InvalidInput(format!("item {lead}")))?;
+            item.repin_opt_ins.retain(|known| *known != session_id);
+            if ticked {
+                item.repin_opt_ins.push(session_id);
+            }
+            Ok(())
         })
         .await
     }
@@ -1338,6 +1412,7 @@ impl Library {
         let mut indexed = Vec::new();
         let mut decisions = Vec::new();
         let mut filed: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+        let mut answered = Vec::new();
         for record in landed {
             let (Some(location_id), Some(path), Some(written)) = (
                 record.item.destination_location_id,
@@ -1369,6 +1444,7 @@ impl Library {
             if let Some(target_id) = record.item.target_id {
                 filed.entry(target_id).or_default().insert(asset_id);
             }
+            answered.push((record, asset_id));
             let mut next = record.clone();
             next.item.indexed = true;
             indexed.push(next);
@@ -1382,6 +1458,11 @@ impl Library {
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, after its commit. Import never waits on it.
         self.match_calibration_after_commit().await;
+        // Then what the user answered in review: confirmations, Nos and the
+        // ticked repins. Import never fails on calibration.
+        if let Err(error) = self.apply_import_calibration(&answered).await {
+            tracing::warn!(%error, "import calibration choices not applied");
+        }
         Ok(waiting)
     }
 
@@ -1550,7 +1631,11 @@ impl Library {
         let locations = self.active_locations().await?;
         let margins = self.import_margins(&record).await?;
         let formed = review::sessions(&record.items, &margins, review::imported_light);
-        let sessions = self.targeted(formed).await?;
+        let shown = self.import_calibration(&record.items, &formed, &margins).await?;
+        let mut sessions = self.targeted(formed).await?;
+        for (session, calibration) in sessions.iter_mut().zip(shown.calibration) {
+            session.calibration = calibration;
+        }
         let source = record.source_path.to_path_buf();
         let identity = record.source_identity.clone();
         let probes = locations.clone();
@@ -1604,6 +1689,7 @@ impl Library {
             items,
             destinations,
             sessions,
+            receiving: shown.receiving,
             split_limits: margins.split,
             split_overridden: record.split_override.is_some(),
             created_at: record.created_at,
@@ -1738,6 +1824,8 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             user_type: None,
             framing_label: None,
             target_choice: None,
+            calibration_choice: Vec::new(),
+            repin_opt_ins: Vec::new(),
             target_id: None,
             excluded: false,
             role: None,
