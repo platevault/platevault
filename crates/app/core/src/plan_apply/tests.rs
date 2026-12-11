@@ -104,6 +104,16 @@ async fn insert_approved_plan_with_items_at(
     repo::set_approved(db.pool(), plan_id, "2026-06-01T00:00:00Z", "test-token").await.unwrap();
 }
 
+/// Wait (up to 10 s) for a background apply to leave `applying`.
+async fn wait_until_not_applying(db: &Database, plan_id: &str) {
+    for _ in 0..400 {
+        if repo::get_plan(db.pool(), plan_id, false).await.unwrap().state != "applying" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// A long-op sink that forwards every event to the returned receiver.
 fn channel_sink() -> (OperationEventSink, UnboundedReceiver<OperationEvent>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -192,7 +202,7 @@ async fn plan_apply_callbacks_persist_every_producible_failure_code() {
     // Buffer all events (group-commit design: rows aren't written until flush).
     for (index, code) in PRODUCIBLE_CODES.into_iter().enumerate() {
         let item_id = format!("{plan_id}-item-{index}");
-        callbacks.on_item_start(&item_id).await;
+        callbacks.on_item_start(&item_id).await.expect("the start journal commits");
         callbacks
             .on_item_progress(ItemProgressEvent {
                 item_id: item_id.clone(),
@@ -209,7 +219,7 @@ async fn plan_apply_callbacks_persist_every_producible_failure_code() {
     }
 
     // Mandatory flush: drains the buffer into the DB in one tx.
-    callbacks.flush().await;
+    callbacks.flush().await.expect("the flush commits");
 
     // Verify every failure code was persisted.
     for (index, code) in PRODUCIBLE_CODES.into_iter().enumerate() {
@@ -1160,7 +1170,7 @@ async fn confirm_then_apply_executes_previously_refused_delete_item() {
     stamp_snapshots(&db, "p-e2e").await;
 
     apply_plan(db.pool(), &bus, "p-e2e", "test-token", None).await.unwrap();
-    tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+    wait_until_not_applying(&db, "p-e2e").await;
 
     assert!(!file_path.exists(), "confirmed delete item must actually execute");
     let plan = repo::get_plan(db.pool(), "p-e2e", false).await.unwrap();
@@ -1244,7 +1254,7 @@ async fn archive_action_item_with_trash_destination_really_trashes() {
     stamp_snapshots(&db, "p-trash-e2e").await;
 
     apply_plan(db.pool(), &bus, "p-trash-e2e", "test-token", None).await.unwrap();
-    tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+    wait_until_not_applying(&db, "p-trash-e2e").await;
 
     assert!(
         !file_path.exists(),
@@ -1324,7 +1334,7 @@ async fn archive_action_item_with_archive_destination_stays_archived() {
     stamp_snapshots(&db, "p-archive-e2e").await;
 
     apply_plan(db.pool(), &bus, "p-archive-e2e", "test-token", None).await.unwrap();
-    tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+    wait_until_not_applying(&db, "p-archive-e2e").await;
 
     assert!(!file_path.exists(), "source must be gone after a successful archive move");
     assert!(
@@ -1530,7 +1540,7 @@ async fn unconfirmed_archive_item_under_trash_destination_is_refused_before_tras
         .unwrap();
 
     apply_plan(db.pool(), &bus, "p-trash-unconfirmed", "test-token", None).await.unwrap();
-    tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+    wait_until_not_applying(&db, "p-trash-unconfirmed").await;
 
     assert!(
         file_path.exists(),
@@ -1564,7 +1574,7 @@ async fn n766_apply_writes_one_durable_audit_row_per_succeeded_item() {
     insert_approved_plan_with_items(&db, "p-audit", 2).await;
 
     apply_plan(db.pool(), &bus, "p-audit", "test-token", None).await.unwrap();
-    tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+    wait_until_not_applying(&db, "p-audit").await;
 
     let plan = repo::get_plan(db.pool(), "p-audit", false).await.unwrap();
     // Items have no real file on disk (from_root_id: None, relative path
@@ -2311,7 +2321,7 @@ async fn group_commit_produces_correct_row_count_and_counters() {
 
     // Final mandatory flush (mirrors what spawn_executor_run does before
     // complete_run).
-    callbacks.flush().await;
+    callbacks.flush().await.expect("the flush commits");
 
     // Verify plan_apply_events has exactly N item rows.
     let event_count: i64 = sqlx::query_scalar(
@@ -2924,73 +2934,166 @@ async fn skip_and_retry_are_refused_while_recovery_holds_the_plan() {
     assert_eq!((failed_count, skipped, pending_count), (2, 0, 1), "recount from the rows");
 }
 
-/// A Skip that lands after the executor started an item (it checks Skip once,
-/// before the operation) must not leave a finished item reading `skipped`.
-/// The success flush wins, as on main, and the item's one event records that
-/// the skip came too late. The counters agree with the row.
-/// shortcut: PR-B's start claim closes this window; this keeps PR-A no worse
-/// than main.
+/// A Skip that commits after the executor's in-memory Skip check but before
+/// its start journal must win: the item never touches the disk. A trigger
+/// forces that order on the real apply path: when the start journal tries
+/// `pending -> applying`, it first commits the Skip's `skipped` row and drops
+/// the journal's write. The source stays, no destination appears, the row
+/// reads `skipped`, the item has one skip event, and the counters agree.
 #[tokio::test]
-async fn a_late_skip_then_a_success_flush_records_the_item_succeeded() {
+async fn a_skip_committed_before_the_start_journal_keeps_the_item_off_the_disk() {
     let (db, bus) = setup().await;
-    let plan_id = "p-late-skip";
-    let run_id = "run-late-skip";
-    let item_id = "p-late-skip-item-0";
-    insert_approved_plan_with_items(&db, plan_id, 1).await;
-    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 1, 1)
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let prefix = dir.path().join(&plan_id);
+    insert_approved_plan_with_items_at(&db, &plan_id, prefix.to_str().unwrap(), 1).await;
+    let item_id = format!("{plan_id}-item-0");
+    let src = prefix.join("raw/file-0.fits");
+    let dst = prefix.join("archive/file-0.fits");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, b"source").unwrap();
+    stamp_snapshots(&db, &plan_id).await;
+    sqlx::query(
+        "CREATE TRIGGER skip_wins_the_start BEFORE UPDATE OF item_state ON plan_items \
+         WHEN OLD.item_state = 'pending' AND NEW.item_state = 'applying' \
+         BEGIN \
+           UPDATE plan_items SET item_state = 'skipped' WHERE id = NEW.id; \
+           SELECT RAISE(IGNORE); \
+         END",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    apply_plan(db.pool(), &bus, &plan_id, "test-token", None).await.unwrap();
+    wait_until_not_applying(&db, &plan_id).await;
+
+    assert_eq!(std::fs::read(&src).unwrap(), b"source", "the source is untouched");
+    assert!(!dst.exists(), "no destination was written");
+    assert_eq!(item_state_and_reason(&db, &item_id).await, ("skipped".to_owned(), None));
+    assert_eq!(
+        item_events(&db, &item_id).await,
+        vec![("pending".to_owned(), "skipped".to_owned())],
+        "one event: the skip"
+    );
+    assert_eq!(plan_counters(&db, &plan_id).await, (0, 0, 1, 0));
+}
+
+/// Skip loses to an item the executor already claimed, even when the item
+/// ends in a refusal before any disk work (astro_plan-sg106). Two unconfirmed
+/// archive-to-trash items; the run parks at the second item, after the first
+/// one's refusal, and Skip is called on the first. Skip must be refused, and
+/// the saved state, event and counters must agree with that answer.
+#[tokio::test]
+async fn skip_is_refused_for_an_item_claimed_before_its_destructive_refusal() {
+    let _fake_trash = fs_executor::ops::trash_op::fake::FakeTrashGuard::new();
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    repo::insert_plan(
+        db.pool(),
+        &repo::InsertPlan {
+            id: &plan_id,
+            title: "Test",
+            origin: "cleanup",
+            origin_path: None,
+            plan_type: "cleanup",
+            destructive_destination: "trash",
+            parent_plan_id: None,
+            total_bytes_required: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let mut items = Vec::new();
+    for i in 0..2 {
+        let file = dir.path().join(format!("file-{i}.fits"));
+        std::fs::write(&file, b"data").unwrap();
+        let item_id = format!("{plan_id}-item-{i}");
+        let name = format!("file-{i}.fits");
+        repo::insert_plan_item(
+            db.pool(),
+            &repo::InsertPlanItem {
+                id: &item_id,
+                plan_id: &plan_id,
+                item_index: i + 1,
+                name: &name,
+                action: "archive",
+                from_root_id: None,
+                from_relative_path: file.to_str().unwrap(),
+                to_root_id: None,
+                to_relative_path: "",
+                reason: "test",
+                protection: "normal",
+                linked_entity: None,
+                provenance_json: None,
+                archive_path: None,
+                source_id: None,
+                category: None,
+            },
+        )
         .await
         .unwrap();
-    register_fake_active_run(plan_id);
+        items.push((item_id, file));
+    }
+    repo::update_plan_state(db.pool(), &plan_id, "ready_for_review").await.unwrap();
+    repo::set_approved(db.pool(), &plan_id, "2026-06-01T00:00:00Z", "test-token").await.unwrap();
+
+    let gate = fs_executor::run::pacing::ItemGate::install(&plan_id);
+    apply_plan(db.pool(), &bus, &plan_id, "test-token", None).await.unwrap();
+    gate.wait_for_arrival().await; // at the first item
+    gate.release(1);
+    gate.wait_for_arrival().await; // at the second: the first is refused
+
+    let first = &items[0].0;
+    let skip = skip_plan_item(db.pool(), &plan_id, first).await;
+    drop(gate);
+    wait_until_not_applying(&db, &plan_id).await;
+
+    let err = skip.expect_err("the executor claimed the item first; Skip must lose");
+    assert_eq!(err.code, ErrorCode::ItemNotPending, "{err:?}");
+    assert_eq!(item_state_and_reason(&db, first).await.0, "failed");
+    assert_eq!(
+        item_events(&db, first).await,
+        vec![("applying".to_owned(), "refused".to_owned())],
+        "one event: the refusal, from the claimed state"
+    );
+    assert_eq!(plan_counters(&db, &plan_id).await, (0, 2, 0, 0));
+    for (_, file) in &items {
+        assert_eq!(std::fs::read(file).unwrap(), b"data", "no source was touched");
+    }
+}
+
+/// A start journal that moves no row for any reason but a committed Skip is
+/// an error, so the executor does not run the item and pauses.
+#[tokio::test]
+async fn a_start_journal_that_moves_no_row_is_an_error() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-start-missed";
+    insert_approved_plan_with_items(&db, plan_id, 1).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, "run-missed", "test-token", 1, 1)
+        .await
+        .unwrap();
     let callbacks = PlanApplyCallbacks::new(
         db.pool().clone(),
         bus,
         plan_id.to_owned(),
-        run_id.to_owned(),
+        "run-missed".to_owned(),
         None,
     );
-    // The test owns the flush boundary: no auto-flush before the late Skip.
-    callbacks.hold_auto_flush();
-
-    // The executor passed its Skip check and finished the move; the success
-    // is buffered, not yet flushed.
-    callbacks.on_item_start(item_id).await;
-    callbacks
-        .on_item_progress(ItemProgressEvent {
-            item_id: item_id.to_owned(),
-            prior_state: "pending".to_owned(),
-            new_state: "succeeded".to_owned(),
-            at: Timestamp::now_iso(),
-            failure: None,
-            rollback_attempted: false,
-            rollback_outcome: RollbackOutcome::NotApplicable,
-            rollback_message: None,
-            audit_reason: None,
-        })
-        .await;
-    assert_eq!(callbacks.buffered_len(), 1, "the success is still buffered");
-    // The late Skip still finds the row `pending` and persists `skipped`.
-    skip_plan_item(db.pool(), plan_id, item_id).await.expect("the late skip is accepted");
-    callbacks.flush().await;
-    active_runs().remove(plan_id);
-
-    assert_eq!(item_state_and_reason(&db, item_id).await.0, "succeeded");
-    let events: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT prior_state, new_state, failure_code FROM plan_apply_events WHERE item_id = ?",
-    )
-    .bind(item_id)
-    .fetch_all(db.pool())
-    .await
-    .unwrap();
+    let item_id = format!("{plan_id}-item-0");
+    sqlx::query("UPDATE plan_items SET item_state = 'cancelled' WHERE id = ?")
+        .bind(&item_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = callbacks.on_item_start(&item_id).await.expect_err("no row moved");
+    assert!(err.contains("cancelled"), "{err}");
     assert_eq!(
-        events,
-        vec![(
-            "skipped".to_owned(),
-            "succeeded".to_owned(),
-            Some(apply_repo::SKIP_TOO_LATE_CODE.to_owned())
-        )],
-        "one event, saying the skip came too late"
+        callbacks.on_item_start("no-such-item").await.expect_err("no row"),
+        "item start not journaled: row reads 'missing', not 'pending'"
     );
-    assert_eq!(plan_counters(&db, plan_id).await, (1, 0, 0, 0));
+    assert_eq!(item_state_and_reason(&db, &item_id).await.0, "cancelled");
 }
 
 // ── G-RUNSTATE-TRUTH: a reported lifecycle state is a written one ────────────
@@ -3648,4 +3751,417 @@ async fn partially_applied_view_generation_leaves_lifecycle_ready() {
         project.lifecycle, "ready",
         "a partial apply must not claim the project is prepared"
     );
+}
+
+// ── FR-007: rollback audit rows survive flush DB failures ────────────────────
+
+/// Callbacks for a one-item applying plan, with that item's failed rollback
+/// buffered and not yet flushed.
+async fn buffered_failed_rollback(
+    db: &Database,
+    bus: EventBus,
+    plan_id: &str,
+) -> PlanApplyCallbacks {
+    let run_id = format!("run-{plan_id}");
+    insert_approved_plan_with_items(db, plan_id, 1).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", 1, 1)
+        .await
+        .unwrap();
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), run_id, None);
+    callbacks.hold_auto_flush();
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: format!("{plan_id}-item-0"),
+            prior_state: "applying".to_owned(),
+            new_state: "failed".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: Some(PlanItemFailure::with_code(
+                FailureCode::CopySucceededDeleteFailedRollbackFailed,
+                "source delete failed; rollback delete failed",
+            )),
+            rollback_attempted: true,
+            rollback_outcome: RollbackOutcome::Failed,
+            rollback_message: Some("rollback delete failed".to_owned()),
+            audit_reason: None,
+        })
+        .await;
+    callbacks
+}
+
+/// Every audit trigger for this plan, in insertion order.
+async fn audit_triggers_in_order(db: &Database, plan_id: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT trigger FROM audit_log_entry \
+         WHERE json_extract(payload, '$.planId') = ? ORDER BY rowid",
+    )
+    .bind(plan_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap()
+}
+
+async fn item_state(db: &Database, plan_id: &str) -> String {
+    sqlx::query_scalar("SELECT item_state FROM plan_items WHERE plan_id = ?")
+        .bind(plan_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn commit_retry_writes_the_item_failure_then_its_rollback() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-flush-commit-retry";
+    let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
+    callbacks.faults.commits.store(1, std::sync::atomic::Ordering::SeqCst);
+
+    callbacks.flush().await.expect("the flush commits");
+
+    assert_eq!(
+        audit_triggers_in_order(&db, plan_id).await,
+        ["plan_item.failed", "plan_item.rollback"],
+        "the retry replays both audit rows, item first"
+    );
+    assert_eq!(item_state(&db, plan_id).await, "failed");
+}
+
+#[tokio::test]
+async fn a_failed_rollback_audit_insert_aborts_and_the_retry_writes_both_rows() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-flush-audit-retry";
+    let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
+    callbacks.faults.rollback_audit_inserts.store(1, std::sync::atomic::Ordering::SeqCst);
+
+    callbacks.flush().await.expect("the flush commits");
+
+    assert_eq!(
+        audit_triggers_in_order(&db, plan_id).await,
+        ["plan_item.failed", "plan_item.rollback"],
+        "a lost rollback row must not commit; the retry writes the whole trail"
+    );
+    assert_eq!(item_state(&db, plan_id).await, "failed");
+}
+
+#[tokio::test]
+async fn a_rollback_audit_insert_that_fails_twice_commits_nothing_and_records_divergence() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-flush-audit-twice";
+    let callbacks = buffered_failed_rollback(&db, bus, plan_id).await;
+    callbacks.faults.rollback_audit_inserts.store(2, std::sync::atomic::Ordering::SeqCst);
+
+    assert!(callbacks.flush().await.is_err(), "a double failure reports divergence");
+
+    assert_eq!(
+        audit_triggers_in_order(&db, plan_id).await,
+        ["plan_item.persist_divergence"],
+        "no partial trail commits; the item is marked for review"
+    );
+    assert_ne!(item_state(&db, plan_id).await, "failed", "the item state must not commit");
+}
+
+// ── GF-15: a flush that fails twice never finalizes the plan ─────────────────
+
+/// A two-item applying `prepared_view_generation` plan: item 0 succeeded and
+/// is flushed; item 1's failed rollback is buffered. Returns the callbacks.
+async fn one_saved_success_then_failed_rollback(
+    db: &Database,
+    bus: EventBus,
+    plan_id: &str,
+    project_id: &str,
+) -> PlanApplyCallbacks {
+    let run_id = format!("run-{plan_id}");
+    insert_ready_project(db, project_id).await;
+    insert_approved_plan_with_items(db, plan_id, 2).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, &run_id, "test-token", 2, 2)
+        .await
+        .unwrap();
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), run_id, None);
+    callbacks.hold_auto_flush();
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: format!("{plan_id}-item-0"),
+            prior_state: "applying".to_owned(),
+            new_state: "succeeded".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: None,
+            rollback_attempted: false,
+            rollback_outcome: RollbackOutcome::NotApplicable,
+            rollback_message: None,
+            audit_reason: None,
+        })
+        .await;
+    callbacks.flush().await.expect("the first flush commits");
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: format!("{plan_id}-item-1"),
+            prior_state: "applying".to_owned(),
+            new_state: "failed".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: Some(PlanItemFailure::with_code(
+                FailureCode::CopySucceededDeleteFailedRollbackFailed,
+                "source delete failed; rollback delete failed",
+            )),
+            rollback_attempted: true,
+            rollback_outcome: RollbackOutcome::Failed,
+            rollback_message: Some("rollback delete failed".to_owned()),
+            audit_reason: None,
+        })
+        .await;
+    callbacks.faults.rollback_audit_inserts.store(2, std::sync::atomic::Ordering::SeqCst);
+    callbacks
+}
+
+async fn assert_left_for_recovery(db: &Database, plan_id: &str, project_id: &str) {
+    use persistence_plans::repositories::projects as projects_repo;
+
+    let plan = repo::get_plan(db.pool(), plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "applying", "a diverged run must not publish a terminal state");
+    assert!(
+        apply_repo::list_applying_plan_ids(db.pool()).await.unwrap().contains(&plan_id.to_owned()),
+        "boot recovery must find the plan"
+    );
+    let project = projects_repo::get_project(db.pool(), project_id).await.unwrap();
+    assert_eq!(project.lifecycle, "ready", "clean-run finalizers must not run");
+}
+
+#[tokio::test]
+async fn a_double_flush_failure_leaves_the_plan_applying_for_recovery() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-gf15-diverged";
+    let project_id = Uuid::new_v4().to_string();
+    let callbacks = one_saved_success_then_failed_rollback(&db, bus, plan_id, &project_id).await;
+
+    apply::finish_run(
+        &callbacks,
+        ApplyOutcome::Completed(TerminalCounts {
+            succeeded: 1,
+            failed: 1,
+            skipped: 0,
+            cancelled: 0,
+        }),
+        &RetryQueue::new(),
+        "prepared_view_generation",
+        Some(&project_id),
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    assert_left_for_recovery(&db, plan_id, &project_id).await;
+    assert!(
+        audit_triggers_in_order(&db, plan_id)
+            .await
+            .contains(&"plan_item.persist_divergence".to_owned()),
+        "the divergence marker is saved"
+    );
+
+    // The unsaved item never journaled a start here, so only the marker
+    // tells the boot sweep the plan needs review.
+    let recovered = sweep_crashed_applying_plans(db.pool()).await.unwrap();
+    assert!(recovered.contains(&plan_id.to_owned()), "boot recovery claims the plan");
+    let report = reconcile_crashed_plans(db.pool(), &recovered).await.unwrap();
+    assert!(report.needs_user_review(), "a divergence marker needs review: {report:?}");
+    assert!(report.ambiguous_plan_ids.contains(&plan_id.to_owned()));
+}
+
+#[tokio::test]
+async fn a_lost_divergence_marker_still_leaves_the_plan_applying() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-gf15-marker-lost";
+    let project_id = Uuid::new_v4().to_string();
+    let callbacks = one_saved_success_then_failed_rollback(&db, bus, plan_id, &project_id).await;
+    callbacks.faults.divergence_inserts.store(1, std::sync::atomic::Ordering::SeqCst);
+
+    apply::finish_run(
+        &callbacks,
+        ApplyOutcome::Completed(TerminalCounts {
+            succeeded: 1,
+            failed: 1,
+            skipped: 0,
+            cancelled: 0,
+        }),
+        &RetryQueue::new(),
+        "prepared_view_generation",
+        Some(&project_id),
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    assert_left_for_recovery(&db, plan_id, &project_id).await;
+    assert!(
+        !audit_triggers_in_order(&db, plan_id)
+            .await
+            .contains(&"plan_item.persist_divergence".to_owned()),
+        "the injected marker failure took effect"
+    );
+}
+
+#[tokio::test]
+async fn a_divergence_in_an_auto_flush_is_returned_by_the_final_flush() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-gf15-sticky";
+    let project_id = Uuid::new_v4().to_string();
+    let callbacks = one_saved_success_then_failed_rollback(&db, bus, plan_id, &project_id).await;
+
+    assert!(callbacks.flush().await.is_err(), "the failing flush reports divergence");
+    assert_eq!(callbacks.buffered_len(), 0);
+    assert!(callbacks.flush().await.is_err(), "a later, empty flush still reports it");
+}
+
+// ── GF-15: an item whose outcome was lost is not run again by resume ─────────
+
+/// What the original move's rollback left on disk before its outcome was lost.
+#[derive(Clone, Copy, Debug)]
+enum RollbackLeft {
+    /// The rollback removed the copy: only the source remains.
+    SourceOnly,
+    /// The rollback failed: source and copy both remain.
+    Both,
+}
+
+/// The run: a journaled move whose rollback left `left` on disk, and whose
+/// outcome flush fails twice. Returns `(plan_id, run_id, item_id, src, dst)`.
+async fn lose_a_rollback_outcome(
+    db: &Database,
+    bus: &EventBus,
+    dir: &std::path::Path,
+    left: RollbackLeft,
+) -> (String, String, String, std::path::PathBuf, std::path::PathBuf) {
+    let plan_id = Uuid::new_v4().to_string();
+    let prefix = dir.join(&plan_id);
+    insert_approved_plan_with_items_at(db, &plan_id, prefix.to_str().unwrap(), 1).await;
+    let item_id = format!("{plan_id}-item-0");
+    let src = prefix.join("raw/file-0.fits");
+    let dst = prefix.join("archive/file-0.fits");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, b"source").unwrap();
+    stamp_snapshots(db, &plan_id).await;
+    let run_id = new_id();
+    apply_repo::cas_approved_to_applying(db.pool(), &plan_id, &run_id, "test-token", 1, 1)
+        .await
+        .unwrap();
+
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus.clone(),
+        plan_id.clone(),
+        run_id.clone(),
+        None,
+    );
+    callbacks.hold_auto_flush();
+    callbacks.on_item_start(&item_id).await.expect("the start journal commits");
+    // The move copied, failed to delete the source, and rolled back.
+    let (code, rollback_outcome) = match left {
+        RollbackLeft::SourceOnly => {
+            (FailureCode::CopySucceededDeleteFailed, RollbackOutcome::Succeeded)
+        }
+        RollbackLeft::Both => {
+            std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            std::fs::write(&dst, b"copy").unwrap();
+            (FailureCode::CopySucceededDeleteFailedRollbackFailed, RollbackOutcome::Failed)
+        }
+    };
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: item_id.clone(),
+            prior_state: "applying".to_owned(),
+            new_state: "failed".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: Some(PlanItemFailure::with_code(code, "source delete failed")),
+            rollback_attempted: true,
+            rollback_outcome,
+            rollback_message: Some("rollback".to_owned()),
+            audit_reason: None,
+        })
+        .await;
+    callbacks.faults.rollback_audit_inserts.store(2, std::sync::atomic::Ordering::SeqCst);
+    apply::finish_run(
+        &callbacks,
+        ApplyOutcome::Completed(TerminalCounts {
+            succeeded: 0,
+            failed: 1,
+            skipped: 0,
+            cancelled: 0,
+        }),
+        &RetryQueue::new(),
+        "cleanup",
+        None,
+        unshared_claim(&plan_id),
+    )
+    .await;
+    (plan_id, run_id, item_id, src, dst)
+}
+
+/// A move ran and rolled back, its outcome flush failed twice, the app
+/// restarted and the user pressed Resume. The item must come back interrupted
+/// and needing review, and Resume must not touch its files without an
+/// explicit retry (review 3 of #2176).
+async fn lost_rollback_outcome_survives_boot_and_resume(left: RollbackLeft) {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (plan_id, run_id, item_id, src, dst) =
+        lose_a_rollback_outcome(&db, &bus, dir.path(), left).await;
+    let dst_before = std::fs::read(&dst).ok();
+
+    // Next boot.
+    let recovered = sweep_crashed_applying_plans(db.pool()).await.unwrap();
+    assert!(recovered.contains(&plan_id), "{left:?}: boot recovery claims the plan");
+    let report = reconcile_crashed_plans(db.pool(), &recovered).await.unwrap();
+    assert!(report.needs_user_review(), "{left:?}: the item needs review: {report:?}");
+    assert_eq!(report.left_for_resume, 0, "{left:?}: nothing is left for ordinary resume");
+    let (state, reason) = item_state_and_reason(&db, &item_id).await;
+    assert_eq!(state, "failed", "{left:?}");
+    assert!(
+        reason.as_deref().is_some_and(|r| r.starts_with(apply_repo::INTERRUPTED_CODE)),
+        "{left:?}: the item is interrupted, got {reason:?}"
+    );
+
+    // Ordinary Resume, no item retry.
+    resume_plan(db.pool(), &bus, &plan_id, &run_id).await.expect("resume after recovery");
+    wait_until_not_applying(&db, &plan_id).await;
+    assert_eq!(
+        item_events(&db, &item_id).await,
+        vec![("applying".to_owned(), "failed".to_owned())],
+        "{left:?}: the one event is recovery's; resume did not run the item"
+    );
+    assert_eq!(item_state_and_reason(&db, &item_id).await, (state, reason), "{left:?}");
+    assert_eq!(std::fs::read(&src).unwrap(), b"source", "{left:?}: the source is untouched");
+    assert_eq!(std::fs::read(&dst).ok(), dst_before, "{left:?}: the destination is untouched");
+}
+
+#[tokio::test]
+async fn a_lost_outcome_after_the_rollback_removed_the_copy_is_not_moved_on_resume() {
+    lost_rollback_outcome_survives_boot_and_resume(RollbackLeft::SourceOnly).await;
+}
+
+#[tokio::test]
+async fn a_lost_outcome_after_a_failed_rollback_is_not_retried_on_resume() {
+    lost_rollback_outcome_survives_boot_and_resume(RollbackLeft::Both).await;
+}
+
+/// The executor runs no item whose start journal failed: the row stays
+/// `pending` and the callbacks report the failure.
+#[tokio::test]
+async fn a_failed_item_start_journal_is_reported_and_leaves_the_item_pending() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-gf15-start-unsaved";
+    insert_approved_plan_with_items(&db, plan_id, 1).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, "run-unsaved", "test-token", 1, 1)
+        .await
+        .unwrap();
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        "run-unsaved".to_owned(),
+        None,
+    );
+    callbacks.faults.item_starts.store(1, std::sync::atomic::Ordering::SeqCst);
+    let item_id = format!("{plan_id}-item-0");
+
+    assert!(callbacks.on_item_start(&item_id).await.is_err());
+    assert_eq!(item_state(&db, plan_id).await, "pending");
+    callbacks.on_item_start(&item_id).await.expect("the next journal commits");
+    assert_eq!(item_state(&db, plan_id).await, "applying");
 }
