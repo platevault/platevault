@@ -593,6 +593,32 @@ fn a_library_target_without_an_extent_pointed_at_asks_for_review() {
     assert!(candidates.iter().all(|a| a.candidate.id != extentless.id), "{candidates:?}");
 }
 
+/// A major axis alone measures no footprint (the minor may be far smaller):
+/// an off-centre pointing asks for review, never an implied circle; an
+/// explicitly circular extent still associates.
+#[test]
+fn a_major_axis_alone_is_no_footprint_and_asks_for_review() {
+    let mut target = user_target(&UserTargetInput {
+        designation: "My knot".into(),
+        aliases: Vec::new(),
+        common_name: None,
+        object_type: ObjectType::EmissionNebula,
+        coordinates: Some(SkyCoordinates { ra_deg: 120.0, dec_deg: -10.0, frame: "icrs".into() }),
+    })
+    .unwrap();
+    // 0.5' north of a 1.737' major axis, as IC 5079 with minor and PA absent.
+    let frames = [header_pointed(None, 120.0, -10.0 + 0.5 / 60.0)];
+    target.angular_size =
+        Some(AngularSize { major_arcmin: 1.737, minor_arcmin: None, pa_deg: None });
+    let major_only = assess_target(&target, &frames);
+    assert_eq!(major_only.state, AssociationState::NeedsReview, "{:?}", major_only.evidence);
+    assert_eq!(footprint(&major_only.evidence), None);
+    assert!(has(&major_only.evidence, &unknown("target_extent")));
+
+    let circular = assess_target(&sized(target, 1.737, 1.737), &frames);
+    assert_eq!(circular.state, AssociationState::Suggested, "{:?}", circular.evidence);
+}
+
 #[test]
 fn saved_seed_targets_read_with_the_seed_catalogue_facts() {
     let seed_ngc7000 = index()

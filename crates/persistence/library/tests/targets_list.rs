@@ -160,6 +160,7 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
     let qualified_session = session_of(&catalog, &location, "m31/OIII_1.fits").await;
     let qualified_detail = catalog.session(qualified_session.id).await.unwrap();
     let qualified_suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: qualified_session.id,
         grouping_revision: qualified_session.grouping_revision,
         kind: AssociationKind::Target,
@@ -191,6 +192,7 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
     let suggested_session = session_of(&catalog, &location, "m31/L_1.fits").await;
     let suggested_detail = catalog.session(suggested_session.id).await.unwrap();
     let suggestion_only = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: suggested_session.id,
         grouping_revision: suggested_session.grouping_revision,
         kind: AssociationKind::Target,
@@ -429,6 +431,7 @@ async fn target_activity_counts_evidence_qualified_suggested_target() {
     let session = session_of(&catalog, &location, "m31/OIII_1.fits").await;
     let detail = catalog.session(session.id).await.unwrap();
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -519,4 +522,100 @@ async fn saved_presets_persist_rename_and_delete_at_their_revision() {
     let missing = catalog.delete_preset(created.id, 2).await.unwrap_err();
     assert!(matches!(missing, LibraryError::NotFound(_)), "{missing:?}");
     assert_eq!(catalog.saved_presets().await.unwrap(), [other]);
+}
+
+/// D-W124: pointing evidence holds only for the footprint it was assessed
+/// against. Shrinking a saved Target's extent turns its inferred association
+/// back into a review; an assessment from before the edit that arrives after
+/// it is recorded as a review too. A user's confirmation stands.
+#[tokio::test]
+async fn editing_a_targets_footprint_voids_its_inferred_associations() {
+    let fx = Fixture::new();
+    for frame in &FRAMES {
+        fx.write(frame.path, frame.path.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan_frames(&catalog, &fx, &location).await;
+    let mut wide = target("My nebula", "my nebula");
+    wide.angular_size = Some(platevault_model::AngularSize {
+        major_arcmin: 30.0,
+        minor_arcmin: Some(30.0),
+        pa_deg: None,
+    });
+    let saved = catalog.save_target(&wide, None).await.unwrap();
+    let confirmed = save(&catalog, "M 31").await;
+
+    let inferred = session_of(&catalog, &location, "m31/OIII_1.fits").await;
+    let user = session_of(&catalog, &location, "m31/Ha_1.fits").await;
+    catalog.associate_target(&[expected_session(&user)], confirmed.candidate.id).await.unwrap();
+    let suggest = |detail: &persistence_library::SessionDetail, generation| SuggestedAssociation {
+        expected_target_generation: Some(generation),
+        session_id: detail.summary.session.id,
+        grouping_revision: detail.summary.session.grouping_revision,
+        kind: AssociationKind::Target,
+        subject_id: Some(wide.id),
+        state: AssociationState::Suggested,
+        evidence: vec![EvidenceItem::Footprint { overlap: 1.0, qualified: true }],
+        provenance: Provenance::Inferred { rule: "test-pointing".into() },
+        expected_observations: detail
+            .assets
+            .iter()
+            .map(|asset| (asset.id, asset.fingerprint.clone()))
+            .collect(),
+        expected_decisions: detail
+            .assets
+            .iter()
+            .map(|asset| (asset.id, asset.decision_revision))
+            .collect(),
+        expected_observation_revisions: detail
+            .assets
+            .iter()
+            .map(|asset| (asset.id, asset.observation_revision))
+            .collect(),
+    };
+    let confirmed_now = |id| {
+        let catalog = &catalog;
+        async move { catalog.session_admission(id).await.unwrap().intake.target_confirmed }
+    };
+    let detail = catalog.session(inferred.id).await.unwrap();
+    let generation = catalog.target_generation().await.unwrap();
+    catalog.record_suggestions(&[suggest(&detail, generation)]).await.unwrap();
+    assert!(confirmed_now(inferred.id).await, "a qualified footprint counts as confirmed");
+
+    // Saving the same footprint again keeps the evidence.
+    let saved = catalog.save_target(&wide, Some(saved.decision_revision)).await.unwrap();
+    assert!(confirmed_now(inferred.id).await, "an unchanged footprint keeps its evidence");
+
+    // Shrink the footprint to 2': the old evidence no longer holds.
+    let mut narrow = wide.clone();
+    narrow.angular_size = Some(platevault_model::AngularSize {
+        major_arcmin: 2.0,
+        minor_arcmin: Some(2.0),
+        pa_deg: None,
+    });
+    catalog.save_target(&narrow, Some(saved.decision_revision)).await.unwrap();
+    assert!(!confirmed_now(inferred.id).await, "the shrunken footprint asks for review");
+    let state = |detail: &persistence_library::SessionDetail| {
+        detail
+            .associations
+            .iter()
+            .find(|a| a.kind == AssociationKind::Target)
+            .map(|a| a.state.clone())
+    };
+    let reviewed = catalog.session(inferred.id).await.unwrap();
+    assert_eq!(state(&reviewed), Some(AssociationState::NeedsReview));
+    assert!(confirmed_now(user.id).await, "a user's confirmation stands");
+
+    // An assessment read before the edit lands after it: recorded as a review.
+    let before_edit = catalog.session(inferred.id).await.unwrap();
+    catalog.record_suggestions(&[suggest(&before_edit, generation)]).await.unwrap();
+    let late = catalog.session(inferred.id).await.unwrap();
+    assert_eq!(state(&late), Some(AssociationState::NeedsReview));
+    assert!(!confirmed_now(inferred.id).await);
+    // One assessed against the current footprint still counts.
+    let current = catalog.target_generation().await.unwrap();
+    catalog.record_suggestions(&[suggest(&late, current)]).await.unwrap();
+    assert!(confirmed_now(inferred.id).await);
+    catalog.close().await.unwrap();
 }

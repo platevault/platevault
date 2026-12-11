@@ -565,6 +565,11 @@ pub struct SuggestedAssociation {
     pub expected_decisions: BTreeMap<Uuid, Revision>,
     /// Asset id → `observation_revision` (recorded header evidence sequence).
     pub expected_observation_revisions: BTreeMap<Uuid, Revision>,
+    /// The `target_generation` of the saved Targets the evidence was assessed
+    /// against. A Target suggestion assessed at an older generation is recorded
+    /// as `NeedsReview`: its footprint may have changed since. `None` skips
+    /// the check.
+    pub expected_target_generation: Option<u64>,
 }
 
 /// Read-only source probing supplied by the inventory owner.
@@ -1842,9 +1847,31 @@ impl Catalog {
                     .fetch_optional(&mut *conn)
                     .await?;
             let revision = next_revision(candidate.id, current, expected_revision, "target")?;
+            let before = match current {
+                Some(_) => Some(load_target(conn, candidate.id).await?.candidate),
+                None => None,
+            };
             upsert_target(conn, candidate, revision).await?;
             next_counter(conn, "target_generation").await?;
-            load_target(conn, candidate.id).await?
+            let record = load_target(conn, candidate.id).await?;
+            // A new footprint voids pointing evidence assessed against the old
+            // one: an inferred association asks for review again (D-W124). A
+            // user's confirmation stands.
+            if before.is_some_and(|before| {
+                before.coordinates != record.candidate.coordinates
+                    || before.angular_size != record.candidate.angular_size
+            }) {
+                sqlx::query(
+                    "UPDATE associations SET state = ?1 WHERE kind = 'target' \
+                     AND target_id = ?2 AND state = ?3",
+                )
+                .bind(to_text(&AssociationState::NeedsReview)?)
+                .bind(candidate.id.to_string())
+                .bind(to_text(&AssociationState::Suggested)?)
+                .execute(&mut *conn)
+                .await?;
+            }
+            record
         });
         Ok(record)
     }
@@ -6552,11 +6579,24 @@ async fn record_suggestion(
             return Ok(existing);
         }
     }
+    let mut state = item.state.clone();
+    if item.kind == AssociationKind::Target && state == AssociationState::Suggested {
+        if let Some(expected) = item.expected_target_generation {
+            let generation: i64 = sqlx::query_scalar(
+                "SELECT value FROM catalog_meta WHERE key = 'target_generation'",
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            if revision(generation)? != expected {
+                state = AssociationState::NeedsReview;
+            }
+        }
+    }
     let association = Association {
         session_id: item.session_id,
         kind: item.kind,
         subject_id: item.subject_id,
-        state: item.state.clone(),
+        state,
         evidence: item.evidence.clone(),
         provenance: item.provenance.clone(),
         observation_basis: basis,

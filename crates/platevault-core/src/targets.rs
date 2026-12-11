@@ -1213,7 +1213,9 @@ fn footprint_evidence(
     frames: &[CaptureMetadata],
     evidence: &mut Vec<EvidenceItem>,
 ) -> Support {
-    if candidate.angular_size.is_none() {
+    // A major axis alone is no measured footprint: the minor axis may be far
+    // smaller, so containment is unknown, as with no extent at all.
+    if candidate.angular_size.as_ref().is_none_or(|size| size.minor_arcmin.is_none()) {
         evidence.push(EvidenceItem::Unknown { field: "target_extent".into() });
         let near = frames.iter().any(|frame| centre_near(candidate, frame));
         return Support { supports: near, qualified: false };
@@ -1234,13 +1236,14 @@ fn footprint_evidence(
 /// ellipse of its angular size (major axis at its position angle east of
 /// north). Without a position angle an elongated extent is read as the circle
 /// of its minor axis, never larger than the object. `None` when the
-/// candidate has no position or extent, or the frame no pointing.
+/// candidate has no position or measured extent (both axes), or the frame no
+/// pointing.
 fn footprint_holds(candidate: &TargetCandidate, frame: &CaptureMetadata) -> Option<bool> {
     let size = candidate.angular_size.as_ref()?;
     let centre = candidate_position(candidate)?;
     let (_, _, pointing) = frame_pointing(frame)?;
     let major = size.major_arcmin / 2.0;
-    let minor = size.minor_arcmin.map_or(major, |minor| minor / 2.0).min(major);
+    let minor = (size.minor_arcmin? / 2.0).min(major);
     if !(major.is_finite() && minor.is_finite() && minor > 0.0) {
         return None;
     }

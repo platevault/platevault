@@ -144,6 +144,7 @@ impl World {
         let session = self.session(path).await;
         let assets = self.catalog.session(session.id).await.unwrap().assets;
         let suggestion = SuggestedAssociation {
+            expected_target_generation: None,
             session_id: session.id,
             grouping_revision: session.grouping_revision,
             kind: AssociationKind::Target,

@@ -566,6 +566,7 @@ async fn seed_facts_are_recorded_without_adoption_and_qualified_suggestions_coun
     let assessed = assessment(&catalog, session.id).await;
     let alias = EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true };
     let suggestion = |evidence: Vec<EvidenceItem>| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -663,6 +664,7 @@ async fn stale_assessment_of_same_grouping_revision_is_refused_and_confirmation_
         EvidenceItem::Footprint { overlap: 1.0, qualified: true },
     ];
     let suggest = |kind, subject, basis: &Assessed| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind,
@@ -764,6 +766,7 @@ async fn stale_assessment_after_correction_or_metadata_only_observation_is_refus
     catalog.record_seed_target(&seed).await.unwrap();
     let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
     let suggest = |basis: &Assessed| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -835,6 +838,7 @@ async fn catalog_correction_invalidates_inferred_suggestions_but_keeps_confirmat
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -902,6 +906,7 @@ async fn changed_observation_in_scan_batch_invalidates_inferred_suggestions_atom
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -968,6 +973,7 @@ async fn new_member_joining_assessed_session_invalidates_inferred_suggestion() {
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -1388,6 +1394,7 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
     let current = catalog.session(merged).await.unwrap().summary.session;
     let assessed = assessment(&catalog, merged).await;
     let suggest = |kind, subject| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: merged,
         grouping_revision: current.grouping_revision,
         kind,
