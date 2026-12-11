@@ -807,6 +807,50 @@ async fn an_unreadable_folder_of_a_refused_file_does_not_block_an_approved_move(
     assert_eq!(bin.moved(), std::slice::from_ref(&output));
 }
 
+/// STO-FR-15: execution lists no folder. An approved file whose folder can
+/// be crossed but not listed (`-wx`) at execution is still reached by its
+/// reviewed path, rechecked and moved.
+#[cfg(unix)] // A folder that can't be listed needs Unix permissions.
+#[tokio::test]
+async fn an_approved_file_in_a_folder_that_cannot_be_listed_still_moves() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// Restores the folder's mode however the test ends.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    past_clean_up(&world).await;
+    let output = write(&world, "Processing/WBPP/registered/r_001.xisf", b"registered frame");
+    let bin = bin(&world);
+    let review = world.library.trash_review(world.project, bin.dyn_trash()).await.unwrap();
+    let processing = group(&review, TrashGroup::ProcessingFiles);
+    assert_eq!(processing.items.len(), 1, "{processing:#?}");
+
+    let folder = output.parent().unwrap().to_path_buf();
+    let _restore = Restore(folder.clone());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+    // Root lists any folder whatever its mode: the probe needs a real denial.
+    if fs::read_dir(&folder).is_ok() {
+        return;
+    }
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::ProcessingFiles],
+    };
+    let report = world.library.wrap_up_trash(&request, bin.dyn_trash()).await.unwrap();
+
+    assert_eq!(report.moved, [NativePath::from_path(&output)], "{report:#?}");
+    assert_eq!(bin.moved(), std::slice::from_ref(&output));
+}
+
 /// STO-FR-15: the digest binds which items the review offered. A digest
 /// whose offered-item mask was damaged is refused before anything is
 /// journaled, moved or recorded.

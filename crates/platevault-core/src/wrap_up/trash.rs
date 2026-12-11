@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use persistence_library::{TrashBasis, TrashItemDraft, TrashedFrame, WrapUpFrame, WrapUpTrash};
@@ -70,6 +70,8 @@ struct Plan {
     rows: BTreeMap<TrashGroup, Vec<Planned>>,
     refused: BTreeMap<TrashGroup, Vec<TrashRefusal>>,
     protected_masters: Vec<NativePath>,
+    /// The Project's `Processing/` folder, when it has a Project folder.
+    processing: Option<PathBuf>,
 }
 
 /// An OS Trash that keeps everything: the plan asks no real Trash.
@@ -120,13 +122,27 @@ impl Library {
         trash: Arc<dyn OsTrash>,
     ) -> Result<TrashReport, LibraryError> {
         let project_id = request.project_id;
-        let mut plan = self.trash_plan(project_id, Scan::Approved).await?;
+        let consent = parse_digest(&request.digest);
+        let ticked: BTreeSet<TrashGroup> = request.ticked.iter().copied().collect();
+        // Execution lists no folder: each approved `Processing/` file is
+        // reached by the path its consent names, so a folder that can't be
+        // listed never hides it.
+        let approved = consent.as_ref().map_or(Some(Vec::new()), |consent| {
+            consent
+                .get(&TrashGroup::ProcessingFiles)
+                .filter(|_| ticked.contains(&TrashGroup::ProcessingFiles))
+                .map_or(Some(Vec::new()), |offer| {
+                    offer.approved().map(|token| split_token(token).1).collect()
+                })
+        });
+        let mut plan = self
+            .trash_plan(project_id, Scan::Approved(approved.clone().unwrap_or_default()))
+            .await?;
         let conflict =
             |current| LibraryError::Conflict { id: project_id, current, successors: Vec::new() };
-        let Some(consent) = parse_digest(&request.digest) else {
+        let (Some(consent), Some(_)) = (consent, approved) else {
             return Err(conflict(plan.desired_revision));
         };
-        let ticked: BTreeSet<TrashGroup> = request.ticked.iter().copied().collect();
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
         for group in TrashGroup::ORDER.into_iter().filter(|group| ticked.contains(group)) {
@@ -139,8 +155,12 @@ impl Library {
             for planned in plan.rows.remove(&group).unwrap_or_default() {
                 current.insert(row_hash(group, &planned)?, planned);
             }
-            for hash in offer.approved() {
+            for token in offer.approved() {
+                let (hash, relative) = split_token(token);
                 let Some(planned) = current.remove(hash) else {
+                    if let Some(relative) = relative {
+                        tracing::warn!(path = %relative.display(), "trash: an approved Processing file is gone or changed since review");
+                    }
                     return Err(conflict(plan.desired_revision));
                 };
                 // A copy the rejected-frames row moves isn't moved again.
@@ -176,7 +196,7 @@ impl Library {
         let basis = self.catalog().trash_basis(project_id).await?;
         let protection = self.output_protection(project_id).await?;
         let custody = self.calibration_custody_facts().await?;
-        blocking(move || plan(&basis, &protection, &custody, scan)).await
+        blocking(move || plan(&basis, &protection, &custody, &scan)).await
     }
 
     /// Run or resume a journaled Trash step until it settles, record the
@@ -476,7 +496,7 @@ fn plan(
     basis: &TrashBasis,
     protection: &OutputProtection,
     custody: &[CustodyFact],
-    scan: Scan,
+    scan: &Scan,
 ) -> Result<Plan, LibraryError> {
     let no_pins = BTreeSet::new();
     let trash = &KeepsAll;
@@ -500,21 +520,21 @@ fn plan(
     // in part. Both are entered as themselves, as Apply enters the Project
     // folder, so a linked Project folder offers nothing from outside it.
     let mut protected_masters = Vec::new();
+    let mut processing_at = None;
     if let Some(project) = project_folder(basis.parent.as_ref(), &basis.name)? {
         let processing = project.join(PROCESSING_FOLDER);
+        processing_at = Some(processing.clone());
         let scanned = match scan {
             Scan::Full => files::files_below_from(&project, Path::new(PROCESSING_FOLDER)),
-            // Execution rechecks only what the user approved: a folder it can't
-            // read may hold nothing offered, so it's logged, not failed. An
-            // approved file inside it is simply missing, a conflict.
-            Scan::Approved => {
-                let (found, unreadable) =
-                    files::files_below_from_partial(&project, Path::new(PROCESSING_FOLDER));
-                for (path, reason) in &unreadable {
-                    tracing::warn!(path = %path.display(), ?reason, "trash: unreadable path ignored at execution");
-                }
-                Ok(found)
-            }
+            // Execution lists no folder (STO-FR-15): it stats each approved
+            // path, reached from the Project folder without following a link.
+            // One no longer there, or reached through a link, is simply not
+            // planned: a conflict.
+            Scan::Approved(approved) => Ok(approved
+                .iter()
+                .filter(|relative| reached_as_itself(&project, relative))
+                .cloned()
+                .collect()),
         };
         match scanned {
             Ok(found) => {
@@ -592,15 +612,64 @@ fn plan(
         rows: planned,
         refused,
         protected_masters,
+        processing: processing_at,
     })
 }
 
-/// How far the `Processing/` scan must succeed: the review reads all of it,
-/// execution tolerates unreadable folders (it looks only for approved paths).
-#[derive(Clone, Copy)]
+/// How the `Processing/` files are found: the review lists all of it;
+/// execution stats only the approved paths (relative to `Processing/`),
+/// listing no folder.
 enum Scan {
     Full,
-    Approved,
+    Approved(Vec<PathBuf>),
+}
+
+/// Whether `Processing/relative` names an entry below the Project folder
+/// reached as itself: every folder from `project` down is a real folder,
+/// not a link or junction, read by stat alone so a folder that can't be
+/// listed is still crossed.
+fn reached_as_itself(project: &Path, relative: &Path) -> bool {
+    let normal = relative.components().all(|part| matches!(part, Component::Normal(_)));
+    if !normal || relative.as_os_str().is_empty() {
+        return false;
+    }
+    let mut folder = project.to_path_buf();
+    let real = |folder: &Path| {
+        fs::symlink_metadata(folder).is_ok_and(|metadata| {
+            metadata.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&metadata)
+        })
+    };
+    if !real(&folder) {
+        return false;
+    }
+    folder.push(PROCESSING_FOLDER);
+    if !real(&folder) {
+        return false;
+    }
+    relative.parent().into_iter().flat_map(Path::components).all(|part| {
+        folder.push(part);
+        real(&folder)
+    })
+}
+
+/// A digest token: its item hash and, for a `Processing/` row, the file's
+/// path relative to `Processing/`; `None` when the token names none or its
+/// path doesn't decode.
+fn split_token(token: &str) -> (&str, Option<PathBuf>) {
+    let Some((hash, encoded)) = token.split_once('~') else { return (token, None) };
+    let path = hex::decode(encoded)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<NativePath>(&bytes).ok())
+        .and_then(|path| path.relative_path().ok());
+    (hash, path)
+}
+
+/// The token for `hash`, carrying the `Processing/` path `relative` when given.
+fn token(hash: String, relative: Option<&Path>) -> Result<String, LibraryError> {
+    let Some(relative) = relative else { return Ok(hash) };
+    let encoded = serde_json::to_vec(&NativePath::from_path(relative))
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    Ok(format!("{hash}~{}", hex::encode(encoded)))
 }
 
 /// The review as the user sees it: of each row's planned items, those whose
@@ -617,7 +686,16 @@ fn review(plan: &Plan, trash: &dyn OsTrash) -> Result<TrashReview, LibraryError>
         let mut offer = Offer { hashes: Vec::new(), mask: vec![0_u8; rows.len().div_ceil(8)] };
         let mut offered_rows = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            offer.hashes.push(row_hash(group, row)?);
+            let relative = match (group, &plan.processing) {
+                (TrashGroup::ProcessingFiles, Some(processing)) => row
+                    .candidate
+                    .files
+                    .first()
+                    .and_then(|file| file.to_path_buf().ok())
+                    .and_then(|file| file.strip_prefix(processing).ok().map(Path::to_path_buf)),
+                _ => None,
+            };
+            offer.hashes.push(token(row_hash(group, row)?, relative.as_deref())?);
             if let Some((path, reason)) = unsupported(row, trash) {
                 refused.push(TrashRefusal { id: row.candidate.id, path, reason });
             } else {
