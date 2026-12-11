@@ -7,8 +7,8 @@
 
 | Verdict | Count |
 | --- | --- |
-| Built | 25 |
-| Partial | 40 |
+| Built | 23 |
+| Partial | 42 |
 | Missing | 1 |
 | Withdrawn | 9 |
 | **Ids mapped** | **75** |
@@ -53,12 +53,14 @@ Built means core, IPC and the production UI (`apps/desktop-ui`) deliver it, with
 
 ## Gap beads (filed under `astro-plan-mol-8c2`)
 
-Every gap has a named bead. Each blocks `astro-plan-mol-8c2` and carries label `spec:071`.
+Every gap has a named bead. Each blocks `astro-plan-mol-8c2` and carries label `spec:071`, except `astro_plan-i5u1j` (STO-AC-30 backend): it carries `spec:066`, and its direct dependents are `bmt16` and `qjb1i`, not `mol-8c2`.
 
 | Gap | Layer | Ids | Bead | Migration | `library-index.ts` |
 | --- | --- | --- | --- | --- | --- |
 | View (previous): kept item not asked again; reason per kind incl. unverified link | desktop-ui | STO-FR-10, AC-26 | astro_plan-yep7h (w1; narrowed, keep/move/Trash and Apply-waits already tested) | no | no |
-| Apply preview names missing kept files | backend + UI | STO-AC-30 | astro_plan-i5u1j | no | yes (`ApplyPreview.kept_missing`) |
+| Apply preview names missing kept files | backend + UI | STO-AC-30 | backend: astro_plan-i5u1j (spec:066); Apply sheet: astro_plan-bmt16 | no | yes (`ApplyPreview.kept_missing`) |
+| Clean up review checks the original on disk | backend | STO-AC-04 | astro_plan-3phs5 (w2) | no | no |
+| Move to Trash step names moved files | desktop-ui | STO-AC-09 | astro_plan-v2oob (w1) | no | no |
 | Trash size excludes hard-linked bytes | backend | STO-FR-14 | astro_plan-qg7e8 (w2) | no | only if a reclaim field is added |
 | Wrap up Trash-step scenario tests | backend tests | STO-AC-18/19/21/23/28 | astro_plan-ibho9 (w2) | no | no |
 | Trash step names candidate masters | desktop-ui (+ model kind) | STO-FR-16, AC-21 | astro_plan-879m1 (w1) | no | yes if `TrashReview` gains a master kind |
@@ -81,7 +83,7 @@ Closed as shipped: astro_plan-1yssk (Add existing library folder beside Import; 
 
 ### map-A: STO custody ids on main (Clean up, Trash, View (previous))
 
-Verdict: 7 Built, 10 Partial, 0 Missing, 2 Withdrawn (19 ids: 7 FR + 12 AC).
+Verdict: 5 Built, 12 Partial, 0 Missing, 2 Withdrawn (19 ids: 7 FR + 12 AC).
 
 Paths used below: core = `crates/platevault-core/src`; UI = `apps/desktop-ui/src/features/projects`; cmd = `apps/desktop/src-tauri/src/commands`.
 
@@ -103,9 +105,9 @@ Shared evidence:
 | STO-AC-01 | Built | review preselection clean_up.rs:305,337 (Copies ticked, Symlinks and leftovers not). Test `wrap_up.rs::clean_up_counts_other_projects_pins_and_only_the_previous_entries_that_remain`; UI wrap-up-menu.test.tsx "opens at Clean up…", grouped View row `wrap-up-clean-up.test.tsx:216,238` | Final-UI acceptance only | s31em |
 | STO-AC-02 | Withdrawn | — | — | — |
 | STO-AC-03 | Partial | `trash.rs:99-105` returns Unsupported with nothing deleted; test `custody.rs::immediate_delete_volume_counts_as_unsupported_and_keeps_file`; UI Reveal location for the folder that kept the files, `wrap-up-clean-up.test.tsx:271` | The UI has no blocked group before execution (needs per-location Trash support) and no Keep files action. | astro_plan-2iewq + astro_plan-tuuyi |
-| STO-AC-04 | Built | clean_up.rs:383-388 (`KeptCopyUnproven`), trash.rs:110-114; test `custody.rs::missing_retained_original_blocks_removal`; UI review holds back a copy or link with no original on record, with why, and sends nothing: `wrap-up-clean-up.test.tsx:254,304` | Final-UI acceptance only | ma6xc |
+| STO-AC-04 | Partial | clean_up.rs:383-388 (`KeptCopyUnproven`), trash.rs:110-114; test `custody.rs::missing_retained_original_blocks_removal`; UI review holds back a copy or link with no original on record, with why, and sends nothing: `wrap-up-clean-up.test.tsx:254,304` | The spec deletes the original on disk before review (`spec.md:32`). Review builds the original from catalog paths (`apply/files.rs:1320-1328`) and stats only the View entry before returning `OnRecord` (`clean_up.rs:288-307`), so the row stays selectable. The UI test supplies `evidence: "missing"` directly (`wrap-up-clean-up.test.tsx:254-262`); `custody.rs:359-368` deletes the file after review. Execution blocks, review does not | astro_plan-3phs5; ma6xc |
 | STO-AC-08 | Built | link deleted without following (clean_up.rs:364-375); duplicate names the kept copy in the Trash step (wrap_up/trash.rs:736 `adopted_kept_copy`; UI wrap-up-menu.test.tsx "lists each file Move to Trash takes and the duplicate copy that stays"). Tests `custody.rs::link_trashed_without_following_target`, `wrap_up.rs::symlinks_are_deleted_after_their_no_follow_check` | Final-UI acceptance only | ma6xc |
-| STO-AC-09 | Built | results per item (clean_up.rs:180-195); unsupported moves zero (trash.rs:99-105); UI keeps each processed entry with its outcome (`wrap-up-clean-up.test.tsx:322`) and shows what Clean up did on the next step (`:271`) | Final-UI acceptance only | s31em |
+| STO-AC-09 | Partial | results per item (clean_up.rs:180-195); unsupported moves zero (trash.rs:99-105); UI keeps each processed entry with its outcome (`wrap-up-clean-up.test.tsx:322`) and shows what Clean up did on the next step (`:271`) | The separate Move to Trash step counts both sets but names only refused paths (`wrap-up.tsx:430-433,445-446,469`); its mixed-result test checks only the refused path (`wrap-up-menu.test.tsx:374-386`). `spec.md:37` needs both named | astro_plan-v2oob; s31em |
 | STO-AC-11 | Built | test `project_apply.rs::the_swap_retires_verified_copies_and_keeps_changed_unknown_and_unverified_ones`; blocker `LeftoversPending` project_apply.rs:80; UI keep/move/Trash `project-page.test.tsx:317`; Apply held on `leftovers_pending` `projects.test.tsx:134` | Final-UI acceptance only | ma6xc |
 | STO-AC-12 | Withdrawn | — | — | — |
 | STO-AC-15 | Partial | trash.rs:110-118 re-verifies the source and its kept copies; tests `custody.rs::in_place_change_with_preserved_stats_blocks_trash`, `wrap_up.rs::clean_up_trashes_a_patched_copy_only_while_it_holds_its_patch` | For Clean up copies, identity is compared with `written` (clean_up.rs:389-401). The digest is the manifest's, and review captures none (B2). The summary names blocked items only in KeptNotice. Import side is out of scope here. | astro_plan-2iewq; s31em |
@@ -120,11 +122,11 @@ Shared evidence:
   - A kept item is not asked about again.
 
   No migration, no IPC change, no library-index.ts change.
-- **T-A3 (astro_plan-i5u1j): Name missing kept files in the Apply preview (STO-AC-30).**
+- **T-A3 (backend astro_plan-i5u1j, spec:066; Apply sheet astro_plan-bmt16): Name missing kept files in the Apply preview (STO-AC-30).**
   - Backend: add `kept_missing: Vec<NativePath>` to `ApplyPreview`, filled from `apply.rs:1159 kept_missing` in the preview path.
     - Files: `crates/platevault-model/src/project_apply.rs`, `crates/platevault-core/src/apply.rs`, `crates/platevault-core/tests/project_apply.rs` (new test: preview names a kept file deleted from disk).
     - No migration. IPC payload changes with no new command. library-index.ts is regenerated.
-  - UI: the desktop-ui follow-up renders it in `apply-sheet.tsx`, with a test.
+  - UI: `astro_plan-bmt16` renders it in `apply-sheet.tsx`, with a test.
 - No other new tasks: the remaining gaps fall under astro_plan-tuuyi (group counts and sizes, Inspect files, Keep files), astro_plan-2iewq (Trash support per location, reviewed evidence, rows blocked before execution), and ma6xc/s31em (acceptance).
 - STO-FR-12 adoption recovery: astro_plan-g881x (w2) owns the backend refusal, the reviewed Move to Trash and the retry.
 
