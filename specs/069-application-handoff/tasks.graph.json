@@ -1,0 +1,485 @@
+{
+  "nodes": [
+    {
+      "key": "T01",
+      "title": "069 T01: dark folders carry the exposure part when gain or offset mixes",
+      "description": "Covers: PREP-FR-16, PREP-AC-38.\nFiles: crates/platevault-core/src/apply/plan.rs, crates/platevault-core/tests/project_apply.rs.\nFailing-first test: project_apply.rs mixed-gain test asserts Darks/GAIN_100_300s/ and Darks/GAIN_0_300s/ (fails on main, which makes Darks/GAIN_100/).\nPlan: specs/069-application-handoff/plan.md (T01).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "In a mixed-gain Project the View places darks in Darks/GAIN_100_300s/ and Darks/GAIN_0_300s/ and bias in Bias/GAIN_100/; no folder has OFFSET_ when offset is uniform; cargo test -p platevault-core passes.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-core/src/apply/plan.rs",
+          "crates/platevault-core/tests/project_apply.rs"
+        ],
+        "covers": [
+          "PREP-FR-16",
+          "PREP-AC-38"
+        ]
+      }
+    },
+    {
+      "key": "T02",
+      "title": "069 T02: Apply creates Processing/<Tool>/ and Output/ and the preview lists the Project layout",
+      "description": "Covers: PREP-FR-06, PREP-FR-07, PREP-AC-01.\nFiles: crates/platevault-core/src/apply.rs, crates/platevault-core/src/layout.rs, crates/platevault-model/src/project_apply.rs.\nFailing-first test: a project_apply.rs test: after first Apply with a Siril profile, Processing/Siril/ and Output/ exist beside View/ and the preview listed them marked new (fails on main).\nPlan: specs/069-application-handoff/plan.md (T02).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "First Apply creates <Project>/Processing/<Tool>/ for the chosen application and <Project>/Output/, never inside View/; the preview lists View/, Processing/<Tool>/ and Output/ each marked new or present; nothing is created on a refused Apply.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-core/src/apply.rs",
+          "crates/platevault-core/src/layout.rs",
+          "crates/platevault-model/src/project_apply.rs"
+        ],
+        "covers": [
+          "PREP-FR-06",
+          "PREP-FR-07",
+          "PREP-AC-01"
+        ]
+      }
+    },
+    {
+      "key": "T03",
+      "title": "069 T03: Apply preview review facts, linked footprint count and item progress",
+      "description": "Contract change the UI consumes.\nCovers: PREP-FR-03, PREP-FR-08, PREP-FR-09, PREP-AC-07.\nFiles: crates/platevault-core/src/apply.rs, crates/platevault-model/src/project_apply.rs.\nFailing-first test: project_apply.rs tests: preview reports the application, excluded count, calibration per group and night, operation count and an UnsupportedCapability blocker; a Symlinks View with one patched copy reports footprint linked=N, frames=1; progress reports placed/total (each fails on main).\nPlan: specs/069-application-handoff/plan.md (T03).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "ApplyPreview carries application, excluded count, calibration per group and night, operation count, the subset that cannot use the mode with paths and footprint, and an UnsupportedCapability blocker naming the capability; ViewFootprint has a linked count; ApplyProgress reports placed and total items; bindings regenerated.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer-high",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-core/src/apply.rs",
+          "crates/platevault-model/src/project_apply.rs"
+        ],
+        "covers": [
+          "PREP-FR-03",
+          "PREP-FR-08",
+          "PREP-FR-09",
+          "PREP-AC-07"
+        ]
+      }
+    },
+    {
+      "key": "T04",
+      "title": "069 T04: profile corrections route and unsupported capabilities",
+      "description": "Contract change the UI consumes; no profile claims Configuration without evidence.\nCovers: PREP-FR-01, PREP-FR-02, PREP-FR-03, PREP-AC-40.\nFiles: crates/platevault-model/src/prepare.rs, crates/persistence/library/src/profiles.rs, apps/desktop/src-tauri/src/commands/profiles.rs.\nFailing-first test: a profiles test: a saved profile round-trips corrections_route=PatchedCopies by default and a listed unsupported capability through prepare_profiles (fails on main: no such fields).\nPlan: specs/069-application-handoff/plan.md (T04).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "Profile capability has a corrections route (PatchedCopies default, Configuration) and a list of unsupported capabilities, persisted and returned by prepare_profiles; existing profiles read PatchedCopies; bindings regenerated.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer-high",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-model/src/prepare.rs",
+          "crates/persistence/library/src/profiles.rs",
+          "apps/desktop/src-tauri/src/commands/profiles.rs"
+        ],
+        "covers": [
+          "PREP-FR-01",
+          "PREP-FR-02",
+          "PREP-FR-03",
+          "PREP-AC-40"
+        ]
+      }
+    },
+    {
+      "key": "T05",
+      "title": "069 T05: default View mode in workflow settings",
+      "description": "Covers: PREP-FR-04.\nFiles: crates/persistence/library/src/workflow_settings.rs, crates/persistence/library/src/workflow_settings.sql, crates/persistence/library/src/projects.rs, apps/desktop/src-tauri/src/commands/workflow_settings.rs.\nFailing-first test: a persistence test: with the default set to Copies a new Project starts in Copies; unset gives Symlinks (fails on main).\nPlan: specs/069-application-handoff/plan.md (T05).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "Workflow settings hold a default View mode, Symlinks when unset; workflow_settings_get/save expose it; a new Project takes it; an existing Project keeps its own mode.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w2",
+        "files": [
+          "crates/persistence/library/src/workflow_settings.rs",
+          "crates/persistence/library/src/workflow_settings.sql",
+          "crates/persistence/library/src/projects.rs",
+          "apps/desktop/src-tauri/src/commands/workflow_settings.rs"
+        ],
+        "covers": [
+          "PREP-FR-04"
+        ]
+      }
+    },
+    {
+      "key": "T06",
+      "title": "069 T06: a correction recorded after the last Apply is a labelled pending change",
+      "description": "Covers: PREP-FR-03.\nFiles: crates/platevault-model/src/project_inputs.rs, crates/persistence/library/src/project_inputs.rs.\nFailing-first test: a persistence test: correcting a held session's filter after Apply yields a PendingChange naming the session, field and value, and the installed View keeps the old value (fails on main).\nPlan: specs/069-application-handoff/plan.md (T06).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "pending_changes returns a corrected-value change labelled with its session and field for each correction recorded after the last Apply; a correction that re-splits a session reports the session not Ready; the current View is unchanged until Apply; bindings regenerated.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-model/src/project_inputs.rs",
+          "crates/persistence/library/src/project_inputs.rs"
+        ],
+        "covers": [
+          "PREP-FR-03"
+        ]
+      }
+    },
+    {
+      "key": "T07",
+      "title": "069 T07: Open drift keeps the View unverified until the bytes return",
+      "description": "Covers: PREP-FR-10.\nFiles: crates/platevault-core/src/handoff.rs, crates/platevault-model/src/project_view.rs, crates/persistence/library/src/project_view.rs, apps/desktop/src-tauri/src/commands/profiles.rs.\nFailing-first test: a view_open.rs test: after a refused Open for drift, the View status reads unverified with the changed entries; after restoring the bytes and a successful Open it reads verified (fails on main).\nPlan: specs/069-application-handoff/plan.md (T07).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "A refused Open records the drifted entries on the View; the View status reports unverified with those entries until a later Open verifies them or a new Apply replaces the View; bindings regenerated.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-core/src/handoff.rs",
+          "crates/platevault-model/src/project_view.rs",
+          "crates/persistence/library/src/project_view.rs",
+          "apps/desktop/src-tauri/src/commands/profiles.rs"
+        ],
+        "covers": [
+          "PREP-FR-10"
+        ]
+      }
+    },
+    {
+      "key": "T08",
+      "title": "069 T08: acceptance tests for built Apply refusals and drift",
+      "description": "Covers: PREP-AC-06, PREP-AC-09, PREP-AC-13, PREP-AC-14, PREP-AC-28, PREP-FR-19.\nFiles: crates/platevault-core/tests/apply_acceptance_069.rs.\nFailing-first test: each new test is shown failing when its guarded check is commented out locally (recorded in the PR), then passing on main code.\nPlan: specs/069-application-handoff/plan.md (T08).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "New tests prove: filter corrections on two sessions patch only copies; a missing stored parent gives only ProcessingLocationUnavailable; CalibrationUnsettled blocks the preview and no quality decision changes; a source rewritten after its snapshot with size and mtime kept blocks the item and the current View stays; a second Apply and an Archive are refused while Apply runs, naming it.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-core/tests/apply_acceptance_069.rs"
+        ],
+        "covers": [
+          "PREP-AC-06",
+          "PREP-AC-09",
+          "PREP-AC-13",
+          "PREP-AC-14",
+          "PREP-AC-28",
+          "PREP-FR-19"
+        ]
+      }
+    },
+    {
+      "key": "T09",
+      "title": "069 T09: name the holding application through Windows Restart Manager",
+      "description": "Covers: PREP-FR-18.\nFiles: crates/platevault-core/src/apply/files.rs.\nFailing-first test: a Windows-only test holding a View file reports the holder's process name in the wait state (fails on main).\nPlan: specs/069-application-handoff/plan.md (T09).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "On Windows the Apply wait names the application holding the file via Restart Manager; elsewhere the wait is unchanged; provisional per spec.",
+      "labels": [
+        "lane-w2",
+        "backend",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w2",
+        "files": [
+          "crates/platevault-core/src/apply/files.rs"
+        ],
+        "covers": [
+          "PREP-FR-18"
+        ]
+      }
+    },
+    {
+      "key": "T10",
+      "title": "069 T10: Settings > Applications lists detected apps and finishes Add application",
+      "description": "Covers: PREP-FR-01, PREP-FR-02, PREP-AC-23, PREP-AC-40.\nFiles: apps/desktop-ui/src/features/settings/applications-page.tsx, apps/desktop-ui/src/features/settings/applications-page.test.tsx.\nFailing-first test: applications-page.test.tsx: detected PixInsight and Siril are listed with paths; picking Siril then SASPro sets the name until typed; a duplicate executable refusal shows under the executable field; Siril's row reads 'Corrections: As patched copies' (fails on main).\nPlan: specs/069-application-handoff/plan.md (T10).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "Settings > Applications lists detected applications from prepareProfileDetect with paths; the name follows each pick until the user types; name and executable refusals show under their fields; each row shows 'Corrections: As patched copies' or 'Through {name}'s settings' from the profile; no input-write field; typecheck and tests pass.",
+      "labels": [
+        "lane-w1",
+        "ui",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w1",
+        "files": [
+          "apps/desktop-ui/src/features/settings/applications-page.tsx",
+          "apps/desktop-ui/src/features/settings/applications-page.test.tsx"
+        ],
+        "covers": [
+          "PREP-FR-01",
+          "PREP-FR-02",
+          "PREP-AC-23",
+          "PREP-AC-40"
+        ]
+      }
+    },
+    {
+      "key": "T11",
+      "title": "069 T11: Apply sheet refusals, mode details and linked footprint",
+      "description": "Covers: PREP-FR-03, PREP-FR-04, PREP-FR-15, PREP-AC-03, PREP-AC-07, PREP-AC-08, PREP-AC-11, PREP-AC-25.\nFiles: apps/desktop-ui/src/features/projects/apply-sheet.tsx, apps/desktop-ui/src/features/projects/apply-words.ts, apps/desktop-ui/src/features/projects/apply-sheet.refusals.test.tsx.\nFailing-first test: apply-sheet.refusals.test.tsx: Developer Mode off reads \"Can't apply · symlinks need Windows Developer Mode ▸\" with Use copies for this Project; links_unsupported and input_write_risk offer Copies with its footprint; a Symlinks footprint reads 'N linked · N frames copied · X GB' (fails on main).\nPlan: specs/069-application-handoff/plan.md (T11).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "The Apply sheet shows each mode's semantics, limits and storage; the Developer Mode refusal uses the spec copy and offers Open Windows settings, Check again and Use copies for this Project (not for Siril); links_unsupported and input_write_risk offer Copies with its footprint and change nothing until chosen; an unsupported capability is named; the Symlinks footprint shows the linked count; a correction pending change has its row; typecheck and tests pass.",
+      "labels": [
+        "lane-w1",
+        "ui",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w1",
+        "files": [
+          "apps/desktop-ui/src/features/projects/apply-sheet.tsx",
+          "apps/desktop-ui/src/features/projects/apply-words.ts",
+          "apps/desktop-ui/src/features/projects/apply-sheet.refusals.test.tsx"
+        ],
+        "covers": [
+          "PREP-FR-03",
+          "PREP-FR-04",
+          "PREP-FR-15",
+          "PREP-AC-03",
+          "PREP-AC-07",
+          "PREP-AC-08",
+          "PREP-AC-11",
+          "PREP-AC-25"
+        ]
+      }
+    },
+    {
+      "key": "T12",
+      "title": "069 T12: View tab unverified state, corrected-values report and wait copy",
+      "description": "Covers: PREP-FR-10, PREP-FR-18, PREP-FR-19, PREP-AC-05, PREP-AC-24, PREP-AC-26, PREP-AC-28, PREP-AC-39.\nFiles: apps/desktop-ui/src/features/projects/view-tab.tsx, apps/desktop-ui/src/features/projects/view-tab.test.tsx.\nFailing-first test: view-tab.test.tsx: a report with 3 corrections reads '3 corrected values written to patched copies'; the wait reads 'Waiting for a tool to release a file in View'; an unverified View shows its changed entries (fails on main).\nPlan: specs/069-application-handoff/plan.md (T12).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "The View tab shows an unverified View with its entries; the Apply report reads 'N corrected values written to patched copies' and the linked count; the wait reads 'Waiting for a tool to release a file in View'; tests cover the failed-item list, the dropdown listing exactly the configured applications, and the operation_running refusal; typecheck and tests pass.",
+      "labels": [
+        "lane-w1",
+        "ui",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w1",
+        "files": [
+          "apps/desktop-ui/src/features/projects/view-tab.tsx",
+          "apps/desktop-ui/src/features/projects/view-tab.test.tsx"
+        ],
+        "covers": [
+          "PREP-FR-10",
+          "PREP-FR-18",
+          "PREP-FR-19",
+          "PREP-AC-05",
+          "PREP-AC-24",
+          "PREP-AC-26",
+          "PREP-AC-28",
+          "PREP-AC-39"
+        ]
+      }
+    },
+    {
+      "key": "T13",
+      "title": "069 T13: Settings control for the default View mode",
+      "description": "Covers: PREP-FR-04.\nFiles: apps/desktop-ui/src/features/settings/view-mode-default.tsx, apps/desktop-ui/src/features/settings/view-mode-default.test.tsx, apps/desktop-ui/src/features/settings/setup-pages.tsx.\nFailing-first test: view-mode-default.test.tsx: the control shows Symlinks by default and saving Copies calls workflow_settings_save with it (fails on main: no control).\nPlan: specs/069-application-handoff/plan.md (T13).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "Settings shows a Symlinks or Copies default View mode control that reads and saves the workflow setting; it offers no other mode; typecheck and tests pass.",
+      "labels": [
+        "lane-w1",
+        "ui",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w1",
+        "files": [
+          "apps/desktop-ui/src/features/settings/view-mode-default.tsx",
+          "apps/desktop-ui/src/features/settings/view-mode-default.test.tsx",
+          "apps/desktop-ui/src/features/settings/setup-pages.tsx"
+        ],
+        "covers": [
+          "PREP-FR-04"
+        ]
+      }
+    },
+    {
+      "key": "T14",
+      "title": "069 T14: View tree fixture uses the dark exposure part",
+      "description": "Covers: PREP-AC-38.\nFiles: apps/desktop-ui/src/app/catalogue/fixtures/view-tree.ts, apps/desktop-ui/src/components/domain/view-folder-tree.test.tsx.\nFailing-first test: view-folder-tree.test.tsx asserts Darks/GAIN_101_300s for the mixed-gain fixture (fails on main).\nPlan: specs/069-application-handoff/plan.md (T14).",
+      "parent_id": "astro-plan-mol-917",
+      "spec_id": "069-application-handoff",
+      "acceptance_criteria": "The fixture's mixed-gain darks are named Darks/GAIN_<g>_<exposure>s, matching the backend after T01; the tree test asserts them; tests pass.",
+      "labels": [
+        "lane-w1",
+        "ui",
+        "spec:069"
+      ],
+      "metadata": {
+        "repo": "platevault/platevault",
+        "branch": "main",
+        "base_sha": "8abab6cc1",
+        "plan": "specs/069-application-handoff/plan.md",
+        "execution_agent_type": "implementer",
+        "lane": "w1",
+        "files": [
+          "apps/desktop-ui/src/app/catalogue/fixtures/view-tree.ts",
+          "apps/desktop-ui/src/components/domain/view-folder-tree.test.tsx"
+        ],
+        "covers": [
+          "PREP-AC-38"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from_key": "T14",
+      "to_key": "T01",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T03",
+      "to_key": "T02",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T03",
+      "to_key": "T04",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T07",
+      "to_key": "T04",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T10",
+      "to_key": "T04",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T12",
+      "to_key": "T03",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T12",
+      "to_key": "T07",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T13",
+      "to_key": "T05",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T11",
+      "to_key": "T03",
+      "type": "blocks"
+    },
+    {
+      "from_key": "T11",
+      "to_key": "T06",
+      "type": "blocks"
+    }
+  ]
+}
