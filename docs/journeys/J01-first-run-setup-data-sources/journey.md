@@ -161,11 +161,11 @@ produces both a visible answer-back and a durable audit record.
   having `apply_root_remap` recompute verification itself
   (`compute_remap_verification`) instead of trusting the caller's claim.
 
-### S11 — Disable / re-enable a data source {#S11}
-- **Do:** Open Settings → Locations and look at a registered location's row actions.
-- **Expect:** The rebuild has no Disable or Enable action. A location is active or retired. Retire is reserved for a location the user does not expect to verify again, so this step does not use it as a pause. Retire is reviewed in S12.
+### S11 — Check a location's row actions {#S11}
+- **Do:** Open Settings → Locations and open the row actions of an available, registered location.
+- **Expect:** The menu offers Rescan (or Index now), Rename, Remap, Make default when the location can be the default, and Retire after a separator (`apps/desktop-ui/src/features/settings/locations.tsx:357-410`). No Disable or Enable item appears. A retired location shows no row actions (`locations.tsx:359`).
 - **Expect (negative):** No Disable or Enable control appears on any location.
-- **Trace (current):** `specs/064-library-inventory/spec.md:104`; `apps/desktop/src/bindings/library-index.ts:6577`. Disable/Enable is out of date (w1 J01 S11).
+- **Trace:** `apps/desktop-ui/src/features/settings/locations.tsx:357-410` (`rowActions`); `specs/064-library-inventory/spec.md:104`. Disable/Enable is not on main (w1 review finding 5).
 
 ### S12 — Delete (un-register) a data source {#S12}
 - **Do:** Open a source card's "⋯" menu and choose Delete, whether the
@@ -310,6 +310,7 @@ produces both a visible answer-back and a durable audit record.
   Restart setup and ended with Open library. Calibration and Results can stay
   empty, with no Set up later. Processing tools, theme, observing site and
   locations are Settings actions. Density is fixed. There is no Disable or
-  Enable for a location.
+  Enable for a location: S11 now lists the row actions main offers (Rescan,
+  Rename, Remap, Make default, Retire; `apps/desktop-ui/src/features/settings/locations.tsx:357-410`).
   Evidence: specs/064-library-inventory/spec.md LIB-FR-01, LIB-FR-15; D-W173;
   PR #2154 · by: agent (intent-gated)
