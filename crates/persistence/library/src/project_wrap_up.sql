@@ -118,14 +118,17 @@ WHEN OLD.outcome IS NOT NULL
     OR (OLD.repointed_at IS NOT NULL AND NEW.repointed_at IS NOT OLD.repointed_at)
 BEGIN SELECT RAISE(ABORT, 'an archive move settles once and keeps its identity'); END;
 
--- What a settled archive move was refused at (`ArchiveRefused`): the file,
--- a kept-View link or the archive folder, so Activity names the real
--- subject of its reason. Written with the move's outcome; a move settled
--- before this table existed has none.
-CREATE TABLE IF NOT EXISTS archive_move_refusals (
+-- When each archive move settled, and what it was refused at
+-- (`ArchiveRefused`): the file, its unverified copy, a kept-View link or the
+-- archive folder, so Activity names the real subject of its reason and ends
+-- a Sessions > Archive when its last move settled, not when its last copy
+-- verified. Written with the move's outcome; a move settled before this
+-- table existed has none. `refused` is NULL for an archived move.
+CREATE TABLE IF NOT EXISTS archive_move_settlements (
     storage_operation_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
-    refused TEXT NOT NULL CHECK (refused IN ('file', 'view_link', 'archive_folder')),
+    refused TEXT CHECK (refused IN ('file', 'unverified_copy', 'view_link', 'archive_folder')),
+    settled_at TEXT NOT NULL,
     PRIMARY KEY (storage_operation_id, seq),
     FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
 ) STRICT;

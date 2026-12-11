@@ -46,7 +46,7 @@ use crate::import::{classify, naming_metadata, writability};
 use crate::inventory::RootRefusal;
 use crate::layout::VIEW_FOLDER;
 use crate::library::{blocking, Library};
-use crate::ArchiveRefused::{ArchiveFolder as Folder, File, ViewLink};
+use crate::ArchiveRefused::{ArchiveFolder as Folder, File, UnverifiedCopy, ViewLink};
 use crate::{
     inventory, ArchiveDestinationCheck, ArchiveFile, ArchiveMoveOutcome, ArchiveOriginals,
     ArchiveProgress, ArchiveRefused, ArchiveReview, ArchiveSelection, ArchiveSessionOffer,
@@ -551,8 +551,8 @@ impl Library {
         // An archive that keeps originals journals a Copy, which settles
         // Copied once the copy verifies: its references move after that.
         let copied = item.outcome == Some(ItemOutcome::Copied);
-        if let Some(outcome) = item.outcome.filter(|_| !copied) {
-            return self.settle_move(storage, step.seq, step.repointed, outcome, item.reason).await;
+        if item.outcome.is_some() && !copied {
+            return self.settle_move(storage, step.repointed, &item).await;
         }
         if (copied || item.phase == ItemPhase::DestinationVerified)
             && self.move_references(run, index, &item, control, locations).await?.is_break()
@@ -580,8 +580,7 @@ impl Library {
             }
             self.step_storage_operation(storage, Arc::clone(trash)).await?;
         };
-        let outcome = item.outcome.unwrap_or(ItemOutcome::Uncertain);
-        self.settle_move(storage, step.seq, true, outcome, item.reason).await
+        self.settle_move(storage, true, &item).await
     }
 
     /// Move a verified file's catalog record, then each of its kept-View
@@ -693,23 +692,23 @@ impl Library {
             .ok_or_else(|| LibraryError::PersistenceFailure(format!("journal item {seq} is gone")))
     }
 
-    /// Record a file's outcome from its journal outcome: once its record
-    /// moved, a source the journal kept is retained beside the archive copy.
+    /// Record a file's outcome from its settled journal item: once its
+    /// record moved, a source the journal kept is retained beside the
+    /// archive copy.
     async fn settle_move(
         &self,
         storage: Uuid,
-        seq: u32,
         repointed: bool,
-        outcome: ItemOutcome,
-        reason: Option<ItemReason>,
+        item: &StorageItem,
     ) -> Result<(), LibraryError> {
-        let outcome = match (outcome, repointed) {
+        let journal = item.outcome.unwrap_or(ItemOutcome::Uncertain);
+        let outcome = match (journal, repointed) {
             (ItemOutcome::Moved | ItemOutcome::Copied, true) => ArchiveMoveOutcome::Archived,
             (ItemOutcome::Uncertain, _) => ArchiveMoveOutcome::Uncertain,
             (_, true) => ArchiveMoveOutcome::SourceRetained,
             (_, false) => ArchiveMoveOutcome::Blocked,
         };
-        let reason = reason.or_else(|| {
+        let reason = item.reason.clone().or_else(|| {
             (outcome != ArchiveMoveOutcome::Archived).then(|| {
                 ItemReason::new(
                     ReasonCode::Interrupted,
@@ -717,8 +716,10 @@ impl Library {
                 )
             })
         });
-        let refused = (outcome != ArchiveMoveOutcome::Archived).then_some(File);
-        self.catalog().settle_archive_move(storage, seq, outcome, reason.as_ref(), refused).await
+        let refused = (outcome != ArchiveMoveOutcome::Archived).then(|| journal_refusal(item));
+        self.catalog()
+            .settle_archive_move(storage, item.seq, outcome, reason.as_ref(), refused)
+            .await
     }
 
     /// Settle a file without retiring its original: a verified copy stays
@@ -753,9 +754,18 @@ impl Library {
             reason: Some(reason.clone()),
             written: item.written.clone(),
         };
-        self.catalog().advance_storage_item(storage, item.seq, item.revision, &change).await?;
+        // One transaction: a restart never reads the item settled without
+        // the move's outcome and what refused it.
         self.catalog()
-            .settle_archive_move(storage, item.seq, outcome, Some(&reason), Some(refused))
+            .settle_archive_item(
+                storage,
+                item.seq,
+                item.revision,
+                &change,
+                outcome,
+                &reason,
+                refused,
+            )
             .await
     }
 
@@ -797,6 +807,29 @@ impl Library {
         let staged = link.with_file_name(format!(".pv-repoint-{storage}-{}", record.link.seq));
         let to = to.to_path_buf();
         blocking(move || Ok(repoint_link(&link, &identity, &reads, &to, &staged))).await
+    }
+}
+
+/// What refused a file the journal settled itself, by the check its
+/// reason came from: a step before any byte was written checks the archive
+/// folder below the registered root; a copy written but never verified is
+/// the unverified copy; the original, the archive name and any later step
+/// are the file.
+fn journal_refusal(item: &StorageItem) -> ArchiveRefused {
+    let code = item.reason.as_ref().map(|reason| reason.code);
+    let unverified = matches!(item.outcome, Some(ItemOutcome::Blocked | ItemOutcome::Uncertain));
+    match code {
+        Some(ReasonCode::DestinationChanged | ReasonCode::WriteFailed)
+            if item.written.is_none() =>
+        {
+            Folder
+        }
+        Some(
+            ReasonCode::DestinationChanged
+            | ReasonCode::DestinationMismatch
+            | ReasonCode::WriteFailed,
+        ) if unverified => UnverifiedCopy,
+        _ => File,
     }
 }
 

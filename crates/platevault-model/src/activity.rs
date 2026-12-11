@@ -478,13 +478,14 @@ impl ActivityOperation {
 // what it refused the file at, so a changed View link never reads as a
 // changed archive folder.
 fn archive_reason(stop: ArchiveStop) -> String {
-    use ArchiveRefused::{ArchiveFolder, File, ViewLink};
+    use ArchiveRefused::{ArchiveFolder, File, UnverifiedCopy, ViewLink};
     let ArchiveStop { code, refused } = stop;
     let why = match (code, refused) {
         (ReasonCode::DestinationChanged, Some(ArchiveFolder)) => "it changed or is not connected",
         (ReasonCode::DestinationChanged, Some(File)) => {
             "its archive copy changed after it was verified"
         }
+        (ReasonCode::DestinationChanged, Some(UnverifiedCopy)) => "it changed while it was written",
         (ReasonCode::DestinationChanged, Some(ViewLink)) => "it changed outside PlateVault",
         (ReasonCode::DestinationChanged, None) => {
             "the archive folder, an archive copy or a kept View link changed"
@@ -494,7 +495,11 @@ fn archive_reason(stop: ArchiveStop) -> String {
         }
         (ReasonCode::DestinationOccupied, _) => "another entry already holds the archive name",
         (ReasonCode::WriteFailed, Some(ViewLink)) => "a write to the link failed",
-        (ReasonCode::WriteFailed, Some(File | ArchiveFolder)) => "a write to the archive failed",
+        (ReasonCode::WriteFailed, Some(File | UnverifiedCopy)) => "a write to the archive failed",
+        // A root offline or not checkable fails a check, not a write.
+        (ReasonCode::WriteFailed, Some(ArchiveFolder)) => {
+            "it is not connected or could not be written"
+        }
         (ReasonCode::WriteFailed, None) => "a write to the archive or a link failed",
         (ReasonCode::SourceUnavailable, Some(ViewLink)) => "its folder or target is not on record",
         (ReasonCode::SourceDrift, _) => "the original changed since its review",
@@ -506,6 +511,9 @@ fn archive_reason(stop: ArchiveStop) -> String {
     };
     match refused {
         Some(File) => format!("The archive stopped at a file: {why}"),
+        Some(UnverifiedCopy) => {
+            format!("The archive stopped at an archive copy before it verified: {why}")
+        }
         Some(ViewLink) => format!("The archive stopped at a kept View link: {why}"),
         Some(ArchiveFolder) => format!("The archive stopped at the archive folder: {why}"),
         None => format!("The archive stopped because {why}"),

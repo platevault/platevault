@@ -1948,27 +1948,32 @@ impl Catalog {
         refused: Option<ArchiveRefused>,
     ) -> Result<()> {
         write_txn!(self, |conn| {
-            sqlx::query(
-                "UPDATE archive_moves SET outcome = ?3, reason = ?4 \
-                 WHERE storage_operation_id = ?1 AND seq = ?2",
-            )
-            .bind(storage_operation_id.to_string())
-            .bind(i64::from(seq))
-            .bind(to_text(&outcome)?)
-            .bind(reason.map(to_json).transpose()?)
-            .execute(&mut *conn)
-            .await?;
-            if let Some(refused) = refused {
-                sqlx::query(
-                    "INSERT INTO archive_move_refusals (storage_operation_id, seq, refused) \
-                     VALUES (?1, ?2, ?3)",
-                )
-                .bind(storage_operation_id.to_string())
-                .bind(i64::from(seq))
-                .bind(to_text(&refused)?)
-                .execute(&mut *conn)
+            settle_move(conn, storage_operation_id, seq, outcome, reason, refused).await?;
+        });
+        Ok(())
+    }
+
+    /// Settle journal item `seq` with `change` and its archive move with
+    /// `outcome` in one transaction, so a restart never reads the item
+    /// settled without the move's outcome and what refused it.
+    ///
+    /// # Errors
+    /// As [`Catalog::advance_storage_item`] and [`Catalog::settle_archive_move`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn settle_archive_item(
+        &self,
+        storage_operation_id: Uuid,
+        seq: u32,
+        expected: Revision,
+        change: &ItemChange,
+        outcome: ArchiveMoveOutcome,
+        reason: &ItemReason,
+        refused: ArchiveRefused,
+    ) -> Result<()> {
+        write_txn!(self, |conn| {
+            storage::advance_item(conn, storage_operation_id, seq, expected, change).await?;
+            settle_move(conn, storage_operation_id, seq, outcome, Some(reason), Some(refused))
                 .await?;
-            }
         });
         Ok(())
     }
@@ -2302,4 +2307,36 @@ pub async fn move_asset_record(
     let rebound = HashMap::from([(asset.id, (asset.fingerprint.clone(), fingerprint.clone()))]);
     rebind_association_bases(conn, &rebound).await?;
     Ok(at)
+}
+
+/// Record archive move `seq`'s outcome, when it settled and what refused it.
+async fn settle_move(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+    seq: u32,
+    outcome: ArchiveMoveOutcome,
+    reason: Option<&ItemReason>,
+    refused: Option<ArchiveRefused>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE archive_moves SET outcome = ?3, reason = ?4 \
+         WHERE storage_operation_id = ?1 AND seq = ?2",
+    )
+    .bind(storage_operation_id.to_string())
+    .bind(i64::from(seq))
+    .bind(to_text(&outcome)?)
+    .bind(reason.map(to_json).transpose()?)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO archive_move_settlements (storage_operation_id, seq, refused, settled_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(storage_operation_id.to_string())
+    .bind(i64::from(seq))
+    .bind(refused.map(|refused| to_text(&refused)).transpose()?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }

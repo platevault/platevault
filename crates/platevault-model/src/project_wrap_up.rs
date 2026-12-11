@@ -412,11 +412,13 @@ pub struct CloseRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchiveRefused {
-    /// The file: its copy, its original or its journal step.
+    /// The file: its verified copy, its original or its archive name.
     File,
+    /// Its archive copy while it was written, before it verified.
+    UnverifiedCopy,
     /// One of its kept-View links.
     ViewLink,
-    /// The archive folder's registered root.
+    /// The archive folder: its registered root or a folder below it.
     ArchiveFolder,
 }
 
