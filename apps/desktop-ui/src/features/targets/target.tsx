@@ -57,7 +57,7 @@ import { ActionToggle } from "@/components/app/action-toggle"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
-import { ActionError, DetailSkeleton, EmptyState, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, DetailSkeleton, EmptyState, TableSkeleton, UnknownValue } from "@/components/app/feedback"
 import { usePlanningSite } from "@/components/domain/planning-site"
 import { DarkLine, MoonLine } from "@/components/domain/sky-lines"
 import { type GradeBadge, GradeBadges } from "@/components/domain/grade-badges"
@@ -297,7 +297,7 @@ function fitValue(m: Messages, rigId: string, read: RigFitRead["read"]) {
   const fit = read.data.row.fit.find((f) => f.equipmentId === rigId)?.fit
   if (!fit) return "–"
   const words = fitText(m, fit)
-  return words.unknown ? <Unknown reason={null} /> : words.text
+  return words.unknown ? <UnknownValue reason={words.text} /> : words.text
 }
 
 function noWindowText(m: Messages, reason: NoWindowReason): string {

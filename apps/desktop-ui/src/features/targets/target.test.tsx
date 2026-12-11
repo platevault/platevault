@@ -138,6 +138,31 @@ describe("Target page", () => {
     TEST_MS,
   )
 
+  it.each([
+    ["en-GB", "size_unknown"],
+    ["en-GB", "field_of_view_unknown"],
+    ["pt-BR", "size_unknown"],
+    ["pt-BR", "field_of_view_unknown"],
+  ] as const)(
+    "says which input is missing when the Fit is unknown, in %s for %s (PLAN-TGT-FR-11)",
+    async (locale, reason) => {
+      setLocale(locale)
+      const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
+      host({
+        targets_get: (args) => {
+          const id = (args.context as { rigs: { equipmentId?: string } }).rigs.equipmentId
+          return targetDetail(row(M31, { fit: id ? [{ equipmentId: id, rigName: id, fit: { state: "unknown", reason } }] : [] }))
+        },
+        library_list_equipment: () => [rig("rig-a", "RedCat"), rig("rig-b", "Esprit")],
+      })
+      renderTarget()
+      const label = await screen.findByText(m.targets_fit_rig({ rig: "RedCat" }))
+      const want = reason === "size_unknown" ? m.target_size_unknown() : m.domain_fov_unknown()
+      await waitFor(() => expect(label.parentElement?.textContent).toContain(want))
+    },
+    TEST_MS,
+  )
+
   it.each(["en-GB", "pt-BR"] as const)(
     "shows each night's windows and why a night has none, at the site and zone the library planned for, in %s",
     async (locale) => {
