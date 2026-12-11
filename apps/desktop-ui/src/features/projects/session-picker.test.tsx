@@ -220,7 +220,10 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("checkbox", { name: /12 Sep/ }))
     const total = within(dialog).getByText(m.project_add_total()).closest("div")!
     expect(within(total).getByText(`${formatCount(2)} · ${formatDuration(600)}`)).toBeInTheDocument()
-    expect(within(dialog).getByText(new RegExp(m.project_add_last_observed({ count: 4, n: "4" })))).toBeInTheDocument()
+    const unresolved = within(dialog).getByText(m.project_add_unresolved()).closest("div")!
+    expect(within(unresolved).getByText(new RegExp(m.project_add_last_observed({ count: 4, n: "4" })))).toBeInTheDocument()
+    const offline = within(dialog).getByRole("rowheader", { name: /12 Sep/ }).closest("tr")!
+    expect(within(offline).getByText(m.project_add_last_observed({ count: 4, n: "4" }))).toBeInTheDocument()
   })
 
   it("offers Reconnect and Locate a copy on the offline row only", async () => {

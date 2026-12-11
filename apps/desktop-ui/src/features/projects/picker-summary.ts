@@ -41,8 +41,15 @@ export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
   let unusable = 0
   let unreviewed = 0
   const unresolved: Unresolved[] = []
+  const counted = new Set<string>()
   for (const row of rows) {
-    const live = row.captures.filter((c) => c.verified)
+    // A logical capture whose copy another selected session already counted enters once.
+    const own = row.captures.filter((c) => {
+      if (c.copies.some((id) => counted.has(id))) return false
+      for (const id of c.copies) counted.add(id)
+      return true
+    })
+    const live = own.filter((c) => c.verified)
     const frames = live.filter((c) => c.quality === "usable").length
     const seconds = integrationS(row, frames)
     total = add(total, frames, seconds)
@@ -50,7 +57,7 @@ export function pickerSummary(rows: readonly PickerRow[]): PickerSummary {
     rigs.set(row.rigId, add(rigs.get(row.rigId) ?? { frames: 0, seconds: 0 }, frames, seconds))
     unusable += live.filter((c) => c.quality === "unusable").length
     unreviewed += live.filter((c) => c.quality !== "usable" && c.quality !== "unusable").length
-    const lastObserved = row.captures.length - live.length
+    const lastObserved = own.length - live.length
     if (lastObserved > 0) unresolved.push({ row, lastObserved })
   }
   const byName = (a: string | null, b: string | null) => (a ?? "").localeCompare(b ?? "")

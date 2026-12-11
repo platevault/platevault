@@ -29,6 +29,8 @@ export type FieldSource =
 
 /** One logical capture of a picker row: its Library quality, and whether a copy is live now. */
 export interface PickerCapture {
+  /** Every copy's asset id: one logical capture is counted once across sessions. */
+  copies: string[]
   quality: LiveQuality
   /** A copy is Available now; otherwise its count is last-observed. */
   verified: boolean
@@ -62,6 +64,11 @@ export interface PickerRow {
   footprint: Footprint | null
   /** Angular separation from the Target; null when either position is unknown. */
   distanceDeg: number | null
+  /** Share of the footprint inside the Project's framing, 0 to 1; null without both footprints. */
+  overlap: number | null
+  /** Captures with a live copy, and those with only a last-observed count. */
+  verifiedFrames: number
+  lastObservedFrames: number
   /** What keeps it from being selected, or null. */
   blocked: string | null
 }
@@ -100,6 +107,12 @@ function first<T>(assets: readonly Asset_Serialize[], pick: (a: Asset_Serialize)
   return null
 }
 
+/** The footprint a Project group's framing evidence gives, or null without pointing, sky angle and field. */
+export function framingFootprint(f: { raDeg: number | null; decDeg: number | null; skyAngleDeg?: number | null; field?: { widthDeg: number | null; heightDeg: number | null } | null } | null): Footprint | null {
+  if (!f || !known(f.raDeg) || !known(f.decDeg) || !known(f.skyAngleDeg) || !f.field || !known(f.field.widthDeg) || !known(f.field.heightDeg)) return null
+  return { ra: f.raDeg, dec: f.decDeg, widthDeg: f.field.widthDeg, heightDeg: f.field.heightDeg, angleDeg: f.skyAngleDeg }
+}
+
 export interface RowInput {
   suggestion: ProjectSuggestion
   detail: SessionDetail_Serialize
@@ -108,6 +121,8 @@ export interface RowInput {
   subjectName: string
   equipment: Equipment | undefined
   target: SkyCoordinates | null | undefined
+  /** The Project framing footprints a footprint is measured against (its groups'). */
+  framings?: readonly Footprint[]
   blocked: string | null
 }
 
@@ -120,7 +135,7 @@ export function pickerRow(input: RowInput): PickerRow {
   const byId = new Map(assets.map((a) => [a.id, a]))
   const captures: PickerCapture[] = detail.members
     .filter((mem) => mem.copies.some((id) => byId.has(id)))
-    .map((mem) => ({ quality: mem.applicableQuality, verified: mem.copies.some((id) => byId.get(id)?.availability === "available") }))
+    .map((mem) => ({ copies: mem.copies, quality: mem.applicableQuality, verified: mem.copies.some((id) => byId.get(id)?.availability === "available") }))
   const meta = (pick: (a: Asset_Serialize) => number | null | undefined) => first(assets, (a) => pick(a))
   const binning = meta((a) => a.effective.binningX)
   const framing = summary.session.framing
@@ -158,6 +173,9 @@ export function pickerRow(input: RowInput): PickerRow {
     pointing,
     footprint,
     distanceDeg: pointing && targetAt ? separationDeg(pointing, targetAt) : null,
+    overlap: footprint && input.framings?.length ? Math.max(...input.framings.map((f) => overlapShare(footprint, f))) : null,
+    verifiedFrames: captures.filter((c) => c.verified).length,
+    lastObservedFrames: captures.filter((c) => !c.verified).length,
     blocked: input.blocked,
   }
 }
@@ -167,19 +185,89 @@ export function integrationS(row: Pick<PickerRow, "exposureS">, frames: number):
   return row.exposureS === null ? null : row.exposureS * frames
 }
 
+/** A footprint's corners on a tangent plane at `origin`, in degrees. */
+function corners(f: Footprint, origin: { ra: number; dec: number }): [number, number][] {
+  const rad = Math.PI / 180
+  const cx = (f.ra - origin.ra) * Math.cos(origin.dec * rad)
+  const cy = f.dec - origin.dec
+  const a = f.angleDeg * rad
+  const hw = f.widthDeg / 2
+  const hh = f.heightDeg / 2
+  const offsets: [number, number][] = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]
+  return offsets.map(([x, y]) => [cx + x * Math.cos(a) - y * Math.sin(a), cy + x * Math.sin(a) + y * Math.cos(a)])
+}
+
+function area(poly: readonly [number, number][]): number {
+  let s = 0
+  poly.forEach(([x1, y1], i) => {
+    const [x2, y2] = poly[(i + 1) % poly.length]!
+    s += x1 * y2 - x2 * y1
+  })
+  return Math.abs(s) / 2
+}
+
+/** Clips `subject` by the convex, counter-clockwise `edges` (Sutherland-Hodgman). */
+function clip(subject: [number, number][], edges: readonly [number, number][]): [number, number][] {
+  let out = subject
+  edges.forEach(([ax, ay], i) => {
+    const [bx, bY] = edges[(i + 1) % edges.length]!
+    const inside = ([x, y]: [number, number]) => (bx - ax) * (y - ay) - (bY - ay) * (x - ax) >= 0
+    const cross = ([x1, y1]: [number, number], [x2, y2]: [number, number]): [number, number] => {
+      const den = (x1 - x2) * (ay - bY) - (y1 - y2) * (ax - bx)
+      const t = ((x1 - ax) * (ay - bY) - (y1 - ay) * (ax - bx)) / den
+      return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)]
+    }
+    const input = out
+    out = []
+    input.forEach((p, j) => {
+      const prev = input[(j + input.length - 1) % input.length]!
+      if (inside(p)) {
+        if (!inside(prev)) out.push(cross(prev, p))
+        out.push(p)
+      } else if (inside(prev)) out.push(cross(prev, p))
+    })
+  })
+  return out
+}
+
+/** The share of `a`'s area that `b` covers, 0 to 1 (D01: footprint overlap orders suggestions). */
+export function overlapShare(a: Footprint, b: Footprint): number {
+  const pa = corners(a, a)
+  const whole = area(pa)
+  if (whole === 0) return 0
+  const inter = clip(pa, corners(b, a))
+  return inter.length < 3 ? 0 : Math.min(1, area(inter) / whole)
+}
+
 /**
- * The default order: footprints first, then pointings only, each nearest the
- * Target first; Position unknown last. shortcut: footprints are ordered by
- * distance alone, since no overlap measure is fixed yet (J21 G2); add the
- * overlap once D01 gives it a value.
+ * The default order: footprints first, then pointings only, then Position
+ * unknown. Footprints sort by overlap with the Project's framing, largest
+ * first, then by distance; pointings by distance (D01: geometry orders
+ * suggestions, never decides them).
  */
 export function geometryOrder(rows: readonly PickerRow[]): PickerRow[] {
   const tier = (r: PickerRow) => (r.footprint && r.distanceDeg !== null ? 0 : r.distanceDeg !== null ? 1 : 2)
-  return [...rows].sort((a, b) => tier(a) - tier(b) || (a.distanceDeg ?? 0) - (b.distanceDeg ?? 0) || a.label.localeCompare(b.label))
+  return [...rows].sort((a, b) => tier(a) - tier(b) || (b.overlap ?? -1) - (a.overlap ?? -1) || (a.distanceDeg ?? 0) - (b.distanceDeg ?? 0) || a.label.localeCompare(b.label))
 }
 
 /** The OBJECT facet's one value: lights without an OBJECT header. */
 export const MISSING_OBJECT = "missing"
+
+/** The range facets: a picked bound keeps the rows at or past it; a row without the value is left out. */
+export const RANGES: Record<string, { of: (r: PickerRow) => string | number | null; side: "from" | "to" }> = {
+  startFrom: { of: (r) => r.startAt, side: "from" },
+  startTo: { of: (r) => r.startAt, side: "to" },
+  exposureFrom: { of: (r) => r.exposureS, side: "from" },
+  exposureTo: { of: (r) => r.exposureS, side: "to" },
+}
+
+function inRange(id: string, r: PickerRow, bound: string): boolean {
+  const range = RANGES[id]!
+  const v = range.of(r)
+  if (v === null) return false
+  if (typeof v === "number") return range.side === "from" ? v >= Number(bound) : v <= Number(bound)
+  return range.side === "from" ? v >= bound : v <= bound
+}
 
 /** Facet id → the values picked; "" or [] picks all. */
 export type PickerFilters = Record<string, string | string[]>
@@ -211,6 +299,10 @@ export function filterRows(rows: readonly PickerRow[], filters: PickerFilters, s
     for (const [id, value] of Object.entries(filters)) {
       const picked = Array.isArray(value) ? value : value ? [value] : []
       if (picked.length === 0) continue
+      if (id in RANGES) {
+        if (!inRange(id, r, picked[0]!)) return false
+        continue
+      }
       const of = FACETS[id]?.(r) ?? null
       const values = of === null ? [] : typeof of === "string" ? [of] : of
       if (!values.some((v) => picked.includes(v))) return false

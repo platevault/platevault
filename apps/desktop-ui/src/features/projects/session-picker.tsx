@@ -29,7 +29,7 @@ import { formatCount, formatDateTime, formatDegrees, formatDuration, formatExpos
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
-import { EXPANDED_FACETS, filterRows, geometryOrder, hiddenSelected, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerRow, selectMatching } from "./session-picker-model"
+import { EXPANDED_FACETS, filterRows, type Footprint, geometryOrder, hiddenSelected, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerRow, selectMatching } from "./session-picker-model"
 import { locationsQuery, rigQuery } from "./queries"
 
 export interface SessionPickerProps {
@@ -40,6 +40,8 @@ export interface SessionPickerProps {
   subjectName: (subjectId: string) => string
   rigName: (rigId: string) => string
   sessionName: (sessionId: string) => string
+  /** The Project's group framings, which a footprint's overlap is measured against. */
+  framings?: readonly Footprint[]
   /** Why nothing can be added now (a Closed Project, no subject or rig), or null. */
   unavailable: string | null
   add: (suggestions: ProjectSuggestion[]) => Promise<ActionResult<unknown>>
@@ -100,6 +102,7 @@ export function SessionPicker(props: SessionPickerProps) {
         subjectName: props.subjectName(s.subjectId),
         equipment: rigs[rigIds.indexOf(s.rigId)]?.data?.equipment,
         target: targetAt(s.subjectId),
+        framings: props.framings,
         blocked: blockerText(m, s) ?? (detail.summary.availability === "retired" ? m.status_retired() : null),
       }),
     )
@@ -130,10 +133,17 @@ export function SessionPicker(props: SessionPickerProps) {
   }
   const locationName = (id: string) => locations.data?.find((l) => l.location.id === id)?.location.name ?? id
   const facet = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "multi", options, value: (filters[id] as string[] | undefined) ?? [] })
+  const bound = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "single", options, value: (filters[id] as string | undefined) ?? "" })
+  const starts = values((r) => r.startAt, (v) => formatDateTime(v))
+  const exposures = values((r) => (r.exposureS === null ? null : String(r.exposureS)), (v) => formatExposure(Number(v)))
   const main: Facet[] = [
     facet("night", m.run_col_night(), values((r) => r.night, (v) => formatNight(v))),
     facet("channel", m.run_col_channel(), values((r) => r.channel)),
-    facet("exposure", m.session_column_exposure(), values((r) => (r.exposureS === null ? null : String(r.exposureS)), (v) => formatExposure(Number(v)))),
+    facet("exposure", m.session_column_exposure(), exposures),
+    bound("startFrom", m.project_add_start_from(), starts),
+    bound("startTo", m.project_add_start_to(), starts),
+    bound("exposureFrom", m.project_add_exposure_from(), exposures),
+    bound("exposureTo", m.project_add_exposure_to(), exposures),
     facet("quality", m.session_column_quality(), [
       { value: "usable", label: m.status_usable() },
       { value: "unusable", label: m.status_unusable() },
@@ -155,10 +165,10 @@ export function SessionPicker(props: SessionPickerProps) {
     rig: facet("rig", m.project_col_rig(), values((r) => r.rigId, props.rigName)),
   }
   // The dialog is narrower than one toolbar row of every facet, so the facets take rows of their own.
-  const rowsOfFacets = [main.slice(0, 3), main.slice(3), ...(more ? [EXPANDED_FACETS.map((id) => expanded[id])] : [])]
+  const rowsOfFacets = [main.slice(0, 3), main.slice(3, 7), main.slice(7), ...(more ? [EXPANDED_FACETS.map((id) => expanded[id])] : [])]
   const onFacets = (patch: PickerFilters) => setFilters((f) => ({ ...f, ...patch }))
   const searchControl = { label: m.project_col_session(), value: search, onChange: setSearch }
-  const chips = useFacetChips({ search: searchControl, facets: { items: rowsOfFacets.flat(), onChange: onFacets }, matchCount: shown.length })
+  const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: shown.length })
 
   const evidence = (r: PickerRow): string => {
     if (r.footprint) return r.field?.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header()
@@ -183,11 +193,28 @@ export function SessionPicker(props: SessionPickerProps) {
     { id: "start", header: m.project_add_col_start(), cell: (r) => (r.startAt ? formatDateTime(r.startAt) : "–"), sortValue: (r) => r.startAt },
     { id: "channel", header: m.run_col_channel(), cell: (r) => r.channel ?? "–", sortValue: (r) => r.channel },
     { id: "exposure", header: m.session_column_exposure(), cell: (r) => (r.exposureS === null ? "–" : formatExposure(r.exposureS)), sortValue: (r) => r.exposureS, align: "right" },
-    { id: "frames", header: m.run_col_frames(), cell: (r) => formatCount(r.captures.length), sortValue: (r) => r.captures.length, align: "right" },
-    { id: "integration", header: m.run_col_integration(), cell: (r) => { const s = integrationS(r, r.captures.length); return s === null ? "–" : formatDuration(s) }, sortValue: (r) => integrationS(r, r.captures.length), align: "right" },
+    {
+      id: "frames",
+      header: m.run_col_frames(),
+      cell: (r) => (
+        <>
+          <span>{formatCount(r.verifiedFrames)}</span>
+          {r.lastObservedFrames > 0 ? (
+            <>
+              <br />
+              <small className="text-muted-foreground">{m.project_add_last_observed({ count: r.lastObservedFrames, n: formatCount(r.lastObservedFrames) })}</small>
+            </>
+          ) : null}
+        </>
+      ),
+      sortValue: (r) => r.verifiedFrames,
+      align: "right",
+    },
+    { id: "integration", header: m.run_col_integration(), cell: (r) => { const s = integrationS(r, r.verifiedFrames); return s === null ? "–" : formatDuration(s) }, sortValue: (r) => integrationS(r, r.verifiedFrames), align: "right" },
     { id: "availability", header: m.session_column_availability(), cell: (r) => availabilityBadge(r.availability), sortValue: (r) => r.availability },
     { id: "distance", header: m.run_col_distance(), cell: (r) => (r.distanceDeg === null ? "–" : formatDegrees(r.distanceDeg, 2)), sortValue: (r) => r.distanceDeg, align: "right" },
     { id: "footprint", header: m.project_add_col_footprint(), cell: evidence, sortValue: (r) => (r.footprint ? 0 : r.pointing ? 1 : 2) },
+    { id: "overlap", header: m.project_add_col_overlap(), cell: (r) => (r.overlap === null ? "–" : `${numberText(Math.round(r.overlap * 100))} %`), sortValue: (r) => r.overlap, align: "right" },
   ]
   const provenance = (r: PickerRow) => {
     const f = r.field

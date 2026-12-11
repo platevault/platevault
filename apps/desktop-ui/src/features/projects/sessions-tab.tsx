@@ -41,6 +41,7 @@ import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
 import { SessionPicker } from "./session-picker"
+import { framingFootprint } from "./session-picker-model"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
@@ -134,6 +135,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
           subjectName={subjectName}
           rigName={rigName}
           sessionName={sessionName}
+          framings={groups.map((g) => framingFootprint(g.framing)).filter((f) => f !== null)}
           unavailable={locked ? m.project_closed() : missingInputs(m, header)}
           add={writes.addSessions}
           onClose={() => setDialog(null)}

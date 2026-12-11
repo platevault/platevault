@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest"
 import { asset, REDCAT, row } from "./session-picker-fixture"
-import { equipmentField, filterRows, geometryOrder, hiddenSelected, MISSING_OBJECT, selectMatching, separationDeg } from "./session-picker-model"
+import { equipmentField, filterRows, geometryOrder, hiddenSelected, MISSING_OBJECT, overlapShare, selectMatching, separationDeg } from "./session-picker-model"
 
 describe("geometry evidence (VSEL-FR-04)", () => {
   it("computes the field from confirmed equipment with its inputs", () => {
@@ -42,6 +42,26 @@ describe("geometry evidence (VSEL-FR-04)", () => {
     expect(geometryOrder(rows).map((r) => r.sessionId)).toEqual(["footprint", "near-pointing", "far-pointing", "unknown"])
   })
 
+  it("sorts footprints by overlap with the Project framing before distance (D01)", () => {
+    const framing = { ra: 315.6, dec: 45.0, widthDeg: 5.384, heightDeg: 3.599, angleDeg: 10 }
+    const rows = [
+      row({ id: "near-apart", equipment: REDCAT, framings: [framing] }),
+      row({ id: "far-on", equipment: REDCAT, framings: [framing], framing: { raDeg: 315.6, decDeg: 45.0, skyAngleDeg: 10, field: null } }),
+    ]
+    const [first, second] = geometryOrder(rows)
+    expect(first!.sessionId).toBe("far-on")
+    expect(first!.overlap).toBeCloseTo(1, 2)
+    expect(second!.overlap).toBeLessThan(first!.overlap!)
+    expect(row({ id: "none", equipment: REDCAT }).overlap).toBeNull()
+  })
+
+  it("measures the shared area of two footprints", () => {
+    const a = { ra: 0, dec: 0, widthDeg: 2, heightDeg: 2, angleDeg: 0 }
+    expect(overlapShare(a, a)).toBeCloseTo(1)
+    expect(overlapShare(a, { ...a, ra: 1 })).toBeCloseTo(0.5)
+    expect(overlapShare(a, { ...a, ra: 5 })).toBe(0)
+  })
+
   it("measures great-circle separation", () => {
     expect(separationDeg({ ra: 0, dec: 0 }, { ra: 90, dec: 0 })).toBeCloseTo(90)
     expect(separationDeg({ ra: 10, dec: 89 }, { ra: 190, dec: 89 })).toBeCloseTo(2)
@@ -65,5 +85,22 @@ describe("filters and selection (VSEL-FR-05/06)", () => {
   it("counts the selected rows the filters hide; filters never drop them", () => {
     const shown = filterRows(rows, { channel: ["OIII"] }, "")
     expect(hiddenSelected(["ha", "oiii"], shown)).toBe(1)
+  })
+
+  it("keeps the rows inside a date-time or exposure range", () => {
+    const timed = [
+      row({ id: "early", dateBasis: "2026-09-10T21:00:00Z", exposureS: 60 }),
+      row({ id: "mid", dateBasis: "2026-09-18T21:00:00Z", exposureS: 180 }),
+      row({ id: "late", dateBasis: "2026-09-25T21:00:00Z", exposureS: 300 }),
+    ]
+    const ids = (f: Record<string, string>) => filterRows(timed, f, "").map((r) => r.sessionId)
+    expect(ids({ startFrom: "2026-09-18T21:00:00Z" })).toEqual(["mid", "late"])
+    expect(ids({ startFrom: "2026-09-11T00:00:00Z", startTo: "2026-09-20T00:00:00Z" })).toEqual(["mid"])
+    expect(ids({ exposureFrom: "120", exposureTo: "300" })).toEqual(["mid", "late"])
+  })
+
+  it("splits a row's frames into verified and last-observed", () => {
+    const r = row({ id: "mixed", qualities: ["usable", "usable", "usable"], assets: [asset("m0", "available"), asset("m1", "offline"), asset("m2", "offline")] })
+    expect([r.verifiedFrames, r.lastObservedFrames]).toEqual([1, 2])
   })
 })

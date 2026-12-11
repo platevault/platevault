@@ -1,6 +1,6 @@
 /** Picker rows built from Library session reads, shared by the picker's unit tests. */
 import type { Asset_Serialize, Availability, Equipment, ProjectSuggestion, SessionDetail_Serialize } from "@/api/ipc"
-import { type PickerRow, pickerRow } from "./session-picker-model"
+import { type Footprint, type PickerRow, pickerRow } from "./session-picker-model"
 
 export const TARGET = { raDeg: 314.75, decDeg: 44.5, frame: "icrs" }
 
@@ -22,6 +22,9 @@ export interface Opts {
   framing?: { raDeg: number | null; decDeg: number | null; skyAngleDeg?: number | null; field?: { widthDeg: number | null; heightDeg: number | null } | null } | null
   blocked?: string | null
   equipment?: Equipment
+  framings?: Footprint[]
+  exposureS?: number
+  dateBasis?: string
 }
 
 export function row(o: Opts): PickerRow {
@@ -29,7 +32,7 @@ export function row(o: Opts): PickerRow {
   const assets = o.assets ?? qualities.map((_, i) => asset(`${o.id}-a${i}`, o.availability ?? "available"))
   const detail = {
     summary: {
-      session: { id: o.id, key: `capture-v1|type=light|night=${o.night ?? "2026-09-18"}@x|filter=${o.filter ?? "Ha"}|exposure_s=300`, framing: o.framing === undefined ? { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: 10, field: null } : o.framing, dateBasis: null },
+      session: { id: o.id, key: `capture-v1|type=light|night=${o.night ?? "2026-09-18"}@x|filter=${o.filter ?? "Ha"}|exposure_s=${o.exposureS ?? 300}`, framing: o.framing === undefined ? { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: 10, field: null } : o.framing, dateBasis: o.dateBasis ?? null },
       locationIds: ["loc-1"],
       availability: o.availability ?? "available",
       lastObservedAt: "2026-10-01T00:00:00Z",
@@ -38,7 +41,7 @@ export function row(o: Opts): PickerRow {
     members: qualities.map((q, i) => ({ copies: [assets[i]!.id], contentSha256: null, applicableQuality: q, duplicateCandidate: false })),
   } as unknown as SessionDetail_Serialize
   const suggestion: ProjectSuggestion = { sessionId: o.id, subjectId: "sub", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 1 }, blockers: [] }
-  return pickerRow({ suggestion, detail, label: o.id, rigName: "RedCat", subjectName: "NGC 7000", equipment: o.equipment, target: TARGET, blocked: o.blocked ?? null })
+  return pickerRow({ suggestion, detail, label: o.id, rigName: "RedCat", subjectName: "NGC 7000", equipment: o.equipment, target: TARGET, framings: o.framings, blocked: o.blocked ?? null })
 }
 
 export const REDCAT: Equipment = { id: "rig-redcat", name: "RedCat", camera: "ASI2600MM", telescope: "RedCat 51", focalLengthMm: 250, pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: "user" } as unknown as Equipment

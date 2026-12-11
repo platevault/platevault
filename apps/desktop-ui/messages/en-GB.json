@@ -1344,6 +1344,11 @@
   "project_col_field": "Field",
   "project_camera_osc": "OSC",
   "project_camera_mono": "Mono",
+  "project_add_col_overlap": "Overlap",
+  "project_add_exposure_from": "Exposure from",
+  "project_add_exposure_to": "Exposure to",
+  "project_add_start_from": "Start from",
+  "project_add_start_to": "Start to",
   "project_add_suggested": [
     {
       "declarations": [

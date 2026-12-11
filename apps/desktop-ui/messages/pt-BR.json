@@ -1450,6 +1450,11 @@
   "project_col_field": "Campo",
   "project_camera_osc": "OSC",
   "project_camera_mono": "Mono",
+  "project_add_col_overlap": "Sobreposição",
+  "project_add_exposure_from": "Exposição a partir de",
+  "project_add_exposure_to": "Exposição até",
+  "project_add_start_from": "Início a partir de",
+  "project_add_start_to": "Início até",
   "project_add_suggested": [
     {
       "declarations": [
