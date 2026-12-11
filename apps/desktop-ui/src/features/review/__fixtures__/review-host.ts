@@ -333,6 +333,9 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
       case "pix_session_review_list": {
         const counts = countsOf(host.frames)
         const list: SessionReviewList_Serialize = { sessionId: SESSION_ID, groupingRevision: host.groupingRevision, filter: "all", counts, frames: structuredClone(host.frames) }
+        // A token preset names every frame by its template and place; the path stays the file's (PIX-FR-16).
+        const names = args.names as { kind: "file_name" } | { kind: "tokens"; template: string } | null | undefined
+        if (names?.kind === "tokens") list.frames.forEach((f) => (f.display = { ...f.display, name: names.template }))
         // The host reads a frame Pending while the Running run holds it and it has no record yet.
         if (host.run?.state === "running") for (const f of list.frames) if (queued.includes(f.asset.id) && f.state.state === "not_measured") f.state.state = "pending"
         return list

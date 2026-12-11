@@ -97,6 +97,63 @@ pub fn decode_admitted<G>(
     }
 }
 
+/// Where the first plane's stored samples sit in a file, read from its
+/// header alone, so a sampler can read a few positions without the whole data
+/// unit (spec 053 FR-011).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RawLayout {
+    /// Byte offset of the first plane's first sample.
+    pub offset: u64,
+    /// Bytes of the whole data unit or attachment from `offset`.
+    pub data_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub format: SampleFormat,
+    pub order: ByteOrder,
+    /// Bytes from one sample of the first plane to the next in a row.
+    pub sample_stride: u64,
+    pub scaling: Scaling,
+    pub blank: Option<i64>,
+}
+
+impl RawLayout {
+    /// The largest physical value the stored integer type can hold: the
+    /// scaled maximum, or the scaled minimum when BSCALE is negative. `None`
+    /// for floats.
+    pub(crate) fn full_scale(&self) -> Option<f64> {
+        let maximum = self.format.integer_maximum()? as f64;
+        let minimum = match self.format {
+            SampleFormat::I16 => f64::from(i16::MIN),
+            SampleFormat::I32 => f64::from(i32::MIN),
+            SampleFormat::I64 => i64::MIN as f64,
+            _ => 0.0,
+        };
+        Some(self.scaling.apply(maximum).max(self.scaling.apply(minimum)))
+    }
+}
+
+/// Reads the header of `reader` and locates the first plane's samples.
+///
+/// # Errors
+///
+/// As [`decode`]; `Unsupported` also for compressed XISF data.
+pub(crate) fn layout(
+    container: Container,
+    reader: &mut dyn Read,
+    canceled: &AtomicBool,
+) -> Result<RawLayout, PixelError> {
+    check(canceled)?;
+    match container {
+        Container::Fits => fits::layout(reader, canceled),
+        Container::Xisf => xisf::layout(reader, canceled),
+    }
+}
+
+/// Converts stored bytes of one sample run to stored samples.
+pub(crate) fn run_samples(bytes: &[u8], format: SampleFormat, order: ByteOrder) -> StoredSamples {
+    samples_from_bytes(bytes, format, order)
+}
+
 fn check(canceled: &AtomicBool) -> Result<(), PixelError> {
     if canceled.load(Ordering::Acquire) {
         Err(PixelError::Canceled)

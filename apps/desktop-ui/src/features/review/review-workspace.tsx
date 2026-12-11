@@ -54,6 +54,7 @@ import { FrameInspector } from "./frame-inspector"
 import { FramePlate } from "./frame-plate"
 import { REVIEW_KEYS, reviewKey } from "./keys"
 import { admitted, afterHeightKey, countOf, currentAfterMark, currentIn, FILTER_CHOICES, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
+import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
 import { useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
@@ -731,6 +732,14 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         { value: "grid", label: m.review_view_grid() },
       ],
       onChange: (v) => chooseView(v as ListView),
+    },
+    {
+      kind: "radio",
+      id: "name",
+      label: m.review_name(),
+      value: prefs.namePreset,
+      options: NAME_PRESETS.map((p) => ({ value: p, label: namePresetLabel(m, p) })),
+      onChange: (p) => setReviewPrefs({ namePreset: p as NamePreset }),
     },
     ...(view === "table"
       ? [
