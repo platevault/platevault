@@ -2734,6 +2734,7 @@
     }
   ],
   "review_mark_announcement": "{mark}: {what}. Library scope.",
+  "review_mark_undo_notice": "Marked {what} as {mark}.",
   "review_name_file": "File name",
   "review_name_filter_night": "Filter, night, number",
   "review_name_target_filter": "Target, filter, exposure, number",
