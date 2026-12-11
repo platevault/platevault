@@ -18,7 +18,7 @@ Under the preview, one plot per measurement shows its values across the session 
 1. Select **Cycle view** to go through **Table**, **Filmstrip** and **Grid**. All three show the same frames, filter and selection.
 2. Select **Cycle table height** to go through **About 8 rows**, **One-line strip** and **Full height**.
 3. Select **Display** to set the view, the table height, the **Zoom** and the **Display stretch**.
-4. To put two frames side by side, select **Compare**. The reference is the last reference you used, else a selected frame, else the frame before the current one, else the frame after it. To pick another, choose a frame under **Reference:**. Select **End compare** to stop.
+4. To put two frames side by side, select **Compare**. Compare keeps the last reference if it still exists and is not the current frame. Otherwise it tries another selected frame, then the previous frame, then the next. To pick another, choose a frame under **Reference:**. Select **End compare** to stop.
 5. To see the frame at full size, select **Fullscreen preview**. Press Esc to leave.
 
 These keys work in every view:

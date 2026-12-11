@@ -10,7 +10,7 @@ Import copies or moves frames from a card, drive or folder into your Captures an
    - For a saved source, select **Use source** on its row under **Saved sources**.
    - For another folder, select **Choose a folder…** under **Choose folder** and pick the folder.
 3. Select **Preview**.
-4. Read the counts under **Preview** and the **Into** path of each file.
+4. Read the counts under **Preview**. Check **Into** for each file.
 5. Under **Copy or Move**, select **Copy** or **Move**.
 6. Select **Import 4 frames**. The button shows how many frames are ready.
 7. In the confirmation, select **Copy** or **Move**.
@@ -32,7 +32,7 @@ If the source volume has no OS Trash, Move keeps the source file. That file then
 2. Read the counts under **Preview**, for example **Ready**, **Duplicates** and **Held**.
 3. Under **Import destinations**, check **Free space** and **Writable** for each location.
 4. If a role has more than one location, select **Use location** on the location you want.
-5. Under **Files**, read the **Into** column. It shows the folder for each file and names any tokens it left out. A dash means the file has no folder yet.
+5. Under **Files**, check **Into** for each file. It shows the folder. With no folder, it shows the tokens it left out, or a dash when none were left out.
 6. To give an **Unclassified** file a frame type, open its row actions, select **Type as**, then choose the frame type.
 7. To skip a file, open its row actions and select **Leave out**.
 8. To include a skipped file again, select **Take back in**.
