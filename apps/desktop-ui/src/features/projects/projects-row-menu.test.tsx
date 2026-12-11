@@ -16,7 +16,8 @@ const P = "11111111-1111-1111-1111-111111111111"
 const summary: ProjectSummary = { id: P, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
 const record = { ...summary, notes: "pass" }
 
-function host() {
+function host(failReads = 0) {
+  let reads = 0
   mockIPC((command) => {
     switch (command) {
       case "plugin:event|listen":
@@ -28,6 +29,7 @@ function host() {
       case "project_list":
         return [summary]
       case "project_get":
+        if (reads++ < failReads) throw new Error("read failed")
         return record
       case "library_list_locations":
       case "library_list_operations":
@@ -75,5 +77,16 @@ describe("Projects row menu", { timeout: 30_000 }, () => {
     await user.click(within(menu).getByRole("menuitem", { name: `${m.project_edit()}…` }))
     await waitFor(() => expect(screen.getByDisplayValue("Cygnus HOO")).toBeTruthy())
     expect(screen.getByDisplayValue("pass")).toBeTruthy()
+  })
+
+  it("says the read failed after Edit…, and Retry opens the dialog", async () => {
+    const user = userEvent.setup()
+    host(1)
+    renderProjects()
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Cygnus HOO" }) }))
+    await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: `${m.project_edit()}…` }))
+    expect(await screen.findByText(m.project_record_failed())).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(screen.getByDisplayValue("Cygnus HOO")).toBeTruthy())
   })
 })
