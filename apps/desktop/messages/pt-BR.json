@@ -2980,6 +2980,8 @@
   "err_pagination_cursor_invalid": "A lista mudou enquanto você navegava. Recarregue-a para continuar.",
   "err_pagination_snapshot_unavailable": "Esta lista mudou demais para continuar. Recarregue-a para recomeçar.",
   "err_validation_payload_too_large": "Um item desta lista é grande demais para ser exibido.",
+  "err_validation_request_invalid": "Esta solicitação não era válida. Recarregue e tente de novo.",
+  "err_resource_unavailable": "Este item não está disponível.",
   "err_onboarding_item_unknown": "Esse item de primeiros passos não está mais disponível.",
   "onboarding_section_title": "Primeiros passos",
   "onboarding_section_progress": "{done} de {total} concluídos",

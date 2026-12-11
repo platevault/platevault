@@ -202,6 +202,8 @@ export const ERROR_MESSAGES: Record<ErrorCode, () => string> = {
   'pagination.cursor_invalid': m.err_pagination_cursor_invalid,
   'pagination.snapshot_unavailable': m.err_pagination_snapshot_unavailable,
   'validation.payload_too_large': m.err_validation_payload_too_large,
+  'validation.request_invalid': m.err_validation_request_invalid,
+  'resource.unavailable': m.err_resource_unavailable,
   // The generic wrap code maps to the shared generic fallback message (no
   // duplicated catalog values; spec 046 FR-013).
   'internal.error': m.err_generic_fallback,
