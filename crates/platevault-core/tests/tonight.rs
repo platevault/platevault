@@ -248,7 +248,7 @@ async fn subject_uses_target_position_once() {
         rig_id: project.rig_ids[0],
         name: GroupName::new("Panel 1").unwrap(),
         origin: GroupOrigin::User,
-        optics: OpticsSignature::new(None, Some(550.0), None).unwrap(),
+        optics: OpticsSignature::new(None, None, Some(550.0), None).unwrap(),
         framing: None,
     };
     let catalog = library.catalog();

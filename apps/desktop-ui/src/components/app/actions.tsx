@@ -527,8 +527,8 @@ function OrderedItems({ items, runner }: { items: MenuItem[]; runner: ActionRunn
 
 /**
  * One action in a menu. An unavailable one stays reachable by the arrow keys
- * (a disabled menu item keeps focus) and shows its reason under the label,
- * at full strength: the reason is what the item says.
+ * (a disabled menu item keeps focus) and shows its reason in a tooltip
+ * on hover and focus, and to a screen reader as its description.
  */
 function ActionItem({ action: declared, runner }: { action: Action; runner: ActionRunner }) {
   const action = runner.resolve(declared)
@@ -536,7 +536,7 @@ function ActionItem({ action: declared, runner }: { action: Action; runner: Acti
   const Icon = action.icon
   const label = actionLabel(action)
   const unavailable = action.unavailable
-  return (
+  const item = (
     <DropdownMenuItem
       variant={action.kind === "destructive" ? "destructive" : "default"}
       disabled={unavailable !== undefined}
@@ -544,20 +544,29 @@ function ActionItem({ action: declared, runner }: { action: Action; runner: Acti
       aria-label={label}
       aria-describedby={unavailable ? reasonId : undefined}
       data-action={action.id}
-      className={unavailable ? "items-start data-disabled:opacity-100" : undefined}
-      onClick={() => runner.run(action)}
+      // The base item sets pointer-events:none while disabled, which also stops the hover that opens the reason tooltip.
+      className={unavailable ? "data-disabled:pointer-events-auto data-disabled:opacity-100" : undefined}
+      onClick={() => {
+        if (!unavailable) runner.run(action)
+      }}
     >
-      {Icon ? <Icon aria-hidden="true" className={unavailable ? "mt-0.5 opacity-50" : undefined} /> : null}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className={unavailable ? "opacity-50" : undefined}>{label}</span>
-        {unavailable ? (
-          <span id={reasonId} className="text-xs text-muted-foreground">
-            {unavailable.reason}
-          </span>
-        ) : null}
-      </span>
+      {Icon ? <Icon aria-hidden="true" className={unavailable ? "opacity-50" : undefined} /> : null}
+      <span className={unavailable ? "flex-1 opacity-50" : "flex-1"}>{label}</span>
+      {unavailable ? (
+        <span id={reasonId} className="sr-only">
+          {unavailable.reason}
+        </span>
+      ) : null}
       {action.shortcut ? <DropdownMenuShortcut className={unavailable ? "opacity-50" : undefined}>{action.shortcut}</DropdownMenuShortcut> : null}
     </DropdownMenuItem>
+  )
+  if (!unavailable) return item
+  // The reason shows on hover and focus only, like a header button's; the sr-only copy keeps it described.
+  return (
+    <Tooltip>
+      <TooltipTrigger render={item} />
+      <TooltipContent side="left">{unavailable.reason}</TooltipContent>
+    </Tooltip>
   )
 }
 

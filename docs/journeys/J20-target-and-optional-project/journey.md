@@ -94,6 +94,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** On the Project page, remove rig `RedCat` and subject NGC 7000 from the suggestion criteria, then add both back. Remove rig `Esprit` and add it back.
 - **Expect:** Removing `RedCat` and subject NGC 7000 changes which sessions the Project suggests, and adding them back restores the five RedCat suggestions. Removing `Esprit` removes the other-camera session from suggestions; adding it back restores that suggestion. The Project still holds no session. NGC 7000's goals stay hidden while its subject is removed and return when it is added again.
 - **Expect (negative):** Removing a subject or rig adds or removes no session and builds no View.
+- **Expect (empty lists):** Save works with no subject or no rig. While either list is empty, Apply and the suggestion buttons are disabled; their hover names the missing subject or rig. With one of each they are enabled again.
 - **Trace:** PRJ-FR-02, PRJ-FR-03, PRJ-FR-04, PRJ-FR-08, PRJ-FR-31 · PRJ-AC-06 · D-W94, D-W95, D-W96 · astro-plan-rzbzu.1
 
 ## Success criteria
@@ -136,3 +137,6 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Δ6** 2026-10-19 · S9, SC6 · behavior-change
   Removing a subject keeps its goals hidden in the Project; adding it back restores them.
   Evidence: owner's answers of 2026-10-19 in astro-plan-rzbzu.1, PRJ-FR-02, PRJ-FR-03 · by: OwnerAnswersDocsFix (intent-gated)
+- **Δ7** 2026-12-10 · S9 · behavior-change
+  A Project may have no subject or rig while it is edited: Save works with empty lists. Apply and suggestions are disabled until it has at least one of each.
+  Evidence: owner's answer of 2026-12-10 in astro-plan-sqs0j, PRJ-FR-02

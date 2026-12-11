@@ -32,7 +32,7 @@ const INPUTS: ProjectInputs_Serialize = {
     revision: 4,
     lifecycle: "open",
     settings: { mode: "copies", keywords: null, profileId: null, parent: path("/p") },
-    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+    groups: [{ id: G1, rigId: "rig", name: "Rig · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
     sessions: [],
     captures: [],
   },

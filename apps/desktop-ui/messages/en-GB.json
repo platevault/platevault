@@ -2657,6 +2657,8 @@
   "naming_preview_library": "Library · {from}",
   "equipment_pick_band": "Pick a band",
   "equipment_add_filter": "Add filter",
+  "equipment_reload_filters": "Reload",
+  "equipment_filters_reload_first": "Reload the filters first",
   "equipment_matches_filter": "Matches FILTER",
   "equipment_matches_instrume": "Matches INSTRUME",
   "equipment_bands": "Bands",
@@ -6261,6 +6263,7 @@
   ],
   "equipment_in_use": "In use",
   "equipment_no_cameras": "No cameras",
+  "equipment_deleted_elsewhere": "{name} was deleted elsewhere. Your changes stay in this dialog until you close it.",
   "equipment_no_telescopes": "No telescopes",
   "equipment_no_reducers": "No reducers",
   "equipment_pixel_size_short": "Pixel size",
@@ -6616,7 +6619,6 @@
   "calibration_choices_set_no_action": "No calibration",
   "calibration_choices_empty": "No sessions to calibrate",
   "calibration_diagram_lights": "Lights",
-  "calibration_diagram_in_night": "In the night folder",
   "calibration_diagram_mixed_darks": "Mixed dark versions",
   "calibration_diagram_mixed_bias": "Mixed bias versions",
   "calibration_diagram_offline": [
@@ -6960,8 +6962,6 @@
   "view_tree_of": "New View of {name}",
   "view_your_tool": "your tool",
   "view_edit_settings": "Edit View settings",
-  "calibrate_layout_title": "Folder names",
-  "calibrate_mixed_parts": "Mixed settings in folder names",
   "apply_refused_no_symlinks": "{name} can't hold symlinks: choose another processing location",
   "project_pending_with_source": "{change} ({source})",
   "project_pending_added": "Added",
@@ -7654,6 +7654,7 @@
   "output_source": "File to copy",
   "calibrate_master_dated": "Master · {date} (revision {revision})",
   "calibrate_master_revision": "Master (revision {revision})",
+  "calibrate_dark_revision": "Revision {revision}",
   "calibrate_declined": "None: declined",
   "calibrate_source": "Source",
   "calibrate_master": "Master",
@@ -7947,5 +7948,9 @@
         "countPlural=*": "{count} windows of {targets} Targets"
       }
     }
-  ]
+  ],
+  "targets_filter_criteria": "Planning criteria",
+  "targets_filter_search_label": "Filter by name or catalogue ID",
+  "targets_filter_search_placeholder": "Name or catalogue ID",
+  "targets_filter_lookup": "Search online"
 }

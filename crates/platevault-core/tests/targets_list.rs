@@ -380,6 +380,82 @@ async fn favourite_and_project_filters_apply_before_the_page() {
     assert!(!result.favourite && result.in_my_targets, "a Project subject, not a favourite");
 }
 
+/// The filter bar (astro_plan-1pnd5): the search and, in My targets, the
+/// chosen catalogues narrow every row before the page, so a match past the
+/// first page is found and counted.
+#[tokio::test]
+async fn filter_bar_search_and_catalogues_apply_before_the_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let m33 = seed(&library, "M 33").await;
+    library.catalog().record_seed_target(&m33).await.unwrap();
+    library.set_favourite(m33.id, true).await.unwrap();
+    let comet = mine(&library, "My comet", None).await;
+
+    let mut browse = query(TargetsShow::Browse, None, date!(2026 - 10 - 10));
+    browse.catalogues = vec![Catalogue::Messier];
+    browse.limit = Some(1);
+    assert_ne!(
+        library.target_rows(&browse).await.unwrap().rows[0].target.id,
+        m33.id,
+        "M 33 is past the first page"
+    );
+    browse.text = Some("m33".into());
+    let page = library.target_rows(&browse).await.unwrap();
+    assert_eq!((page.total, page.rows[0].target.id), (1, m33.id), "found past the first page");
+    browse.text = Some("Triangulum".into());
+    assert_eq!(library.target_rows(&browse).await.unwrap().total, 1, "by common name");
+
+    let mut mine_query = query(TargetsShow::MyTargets, None, date!(2026 - 10 - 10));
+    assert_eq!(library.target_rows(&mine_query).await.unwrap().total, 2);
+    mine_query.catalogues = vec![Catalogue::Messier];
+    let page = library.target_rows(&mine_query).await.unwrap();
+    assert_eq!(designations(&page), [m33.designation.as_str()]);
+    mine_query.catalogues = Vec::new();
+    mine_query.text = Some("comet".into());
+    let page = library.target_rows(&mine_query).await.unwrap();
+    assert_eq!((page.total, page.rows[0].target.id), (1, comet.candidate.id));
+}
+
+/// The filter bar's edited criteria (astro_plan-1pnd5): the rows plan under
+/// them, at the chosen darkness level, and only rows with their minimum time
+/// stay; nothing is saved and the stored criteria come back unchanged.
+#[tokio::test]
+async fn edited_criteria_plan_at_the_chosen_darkness_without_saving() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let stored = criteria(MoonCriterion::None);
+    store_criteria(&library, stored).await;
+    let m31 = seed(&library, "M 31").await;
+    library.catalog().record_seed_target(&m31).await.unwrap();
+    library.set_favourite(m31.id, true).await.unwrap();
+
+    let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 10));
+    let civil = PlanCriteria { darkness: Darkness::Civil, min_duration_minutes: 1, ..stored };
+    request.criteria = Some(civil);
+    let page = library.target_rows(&request).await.unwrap();
+    assert_eq!(page.basis.as_ref().unwrap().criteria, civil, "planned under the edited criteria");
+    assert_eq!(page.stored_criteria, Some(stored));
+    let civil_minutes = row(&page, m31.id).img_time_minutes.unwrap();
+
+    let astronomical = PlanCriteria { darkness: Darkness::Astronomical, ..civil };
+    request.criteria = Some(astronomical);
+    let page = library.target_rows(&request).await.unwrap();
+    let dark_minutes = row(&page, m31.id).img_time_minutes.unwrap();
+    assert!(dark_minutes < civil_minutes, "astronomical {dark_minutes} < civil {civil_minutes}");
+
+    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..astronomical });
+    assert_eq!(
+        library.target_rows(&request).await.unwrap().total,
+        0,
+        "short of the minimum at astronomical"
+    );
+    request.criteria = Some(PlanCriteria { min_duration_minutes: civil_minutes, ..civil });
+    assert_eq!(library.target_rows(&request).await.unwrap().total, 1, "enough at civil");
+    assert_eq!(library.home_criteria().await.unwrap().criteria, Some(stored), "nothing saved");
+}
+
 /// PLAN-TGT-FR-15: Suitable filters keep the rows where a chosen band is good
 /// or marginal and, without a sort, order them by the longest clear time
 /// among the chosen bands, descending; a header sort still applies.

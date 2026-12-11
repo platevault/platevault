@@ -18,6 +18,7 @@ import { useFollowLink } from "@/components/app/links"
 import { Section } from "@/components/app/page"
 import { CalibrationChoices, type CalibrationChoiceRow, type CalibrationChoicesProps, calibrationSourceLink, choiceRowId } from "@/components/domain/calibration-choices"
 import { CalibrationDiagram } from "@/components/domain/calibration-diagram"
+import { MixedDarksNotice } from "@/components/domain/mixed-darks-notice"
 import type { CalibrationChoice } from "@/components/domain/calibration-model"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { LocationFreeSpace } from "@/components/domain/location-space"
@@ -97,7 +98,7 @@ function Diagrams() {
   const [sample, setSample] = useState<SampleState>("live")
   const error = useSampleError(sample, () => setSample("live"))
   return (
-    <ComponentSection components={["CalibrationDiagram", "CalibrationChoiceBadge", "PlaceLink"]} description={m.catalogue_f4_diagram_desc()} level={3}>
+    <ComponentSection components={["CalibrationDiagram", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "PlaceLink"]} description={m.catalogue_f4_diagram_desc()} level={3}>
       <div className="space-y-4">
         <Specimen caption={m.catalogue_f4_states()}>
           <div className="w-full space-y-2">
@@ -113,6 +114,17 @@ function Diagrams() {
         <Specimen caption={m.catalogue_f4_diagram_what_if()}>
           <div className="w-full">
             <CalibrationDiagram level={4} groups={DIAGRAM_MIXED} />
+          </div>
+        </Specimen>
+        <Specimen caption={m.calibration_diagram_mixed_darks()}>
+          <div className="w-full">
+            <MixedDarksNotice
+              sessionName={(id) => id}
+              versions={[
+                { input: { form: "master", masterId: "mst", revision: 3 }, sessionIds: ["18 Sep · Ha"] },
+                { input: { form: "master", masterId: "mst", revision: 4 }, sessionIds: ["19 Sep · OIII"] },
+              ]}
+            />
           </div>
         </Specimen>
         <Specimen caption={m.catalogue_f4_diagram_mosaic()}>

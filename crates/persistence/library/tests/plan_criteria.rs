@@ -73,7 +73,7 @@ async fn a_fresh_catalog_reads_the_seed_at_revision_1() {
 /// that version created it: the schema modules of the commit that shipped it,
 /// joined in `SCHEMA` order (`fixtures/catalog_v<N>.sql`). A new version adds
 /// its predecessor here.
-const KNOWN_VERSIONS: [(i64, &str); 1] = [(29, include_str!("fixtures/catalog_v29.sql"))];
+const KNOWN_VERSIONS: [(i64, &str); 1] = [(30, include_str!("fixtures/catalog_v30.sql"))];
 
 /// The site [`old_catalog`] saves.
 const OLD_SITE: Uuid = Uuid::from_u128(0x5);
@@ -138,8 +138,8 @@ async fn old_catalog(db: &Path, version: i64, home: Option<&str>, moon: Option<s
     conn.close().await.unwrap();
 }
 
-async fn version_29_catalog(db: &Path, home: Option<&str>, moon: Option<serde_json::Value>) {
-    old_catalog(db, 29, home, moon).await;
+async fn version_30_catalog(db: &Path, home: Option<&str>, moon: Option<serde_json::Value>) {
+    old_catalog(db, 30, home, moon).await;
 }
 
 async fn recorded_version(db: &Path) -> i64 {
@@ -203,14 +203,14 @@ async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
 }
 
 /// The reviewer's case: Home saved 25°, nautical, 45 minutes at revision 1 on
-/// a version 29 catalog. After the upgrade Home reads those values at that
+/// a version 30 catalog. After the upgrade Home reads those values at that
 /// revision, a Home save lands in the library criteria, and both survive a
 /// reopen.
 #[tokio::test]
 async fn home_reads_and_saves_its_criteria_across_the_upgrade() {
     let fx = Fixture::new();
     let home = r#"{"minAltitudeDeg":25.0,"darkness":"nautical","moon":{"kind":"below_horizon"},"minDurationMinutes":45}"#;
-    version_29_catalog(&fx.db, Some(home), None).await;
+    version_30_catalog(&fx.db, Some(home), None).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let read = catalog.home_criteria().await.unwrap();
     let carried = PlanCriteria {
@@ -339,7 +339,7 @@ async fn an_upgrade_carries_valid_home_fields_and_the_workflow_moon_curves() {
     let moon =
         seed_moon_with(&[("Ha", serde_json::json!({ "distanceDeg": 33.0, "widthDays": 3.0 }))]);
     let home = r#"{"minAltitudeDeg":40.0,"darkness":"nautical","moon":{"kind":"below_horizon"},"minDurationMinutes":120}"#;
-    version_29_catalog(&fx.db, Some(home), Some(moon)).await;
+    version_30_catalog(&fx.db, Some(home), Some(moon)).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let library = catalog.library_plan_criteria().await.unwrap();
     assert_eq!(library.revision, 1);
@@ -357,7 +357,7 @@ async fn an_upgrade_with_garbage_home_fields_takes_the_seed_and_keeps_the_valid_
     let fx = Fixture::new();
     let home =
         r#"{"minAltitudeDeg":95.0,"darkness":"civil","moon":"garbage","minDurationMinutes":0}"#;
-    version_29_catalog(&fx.db, Some(home), None).await;
+    version_30_catalog(&fx.db, Some(home), None).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let library = catalog.library_plan_criteria().await.unwrap().criteria;
     assert!((library.min_altitude_deg - 30.0).abs() < f64::EPSILON);
@@ -378,7 +378,7 @@ fn seed_moon_with(changes: &[(&str, serde_json::Value)]) -> serde_json::Value {
 async fn an_upgrade_keeps_valid_home_fields_and_retires_homes_row() {
     let fx = Fixture::new();
     let home = r#"{"minAltitudeDeg":25.0,"darkness":"nautical","moon":{"kind":"min_separation","minSeparationDeg":400.0},"minDurationMinutes":45}"#;
-    version_29_catalog(&fx.db, Some(home), None).await;
+    version_30_catalog(&fx.db, Some(home), None).await;
 
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let library = catalog.library_plan_criteria().await.unwrap();
@@ -412,7 +412,7 @@ async fn an_upgrade_keeps_valid_home_fields_and_retires_homes_row() {
 async fn an_upgrade_takes_the_seed_for_each_invalid_home_field() {
     let fx = Fixture::new();
     let home = r#"{"minAltitudeDeg":95.0,"darkness":"civil","moon":{"kind":"none"},"minDurationMinutes":90}"#;
-    version_29_catalog(&fx.db, Some(home), None).await;
+    version_30_catalog(&fx.db, Some(home), None).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let library = catalog.library_plan_criteria().await.unwrap().criteria;
     assert!((library.min_altitude_deg - 30.0).abs() < f64::EPSILON);
@@ -428,7 +428,7 @@ async fn an_upgrade_takes_the_catalogs_moon_curves_band_by_band() {
         ("Ha", serde_json::json!({ "distanceDeg": 60.0, "widthDays": 0.0 })),
         ("SII", serde_json::json!({ "distanceDeg": 70.0, "widthDays": 8.0 })),
     ]);
-    version_29_catalog(&fx.db, None, Some(moon)).await;
+    version_30_catalog(&fx.db, None, Some(moon)).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let library = catalog.library_plan_criteria().await.unwrap().criteria;
     let seed = MoonAvoidance::default();
@@ -448,7 +448,7 @@ async fn an_upgrade_takes_the_catalogs_moon_curves_band_by_band() {
 #[tokio::test]
 async fn an_upgrade_leaves_the_stored_workflow_settings_as_they_are() {
     let fx = Fixture::new();
-    version_29_catalog(&fx.db, None, Some(seed_moon_with(&[]))).await;
+    version_30_catalog(&fx.db, None, Some(seed_moon_with(&[]))).await;
     let mut conn = raw(&fx.db).await;
     let before: String = sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = 1")
         .fetch_one(&mut conn)
@@ -515,12 +515,26 @@ async fn dump(db: &Path) -> (Vec<(String, String)>, i64, Vec<(String, Vec<String
 /// its schema, its version nor any row changes (contract v4.1).
 #[tokio::test]
 async fn a_released_version_23_catalog_is_refused_unchanged() {
+    populated_catalog_is_refused_unchanged(RELEASED_V23, 23).await;
+}
+
+/// Main's version 29, before the equipment records took version 30, has no
+/// step to 30: a populated v29 catalog is refused unchanged (D-W115).
+#[tokio::test]
+async fn a_version_29_catalog_is_refused_unchanged() {
+    populated_catalog_is_refused_unchanged(include_str!("fixtures/catalog_v29.sql"), 29).await;
+}
+
+/// A WAL catalog built from `ddl`, recording `version`, with one site and one
+/// Project: opening it is refused, and its schema, version, rows and file
+/// bytes stay.
+async fn populated_catalog_is_refused_unchanged(ddl: &'static str, version: i64) {
     let fx = Fixture::new();
     let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
     // A released catalog is in WAL mode: the release opened it that way.
     let options = options.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(RELEASED_V23).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(ddl).execute(&mut conn).await.unwrap();
     sqlx::query(
         "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, time_zone, \
          revision, created_at, updated_at) VALUES (?1, 'Backyard', 52, 5, 'UTC', 4, 'x', 'x')",
@@ -539,7 +553,7 @@ async fn a_released_version_23_catalog_is_refused_unchanged() {
     .unwrap();
     conn.close().await.unwrap();
     let before = dump(&fx.db).await;
-    assert_eq!(before.1, 23, "the fixture records its own version");
+    assert_eq!(before.1, version, "the fixture records its own version");
     let populated = |rows: &[(String, Vec<String>)], table: &str| {
         rows.iter().find(|(name, _)| name == table).map_or(0, |(_, values)| values.len())
     };
@@ -548,7 +562,10 @@ async fn a_released_version_23_catalog_is_refused_unchanged() {
     let bytes = std::fs::read(&fx.db).unwrap();
 
     let error = Catalog::open(&fx.db).await.err().expect("refused");
-    assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 23");
+    assert_eq!(
+        error.to_string(),
+        format!("invalid input: unsupported catalog schema version {version}")
+    );
     assert_eq!(dump(&fx.db).await, before, "schema, version and rows stay");
     assert_eq!(std::fs::read(&fx.db).unwrap(), bytes, "the file stays byte for byte");
 }
@@ -703,7 +720,7 @@ async fn a_library_save_moves_every_inheriting_project_field() {
 /// The obstruction floor survives a save and a list; an edit without it,
 /// such as a rename, keeps the stored floor; an explicit 0 sets 0; a new site
 /// without it saves 0; a value outside [0, 90) is refused naming the field; a
-/// site from a version 29 catalog, saved before the column existed, reads 0.
+/// site from a version 30 catalog, saved before the column existed, reads 0.
 #[tokio::test]
 async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
     let fx = Fixture::new();
@@ -771,7 +788,7 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
     catalog.close().await.unwrap();
 
     let old = Fixture::new();
-    version_29_catalog(&old.db, None, None).await;
+    version_30_catalog(&old.db, None, None).await;
     let catalog = Catalog::open(&old.db).await.unwrap();
     let site = catalog.site(OLD_SITE).await.unwrap();
     assert!(site.obstruction_floor_deg.abs() < f64::EPSILON);
@@ -789,7 +806,7 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
 #[tokio::test]
 async fn a_settings_moon_edit_after_the_upgrade_reaches_the_library_criteria() {
     let fx = Fixture::new();
-    version_29_catalog(&fx.db, None, Some(seed_moon_with(&[]))).await;
+    version_30_catalog(&fx.db, None, Some(seed_moon_with(&[]))).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let before = catalog.library_plan_criteria().await.unwrap();
 

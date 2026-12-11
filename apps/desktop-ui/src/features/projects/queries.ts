@@ -17,6 +17,7 @@
  * changes and Next action the library computes as Home does.
  */
 import { type QueryClient, type QueryKey, useQuery } from "@tanstack/react-query"
+import type { Messages } from "@/lib/i18n"
 import { type ActionResult, type LibraryCommand, type Project, type ProjectSummary } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
@@ -88,6 +89,11 @@ export async function projectWrite<T>(client: QueryClient, write: () => Promise<
 
 /** One Project's header: what `project_list` says of it. */
 export type ProjectHeader = ProjectSummary
+
+/** What an open Project still lacks before Apply and suggestions work: a subject, then a rig (J20 S9). `null` when it has both. */
+export function missingInputs(m: Messages, header: Pick<ProjectHeader, "subjects" | "rigCount">): string | null {
+  return header.subjects.length === 0 ? m.project_subject_required() : header.rigCount === 0 ? m.project_rig_required() : null
+}
 
 /** A Closing, Closed or Archived Project is locked for good: no edit, no Apply, no Wrap up step (PRJ-FR-32). */
 export function isLocked(lifecycle: ProjectSummary["lifecycle"]): boolean {

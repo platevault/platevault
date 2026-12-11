@@ -75,44 +75,75 @@ impl MetadataExtractor for FitsExtractor {
             path: path.display().to_string(),
             msg: e.to_string(),
         })?;
-
-        // `Header::parse` is third-party and unvendored, and the inbox scan runs
-        // it over every file it walks, so one panic would abort a whole scan
-        // rather than skip a file. No `fits-header` release currently panics on
-        // malformed bytes; this backstops the next one. Containing a panic here
-        // depends on it unwinding: the release profile in the workspace
-        // `Cargo.toml` deliberately keeps the default `panic = "unwind"`.
-        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            fits_header::Header::parse(&bytes)
-        }))
-        .map_err(|_| MetadataExtractError::Parse {
-            path: path.display().to_string(),
-            msg: "the FITS header parser panicked on malformed header bytes".to_owned(),
-        })?;
-
-        // Header::parse never actually errs (parsing is lenient by design);
-        // propagate defensively rather than unwrap.
-        let header = parsed.map_err(|e| MetadataExtractError::Parse {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-
-        // A header whose every card is opaque to the parser carries no evidence
-        // at all. Returning it as `Ok` would let callers fall back to path-based
-        // inference and report a filename guess as header-backed fact.
-        if header.iter().all(|r| r.keyword().is_none()) {
-            return Err(MetadataExtractError::Parse {
-                path: path.display().to_string(),
-                msg: "the FITS header carries no readable keyword".to_owned(),
-            });
-        }
-
-        Ok(Some(parse_header(&header)))
+        parse_header_bytes(path, &bytes)
     }
 
     fn supports_extension(&self, ext: &str) -> bool {
         matches!(ext, "fits" | "fit" | "fts")
     }
+}
+
+/// The most leading bytes of a file [`FitsExtractor`] reads as its header.
+pub const HEADER_PREFIX_MAX: usize = BLOCK_SIZE * MAX_HEADER_BLOCKS;
+
+impl FitsExtractor {
+    /// [`MetadataExtractor::extract`] over `bytes` already read from the start
+    /// of the file at `path` (at most [`HEADER_PREFIX_MAX`] are used), so a
+    /// caller that hashed those bytes reads the header of exactly them.
+    /// `path` names the file in errors only.
+    ///
+    /// # Errors
+    /// As [`MetadataExtractor::extract`].
+    pub fn extract_from_prefix(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<Option<RawFileMetadata>, MetadataExtractError> {
+        let bytes = read_header_bytes(bytes).map_err(|e| MetadataExtractError::Io {
+            path: path.display().to_string(),
+            msg: e.to_string(),
+        })?;
+        parse_header_bytes(path, &bytes)
+    }
+}
+
+/// Parse header blocks read by [`read_header_bytes`].
+fn parse_header_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Option<RawFileMetadata>, MetadataExtractError> {
+    // `Header::parse` is third-party and unvendored, and the inbox scan runs
+    // it over every file it walks, so one panic would abort a whole scan
+    // rather than skip a file. No `fits-header` release currently panics on
+    // malformed bytes; this backstops the next one. Containing a panic here
+    // depends on it unwinding: the release profile in the workspace
+    // `Cargo.toml` deliberately keeps the default `panic = "unwind"`.
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fits_header::Header::parse(bytes)
+    }))
+    .map_err(|_| MetadataExtractError::Parse {
+        path: path.display().to_string(),
+        msg: "the FITS header parser panicked on malformed header bytes".to_owned(),
+    })?;
+
+    // Header::parse never actually errs (parsing is lenient by design);
+    // propagate defensively rather than unwrap.
+    let header = parsed.map_err(|e| MetadataExtractError::Parse {
+        path: path.display().to_string(),
+        msg: e.to_string(),
+    })?;
+
+    // A header whose every card is opaque to the parser carries no evidence
+    // at all. Returning it as `Ok` would let callers fall back to path-based
+    // inference and report a filename guess as header-backed fact.
+    if header.iter().all(|r| r.keyword().is_none()) {
+        return Err(MetadataExtractError::Parse {
+            path: path.display().to_string(),
+            msg: "the FITS header carries no readable keyword".to_owned(),
+        });
+    }
+
+    Ok(Some(parse_header(&header)))
 }
 
 // ── Header reading ────────────────────────────────────────────────────────────

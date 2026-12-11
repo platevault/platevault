@@ -43,6 +43,8 @@ pub mod naming;
 pub use naming::*;
 pub mod rig;
 pub use rig::*;
+mod equipment_record;
+pub use equipment_record::*;
 mod planning;
 pub use planning::*;
 mod plan_criteria;

@@ -1,5 +1,11 @@
 # Contract delta: spec-018 settings surface — `plannerMoonAvoidance` (spec 047)
 
+> **Superseded 2026-12-10 (D-W175)**: the curves are the `moon` field of the library planning
+> criteria (`planning_library_criteria`, `planning_save_library_criteria`) and a Project's
+> per-band override (`project_save_plan_criteria`). `settings_update` with this key answers
+> `InvalidInput`. Contract: [`plan-criteria-ipc.md`](../../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4). The value schema and defaults below still hold
+> for each band's curve.
+
 **No new IPC commands.** Track A compute is frontend-only (ADR-0001);
 `target.list` already carries `raDeg`/`decDeg`/`magnitude`/`constellation`.
 The only contract change is extending the existing spec-018 settings

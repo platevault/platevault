@@ -5,7 +5,7 @@
 //! `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md`).
 //!
 //! The library row is seeded when a catalog is created, and when a version
-//! 29 catalog is upgraded ([`upgrade_from_29`]): from Home's recorded
+//! 30 catalog is upgraded ([`upgrade_from_30`]): from Home's recorded
 //! criteria and the workflow settings' Moon curves where they hold valid
 //! values, field by field, else from [`PlanCriteriaValues::SEED`]. A
 //! Project's override row is replaced whole on every save and kept when a
@@ -27,9 +27,10 @@ use super::{Catalog, Result};
 pub const LIBRARY_CRITERIA_ID: Uuid = Uuid::from_u128(0x7a3c_51e0_0072_5000_8000_0000_0000_0004);
 
 /// The oldest schema version a catalog is upgraded from (D-W175): main's
-/// version before the plan criteria tables. Older and unknown versions are
-/// refused.
-pub const UPGRADE_FROM: i64 = 29;
+/// version before the plan criteria tables, 30 since the equipment records
+/// took it. Older and unknown versions are refused (D-W115), version 29
+/// included: it has no step to 30.
+pub const UPGRADE_FROM: i64 = 30;
 
 /// Every band, in `Band` order, with its `MoonAvoidance` key.
 const BANDS: [(Band, &str); 7] = [
@@ -154,7 +155,7 @@ impl Catalog {
     }
 }
 
-/// Upgrade a version 29 catalog to version 30 in the schema transaction,
+/// Upgrade a version 30 catalog to version 31 in the schema transaction,
 /// before the current DDL runs: create the criteria tables, give
 /// `observing_sites` its obstruction floor (0 for every existing site), seed
 /// the library row from Home's criteria, and keep Home's row as
@@ -163,7 +164,7 @@ impl Catalog {
 ///
 /// # Errors
 /// `PersistenceFailure` for an unreadable catalog.
-pub async fn upgrade_from_29(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_30(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::raw_sql(include_str!("plan_criteria.sql")).execute(&mut *conn).await?;
     sqlx::query(
         "ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAULT 0 \

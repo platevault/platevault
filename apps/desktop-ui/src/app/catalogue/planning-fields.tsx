@@ -12,6 +12,7 @@ import type { WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { FieldErrors } from "@/components/app/form-dialog"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
+import { CriteriaFilterBar } from "@/components/domain/plan-criteria-filter"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { type CriteriaDraft, type CriteriaField, criteriaErrors, draftOf } from "@/components/domain/plan-criteria"
 import { PlanCriteriaFields } from "@/components/domain/plan-criteria-fields"
@@ -45,18 +46,38 @@ function Criteria({ initial, showErrors }: { initial: CriteriaDraft; showErrors:
   )
 }
 
+function FilterRow() {
+  const m = useMessages()
+  const [values, setValues] = useState(draftOf({ minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 }))
+  return (
+    <CriteriaFilterBar
+      controls={null}
+      label={m.targets_filter_criteria()}
+      values={values}
+      set={(patch) => setValues((v) => ({ ...v, ...patch }))}
+      invalid={(field) => criteriaErrors(m, values)[field] !== undefined}
+      active
+      matchLabel={m.filter_bar_matches({ count: 3, n: "3" })}
+      onClear={() => setValues(draftOf(null))}
+    />
+  )
+}
+
 export function PlanningFieldsCatalogue() {
   const m = useMessages()
   const [open, setOpen] = useState(false)
   const [criteriaOpen, setCriteriaOpen] = useState(false)
   return (
-    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog"]} description={m.catalogue_planning_fields_desc()}>
+    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "CriteriaFilterBar"]} description={m.catalogue_planning_fields_desc()}>
       <div className="grid max-w-3xl gap-4">
         <Specimen caption={m.catalogue_planning_fields_empty()}>
           <Criteria initial={draftOf(null)} showErrors={false} />
         </Specimen>
         <Specimen caption={m.catalogue_planning_fields_set()}>
           <Criteria initial={draftOf({ minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "min_separation", minSeparationDeg: 45 }, minDurationMinutes: 60 })} showErrors />
+        </Specimen>
+        <Specimen caption={m.targets_filter_criteria()}>
+          <FilterRow />
         </Specimen>
         <Specimen caption={m.home_criteria_title()}>
           <Button variant="outline" onClick={() => setCriteriaOpen(true)}>

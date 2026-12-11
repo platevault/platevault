@@ -396,6 +396,7 @@ fn intake(shell: &Shell, layout: &Layout) -> Intake {
                 "colorKind": "mono",
             },
             "expectedRevision": null,
+            "submissionId": uuid::Uuid::new_v4(),
         }),
     )["id"]
         .clone();

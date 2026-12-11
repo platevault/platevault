@@ -118,19 +118,25 @@ const SCHEMA: &str = schema_modules![
 /// (`project_goals.quality_bars`, `project_hidden_goals.quality_bars`) and
 /// drops the per-subject `quality_bar` goal kind (PRJ-FR-03, D-W90); a version
 /// 28 catalog is refused, not upgraded (D-W115).
-/// Version 30 adds the library and Project override planning criteria
+/// Version 30 adds telescope, reducer and filter records (`telescopes`,
+/// `reducers`, `filters`): `rig_filters` selects filter records instead of
+/// holding per-rig filters, and a rig version names its telescope and
+/// reducer by id (`OpticsSignature` JSON, D-W155) where version 29 stored the
+/// reducer as text. A version 29 catalog is refused, with no migration
+/// (D-W115).
+/// Version 31 adds the library and Project override planning criteria
 /// (`library_plan_criteria`, `project_plan_criteria_override`, D-W175) and
 /// `observing_sites.obstruction_floor_deg`, and retires `home_criteria`; the
-/// library row is seeded on creation. A version 29 catalog is upgraded to it
-/// (`plan_criteria::upgrade_from_29`), the one exception to D-W115, by the
+/// library row is seeded on creation. A version 30 catalog is upgraded to it
+/// (`plan_criteria::upgrade_from_30`), the one exception to D-W115, by the
 /// owner's ruling of 2026-12-10 (contract `plan-criteria-ipc.md` v3,
-/// Migration). Every schema change takes the next version, and an older
+/// Migration); a version 29 catalog is refused, as version 30 rules. Every schema change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -167,6 +173,26 @@ macro_rules! write_txn {
         txn.commit().await?;
         drop(writer);
         value
+    }};
+}
+
+/// [`write_txn!`] for a submitted write: a `submission` already recorded
+/// returns its recorded result and writes nothing; a new one is recorded
+/// with the body's result in the same transaction (`submissions`). `None`
+/// writes as [`write_txn!`] does.
+macro_rules! submitted_txn {
+    ($catalog:expr, $submission:expr, |$conn:ident| $body:expr) => {{
+        let submission: Option<&$crate::submissions::Submission> = $submission;
+        write_txn!($catalog, |$conn| {
+            match $crate::submissions::replayed(&mut *$conn, submission).await? {
+                Some(recorded) => recorded,
+                None => {
+                    let value = $body;
+                    $crate::submissions::record(&mut *$conn, submission, &value).await?;
+                    value
+                }
+            }
+        })
     }};
 }
 
@@ -211,10 +237,12 @@ macro_rules! asset_sql {
 mod naming;
 mod planning;
 mod rigs;
+mod submissions;
 pub use planning::{
     DeliveryClaim, DeliveryOutcome, SubscriptionWrite, HOME_CRITERIA_ID, PLANNING_SETTINGS_ID,
     REMINDER_LEAD_TIME_ID,
 };
+pub use submissions::Submission;
 mod calibration;
 use calibration::pinned_calibration_kinds;
 
@@ -1938,22 +1966,38 @@ impl Catalog {
         self.confirm_association(expected, AssociationKind::Target, target_id).await
     }
 
-    /// Save explicit camera/optical-train equipment; `None` creates, `Some` updates.
+    /// [`Self::save_equipment_as`] with no submission.
     ///
     /// # Errors
-    /// `Conflict`/`NotFound`/`InvalidInput` as for [`Self::save_target`].
+    /// As for [`Self::save_equipment_as`].
     pub async fn save_equipment(
         &self,
         equipment: &Equipment,
         expected_revision: Option<Revision>,
     ) -> Result<Equipment> {
+        self.save_equipment_as(equipment, expected_revision, None).await
+    }
+
+    /// Save explicit camera/optical-train equipment; `None` creates, `Some` updates.
+    ///
+    /// # Errors
+    /// `Conflict`/`NotFound`/`InvalidInput` as for [`Self::save_target`].
+    pub async fn save_equipment_as(
+        &self,
+        equipment: &Equipment,
+        expected_revision: Option<Revision>,
+        submission: Option<&crate::Submission>,
+    ) -> Result<Equipment> {
         validate_equipment(equipment)?;
-        let saved = write_txn!(self, |conn| {
+        let saved = submitted_txn!(self, submission, |conn| {
             let current: Option<i64> =
                 sqlx::query_scalar("SELECT decision_revision FROM equipment WHERE id = ?1")
                     .bind(equipment.id.to_string())
                     .fetch_optional(&mut *conn)
                     .await?;
+            if current.is_none() {
+                rigs::refuse_deleted(conn, equipment.id).await?;
+            }
             let revision = next_revision(equipment.id, current, expected_revision, "equipment")?;
             upsert_equipment(conn, equipment, revision).await?;
             load_equipment(conn, equipment.id).await?
@@ -2790,7 +2834,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
 /// step; a version with none is refused, never skipped.
 async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
-        29 => plan_criteria::upgrade_from_29(conn).await?,
+        30 => plan_criteria::upgrade_from_30(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"

@@ -21,7 +21,7 @@ use platevault_model::{
     Classification, EntryEvidence, GroupName, LibraryError, MasterOfferState, NativePath,
     ObservationFingerprint, OutputKind, OutputObservation, OutputOrigin, OutputState,
     ProcessingMasterOffer, ProjectLifecycle, ProjectOperationKind, StorageItemDraft,
-    StorageOperationKind, TransferDestination,
+    StorageOperationKind, TransferDestination, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use super::project_operations::{reserve_operation, settle_operation};
 use super::storage::insert_operation;
+use super::workflow_settings::read_workflow_settings;
 use super::{from_json, from_text, now, parse_uuid, path_key, to_json, to_text, Catalog, Result};
 
 fn invalid(message: impl Into<String>) -> LibraryError {
@@ -139,33 +140,30 @@ impl Catalog {
     pub async fn output_basis(&self, project_id: Uuid) -> Result<OutputBasis> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let lifecycle = lifecycle(&mut snapshot, project_id).await?;
-        let (name, parent): (String, Option<String>) =
-            sqlx::query_as("SELECT name, processing_parent FROM projects WHERE id = ?1")
-                .bind(project_id.to_string())
-                .fetch_one(&mut *snapshot)
-                .await?;
-        let parent = parent.map(|parent| from_json(&parent)).transpose()?;
-        let (copies, copying) = copies(&mut snapshot, project_id).await?;
-        let rows = sqlx::query(
-            "SELECT id, name FROM project_groups WHERE project_id = ?1 AND panel = 1 \
-             ORDER BY position, id",
-        )
-        .bind(project_id.to_string())
-        .fetch_all(&mut *snapshot)
-        .await?;
-        let panels = rows
-            .iter()
-            .map(|row| {
-                Ok(OutputPanel {
-                    group_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
-                    name: GroupName::new(&row.try_get::<String, _>("name")?)?,
-                })
-            })
-            .collect::<Result<_>>()?;
-        let recorded = recorded(&mut snapshot, project_id).await?;
+        let basis = read_output_basis(&mut snapshot, project_id).await?;
         snapshot.commit().await?;
-        Ok(OutputBasis { project_id, lifecycle, name, parent, copies, copying, panels, recorded })
+        Ok(basis)
+    }
+
+    /// The Output basis, every offer of the Project's `Processing/` and the
+    /// workflow settings, read from one snapshot: a location change, a pass
+    /// and a Settings save that commit meanwhile are seen whole or not at
+    /// all. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
+    /// record.
+    pub async fn processing_master_basis(
+        &self,
+        project_id: Uuid,
+    ) -> Result<(OutputBasis, Vec<ProcessingMasterOffer>, WorkflowSettings)> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let basis = read_output_basis(&mut snapshot, project_id).await?;
+        let offers = read_offers(&mut snapshot, project_id).await?;
+        let (settings, _) = read_workflow_settings(&mut snapshot).await?;
+        snapshot.commit().await?;
+        Ok((basis, offers, settings))
     }
 
     /// The Project's Output step as last recorded, by path. Reads only the catalog;
@@ -392,6 +390,7 @@ impl Catalog {
         path: &NativePath,
         sha256: &str,
         classification: &Classification,
+        captured_on: Option<&str>,
     ) -> Result<Option<ProcessingMasterOffer>> {
         let offer = ProcessingMasterOffer {
             id: Uuid::new_v4(),
@@ -402,6 +401,7 @@ impl Catalog {
             state: MasterOfferState::Offered,
             offered_at: now()?,
             decided_at: None,
+            captured_on: captured_on.map(str::to_owned),
         };
         offer.validate()?;
         let inserted = write_txn!(self, |conn| {
@@ -423,7 +423,7 @@ impl Catalog {
             .rows_affected()
                 == 1;
             if !inserted {
-                follow_offer_path(conn, project_id, path, sha256).await?;
+                follow_offer_path(conn, project_id, path, sha256, captured_on).await?;
             }
             inserted
         });
@@ -442,25 +442,70 @@ impl Catalog {
     ) -> Result<Vec<ProcessingMasterOffer>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        lifecycle(&mut snapshot, project_id).await?;
-        let offers: Vec<String> = sqlx::query_scalar(
-            "SELECT offer FROM processing_master_offers WHERE project_id = ?1 \
-             ORDER BY offered_at, id",
-        )
-        .bind(project_id.to_string())
-        .fetch_all(&mut *snapshot)
-        .await?;
+        let offers = read_offers(&mut snapshot, project_id).await?;
         snapshot.commit().await?;
-        offers.iter().map(|offer| from_json(offer)).collect()
+        Ok(offers)
     }
 }
 
-/// The digest was offered before: point a not-yet-adopted offer at `path`.
+/// [`Catalog::processing_master_offers`] inside the caller's snapshot.
+async fn read_offers(
+    snapshot: &mut SqliteConnection,
+    project_id: Uuid,
+) -> Result<Vec<ProcessingMasterOffer>> {
+    lifecycle(&mut *snapshot, project_id).await?;
+    let offers: Vec<String> = sqlx::query_scalar(
+        "SELECT offer FROM processing_master_offers WHERE project_id = ?1 \
+         ORDER BY offered_at, id",
+    )
+    .bind(project_id.to_string())
+    .fetch_all(&mut *snapshot)
+    .await?;
+    offers.iter().map(|offer| from_json(offer)).collect()
+}
+
+/// [`Catalog::output_basis`] inside the caller's snapshot.
+async fn read_output_basis(
+    snapshot: &mut SqliteConnection,
+    project_id: Uuid,
+) -> Result<OutputBasis> {
+    let lifecycle = lifecycle(&mut *snapshot, project_id).await?;
+    let (name, parent): (String, Option<String>) =
+        sqlx::query_as("SELECT name, processing_parent FROM projects WHERE id = ?1")
+            .bind(project_id.to_string())
+            .fetch_one(&mut *snapshot)
+            .await?;
+    let parent = parent.map(|parent| from_json(&parent)).transpose()?;
+    let (copies, copying) = copies(&mut *snapshot, project_id).await?;
+    let rows = sqlx::query(
+        "SELECT id, name FROM project_groups WHERE project_id = ?1 AND panel = 1 \
+         ORDER BY position, id",
+    )
+    .bind(project_id.to_string())
+    .fetch_all(&mut *snapshot)
+    .await?;
+    let panels = rows
+        .iter()
+        .map(|row| {
+            Ok(OutputPanel {
+                group_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                name: GroupName::new(&row.try_get::<String, _>("name")?)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let recorded = recorded(&mut *snapshot, project_id).await?;
+    Ok(OutputBasis { project_id, lifecycle, name, parent, copies, copying, panels, recorded })
+}
+
+/// The digest was offered before: point a not-yet-adopted offer at `path`,
+/// and give an offer recorded before dates were kept the capture date read
+/// from these bytes.
 async fn follow_offer_path(
     conn: &mut SqliteConnection,
     project_id: Uuid,
     path: &NativePath,
     sha256: &str,
+    captured_on: Option<&str>,
 ) -> Result<()> {
     let row: Option<(String, Vec<u8>, String)> = sqlx::query_as(
         "SELECT offer, path_key, state FROM processing_master_offers \
@@ -471,11 +516,15 @@ async fn follow_offer_path(
     .fetch_optional(&mut *conn)
     .await?;
     let Some((json, key, state)) = row else { return Ok(()) };
-    if state == "adopted" || key == path_key(path) {
+    let mut offer: ProcessingMasterOffer = from_json(&json)?;
+    let dates = offer.captured_on.is_none() && captured_on.is_some();
+    if state == "adopted" || (key == path_key(path) && !dates) {
         return Ok(());
     }
-    let mut offer: ProcessingMasterOffer = from_json(&json)?;
     offer.path = path.clone();
+    if dates {
+        offer.captured_on = captured_on.map(str::to_owned);
+    }
     offer.validate()?;
     sqlx::query(
         "UPDATE processing_master_offers SET path_key = ?3, offer = ?4 \

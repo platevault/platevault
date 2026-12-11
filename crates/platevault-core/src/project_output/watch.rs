@@ -537,8 +537,9 @@ impl Watched {
             return Ok(());
         }
         let mut offers = None;
-        for read in blocking(move || Ok(classify(candidates))).await? {
-            if let Some((classification, sha256)) = &read.master {
+        let root = processing.to_path_buf();
+        for read in blocking(move || Ok(classify(&root, candidates))).await? {
+            if let Some((classification, sha256, captured)) = &read.master {
                 let path = NativePath::from_path(&read.candidate.relative);
                 if offers.is_none() {
                     offers = Some(library.catalog().processing_master_offers(project_id).await?);
@@ -576,7 +577,13 @@ impl Watched {
                 } else {
                     library
                         .catalog()
-                        .offer_processing_master(project_id, &path, sha256, classification)
+                        .offer_processing_master(
+                            project_id,
+                            &path,
+                            sha256,
+                            classification,
+                            captured.as_deref(),
+                        )
                         .await?;
                     // An offer already at this path and digest is unchanged.
                     let known = offers

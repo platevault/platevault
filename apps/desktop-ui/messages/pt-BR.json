@@ -2843,6 +2843,8 @@
   "naming_preview_library": "Biblioteca · {from}",
   "equipment_pick_band": "Escolha uma banda",
   "equipment_add_filter": "Adicionar filtro",
+  "equipment_reload_filters": "Recarregar",
+  "equipment_filters_reload_first": "Recarregue os filtros primeiro",
   "equipment_matches_filter": "Corresponde a FILTER",
   "equipment_matches_instrume": "Corresponde a INSTRUME",
   "equipment_bands": "Bandas",
@@ -6707,6 +6709,7 @@
   ],
   "equipment_in_use": "Em uso",
   "equipment_no_cameras": "Sem câmeras",
+  "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas alterações ficam nesta caixa de diálogo até você fechá-la.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
   "equipment_pixel_size_short": "Tamanho do pixel",
@@ -7080,7 +7083,6 @@
   "calibration_choices_set_no_action": "Sem calibração",
   "calibration_choices_empty": "Nenhuma sessão para calibrar",
   "calibration_diagram_lights": "Lights",
-  "calibration_diagram_in_night": "Na pasta da noite",
   "calibration_diagram_mixed_darks": "Versões de darks misturadas",
   "calibration_diagram_mixed_bias": "Versões de bias misturadas",
   "calibration_diagram_offline": [
@@ -7450,8 +7452,6 @@
   "view_tree_of": "Nova View de {name}",
   "view_your_tool": "sua ferramenta",
   "view_edit_settings": "Editar as configurações da View",
-  "calibrate_layout_title": "Nomes das pastas",
-  "calibrate_mixed_parts": "Configurações mistas nos nomes das pastas",
   "apply_refused_no_symlinks": "{name} não aceita links simbólicos: escolha outro local de processamento",
   "project_pending_with_source": "{change} ({source})",
   "project_pending_added": "Adicionada",
@@ -8186,6 +8186,7 @@
   "output_source": "Arquivo a copiar",
   "calibrate_master_dated": "Master · {date} (revisão {revision})",
   "calibrate_master_revision": "Master (revisão {revision})",
+  "calibrate_dark_revision": "Revisão {revision}",
   "calibrate_declined": "Nenhum: recusado",
   "calibrate_source": "Origem",
   "calibrate_master": "Master",
@@ -8495,5 +8496,9 @@
         "countPlural=*": "{count} janelas de {targets} Alvos"
       }
     }
-  ]
+  ],
+  "targets_filter_criteria": "Critérios de planejamento",
+  "targets_filter_search_label": "Filtrar por nome ou ID de catálogo",
+  "targets_filter_search_placeholder": "Nome ou ID de catálogo",
+  "targets_filter_lookup": "Pesquisar online"
 }

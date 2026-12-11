@@ -58,7 +58,7 @@ fn version(n: u128, valid_from: Date, rotator: RotatorPresence) -> RigVersion {
         id: id(n),
         rig_id: id(500),
         valid_from,
-        optics: OpticsSignature::new(Some(id(400)), Some(250.0), None).unwrap(),
+        optics: OpticsSignature::new(Some(id(400)), None, Some(250.0), None).unwrap(),
         rotator,
     }
 }

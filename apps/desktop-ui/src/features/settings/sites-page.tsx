@@ -159,7 +159,11 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
     elevationM: values.elevationM === null || Number.isFinite(values.elevationM) ? undefined : m.site_error_elevation(),
     timeZone: values.timeZone.trim() ? undefined : m.site_error_time_zone_empty(),
   }
-  const input: SiteInput = { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, timeZone: values.timeZone.trim() }
+  // Built only once both coordinates are set: Save is unavailable until then (`errors`).
+  const input: SiteInput | null =
+    values.latitudeDeg !== null && values.longitudeDeg !== null
+      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, timeZone: values.timeZone.trim() }
+      : null
   return (
     <FormDialog
       open={open}
@@ -170,7 +174,7 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => refusing(settingsWrite(client, () => library.planningSaveSite(site?.id ?? null, site?.revision ?? null, input)), SITE_PATHS),
+        run: () => (input === null ? undefined : refusing(settingsWrite(client, () => library.planningSaveSite(site?.id ?? null, site?.revision ?? null, input)), SITE_PATHS)),
       }}
     >
       <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
