@@ -1,0 +1,127 @@
+---
+title: Sort your astrophotography frames into sessions and projects
+description: "PlateVault is a desktop app that catalogues astrophotography sessions, groups them into projects and prepares them for PixInsight or Siril."
+template: splash
+hero:
+  tagline: PlateVault imports your frames, groups them into sessions and builds a project folder for PixInsight WBPP or Siril.
+  image:
+    html: |
+      <svg class="pv-hero-plate" viewBox="0 0 640 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Decorative observatory plate: a plate-solve reticle over a faint starfield with corner registration ticks.">
+        <defs>
+          <radialGradient id="pvPlate" cx="50%" cy="42%" r="75%">
+            <stop offset="0%" stop-color="#141b26"/>
+            <stop offset="100%" stop-color="#0c1017"/>
+          </radialGradient>
+          <radialGradient id="pvGlow" cx="50%" cy="52%" r="50%">
+            <stop offset="0%" stop-color="#38e0e6" stop-opacity="0.16"/>
+            <stop offset="60%" stop-color="#38e0e6" stop-opacity="0.04"/>
+            <stop offset="100%" stop-color="#38e0e6" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect x="6" y="6" width="628" height="428" rx="16" fill="url(#pvPlate)" stroke="#4fd6e6" stroke-opacity="0.28"/>
+        <rect x="60" y="70" width="520" height="300" fill="url(#pvGlow)"/>
+        <g stroke="#4fd6e6" stroke-opacity="0.85" stroke-width="2" fill="none" stroke-linecap="round">
+          <path d="M30 52V30H52"/><path d="M588 30h22v22"/>
+          <path d="M30 388v22h22"/><path d="M610 388v22h-22"/>
+        </g>
+        <g stroke="#5fe3ee" fill="none">
+          <circle cx="320" cy="220" r="46" stroke-opacity="0.22" stroke-width="1.25"/>
+          <circle cx="320" cy="220" r="82" stroke-opacity="0.15" stroke-width="1.25" stroke-dasharray="3 8"/>
+          <path d="M320 96v96M320 248v96" stroke-opacity="0.30" stroke-width="1.25"/>
+          <path d="M150 220h124M366 220h150" stroke-opacity="0.30" stroke-width="1.25"/>
+          <path d="M312 220h16M320 212v16" stroke-opacity="0.7" stroke-width="1.5"/>
+        </g>
+        <g fill="#dbe6ee">
+          <circle cx="146" cy="132" r="1.6" fill-opacity="0.8"/>
+          <circle cx="214" cy="308" r="1.2" fill-opacity="0.55"/>
+          <circle cx="470" cy="286" r="1.8" fill-opacity="0.85"/>
+          <circle cx="392" cy="118" r="1.2" fill-opacity="0.6"/>
+          <circle cx="118" cy="250" r="1.3" fill-opacity="0.5"/>
+          <circle cx="530" cy="176" r="1.5" fill-opacity="0.7"/>
+          <circle cx="248" cy="180" r="1.1" fill-opacity="0.5"/>
+          <circle cx="436" cy="352" r="1.3" fill-opacity="0.55"/>
+          <circle cx="196" cy="96" r="1.1" fill-opacity="0.45"/>
+          <circle cx="500" cy="330" r="1.2" fill-opacity="0.5"/>
+        </g>
+        <circle cx="300" cy="300" r="1.7" fill="#e08bc0" fill-opacity="0.7"/>
+        <g>
+          <rect x="458" y="274" width="24" height="24" rx="3" fill="none" stroke="#4fd6e6" stroke-opacity="0.9" stroke-width="1.5"/>
+          <text x="486" y="292" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#6fe0ea">☆ solved</text>
+        </g>
+        <text x="30" y="410" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="0.5" fill="#8fa3b3">RA 05ʰ35ᵐ · DEC −05°27′ · 1.83″/px</text>
+        <text x="30" y="42" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="1" fill="#6fe0ea">PlateVault · plate</text>
+        <text x="610" y="42" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" letter-spacing="2" fill="#7c93a3">SOLVED</text>
+      </svg>
+  actions:
+    - text: Download PlateVault
+      link: https://github.com/platevault/platevault/releases/latest
+      icon: download
+      variant: primary
+    - text: Read the manual
+      link: /manual/
+      icon: right-arrow
+      variant: minimal
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+import RevealOnScroll from '../../components/RevealOnScroll.astro';
+import DownloadDetect from '../../components/DownloadDetect.astro';
+
+<p class="pv-platforms">Free and open source (AGPL-3.0) · Windows x64 · macOS (Apple Silicon) · Linux x64</p>
+
+<RevealOnScroll />
+<DownloadDetect />
+
+<section class="pv-chapter">
+	<div class="pv-chapter-copy">
+		## Import from a card, drive or folder
+
+		Pick the source in the Import sheet and check the preview. Choose Copy
+		to keep the source files. Choose Move to send them to the system Trash.
+		Lights go to your Captures folder. Calibration frames go to your
+		Calibration folder.
+	</div>
+</section>
+
+<section class="pv-chapter">
+	<div class="pv-chapter-copy">
+		## Review each session
+
+		PlateVault groups imported frames into sessions. For each new session,
+		confirm the target and the rig. Then mark each frame as picked or
+		rejected, or select frames by a measurement such as FWHM.
+	</div>
+</section>
+
+<section class="pv-chapter">
+	<div class="pv-chapter-copy">
+		## Work through a project in steps
+
+		A project collects sessions for its subjects and tracks them against
+		your goals. Its steps are:
+
+		1. Sessions: choose the sessions.
+		2. Calibrate: check the flats, darks and bias.
+		3. View: build the folder that PixInsight WBPP or Siril opens.
+		4. Output: keep your results.
+		5. Wrap up: clean up, archive and close the project.
+	</div>
+</section>
+
+<section class="pv-chapter pv-chapter--closing">
+	<div class="pv-chapter-copy">
+		## Plan the next night
+
+		Home and Targets show tonight's conditions at your observing site,
+		including the Moon. On the Targets page, plan a target for a night.
+	</div>
+</section>
+
+<div class="pv-closing">
+	<LinkButton href="https://github.com/platevault/platevault/releases/latest" icon="download">
+		Download PlateVault
+	</LinkButton>
+	<LinkButton href="/manual/" variant="minimal" icon="right-arrow">
+		Read the manual
+	</LinkButton>
+</div>

@@ -1,8 +1,12 @@
 name: Docs
 
-# Builds the Starlight docs site (apps/docs) from docs/manual, and deploys it
-# to GitHub Pages on main. The build fails on a broken internal link.
-# Pages must be set to "GitHub Actions" as its source in the repo settings.
+# Builds the docs site (apps/docs) from docs/manual. The build fails on a
+# broken internal link or heading anchor.
+# - Pull requests: build and check only. No secret is used.
+# - Pushes to main and manual runs: build, then publish the site to the
+#   gh-pages branch of platevault/platevault.github.io, which GitHub Pages
+#   serves at https://platevault.github.io/. The push uses DOCS_DEPLOY_KEY,
+#   a write deploy key on that repository.
 
 permissions:
   contents: read
@@ -24,9 +28,8 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: docs-${{ github.ref }}
-  # Never cancel a Pages deploy half way; cancel superseded PR builds.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: docs-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -48,23 +51,37 @@ jobs:
         run: pnpm --filter @platevault/docs test
       - name: Build (with link check)
         run: pnpm --filter @platevault/docs build
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
+          name: docs-site
           path: apps/docs/dist
+          if-no-files-found: error
+          retention-days: 7
 
-  deploy:
-    name: Deploy to GitHub Pages
+  publish:
+    name: Publish to platevault.github.io
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    # One publish at a time; a newer run waits instead of cancelling a push.
+    concurrency:
+      group: docs-publish
+      cancel-in-progress: false
     steps:
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: site
+      # Replaces the gh-pages branch content with the build and adds a
+      # .nojekyll file (the action's default), so Pages serves _astro/ as is.
+      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          deploy_key: ${{ secrets.DOCS_DEPLOY_KEY }}
+          external_repository: platevault/platevault.github.io
+          publish_branch: gh-pages
+          publish_dir: site
+          user_name: github-actions[bot]
+          user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          full_commit_message: "Publish docs from platevault/platevault@${{ github.sha }}"

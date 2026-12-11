@@ -1,13 +1,23 @@
 # PlateVault docs site
 
-The user manual as a website, built with [Astro Starlight](https://starlight.astro.build/).
-It is published to GitHub Pages at <https://platevault.github.io/platevault/>.
+The PlateVault website, built with [Astro Starlight](https://starlight.astro.build/).
+GitHub Pages serves it at <https://platevault.github.io/>.
 
-The pages come from `docs/manual` at the repository root. That folder is the
-only copy you edit. `scripts/sync-manual.mjs` copies it into
-`src/content/docs/` (gitignored) before each dev or build run. The copy adds a
-title from each page's first `#` heading, a sidebar position from the `01-`
-to `12-` file prefix, and site URLs for the links.
+The site has two parts:
+
+- The home page, `src/content/docs/index.mdx`. Its styles are in
+  `src/styles/`. Its scripts are in `src/components/`.
+- The manual under `/manual/`. It comes from `docs/manual` at the repository
+  root. That folder is the only copy you edit.
+
+`scripts/sync-manual.mjs` copies `docs/manual` into `src/content/docs/manual/`
+(gitignored) before each dev or build run. The copy step:
+
+- Takes each page's title from its first `#` heading.
+- Sets each page's sidebar position from its `NN-` file prefix.
+- Makes `README.md` the manual's index page.
+- Rewrites page links to site URLs.
+- Copies `docs/manual/images/`.
 
 ## Run
 
@@ -18,8 +28,8 @@ pnpm install
 pnpm --filter @platevault/docs dev
 ```
 
-The dev server copies the manual once at start. Restart it after you edit
-`docs/manual`.
+The dev server copies the manual once at start. After you edit
+`docs/manual`, restart it.
 
 ## Build
 
@@ -29,20 +39,32 @@ pnpm --filter @platevault/docs preview
 ```
 
 The build fails on a broken internal link or heading anchor
-(`starlight-links-validator`). It also fails when `src/content/docs/` does not
-match `docs/manual` (a page missing, extra or stale), so a bare `astro build`
-run without `pnpm sync` cannot ship old pages. Output goes to `dist/`.
+(`starlight-links-validator`). The build also fails when
+`src/content/docs/manual/` does not match `docs/manual`: a page missing, extra
+or stale. Output goes to `dist/`.
+
+To build from another copy of the manual, set `MANUAL_DIR` to its folder.
 
 `pnpm --filter @platevault/docs test` tests the copy step.
 
-## Add a page
+## Add a manual page
 
 1. Add `docs/manual/NN-name.md`, where `NN` is its place in the sidebar.
 2. Start it with one `# Title` line. Do not add frontmatter.
 3. Link other pages as `./NN-name.md#heading`, as GitHub renders them.
-4. Run the build and fix any link it reports.
+4. Put images in `docs/manual/images/` and link them as `images/name.png`.
+5. Run the build and fix any link it reports.
 
-## Deploy
+## Publish
 
-`.github/workflows/docs.yml` builds on pull requests that touch `apps/docs` or
-`docs/manual`, and deploys to GitHub Pages on pushes to `main`.
+`.github/workflows/docs.yml` builds the site on pull requests that touch
+these paths:
+
+- `apps/docs/`
+- `docs/manual/`
+- `pnpm-lock.yaml`
+- the workflow file
+
+On pushes to `main` and on manual runs, it also pushes the built site to the `gh-pages` branch of
+`platevault/platevault.github.io` with the `DOCS_DEPLOY_KEY` secret. GitHub
+Pages serves that branch.

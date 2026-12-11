@@ -1,13 +1,18 @@
-// Copies docs/manual into src/content/docs for Starlight.
+// Copies docs/manual into src/content/docs/manual for Starlight.
 //
 // docs/manual stays the only tracked copy; the output directory is gitignored
-// and rebuilt on every dev and build run. The copy step adds what Starlight
+// and rebuilt on every dev and build run. The copy adds what Starlight
 // needs and the manual does not carry:
 // - frontmatter: the title from the page's first H1, and sidebar.order from
-//   the 01-12 file prefix (README becomes the index page, order 0);
-// - links: ./NN-page.md#anchor becomes /<base>/nn-page/#anchor, and links
-//   that leave docs/manual point at the file on GitHub.
+//   the NN- file prefix (README becomes the manual index, order 0);
+// - links: ./NN-page.md#anchor becomes /manual/nn-page/#anchor, links that
+//   leave docs/manual point at the file on GitHub, and other relative links
+//   (images/...) stay as they are;
+// - images: docs/manual/images/ is copied next to the pages.
+// The site's own pages (the splash page, src/content/docs/index.mdx) live
+// outside the output directory.
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -18,12 +23,15 @@ import {
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const BASE = "/platevault";
+export const BASE = "/manual";
 const REPO_BLOB = "https://github.com/platevault/platevault/blob/main/docs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const manualDir = join(here, "../../../docs/manual");
-const outDir = join(here, "../src/content/docs");
+// MANUAL_DIR overrides the source folder, for a local check against another
+// copy of the manual.
+export const manualDir =
+  process.env.MANUAL_DIR ?? join(here, "../../../docs/manual");
+export const outDir = join(here, "../src/content/docs/manual");
 
 /** The site slug for a manual file name: README.md is the index page. */
 export function slugFor(file) {
@@ -35,12 +43,16 @@ function rewriteLink(target) {
   const [path, anchor] = target.split("#");
   const hash = anchor === undefined ? "" : `#${anchor}`;
   const normal = posix.normalize(posix.join("manual", path));
-  if (normal.startsWith("manual/") && normal.endsWith(".md")) {
+  if (!normal.startsWith("manual/")) {
+    // Outside the manual (for example ../product/user-journeys.md).
+    return `${REPO_BLOB}/${normal}${hash}`;
+  }
+  if (normal.endsWith(".md")) {
     const slug = slugFor(normal.slice("manual/".length));
     return `${BASE}/${slug ? `${slug}/` : ""}${hash}`;
   }
-  // Outside the manual (for example ../product/user-journeys.md).
-  return `${REPO_BLOB}/${normal}${hash}`;
+  // Inside the manual but not a page, such as images/02-setup.png.
+  return target;
 }
 
 /** Turns one manual file into a Starlight page. */
@@ -58,6 +70,9 @@ export function toPage(file, source) {
 
 /** The pages a sync writes: output file name -> content. */
 export function expectedPages(dir = manualDir) {
+  if (!existsSync(dir)) {
+    throw new Error(`${dir} does not exist: no manual to copy`);
+  }
   const pages = new Map();
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".md"))) {
     const name = file === "README.md" ? "index.md" : file.toLowerCase();
@@ -87,12 +102,17 @@ export function syncProblems(src = manualDir, out = outDir) {
   return problems;
 }
 
-function sync() {
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
-  const pages = expectedPages();
-  for (const [name, page] of pages) writeFileSync(join(outDir, name), page);
-  console.log(`sync-manual: ${pages.size} pages from docs/manual`);
+/** Rebuilds `out` from `src`: pages plus the images/ folder. */
+export function sync(src = manualDir, out = outDir) {
+  const pages = expectedPages(src);
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  for (const [name, page] of pages) writeFileSync(join(out, name), page);
+  const images = join(src, "images");
+  if (existsSync(images)) cpSync(images, join(out, "images"), { recursive: true });
+  return pages.size;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) sync();
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  console.log(`sync-manual: ${sync()} pages from docs/manual`);
+}
