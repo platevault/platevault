@@ -441,6 +441,22 @@ describe("navigation", () => {
     expect(within(help).queryByText(m.shortcuts_go_to({ name: m.nav_projects() }))).toBeNull()
   })
 
+  it("opens the keyboard help from a key pressed in a popup that is closing", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    renderShell(["/", "/sessions"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    // Base UI keeps a closed popup, and the focus inside it, mounted until its exit animation ends.
+    const popup = document.body.appendChild(document.createElement("div"))
+    popup.setAttribute("role", "dialog")
+    popup.setAttribute("data-closed", "")
+    const field = popup.appendChild(document.createElement("input"))
+    field.focus()
+    await user.keyboard("?")
+    expect(await screen.findByRole("dialog", { name: m.shortcuts_title() })).toBeInTheDocument()
+    popup.remove()
+  })
+
   it("opens a page by its G key with single-key shortcuts on, never while typing in a field", async () => {
     const user = userEvent.setup()
     libraryHost()

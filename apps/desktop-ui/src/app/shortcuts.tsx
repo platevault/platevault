@@ -73,8 +73,12 @@ function popupOpen(): boolean {
  */
 function shellMayHandleSingleKey(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return false
-  if (!getPreferences().singleKeyShortcuts || isTyping(event.target)) return false
-  if (event.target instanceof Element && event.target.closest(KEY_OWNING_WIDGETS)) return false
+  if (!getPreferences().singleKeyShortcuts) return false
+  // A popup that is closing (Base UI marks it `data-closed` until it unmounts) still holds focus for a moment; a key
+  // pressed then is the page's, not the vanishing popup's.
+  const closing = event.target instanceof Element && event.target.closest("[data-closed]") !== null
+  if (!closing && isTyping(event.target)) return false
+  if (!closing && event.target instanceof Element && event.target.closest(KEY_OWNING_WIDGETS)) return false
   return !modalOpen() && !popupOpen()
 }
 
