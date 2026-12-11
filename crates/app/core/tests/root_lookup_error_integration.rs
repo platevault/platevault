@@ -166,7 +166,7 @@ async fn seed_cross_root_move(
     )
     .await;
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review").await.expect("ready");
-    plans_repo::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok").await.expect("approve");
+    support::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok").await.expect("approve");
     (src, item_id)
 }
 
@@ -290,7 +290,7 @@ async fn seed_paused_two_item_plan(
         ids.push(insert_item(pool, plan_id, &item).await);
     }
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review").await.expect("ready");
-    plans_repo::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok").await.expect("approve");
+    support::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok").await.expect("approve");
     let run_id = Uuid::new_v4().to_string();
     apply_repo::cas_approved_to_applying(pool, plan_id, &run_id, "tok", 2, 2)
         .await
@@ -487,7 +487,7 @@ async fn seed_crashed_move(pool: &SqlitePool, plan_id: &str, root: &str) -> Stri
     )
     .await;
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review").await.expect("ready");
-    plans_repo::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok").await.expect("approve");
+    support::set_approved(pool, plan_id, "2026-07-13T00:00:00Z", "tok").await.expect("approve");
     let run_id = Uuid::new_v4().to_string();
     apply_repo::cas_approved_to_applying(pool, plan_id, &run_id, "tok", 1, 1)
         .await

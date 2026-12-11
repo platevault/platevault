@@ -93,6 +93,7 @@ targeting_resolver = { path = "../../targeting/resolver", features = ["test-fixt
 # enabled in production builds.
 app_core_inbox = { path = "../inbox" }
 persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
+persistence_plans = { path = "../../persistence/plans", features = ["test-fixture"] }
 persistence_lifecycle = { path = "../../persistence/lifecycle", features = ["test-fixture"] }
 persistence_sessions = { path = "../../persistence/sessions", features = ["test-fixture"] }
 

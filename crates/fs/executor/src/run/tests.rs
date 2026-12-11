@@ -38,6 +38,18 @@ impl ExecutorCallbacks for FakeCallbacks {
     }
 }
 
+/// Approval-time snapshot of the source as it is on disk now. The executor
+/// refuses an item without one (astro_plan-h1bjk).
+fn fresh_snapshot(source: Option<&Utf8Path>, root: Option<&Utf8Path>) -> CasSnapshot {
+    let abs = match (source, root) {
+        (Some(s), Some(r)) if s.is_relative() => r.join(s),
+        (Some(s), _) => s.to_path_buf(),
+        (None, _) => return CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+    };
+    crate::ops::cas_check::snapshot_from_metadata(&abs)
+        .unwrap_or(CasSnapshot { approved_mtime: None, approved_size_bytes: None })
+}
+
 fn make_move_item(id: &str, src: &Utf8Path, dst: &Utf8Path) -> ExecutorItem {
     ExecutorItem {
         id: id.to_owned(),
@@ -48,7 +60,7 @@ fn make_move_item(id: &str, src: &Utf8Path, dst: &Utf8Path) -> ExecutorItem {
         destination_path: Some(dst.to_path_buf()),
         library_root: None,
         destination_root: None,
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(Some(src), None),
         is_protected: false,
         requires_destructive_confirm: false,
         destructive_confirmed: false,
@@ -147,6 +159,7 @@ async fn destination_under_destination_root_is_allowed() {
 
     let mut item =
         make_move_item("item-1", Utf8Path::new("frame.fits"), Utf8Path::new("lights/frame.fits"));
+    item.cas_snapshot = fresh_snapshot(item.source_path.as_deref(), Some(&source_root));
     item.library_root = Some(source_root);
     item.destination_root = Some(view_root.clone());
 
@@ -181,7 +194,7 @@ fn make_archive_item(id: &str, src: &Utf8Path, archive_destination: &Utf8Path) -
         destination_path: None,
         library_root: None,
         destination_root: None,
-        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        cas_snapshot: fresh_snapshot(Some(src), None),
         is_protected: false,
         requires_destructive_confirm: false,
         destructive_confirmed: false,
@@ -253,6 +266,7 @@ async fn archive_destination_under_the_library_root_is_applied() {
         Utf8Path::new(".astro-plan-archive/p1/item-1-frame.fits"),
     );
     item.library_root = Some(root.clone());
+    item.cas_snapshot = fresh_snapshot(item.source_path.as_deref(), Some(&root));
 
     let callbacks = FakeCallbacks::default();
     let outcome = execute_plan(
@@ -414,6 +428,34 @@ async fn stale_source_triggers_pause() {
         }
         other => panic!("expected Paused, got {other:?}"),
     }
+}
+
+/// astro_plan-h1bjk: an approved item whose snapshot fields are NULL is refused
+/// at apply (paused as stale, source untouched), never applied unchecked.
+#[tokio::test]
+async fn missing_snapshot_is_refused_not_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let src = root.join("nosnap.fits");
+    std::fs::write(&src, b"data").unwrap();
+    let dst = root.join("dst.fits");
+
+    let mut item = make_move_item("item-nosnap", &src, &dst);
+    item.cas_snapshot = CasSnapshot { approved_mtime: None, approved_size_bytes: None };
+
+    let outcome = execute_plan(
+        vec![item],
+        &FakeCallbacks::default(),
+        &CancellationToken::new(),
+        &SkipSet::new(),
+        &RetryQueue::new(),
+    )
+    .await;
+    match outcome {
+        ApplyOutcome::Paused { reason, .. } => assert!(reason.contains("stale")),
+        other => panic!("expected Paused, got {other:?}"),
+    }
+    assert!(src.exists() && !dst.exists(), "the item must not be applied");
 }
 
 /// Callbacks that, on seeing `item-1` fail, clear the conflicting

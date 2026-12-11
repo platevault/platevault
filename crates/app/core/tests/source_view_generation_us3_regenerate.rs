@@ -134,7 +134,7 @@ async fn regenerate_reflects_removed_selection_with_zero_dangling_links() {
         strict: false,
     };
     let gen_resp = generate_source_view(db.pool(), &req).await.expect("generate_source_view");
-    plans_repo::set_approved(db.pool(), &gen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-us3")
+    support::set_approved(db.pool(), &gen_resp.plan_id, "2026-01-01T00:00:00Z", "tok-us3")
         .await
         .expect("set_approved");
     app_core::plan_apply::apply_plan(db.pool(), &bus, &gen_resp.plan_id, "tok-us3", None)
