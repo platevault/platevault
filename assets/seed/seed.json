@@ -83626,7 +83626,7 @@
       "ra_deg": 312.75,
       "dec_deg": 44.36666666666667,
       "v_mag": null,
-      "angular_size": null,
+      "angular_size": {"major_arcmin": 60.0, "minor_arcmin": 50.0, "pa_deg": null},
       "aliases": [
         {
           "alias": "IC 5070",
@@ -299954,7 +299954,7 @@
       "ra_deg": 314.6958333333333,
       "dec_deg": 44.330000000000005,
       "v_mag": null,
-      "angular_size": null,
+      "angular_size": {"major_arcmin": 120.0, "minor_arcmin": 100.0, "pa_deg": null},
       "aliases": [
         {
           "alias": "NGC 7000",
