@@ -577,6 +577,8 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   const withContributions =
     (...contributions: Record<string, unknown>[]) =>
     () => ({ ...coverage(), contributions: contributions.map(contribution) })
+  /** `project_get` for OPEN: a Project holding M 31 and one other subject, at revision 4. */
+  const record = (subjects: { id: string; targetId: string; designation: string; name: string | null }[] = [{ id: "ps1", targetId: "t-m31", designation: "M 31", name: null }]) => () => ({ ...OPEN, notes: null, closedAt: null, subjects, rigIds: [] })
   const pending = () => new Promise(() => undefined)
   const night = (date: string, rest: string) => `${formatNight(date)} · ${rest}`
 
@@ -618,9 +620,8 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(all).toHaveAccessibleName(m.menu_select_all())
       expect(boxes.map((b) => b.closest("label")?.textContent)).toEqual([night("2026-09-12", "Ha · 300 s"), night("2026-09-18", "Ha · 300 s"), night("2026-09-18", "Ha · 120 s")])
       expect(boxes.map((b) => b.closest("label")?.textContent).join(" ")).not.toContain("NaN")
-      // The first session starts picked; picking another for it adds that one alone.
-      await waitFor(() => expect(boxes[0]).toBeChecked())
-      await user.click(boxes[0]!)
+      // No session starts picked; picking one adds that one alone.
+      expect(boxes.some((b) => b.getAttribute("aria-checked") === "true")).toBe(false)
       await user.click(boxes[2]!)
       await waitFor(() => expect(lib.sent("project_preview_session_addition").map((c) => c.args.sessionId)).toContain("s-ha-3"))
       const add = within(dialog).getByRole("button", { name: m.session_add_session() })
@@ -648,7 +649,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const dialog = await openAdd(user)
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
       const all = sessionBoxes(dialog)[0]!
-      await waitFor(() => expect(all).toHaveAttribute("aria-checked", "mixed"))
+      expect(all).toHaveAttribute("aria-checked", "false")
       await user.click(all)
       expect(sessionBoxes(dialog).every((b) => b.getAttribute("aria-checked") === "true")).toBe(true)
       const add = within(dialog).getByRole("button", { name: m.target_add_sessions({ count: 3 }) })
@@ -757,26 +758,59 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
-    "says Select a session, not Reading, once every pick is cleared",
+    "adds the Target alone as a subject when no session is picked, and joins no session",
     async () => {
       const user = userEvent.setup()
-      host({
+      const other = { id: "ps0", targetId: "t-ngc7000", designation: "NGC 7000", name: "North America" }
+      const lib = host({
         targets_get: detail,
         library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
         library_session: librarySession,
-        project_list: () => [OPEN],
-        project_preview_session_addition: preview,
+        project_list: () => [{ ...OPEN, subjects: ["North America"] }],
+        project_get: record([other]),
+        project_set_subjects: () => ({ ...OPEN, revision: 5 }),
+        project_add_session: added(),
       })
       renderTarget()
       const dialog = await openAdd(user)
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
-      const [all, first] = sessionBoxes(dialog)
-      await waitFor(() => expect(first).toBeChecked())
-      await user.click(first!)
-      expect(all).toHaveAttribute("aria-checked", "false")
-      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      expect(sessionBoxes(dialog).some((b) => b.getAttribute("aria-checked") === "true")).toBe(false)
+      expect(within(dialog).queryByRole("button", { name: m.session_add_session() })).not.toBeInTheDocument()
+      const add = within(dialog).getByRole("button", { name: m.store_label_add_subject() })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      expect(within(dialog).getByText(m.home_adds_target_subject())).toBeInTheDocument()
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("project_set_subjects")).toHaveLength(1))
+      expect(lib.sent("project_set_subjects")[0]?.args).toEqual({
+        projectId: "p1",
+        expectedRevision: 4,
+        subjects: [{ targetId: "t-ngc7000", name: "North America" }, { targetId: "t-m31" }],
+      })
+      expect(lib.sent("project_add_session")).toHaveLength(0)
+      expect(lib.sent("project_preview_session_addition")).toHaveLength(0)
+      expect(await screen.findByText(m.target_subject_added({ project: "NGC 7000 HOO" }))).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "cannot add the Target as a subject of a Project that already has it",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        project_get: record(),
+        project_set_subjects: () => ({ ...OPEN, revision: 5 }),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      const add = within(dialog).getByRole("button", { name: m.store_label_add_subject() })
       await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_select_session())))
-      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.home_reading()))
+      expect(add).toHaveAttribute("aria-disabled", "true")
+      expect(lib.sent("project_set_subjects")).toHaveLength(0)
     },
     TEST_MS,
   )
@@ -822,14 +856,14 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         library_target_coverage: withContributions({ sessionId: "s-oiii", channel: "OIII", availability: "offline" }),
         library_session: librarySession,
         project_list: () => [OPEN],
+        project_get: record([]),
         project_preview_session_addition: preview,
       })
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_library() })
       expect(await within(box).findByText(`${m.coverage_captured()} 1h · ${m.status_usable()} 30m · ${m.status_unreviewed()} 20m · ${m.status_offline()}`)).toBeInTheDocument()
       const dialog = await openAdd(user)
-      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
-      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_no_available_session())))
+      expect(within(dialog).queryByRole("button", { name: m.session_add_session() })).not.toBeInTheDocument()
       const offline = within(dialog).getByRole("checkbox", { name: night("2026-09-12", `OIII · 300 s · ${m.status_offline()}`) })
       expect(offline).toHaveAttribute("aria-disabled", "true")
       expect(offline).not.toBeChecked()
@@ -839,7 +873,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
-    "offers a session with an available copy beside an offline one, and picks it over an offline-only session",
+    "offers a session with an available copy beside an offline one, and previews only the one picked",
     async () => {
       const user = userEvent.setup()
       const lib = host({
@@ -851,12 +885,14 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         ),
         library_session: librarySession,
         project_list: () => [OPEN],
+        project_get: record([]),
         project_preview_session_addition: preview,
       })
       renderTarget()
       const dialog = await openAdd(user)
       const mix = await within(dialog).findByRole("checkbox", { name: night("2026-09-20", "SII · 300 s") })
-      await waitFor(() => expect(mix).toBeChecked())
+      expect(mix).not.toBeChecked()
+      await user.click(mix)
       await waitFor(() => expect(lib.sent("project_preview_session_addition").map((c) => c.args.sessionId)).toEqual(["s-mix"]))
       expect(mix).not.toHaveAttribute("aria-disabled", "true")
       expect(within(dialog).getByRole("checkbox", { name: night("2026-09-12", `OIII · 300 s · ${m.status_offline()}`) })).toHaveAttribute("aria-disabled", "true")
@@ -895,6 +931,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         library_target_coverage: () => (fail ? refuse("persistence_failure") : coverage()),
         library_session: librarySession,
         project_list: () => [OPEN],
+        project_get: record([]),
         project_preview_session_addition: preview,
       })
       renderTarget()
@@ -902,13 +939,12 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(await within(box).findByRole("alert")).toBeInTheDocument()
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
-      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
-      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.target_no_sessions()))
-      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.home_reading()))
+      expect(within(dialog).queryByText(m.target_no_sessions())).not.toBeInTheDocument()
       fail = false
       const before = lib.sent("library_target_coverage").length
       await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(lib.sent("library_target_coverage").length).toBeGreaterThan(before))
+      await user.click(await within(dialog).findByRole("checkbox", { name: night("2026-09-12", "Ha · 300 s") }))
       await waitFor(() => expect(lib.sent("project_preview_session_addition")).toHaveLength(1))
       expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument()
     },
@@ -919,15 +955,13 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
     "reads as reading, not Not imaged yet, while coverage is still being read",
     async () => {
       const user = userEvent.setup()
-      host({ targets_get: detail, library_target_coverage: pending, project_list: () => [OPEN] })
+      host({ targets_get: detail, library_target_coverage: pending, project_list: () => [OPEN], project_get: record([]) })
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_library() })
       expect(within(box).getByText(m.common_loading())).toBeInTheDocument()
       expect(within(box).queryByRole("alert")).not.toBeInTheDocument()
       const dialog = await openAdd(user)
-      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
-      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.home_reading())))
-      expect(add).not.toHaveAccessibleDescription(expect.stringContaining(m.target_no_sessions()))
+      expect(within(dialog).queryByText(m.target_no_sessions())).not.toBeInTheDocument()
     },
     TEST_MS,
   )
@@ -949,21 +983,23 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const alert = await within(dialog).findByRole("alert")
       fail = false
       await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
-      expect(await within(dialog).findByRole("checkbox", { name: night("2026-09-12", "Ha · 300 s") })).toBeChecked()
+      const box = await within(dialog).findByRole("checkbox", { name: night("2026-09-12", "Ha · 300 s") })
+      expect(box).not.toBeChecked()
+      await user.click(box)
       await waitFor(() => expect(lib.sent("project_preview_session_addition")).toHaveLength(1))
     },
     TEST_MS,
   )
 
   it(
-    "reads Not imaged yet only when the coverage read succeeds with no sessions",
+    "offers Add subject when the coverage read succeeds with no sessions",
     async () => {
       const user = userEvent.setup()
-      host({ targets_get: detail, library_target_coverage: withContributions(), project_list: () => [OPEN] })
+      host({ targets_get: detail, library_target_coverage: withContributions(), project_list: () => [OPEN], project_get: record([]) })
       renderTarget()
       const dialog = await openAdd(user)
-      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
-      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_no_sessions())))
+      const add = within(dialog).getByRole("button", { name: m.store_label_add_subject() })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
     },
     TEST_MS,
   )

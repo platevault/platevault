@@ -9,10 +9,13 @@
  * library read refreshes, the dialog stays open with the choice, and the
  * previews read again.
  *
+ * With no session picked, Add subject adds the Target alone as a Project
+ * subject (`project_set_subjects`), and no session joins the Project.
+ *
  * Features never import each other (I6), so this is the Targets area's own
  * dialog over the same commands Library's session Add to Project uses.
  */
-import { useQueries, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ActionResult, library, type ProjectAdded, type ProjectAddition, type ProjectSummary, type TargetCoverage } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -79,31 +82,31 @@ export function AddToProjectDialog({
   const choices = useSessionChoices(m, coverage, open)
   const sessions = choices.state === "ready" ? choices.options : []
   const offered = sessions.filter((s) => !s.disabled && !values.saved.includes(s.value))
-  // Until the user picks, the first available session is picked, as the single choice was.
-  const chosen = values.sessionIds ?? offered.slice(0, 1).map((s) => s.value)
+  // No session starts picked: Add subject adds the Target alone.
+  const chosen = values.sessionIds ?? []
   const picked = offered.filter((s) => chosen.includes(s.value))
   const previews = useQueries({
     queries: picked.map((s) => ({ ...libraryQuery("projectPreviewSessionAddition", s.value, projectId), enabled: open && projectId !== "" })),
   })
+  const subjectOnly = picked.length === 0
+  const record = useQuery({ ...libraryQuery("projectGet", projectId), enabled: open && projectId !== "" && subjectOnly })
+  const targetId = coverage.data?.targetId
+  const isSubject = record.data?.subjects.some((s) => s.targetId === targetId) ?? false
   const additions = previews.flatMap((p) => (p.data ? [p.data] : []))
   const previewError = previews.find((p) => p.error)?.error
-  const ready = picked.length > 0 && additions.length === picked.length
+  const ready = subjectOnly ? !!record.data && !!targetId && !isSubject : additions.length === picked.length
   const project = projects.find((p) => p.id === projectId)
-  const label = picked.length > 1 ? m.target_add_sessions({ count: picked.length }) : m.session_add_session()
+  const label = subjectOnly ? m.store_label_add_subject() : picked.length > 1 ? m.target_add_sessions({ count: picked.length }) : m.session_add_session()
   const reason =
-    choices.state === "failed"
-      ? readFailure(m, choices.error)
-      : choices.state === "reading"
-        ? m.home_reading()
-        : sessions.length === 0
-          ? m.target_no_sessions()
-          : offered.length === 0
-            ? m.target_no_available_session()
-            : picked.length === 0
-              ? m.target_select_session()
-              : previewError
-                ? readFailure(m, previewError)
-                : m.home_reading()
+    subjectOnly
+      ? record.error
+        ? readFailure(m, record.error)
+        : isSubject
+          ? m.target_select_session()
+          : m.home_reading()
+      : previewError
+        ? readFailure(m, previewError)
+        : m.home_reading()
   const unavailable = !ready || !project ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
     <FormDialog
@@ -117,6 +120,13 @@ export function AddToProjectDialog({
         unavailable,
         run: async () => {
           if (!ready || !project) return
+          if (subjectOnly) {
+            const subjects = [...(record.data?.subjects ?? []).map((s) => ({ targetId: s.targetId, name: s.name })), { targetId: targetId! }]
+            const done = await library.projectSetSubjects(project.id, record.data!.revision, subjects)
+            await client.invalidateQueries({ queryKey: ["library"] })
+            if (done.ok) toast({ message: m.target_subject_added({ project: project.name }) })
+            return done
+          }
           const result = await addAll(client, additions, (ids) => set({ saved: [...values.saved, ...ids] }))
           if (result.ok) {
             const total = values.saved.length + picked.length
@@ -148,7 +158,7 @@ export function AddToProjectDialog({
         </p>
       ) : null}
       {choices.state === "failed" ? <ActionError message={reason} onRetry={choices.retry} /> : null}
-      {ready ? <KeyValueList items={additionItems(m, additions)} /> : null}
+      {ready ? <KeyValueList items={subjectOnly ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : additionItems(m, additions)} /> : null}
     </FormDialog>
   )
 }
