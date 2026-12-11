@@ -6435,10 +6435,12 @@
   "import_resplit_framings": "Separar de novo por enquadramento",
   "import_split_limits": "Divisão em sessões",
   "import_split_centre": "Limite do centro",
+  "import_split_not_applied": "Não aplicado",
   "import_split_rotation": "Limite de rotação",
   "import_split_settings": "Configurações: {value}",
   "import_split_use_settings": "Usar limites das Configurações",
   "import_split_settings_in_use": "Usando os limites de Configurações",
+  "import_split_apply": "Aplicar limites",
   "import_split_arcmin": [
     {
       "declarations": [

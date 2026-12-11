@@ -6009,10 +6009,12 @@
   "import_resplit_framings": "Re-split by framing",
   "import_split_limits": "Session split",
   "import_split_centre": "Centre limit",
+  "import_split_not_applied": "Not applied",
   "import_split_rotation": "Rotation limit",
   "import_split_settings": "Settings: {value}",
   "import_split_use_settings": "Use Settings limits",
   "import_split_settings_in_use": "Using Settings limits",
+  "import_split_apply": "Apply limits",
   "import_split_arcmin": [
     {
       "declarations": [

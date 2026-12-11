@@ -1,0 +1,201 @@
+/**
+ * Import review's split limits (LIB-FR-24, 064:113): the centre and rotation
+ * sliders recalculate the split live through `import_split_preview`, which
+ * saves nothing; Apply limits writes them at the review's revision; Cancel or
+ * a refused write keeps the last accepted limits; a failed preview can retry.
+ */
+import "@/test/jsdom-render"
+import { QueryClientProvider } from "@tanstack/react-query"
+import { type AnyRouter, createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, describe, expect, it } from "vitest"
+import type { ImportOperation_Serialize, ImportSession_Serialize, NativePathWire, SplitLimits } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { m } from "@/lib/i18n"
+import { importRoute } from "@/routes"
+import { ImportSheet } from "./import-sheet"
+
+const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+
+const session = (first: number, items: number[], framing: number | null, object: string): ImportSession_Serialize => ({
+  key: `k-${first}` as ImportSession_Serialize["key"],
+  items,
+  framing,
+  merged: false,
+  object,
+  filter: "Ha",
+  exposureSeconds: 300,
+  night: null,
+  target: null,
+  targetChosen: false,
+  recommended: null,
+})
+
+const TWO = [session(1, [1, 2], 1, "M42"), session(3, [3, 4], 2, "M42")]
+const ONE = [session(1, [1, 2, 3, 4], 1, "M42")]
+
+function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperation_Serialize {
+  return {
+    id: "imp-1",
+    sourceId: null,
+    sourcePath: encode("/Volumes/Card-1"),
+    sourceAvailability: "available",
+    mode: null,
+    state: "previewed",
+    revision: 3,
+    items: [],
+    destinations: [],
+    summary: { ready: 4, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
+    sessions: TWO,
+    splitLimits: { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 },
+    splitOverridden: false,
+    createdAt: "2026-10-29T10:00:00Z",
+    updatedAt: "2026-10-29T10:00:00Z",
+    settledAt: null,
+    ...over,
+  }
+}
+
+function renderReview() {
+  const root = createRootRoute({
+    component: () => (
+      <>
+        <Outlet />
+        <ImportSheet />
+      </>
+    ),
+  })
+  const tree = root.addChildren([createRoute({ getParentRoute: () => root, path: "/behind", component: () => <h1>behind</h1> }), importRoute(root, () => behind())])
+  const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/behind", "/import?import=imp-1&step=review"], initialIndex: 1 }) })
+  function behind(): AnyRouter["state"]["resolvedLocation"] {
+    return router.state.resolvedLocation
+  }
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
+  return userEvent.setup()
+}
+
+const conflict = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 4, successors: [], window: null, correction: null }
+const invalid = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null }
+
+/** The centre slider's range input, found from its field label: jsdom reads Base UI's visually hidden input as hidden and leaves its name empty. */
+const centre = async () => within((await screen.findByText(m.import_split_centre())).parentElement!).getByRole("slider", { hidden: true })
+const sessionRows = async () => within(await screen.findByRole("table", { name: m.import_review_sessions() })).getAllByRole("row").slice(1)
+/** One step right on the centre slider: 5′ to 5.5′. */
+const nudgeCentre = async () => fireEvent.keyDown(await centre(), { key: "ArrowRight" })
+
+afterEach(() => {
+  cleanup()
+  clearMocks()
+})
+
+describe("Import review split limits (LIB-FR-24)", () => {
+  it("recalculates the sessions live from the preview and writes nothing", async () => {
+    const calls: { command: string; args: unknown }[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") return importOp()
+      calls.push({ command, args })
+      if (command === "import_split_preview") return ONE
+      return null
+    })
+    renderReview()
+    expect(await sessionRows()).toHaveLength(2)
+    expect(await centre()).toHaveAttribute("aria-valuetext", m.import_split_arcmin({ count: 5, value: "5" }))
+    expect(screen.getByText(m.import_split_settings_in_use())).toBeInTheDocument()
+    await nudgeCentre()
+    await waitFor(async () => expect(await sessionRows()).toHaveLength(1))
+    expect(screen.getByText(m.import_split_not_applied())).toBeInTheDocument()
+    expect(calls.filter((c) => c.command === "import_split_preview").at(-1)?.args).toEqual({ id: "imp-1", limits: { maxCentreOffsetArcmin: 5.5, maxRotationDeg: 5 } })
+    expect(calls.some((c) => c.command === "import_set_split_limits")).toBe(false)
+    // A preview's sessions take no session choice until the limits apply.
+    expect(screen.queryByRole("checkbox", { name: /M42/ })).not.toBeInTheDocument()
+  })
+
+  it("applies the limits at the review's revision", async () => {
+    let applied: SplitLimits | null = null
+    const sets: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") return applied ? importOp({ revision: 4, sessions: ONE, splitLimits: applied, splitOverridden: true }) : importOp()
+      if (command === "import_split_preview") return ONE
+      if (command === "import_set_split_limits") {
+        sets.push(args)
+        applied = (args as { limits: SplitLimits }).limits
+        return importOp({ revision: 4, sessions: ONE, splitLimits: applied, splitOverridden: true })
+      }
+      return null
+    })
+    const user = renderReview()
+    await nudgeCentre()
+    await user.click(await screen.findByRole("button", { name: m.import_split_apply() }))
+    expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3, limits: { maxCentreOffsetArcmin: 5.5, maxRotationDeg: 5 } }])
+    expect(await screen.findByRole("button", { name: m.import_split_use_settings() })).toBeInTheDocument()
+    expect(screen.queryByText(m.import_split_not_applied())).not.toBeInTheDocument()
+    expect(await centre()).toHaveAttribute("aria-valuetext", m.import_split_arcmin({ count: 5.5, value: "5.5" }))
+  })
+
+  it("keeps the accepted limits on a refused write and on Cancel", async () => {
+    let reads = 0
+    mockIPC((command) => {
+      if (command === "import_status") {
+        reads += 1
+        return importOp({ revision: reads === 1 ? 3 : 4 })
+      }
+      if (command === "import_split_preview") return ONE
+      if (command === "import_set_split_limits") throw conflict
+      return null
+    })
+    const user = renderReview()
+    await nudgeCentre()
+    await user.click(await screen.findByRole("button", { name: m.import_split_apply() }))
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    await waitFor(() => expect(reads).toBeGreaterThan(1))
+    // The draft stays for another try; the import's own limits did not change.
+    const apply = await screen.findByRole("button", { name: m.import_split_apply() })
+    // The sheet has its own Cancel; this one sits beside Apply limits.
+    await user.click(within(apply.parentElement!.parentElement!).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(async () => expect(await sessionRows()).toHaveLength(2))
+    expect(await centre()).toHaveAttribute("aria-valuetext", m.import_split_arcmin({ count: 5, value: "5" }))
+    expect(screen.getByText(m.import_split_settings_in_use())).toBeInTheDocument()
+  })
+
+  it("names a failed preview and retries it", async () => {
+    let previews = 0
+    mockIPC((command) => {
+      if (command === "import_status") return importOp()
+      if (command === "import_split_preview") {
+        previews += 1
+        if (previews === 1) throw invalid
+        return ONE
+      }
+      return null
+    })
+    const user = renderReview()
+    await nudgeCentre()
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(m.action_failure_invalid_input())
+    await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(async () => expect(await sessionRows()).toHaveLength(1))
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
+  it("returns an import with its own limits to the Settings default", async () => {
+    const sets: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") return importOp({ splitLimits: { maxCentreOffsetArcmin: 12, maxRotationDeg: 3 }, splitOverridden: true })
+      if (command === "import_set_split_limits") {
+        sets.push(args)
+        return importOp({ revision: 4 })
+      }
+      return null
+    })
+    const user = renderReview()
+    expect(await centre()).toHaveAttribute("aria-valuetext", m.import_split_arcmin({ count: 12, value: "12" }))
+    await user.click(await screen.findByRole("button", { name: m.import_split_use_settings() }))
+    expect(sets).toEqual([{ id: "imp-1", expectedRevision: 3, limits: null }])
+  })
+})
