@@ -91,7 +91,7 @@ export function useLocationRows(): { rows: LocationRow[] | null; error: unknown;
     for (const scan of scans) void scan.refetch()
   }
   const retryFootprints = () => void footprints.refetch()
-  const footprintError = footprints.isError && !footprints.data ? footprints.error : null
+  const footprintError = footprints.isError ? footprints.error : null
   const failed = locations.error ?? scans.find((scan) => scan.isError)?.error ?? null
   if (!locations.data || scans.some((scan) => scan.data === undefined)) return { rows: null, error: failed, retry, footprintError, retryFootprints }
   // A footprint read that has not answered or failed leaves its cells unknown; the rows still list.
@@ -322,8 +322,8 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
     ...(frames
       ? [
           // Unknown until the footprint read answers, never zero.
-          { id: "frames", className: TIGHT, header: m.location_col_frames(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.frameCount ?? null, cell: (r: LocationRow) => (r.footprint ? formatCount(r.footprint.frameCount) : r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : <UnknownValue />) },
-          { id: "footprint", className: TIGHT, header: m.location_col_footprint(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.footprintBytes ?? null, cell: (r: LocationRow) => (r.footprint ? formatBytes(r.footprint.footprintBytes) : r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : <UnknownValue />) },
+          { id: "frames", className: TIGHT, header: m.location_col_frames(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.frameCount ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatCount(r.footprint.frameCount) : <UnknownValue />) },
+          { id: "footprint", className: TIGHT, header: m.location_col_footprint(), align: "right" as const, sortValue: (r: LocationRow) => r.footprint?.footprintBytes ?? null, cell: (r: LocationRow) => (r.footprintFailed ? <UnknownValue label={m.location_footprint_not_read()} /> : r.footprint ? formatBytes(r.footprint.footprintBytes) : <UnknownValue />) },
         ]
       : []),
     ...(space
