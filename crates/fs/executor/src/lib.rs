@@ -25,6 +25,6 @@ pub mod update_view;
 
 pub use failure::{PlanItemFailure, RollbackOutcome};
 pub use run::{
-    ApplyOutcome, CancellationToken, ExecutorCallbacks, ItemProgressEvent, RunConfig,
+    ApplyOutcome, CancellationToken, ExecutorCallbacks, ItemProgressEvent, ItemStart, RunConfig,
     TerminalCounts,
 };
