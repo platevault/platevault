@@ -996,6 +996,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
 /// so Apply refuses before it builds and the source value never reaches
 /// the tool (D-W123).
 fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<ApplyBlocker>) {
+    let route = correction_route(inputs);
     for entry in &mut plan.entries {
         let Some(corrected) = inputs.corrected.get(&entry.source_id) else { continue };
         let Some(source) = inputs.sources.get(&entry.source_id) else { continue };
@@ -1008,10 +1009,12 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             .to_path_buf()
             .map_or(Ok(()), |path| patched_copy::check(&path, corrected.format, &changes));
         match checked {
-            Ok(()) => {
-                entry.placement = EntryPlacement::Copy;
-                entry.patch = Some(HeaderPatch { format: corrected.format, changes });
-            }
+            Ok(()) => match route {
+                crate::CorrectionRoute::PatchedCopies => {
+                    entry.placement = EntryPlacement::Copy;
+                    entry.patch = Some(HeaderPatch { format: corrected.format, changes });
+                }
+            },
             Err(refused) => blockers.push(ApplyBlocker::CorrectionUndeliverable {
                 session_id: corrected.session_id,
                 path: source.path.clone(),
@@ -1020,6 +1023,16 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             }),
         }
     }
+}
+
+/// The route Apply delivers corrected values by: the Project's profile's
+/// `correction_route`, the same field the Applications page shows, or the
+/// default when the Project has no profile.
+fn correction_route(inputs: &ApplyInputs) -> crate::CorrectionRoute {
+    inputs
+        .profile
+        .as_ref()
+        .map_or_else(crate::CorrectionRoute::default, |profile| profile.correction_route)
 }
 
 /// The processing location as a real folder, and the Project folder in it.
@@ -2548,6 +2561,7 @@ mod tests {
             kind: ProfileKind::Generic,
             executable: None,
             args: Vec::new(),
+            correction_route: crate::CorrectionRoute::default(),
             capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
             revision: 1,
             created_at: String::new(),
@@ -2622,6 +2636,20 @@ mod tests {
     fn symlinks_mode_without_a_profile_meets_no_input_write_refusal() {
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(blockers_with(temp.path(), ViewMode::Symlinks, None), Vec::new());
+    }
+
+    /// Apply delivers corrections by the Project's profile's
+    /// `correction_route`, the field the Applications page shows, and by
+    /// the default route only when the Project has no profile.
+    #[test]
+    fn apply_takes_the_correction_route_of_the_projects_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = profile(InputBehavior::ReadOnly, true);
+        let shown = profile.correction_route;
+        let with = ApplyInputs { profile: Some(profile), ..inputs(temp.path(), ViewMode::Copies) };
+        assert_eq!(correction_route(&with), shown);
+        let without = inputs(temp.path(), ViewMode::Copies);
+        assert_eq!(correction_route(&without), crate::CorrectionRoute::default());
     }
 
     fn inputs(parent: &Path, mode: ViewMode) -> ApplyInputs {

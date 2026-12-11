@@ -197,8 +197,9 @@ fn circular_difference(left: f64, right: f64, period: f64) -> f64 {
     difference.min(period - difference)
 }
 
-/// Capture order: `DATE-OBS`, frames without one last, then file name, then id.
-fn capture_order(frames: &[Frame<'_>]) -> Vec<usize> {
+/// Capture order: `DATE-OBS` (else `DATE-LOC`), frames without one last, then
+/// file name, then id.
+pub(super) fn capture_order(frames: &[Frame<'_>]) -> Vec<usize> {
     let instants: Vec<_> = frames.iter().map(|frame| capture_instant(frame.metadata)).collect();
     let mut order: Vec<usize> = (0..frames.len()).collect();
     order.sort_by(|&left, &right| {

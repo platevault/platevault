@@ -372,9 +372,12 @@ pub struct CopyBasis {
 pub enum HeldFrameState {
     /// The copy is live: not Retired and not Trashed.
     Resolved,
-    /// The copy is history only (its location retired, or it was Trashed). The
-    /// Project keeps holding it by name; no decision transfers to a new copy.
+    /// The copy is history only (its location retired). The Project keeps
+    /// holding it by name; no decision transfers to a new copy.
     Unresolved,
+    /// The frame went to the OS Trash. The Project still lists it, marked
+    /// "Trashed" (LIB-FR-18); like Unresolved, no decision transfers.
+    Trashed,
 }
 
 /// One copy a Project holds and whether it resolves to a live frame.

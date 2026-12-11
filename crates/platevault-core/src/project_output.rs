@@ -637,6 +637,20 @@ impl Library {
         self.catalog().project_outputs(project_id).await
     }
 
+    /// The Project's `Processing/` folder as its record names it, where the
+    /// file picker for Copy to Output starts; `None` until the Project has a
+    /// processing location. The folder need not exist yet.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; catalog errors.
+    pub async fn project_processing_folder(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<PathBuf>, LibraryError> {
+        let basis = self.catalog().output_basis(project_id).await?;
+        Ok(Place::of(&basis)?.map(|place| place.processing()))
+    }
+
     /// Every generated master the Project's `Processing/` offered, hidden ones
     /// included and listed as hidden (J26 S8-S9c, RES-FR-11, CAL-FR-06). A dark
     /// or bias carries its age and Old flag from the capture date recorded

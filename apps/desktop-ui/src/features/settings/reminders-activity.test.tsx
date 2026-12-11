@@ -1,0 +1,225 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Activity, running work and reminders (astro_plan-cge93): J28 S5/S6 archives
+// in the status bar and Activity, J29 S14 the confirmation before the default
+// site takes the reminders, PLAN-FR-06 the default lead time and reminder state.
+import { createMemoryHistory } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import type { ActivityOperation, ObservingSite, ReminderStatus_Serialize } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
+import { m } from "@/lib/i18n"
+import { createAppRouter } from "@/routes"
+import { catalog, settingsHost } from "./__fixtures__/settings-host"
+
+const TEST_MS = 30_000
+
+function site(id: string, name: string): ObservingSite {
+  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+}
+
+function operation(over: Partial<ActivityOperation>): ActivityOperation {
+  return { id: "op-1", kind: "project_archive", status: "running", startedAt: "2026-12-11T08:00:00Z", settledAt: null, itemOutcomes: [], progress: null, reasons: [], action: null, subject: { kind: "project", id: "p1", label: "NGC 7000" }, retry: null, ...over }
+}
+
+const status: ReminderStatus_Serialize = {
+  schedulerRunning: true,
+  permission: { state: "granted" },
+  appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
+  subscriptions: [],
+  upcoming: [],
+  deliveries: [],
+}
+
+/** The settings host with the commands this page reads answered from `over`. */
+function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }; failFeedAfter?: number }) {
+  const host = settingsHost(catalog({ sites: over.sites ?? [], defaultSiteId: over.defaultSiteId ?? null, settingsRevision: 3 }))
+  let running = 0
+  mockIPC((command, args) => {
+    switch (command) {
+      case "activity_list_operations": {
+        host.calls.push({ command, args: args as Record<string, unknown> })
+        // The feed is one newest-first page, as the library cuts it.
+        const { offset, limit } = args as { offset: number; limit: number }
+        return (over.feed ?? []).slice(offset, offset + limit)
+      }
+      case "activity_running_operations":
+        host.calls.push({ command, args: args as Record<string, unknown> })
+        running += 1
+        if (over.failFeedAfter !== undefined && running > over.failFeedAfter) throw { kind: "persistence_failure", message: "unreadable" }
+        return (over.feed ?? []).filter((op) => op.status === "running")
+      case "planning_reminder_status":
+        host.calls.push({ command, args: args as Record<string, unknown> })
+        return over.reminders ?? status
+      case "planning_reminder_lead_time":
+        return over.lead ?? { leadMinutes: 720, revision: 4 }
+      case "planning_save_reminder_lead_time": {
+        host.calls.push({ command, args: args as Record<string, unknown> })
+        const { leadMinutes } = args as { leadMinutes: number }
+        return { leadMinutes, revision: 5 }
+      }
+      default:
+        return host.handler(command, args)
+    }
+  })
+  return host
+}
+
+function renderAt(url: string) {
+  render(<AppRoot router={createAppRouter(createMemoryHistory({ initialEntries: [url] }))} client={createQueryClient()} />)
+  return userEvent.setup()
+}
+
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Element.prototype.scrollIntoView = () => {}
+})
+afterAll(() => {
+  globalThis.ResizeObserver = original.resizeObserver
+  Element.prototype.scrollIntoView = original.scrollIntoView
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  localStorage.clear()
+  cleanup()
+  clearMocks()
+})
+
+describe("Activity and running work", () => {
+  it(
+    "names a running archive in the status bar and lists archives with their item counts and reminders as sent, not delivered (J28 S5, S6)",
+    async () => {
+      const interrupted = operation({
+        id: "op-2",
+        kind: "transfer",
+        status: "interrupted",
+        settledAt: "2026-12-11T08:05:00Z",
+        subject: null,
+        itemOutcomes: [
+          { item: "a", path: "/a" as never, locationId: "l", outcome: "succeeded", reason: null },
+          { item: "b", path: "/b" as never, locationId: "l", outcome: "failed", reason: null },
+          { item: "c", path: "/c" as never, locationId: "l", outcome: "skipped", reason: null },
+        ],
+      })
+      const reminders: ReminderStatus_Serialize = {
+        ...status,
+        deliveries: [
+          { windowKey: "w1", targetId: "t", siteId: "s", siteName: "Backyard", windowStartUtc: "2026-12-11T20:00:00Z", windowEndUtc: "2026-12-11T23:00:00Z", night: "2026-12-11", dueAt: "2026-12-11T08:00:00Z", state: "submitted", reason: null, createdAt: "2026-12-11T08:00:00Z", updatedAt: "2026-12-11T08:01:00Z" },
+        ],
+      }
+      serve({ feed: [operation({}), interrupted], reminders })
+      renderAt("/activity")
+
+      const bar = await screen.findByRole("contentinfo")
+      const running = await waitFor(() => {
+        const group = bar.querySelector('[data-status-work="archive"]')
+        expect(group).not.toBeNull()
+        return group as HTMLElement
+      })
+      expect(within(running).getByText(m.op_archive_title({ name: "NGC 7000" }))).toBeInTheDocument()
+      expect(within(running).queryByRole("button", { name: new RegExp(m.verb_cancel()) })).toBeNull()
+
+      const transfer = (await screen.findByText(m.activity_transfer())).closest("tr") as HTMLElement
+      expect(within(transfer).getByText(m.status_interrupted())).toBeInTheDocument()
+      expect(within(transfer).getByText(m.activity_item_counts({ done: "1", failed: "1", skipped: "1" }))).toBeInTheDocument()
+
+      const reminder = (await screen.findByText(new RegExp(m.activity_reminder()))).closest("tr") as HTMLElement
+      expect(within(reminder).getByText(m.activity_reminder_submitted())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+})
+
+describe("Running work reads", () => {
+  it(
+    "shows a running archive behind twenty newer records in the status bar",
+    async () => {
+      const newer = Array.from({ length: 25 }, (_, i) => operation({ id: `done-${i}`, kind: "transfer", status: "succeeded", startedAt: `2026-12-11T09:${String(i).padStart(2, "0")}:00Z`, settledAt: "2026-12-11T10:00:00Z" }))
+      serve({ feed: [...newer, operation({ id: "old-run" })] })
+      renderAt("/activity")
+      const bar = await screen.findByRole("contentinfo")
+      await waitFor(() => expect(bar.querySelector('[data-status-work="archive"]')).not.toBeNull(), { timeout: 10_000 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "says the running work is unknown, with its own Retry, once the read fails; the old archive is not left standing",
+    async () => {
+      serve({ feed: [operation({})], failFeedAfter: 1 })
+      renderAt("/activity")
+      const bar = await screen.findByRole("contentinfo")
+      await waitFor(() => expect(bar.querySelector('[data-status-work="archive"]')).not.toBeNull())
+      await waitFor(() => expect(bar.querySelector('[data-status-work="failed"]')).not.toBeNull(), { timeout: 15_000 })
+      expect(bar.querySelector('[data-status-work="archive"]')).toBeNull()
+      expect(within(bar.querySelector('[data-status-work="failed"]') as HTMLElement).getByRole("button", { name: new RegExp(m.verb_retry()) })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "does not poll the full feed or the reminder plans while Activity is open",
+    async () => {
+      const host = serve({ feed: [operation({})] })
+      renderAt("/activity")
+      await screen.findByText(m.op_archive_title({ name: "NGC 7000" }), undefined, { timeout: 10_000 })
+      const count = (command: string) => host.calls.filter((c) => c.command === command).length
+      const before = [count("activity_list_operations"), count("planning_reminder_status")]
+      await new Promise((resolve) => setTimeout(resolve, 7000))
+      expect([count("activity_list_operations"), count("planning_reminder_status")]).toEqual(before)
+    },
+    TEST_MS,
+  )
+})
+
+describe("Settings › Observing sites › reminders", () => {
+  it(
+    "confirms the default site before the reminders move, and sends nothing on cancel (J29 S14)",
+    async () => {
+      const host = serve({ sites: [site("b", "Backyard"), site("r", "Remote site")], defaultSiteId: "b" })
+      const user = renderAt("/settings/sites")
+      const row = (await screen.findByRole("rowheader", { name: "Remote site" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Remote site/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_make_default()}`) }))
+      const confirm = await screen.findByRole("alertdialog")
+      expect(within(confirm).getByText(m.site_make_default_title({ name: "Remote site" }))).toBeInTheDocument()
+      expect(within(confirm).getByText(m.settings_joined({ first: m.settings_default_named({ name: "Remote site" }), second: m.site_reminders_change({ from: "Backyard", to: "Remote site" }) }))).toBeInTheDocument()
+      await user.click(within(confirm).getByRole("button", { name: m.verb_cancel() }))
+      expect(host.sent("planning_set_default_site")).toEqual([])
+      const pill = screen.getByText(m.status_default_site())
+      expect(pill.closest("tr")?.querySelector("th")?.textContent).toBe("Backyard")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves the default lead time from a preset over its own revision, and counts reminders by state",
+    async () => {
+      const subscription = { targetId: "t", siteId: "b", siteName: "Backyard", siteRevision: 1, settingsRevision: 3, criteria: {} as never, leadMinutes: 720, state: "blocked" as const, blockReason: "permission_denied" as const, actions: [], revision: 1, activatedAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" }
+      const host = serve({ sites: [site("b", "Backyard")], defaultSiteId: "b", reminders: { ...status, permission: { state: "denied" }, subscriptions: [subscription, { ...subscription, targetId: "u", state: "disabled" as const, blockReason: null }] } })
+      const user = renderAt("/settings/sites")
+      expect(await screen.findByText(m.plan_lead_hours({ count: 12 }))).toBeInTheDocument()
+      expect(screen.getByText(m.targets_permission_denied())).toBeInTheDocument()
+      const off = screen.getByText(m.status_off())
+      expect(off.nextElementSibling?.textContent ?? off.parentElement?.textContent).toContain("1")
+      const reminders = screen.getByRole("heading", { name: m.plan_reminders() }).closest("section") as HTMLElement
+      await user.click(within(reminders).getByRole("button", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      within(dialog).getByRole("combobox", { name: m.plan_reminder_lead() }).focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: m.plan_lead_days({ count: 1 }) }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(host.sent("planning_save_reminder_lead_time")).toEqual([{ leadMinutes: 1440, expectedRevision: 4 }]))
+    },
+    TEST_MS,
+  )
+})
