@@ -26,7 +26,7 @@ use uuid::Uuid;
 use persistence_library::ReadSnapshot;
 
 use crate::goal_grades::{
-    grade_night, next_good_night, open_project_goals, unfinished_goals, GoalGrade,
+    grade_night, next_good_night, open_project_goals, stored_criteria, unfinished_goals, GoalGrade,
     HomePlanningUnavailable, NextGoodNight, UnfinishedGoal,
 };
 use crate::library::{blocking, Library};
@@ -68,8 +68,8 @@ pub struct TonightWindow {
     pub window: ObservingWindow,
 }
 
-/// Home's Tonight section. Without a default site, or with one but without
-/// Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+/// Home's Tonight section. Without a default site, or on Home when the
+/// library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
 /// `nextGoodNight` are absent, `goals` and `windows` are empty and
 /// `unavailableReason` names what is missing, the site first; `site` and
 /// `timeZone` name the default site when there is one.
@@ -145,8 +145,8 @@ struct ReadyInputs {
 }
 
 async fn tonight_inputs(snapshot: &mut ReadSnapshot) -> Result<TonightInputs, LibraryError> {
-    // The site and criteria first: without them nothing else is read, so an
-    // unreadable Project or Target cannot mask NoSite or NoCriteria.
+    // The site and criteria first: without a site nothing else is read, so an
+    // unreadable Project or Target cannot mask NoSite.
     let (site, criteria) = match home_planning(snapshot).await? {
         HomePlanning::Ready(site, criteria) => (site, criteria),
         HomePlanning::Unavailable(reason, site) => {
@@ -258,7 +258,7 @@ impl Library {
     /// Which of `targets` have a window tonight at the default site under
     /// Home's stored criteria: [`Tonight::has_window`] for these Targets
     /// alone, without grading a goal or searching for the next good night.
-    /// None without a default site or criteria, where Tonight has no window.
+    /// None without a default site, where Tonight has no window.
     ///
     /// # Errors
     /// As [`Self::tonight`].
@@ -286,7 +286,7 @@ impl Library {
 }
 
 /// What [`Library::tonight_window_targets`] reads, from `snapshot`; none
-/// without a default site or criteria.
+/// without a default site.
 async fn window_target_inputs(
     snapshot: &mut ReadSnapshot,
     targets: &BTreeSet<Uuid>,
@@ -305,22 +305,19 @@ async fn window_target_inputs(
 type WindowTargetInputs =
     Option<(ObservingSite, PlanCriteria, Vec<TargetRecord>, Vec<(Band, MoonAvoidanceCurve)>)>;
 
-/// The default site and Home's stored criteria Tonight is computed under,
-/// or what is missing, the site first.
+/// The default site and the library criteria Tonight is computed under, or
+/// that the site is missing; unreadable criteria are an error.
 async fn home_planning(snapshot: &mut ReadSnapshot) -> Result<HomePlanning, LibraryError> {
     // The site before the criteria: with no site, unreadable criteria are
     // never decoded, so NoSite wins.
     let Some(site) = snapshot.default_site().await? else {
         return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None));
     };
-    Ok(match snapshot.home_criteria().await?.criteria {
-        Some(criteria) => HomePlanning::Ready(site, criteria),
-        None => HomePlanning::Unavailable(HomePlanningUnavailable::NoCriteria, Some(site)),
-    })
+    Ok(HomePlanning::Ready(site, stored_criteria(snapshot.home_criteria().await?.criteria)?))
 }
 
-/// What Tonight is computed under: the default site and Home's criteria,
-/// or why it has none, with the default site when there is one.
+/// What Tonight is computed under: the default site and the library
+/// criteria, or why it has none, with the default site when there is one.
 enum HomePlanning {
     Ready(ObservingSite, PlanCriteria),
     Unavailable(HomePlanningUnavailable, Option<ObservingSite>),

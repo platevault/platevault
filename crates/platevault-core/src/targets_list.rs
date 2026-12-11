@@ -20,7 +20,7 @@ use persistence_library::ReadSnapshot;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::goal_grades::{band_grade, MoonKey};
+use crate::goal_grades::{band_grade, stored_criteria, MoonKey};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext, TargetNight};
 use crate::rig::rig_in;
@@ -111,8 +111,8 @@ impl Library {
     /// with the night's planning values at the planning site (the query's,
     /// else the default site) under Home's stored criteria, sorted with
     /// unknown values last, and the Moon and darkness window once for the
-    /// toolbar. Without a site or the criteria the rows still list, their
-    /// planning values unknown with the reason, the site first. With rigs
+    /// toolbar. Without a site the rows still list, their
+    /// planning values unknown with the reason. With rigs
     /// selected each row carries one Fit per rig and the Filters strip is the
     /// union of their bands. Read-only.
     ///
@@ -126,7 +126,7 @@ impl Library {
         query.preset.map_or(Ok(()), |preset| offer(preset, &rigs, &strip))?;
         let stored_criteria = self.planning_criteria(query.project_id).await?;
         let planning =
-            self.targets_planning(query.site_id, query.criteria.or(stored_criteria)).await?;
+            self.targets_planning(query.site_id, query.criteria.unwrap_or(stored_criteria)).await?;
         let planning_unavailable = planning.as_ref().err().copied();
         if query.show == TargetsShow::Browse
             && query.catalogues.is_empty()
@@ -140,7 +140,7 @@ impl Library {
                 needs_catalogue_or_preset: true,
                 total: 0,
                 rows: Vec::new(),
-                stored_criteria,
+                stored_criteria: Some(stored_criteria),
                 rigs,
                 bands: strip,
             });
@@ -210,7 +210,7 @@ impl Library {
             needs_catalogue_or_preset: false,
             total,
             rows: rows.into_iter().skip(offset).take(limit).map(|listed| listed.row).collect(),
-            stored_criteria,
+            stored_criteria: Some(stored_criteria),
             rigs,
             bands: strip,
         })
@@ -462,18 +462,17 @@ impl Library {
     }
 
     /// The planning site (the query's, else the default site) with the
-    /// criteria to plan under, or why the night's planning values are
-    /// unknown, the site first.
+    /// criteria to plan under, or `NoSite` when there is none.
     async fn targets_planning(
         &self,
         site_id: Option<Uuid>,
-        criteria: Option<PlanCriteria>,
+        criteria: PlanCriteria,
     ) -> Result<Result<(ObservingSite, PlanCriteria), PlanningUnknownReason>, LibraryError> {
-        Ok(match (self.planning_site(site_id).await?, criteria) {
-            (None, _) => Err(PlanningUnknownReason::NoSite),
-            (Some(_), None) => Err(PlanningUnknownReason::NoCriteria),
-            (Some(site), Some(criteria)) => Ok((site, criteria)),
-        })
+        Ok(self
+            .planning_site(site_id)
+            .await?
+            .map(|site| (site, criteria))
+            .ok_or(PlanningUnknownReason::NoSite))
     }
 
     /// The stored criteria a list plans under: Home's, for a Project's list
@@ -483,8 +482,8 @@ impl Library {
     async fn planning_criteria(
         &self,
         _project_id: Option<Uuid>,
-    ) -> Result<Option<PlanCriteria>, LibraryError> {
-        Ok(self.home_criteria().await?.criteria)
+    ) -> Result<PlanCriteria, LibraryError> {
+        stored_criteria(self.home_criteria().await?.criteria)
     }
 
     /// The Show mode's records: My targets' saved records, else the chosen
