@@ -48,6 +48,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Serialize {

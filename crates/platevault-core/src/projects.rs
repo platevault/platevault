@@ -92,7 +92,7 @@ impl Library {
     /// record.
     pub async fn project_inputs(&self, id: Uuid) -> Result<ProjectInputs, LibraryError> {
         let catalog = self.catalog();
-        let desired = catalog.project_desired(id).await?;
+        let (desired, held_frames) = catalog.project_desired_and_held_frames(id).await?;
         let workflow = catalog.workflow_settings().await?.0;
         let keywords =
             desired.settings.keywords.clone().unwrap_or_else(|| workflow.keywords.clone());
@@ -105,7 +105,6 @@ impl Library {
         let panel_offers = crate::project_groups::panel_offers(&desired.groups, &workflow.framing);
         let pending = catalog.project_pending_changes(id).await?;
         let suggestions = catalog.project_suggestions(id).await?;
-        let held_frames = catalog.project_held_frames(id).await?;
         Ok(ProjectInputs {
             desired,
             keywords,

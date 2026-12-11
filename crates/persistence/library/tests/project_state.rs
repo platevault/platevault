@@ -476,3 +476,78 @@ async fn changed_bytes_at_a_new_path_are_a_new_offer() {
 
     world.catalog.close().await.unwrap();
 }
+
+async fn raw(world: &World) -> SqliteConnection {
+    SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&world.fx.db))
+        .await
+        .unwrap()
+}
+
+fn desired_copies(desired: &platevault_model::ProjectDesired) -> BTreeSet<Uuid> {
+    desired.captures.iter().flat_map(|c| c.copies.iter().map(|copy| copy.asset_id)).collect()
+}
+
+fn held_copies(held: &[platevault_model::HeldFrame]) -> BTreeSet<Uuid> {
+    held.iter().map(|frame| frame.asset_id).collect()
+}
+
+/// astro_plan-d3t9w: the held copies and `desired.captures` come from one
+/// snapshot. A second connection removes the session and commits between the
+/// two reads; the snapshot still names the same copies on both sides, where a
+/// fresh snapshot (as two separate reads would take) disagrees.
+#[tokio::test]
+async fn held_frames_and_desired_read_one_snapshot() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let (project, session) = held(&world).await;
+    let mut conn = raw(&world).await;
+
+    let mut snapshot = conn.begin().await.unwrap();
+    let desired = persistence_library::read_desired(&mut snapshot, project).await.unwrap();
+    assert!(!desired_copies(&desired).is_empty(), "{desired:#?}");
+    catalog.remove_project_sessions(project, desired.revision, &[session]).await.unwrap();
+    let held = persistence_library::read_held_frames(&mut snapshot, project).await.unwrap();
+    assert_eq!(held_copies(&held), desired_copies(&desired), "one snapshot agrees");
+    snapshot.rollback().await.unwrap();
+
+    // Control: a fresh snapshot sees the removal, so two reads would disagree.
+    let mut fresh = conn.begin().await.unwrap();
+    let after = persistence_library::read_held_frames(&mut fresh, project).await.unwrap();
+    assert!(after.is_empty(), "{after:?}");
+    fresh.rollback().await.unwrap();
+    conn.close().await.unwrap();
+
+    let (desired, held) = catalog.project_desired_and_held_frames(project).await.unwrap();
+    assert_eq!(held_copies(&held), desired_copies(&desired));
+    assert!(held.is_empty(), "{held:?}");
+    world.catalog.close().await.unwrap();
+}
+
+/// astro_plan-d3t9w: a stored availability no state names is a corrupt record,
+/// never a live (Resolved) copy, even in an active location.
+#[tokio::test]
+async fn an_invalid_stored_availability_is_a_persistence_failure() {
+    let world = world().await;
+    let (project, _) = held(&world).await;
+    let mut conn = raw(&world).await;
+    let changed = sqlx::query(
+        "UPDATE assets SET availability = 'misplaced' WHERE id IN \
+         (SELECT asset_id FROM project_capture_copies WHERE project_id = ?1)",
+    )
+    .bind(project.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert!(changed > 0);
+    let lifecycles: Vec<String> = sqlx::query_scalar("SELECT DISTINCT lifecycle FROM locations")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(lifecycles, ["active"], "the copies' location is active");
+
+    let error = persistence_library::read_held_frames(&mut conn, project).await.unwrap_err();
+    assert!(matches!(error, platevault_model::LibraryError::PersistenceFailure(_)), "{error:?}");
+    conn.close().await.unwrap();
+    world.catalog.close().await.unwrap();
+}

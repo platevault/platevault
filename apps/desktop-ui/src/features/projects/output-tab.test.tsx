@@ -42,6 +42,7 @@ const INPUTS: ProjectInputs_Serialize = {
   suggestions: [],
   panels: [],
   panelOffers: [],
+  heldFrames: [],
 }
 
 const file = (name: string, over: Partial<OutputObservation_Serialize> = {}): OutputObservation_Serialize => ({
