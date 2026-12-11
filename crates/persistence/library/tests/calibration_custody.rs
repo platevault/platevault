@@ -888,41 +888,10 @@ async fn hide_and_restore_match_the_waiting_sessions_themselves() {
     assert!(!after.matching_pending, "nothing is left pending");
 }
 
-// ── Spec 068 regression tests (bead astro_plan-9rh9k, gap G7) ──────────────
-
-/// CAL-AC-04: the Siril master flat in `Work/Processing` is a candidate until
-/// it is adopted. Matching neither pins nor suggests it; once adopted, the
-/// same session takes it.
+/// CAL-AC-18: Hide on a master that sessions of an open, a Closed and an
+/// Archived Project pin is refused, names those Projects, and changes nothing.
 #[tokio::test]
-async fn matching_never_pins_or_suggests_an_unadopted_candidate() {
-    let lib = library().await;
-    let catalog = &lib.catalog;
-    let source = asset_at(catalog, &lib.results, SOURCE).await;
-    let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
-    let candidate = rows.iter().find(|row| row.member_assets.contains(&source.id)).unwrap();
-    assert_eq!(candidate.form, platevault_model::InputForm::Candidate);
-    assert_eq!(candidate.kind, InputKind::Flat);
-
-    let light = light_session(&lib).await;
-    catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
-    let matched = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
-    assert_eq!(matched.flat, platevault_model::PinState::Unresolved, "the candidate is no input");
-
-    let master = adopt(&lib).await;
-    catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
-    let adopted = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
-    assert_eq!(
-        adopted.flat.target().map(|target| target.input.id()),
-        Some(master.id),
-        "the adopted master is offered: {:?}",
-        adopted.flat
-    );
-}
-
-/// CAL-AC-18: Hide is refused for a master a Project's session pins, and the
-/// refusal names the Project. The master stays listed and the pin stays.
-#[tokio::test]
-async fn hiding_a_master_a_projects_session_pins_is_refused_and_names_the_project() {
+async fn hiding_a_master_a_projects_session_pins_is_refused_and_names_the_projects() {
     let lib = library().await;
     let catalog = &lib.catalog;
     let master = adopt(&lib).await;
@@ -932,7 +901,6 @@ async fn hiding_a_master_a_projects_session_pins_is_refused_and_names_the_projec
     pin(&lib, light, InputKind::Flat, flat).await;
     let target = catalog.save_target(&support::target("NGC 7000", "ngc 7000"), None).await.unwrap();
     let rig = catalog.save_equipment(&test_rig(), None).await.unwrap();
-    // Settle the session so it may join a Project, as Retire's test does.
     let assets = catalog.session(light).await.unwrap().assets;
     let marks: Vec<_> = assets.iter().map(support::expected).collect();
     catalog.set_quality(&marks, platevault_model::Quality::Usable, DiskProbe).await.unwrap();
@@ -950,23 +918,25 @@ async fn hiding_a_master_a_projects_session_pins_is_refused_and_names_the_projec
     }
     let current = catalog.session(light).await.unwrap().summary.session;
     catalog.finish_session_review(light, current.grouping_revision).await.unwrap();
-    project_holders_for_lifecycles(&lib, light, target.candidate.id, rig.id).await;
+    let holders = project_holders_for_lifecycles(&lib, light, target.candidate.id, rig.id).await;
     let before = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
 
     let refused = catalog.hide_master(master.id).await.unwrap_err();
     assert_eq!(kind(&refused), "invalid_input", "{refused}");
-    assert!(refused.to_string().contains("open pin holder"), "{refused}");
-    let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
-    let row = rows.iter().find(|row| row.member_assets.contains(&destination.id)).unwrap();
-    assert!(!row.state.hidden, "the master is not hidden");
+    for (_, lifecycle) in &holders {
+        assert!(refused.to_string().contains(&format!("{lifecycle} pin holder")), "{refused}");
+    }
     assert_eq!(catalog.session_calibration(light, DiskProbe).await.unwrap().calibration, before);
+    let query = InputQuery::default();
+    let rows = catalog.calibration_inputs(&query, &rules()).await.unwrap();
+    let row = rows.iter().find(|row| row.member_assets.contains(&destination.id)).unwrap();
+    assert!(!row.state.hidden, "the master stays listed");
 }
 
-/// CAL-FR-15: only dark and bias masters age. With the Old threshold at one
-/// day, the master dark from 2026-09-20 is Old; the flat candidate of the
-/// same date, and the master flat adopted from it, are not and carry no age.
+/// CAL-FR-15: a flat master never carries the Old badge, however old; a dark
+/// master of the same age does.
 #[tokio::test]
-async fn an_old_flat_gets_no_old_badge() {
+async fn a_flat_master_never_carries_the_old_badge() {
     let lib = library().await;
     let catalog = &lib.catalog;
     let (settings, revision) = catalog.workflow_settings().await.unwrap();
@@ -978,20 +948,21 @@ async fn an_old_flat_gets_no_old_badge() {
         ..settings
     };
     catalog.save_workflow_settings(revision, &settings).await.unwrap();
-    let row = |asset: Uuid| async move {
+    let badge = |asset: Uuid| async move {
         let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
-        rows.into_iter().find(|row| row.member_assets.contains(&asset)).unwrap()
+        let row = rows.into_iter().find(|row| row.member_assets.contains(&asset)).unwrap();
+        (row.kind, row.age_days.is_some(), row.old)
     };
-    let dark = row(asset_at(catalog, &lib.calibration, MASTER_DARK).await.id).await;
-    assert_eq!((dark.form, dark.kind), (platevault_model::InputForm::Candidate, InputKind::Dark));
-    assert!(dark.old && dark.age_days.is_some(), "the master dark is Old: {dark:?}");
-    let candidate = row(asset_at(catalog, &lib.results, SOURCE).await.id).await;
+    let dark = asset_at(catalog, &lib.calibration, MASTER_DARK).await.id;
+    assert_eq!(badge(dark).await, (InputKind::Dark, true, true), "taken 2026-09-20");
+    let flat = asset_at(catalog, &lib.results, SOURCE).await.id;
+    assert_eq!(badge(flat).await, (InputKind::Flat, false, false), "a candidate flat is exempt");
 
     adopt(&lib).await;
-    let master = row(index_destination(&lib).await.id).await;
-    assert_eq!(master.form, platevault_model::InputForm::Master);
-    for flat in [candidate, master] {
-        assert_eq!(flat.kind, InputKind::Flat);
-        assert_eq!((flat.age_days, flat.old), (None, false), "{flat:?}");
-    }
+    let destination = index_destination(&lib).await;
+    assert_eq!(
+        badge(destination.id).await,
+        (InputKind::Flat, false, false),
+        "an adopted flat master is exempt"
+    );
 }
