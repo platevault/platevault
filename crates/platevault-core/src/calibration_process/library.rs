@@ -74,6 +74,7 @@ impl Drop for Copying {
 struct Claim(Uuid);
 
 impl Claim {
+    #[allow(clippy::significant_drop_tightening)] // the live lock must span the copying check
     fn take(id: Uuid) -> Option<Self> {
         // Build the claim only once inserted: a dropped one would release
         // another operation's claim. A process whose copy still writes is
@@ -699,6 +700,7 @@ impl ProcessEffects for Effects<'_> {
         blocking(move || settled_master(&folder, kind, &set)).await
     }
 
+    #[allow(clippy::too_many_lines)] // shortcut: one linear install flow, split when a third install mode lands
     async fn import(&self, process: &mut CalibrationProcess) -> Result<NativePath, StepFailure> {
         let detected = process
             .detected
@@ -1129,6 +1131,7 @@ impl Effects<'_> {
         })?;
         let catalog = self.library.catalog_shared();
         let (staging, staged_fp) = staged;
+        #[allow(clippy::single_match_else)] // the claim arm is the long one
         let file = match file {
             Some(file) => file,
             None => {
@@ -2091,7 +2094,6 @@ fn claim_copy(
         return Err(import_error("no file name"));
     };
     let opened = InstallFolder::open(root, folder, None)?;
-    require_contained(&root.path, target).map_err(import_error)?;
     prove_stage(&opened, from, staged, Some(copy.mode))?;
     let file = match opened.create_new(to, 0o600) {
         Ok(file) => file,
