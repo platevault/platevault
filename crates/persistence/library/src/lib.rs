@@ -5791,12 +5791,17 @@ fn fingerprint_matches(
     current.equivalent(expected)
 }
 
+/// # Errors
+/// `InvalidInput` naming the empty `expected` list, or the
+/// `expected.<index>.assetId` listed again.
 fn require_unique_assets(expected: &[ExpectedAsset]) -> Result<()> {
+    const MESSAGE: &str = "expected assets must be unique and non-empty";
+    if expected.is_empty() {
+        return Err(LibraryError::invalid_field("expected", MESSAGE));
+    }
     let mut seen = BTreeSet::new();
-    if expected.is_empty() || !expected.iter().all(|item| seen.insert(item.asset_id)) {
-        return Err(LibraryError::InvalidInput(
-            "expected assets must be unique and non-empty".into(),
-        ));
+    if let Some(index) = expected.iter().position(|item| !seen.insert(item.asset_id)) {
+        return Err(LibraryError::invalid_field(&format!("expected.{index}.assetId"), MESSAGE));
     }
     Ok(())
 }
@@ -5852,26 +5857,29 @@ fn validate_correction_request(
 ) -> Result<()> {
     require_unique_assets(expected)?;
     if corrections.is_empty() {
-        return Err(LibraryError::InvalidInput("no corrections supplied".into()));
+        return Err(LibraryError::invalid_field("corrections", "no corrections supplied"));
     }
     let fields = capture_fields()?;
     let ids: BTreeSet<Uuid> = expected.iter().map(|item| item.asset_id).collect();
     let mut targets = BTreeSet::new();
-    for correction in corrections {
+    for (index, correction) in corrections.iter().enumerate() {
+        let refuse = |name: &str, message: String| {
+            Err(LibraryError::invalid_field(&format!("corrections.{index}.{name}"), message))
+        };
         if !fields.contains(&correction.field) {
-            return Err(LibraryError::InvalidInput(format!(
-                "{} is not a correctable capture field",
-                correction.field
-            )));
+            return refuse(
+                "field",
+                format!("{} is not a correctable capture field", correction.field),
+            );
         }
         if !ids.contains(&correction.asset_id) {
-            return Err(LibraryError::InvalidInput(format!(
-                "correction for asset {} lacks an expected revision",
-                correction.asset_id
-            )));
+            return refuse(
+                "assetId",
+                format!("correction for asset {} lacks an expected revision", correction.asset_id),
+            );
         }
         if !targets.insert((correction.asset_id, correction.field.as_str())) {
-            return Err(LibraryError::InvalidInput("duplicate correction field".into()));
+            return refuse("field", "duplicate correction field".into());
         }
     }
     Ok(())
@@ -5891,6 +5899,29 @@ fn same_expectations(reviewed: &[ExpectedAsset], supplied: &[ExpectedAsset]) -> 
                 other == revision && fingerprint_matches(fingerprint, expected)
             })
         })
+}
+
+/// `error` from applying one asset's `corrections`, each with its position
+/// in the request, naming the correction whose value alone is refused as
+/// `corrections.<index>.value` (063 FR-045): the one refused for the same
+/// reason, else the first refused at all.
+fn refused_value(error: LibraryError, corrections: &[(usize, &CorrectionInput)]) -> LibraryError {
+    let LibraryError::InvalidInput(message) = &error else {
+        return error;
+    };
+    let alone = |correction: &CorrectionInput| {
+        let alone = [(correction.field.clone(), correction.value.clone())];
+        apply_corrections(&CaptureMetadata::default(), &alone).err()
+    };
+    let same = |refusal: &LibraryError| matches!(refusal, LibraryError::InvalidInput(other) if other == message);
+    let refused = corrections
+        .iter()
+        .find(|(_, correction)| alone(correction).is_some_and(|refusal| same(&refusal)))
+        .or_else(|| corrections.iter().find(|(_, correction)| alone(correction).is_some()));
+    match refused {
+        Some((index, _)) => error.within_field(&format!("corrections.{index}.value")),
+        None => error,
+    }
 }
 
 fn apply_corrections(
@@ -5955,15 +5986,15 @@ where
 {
     check_expected_assets(conn, expected).await?;
     let created_at = now()?;
-    let mut by_asset: BTreeMap<Uuid, Vec<&CorrectionInput>> = BTreeMap::new();
-    for correction in corrections {
-        by_asset.entry(correction.asset_id).or_default().push(correction);
+    let mut by_asset: BTreeMap<Uuid, Vec<(usize, &CorrectionInput)>> = BTreeMap::new();
+    for (index, correction) in corrections.iter().enumerate() {
+        by_asset.entry(correction.asset_id).or_default().push((index, correction));
     }
     let mut changed = BTreeSet::new();
     for (asset_id, items) in &by_asset {
         let asset = load_asset(conn, *asset_id).await?;
         let decision_revision = asset.decision_revision + 1;
-        for item in items {
+        for (_, item) in items {
             sqlx::query(
                 "INSERT INTO corrections (correction_id, asset_id, field, value, \
                  decision_revision, observation_basis, created_at) \
@@ -5979,7 +6010,9 @@ where
             .execute(&mut *conn)
             .await?;
         }
-        let effective = effective_metadata(conn, *asset_id, &asset.observed).await?;
+        let effective = effective_metadata(conn, *asset_id, &asset.observed)
+            .await
+            .map_err(|error| refused_value(error, items))?;
         sqlx::query("UPDATE assets SET effective = ?1, decision_revision = ?2 WHERE id = ?3")
             .bind(to_json(&effective)?)
             .bind(db_revision(decision_revision)?)

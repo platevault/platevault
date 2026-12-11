@@ -17,11 +17,13 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { afterUndo } from "@/components/app/reversible"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
+import { nameTemplate } from "./name-presets"
+import { useReviewPrefs } from "./prefs"
 import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, type TileRect, tiledImage, wireStretch } from "./pixels"
 
 /** How often a list with pending thumbnails asks again. */
@@ -103,12 +105,14 @@ export function useMeasurement(sessionId: string) {
   }
 }
 
-export function sessionReviewQuery(sessionId: string) {
-  return libraryQuery("pixSessionReviewList", sessionId, "all", null, null)
+export function sessionReviewQuery(sessionId: string, names: NameTemplate = nameTemplate("file")) {
+  return libraryQuery("pixSessionReviewList", sessionId, "all", null, names)
 }
 
+/** The list, with names read by the remembered Name preset. */
 export function useSessionReview(sessionId: string) {
-  return useQuery(sessionReviewQuery(sessionId))
+  const { namePreset } = useReviewPrefs()
+  return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
 }
 
 /** One thumbnail state per frame; read only while a thumbnail view shows. */
@@ -139,6 +143,9 @@ export interface Restore {
   revision: number
 }
 
+/** One mark queue per session, shared by every Name preset's list. */
+const queues = new Map<string, Promise<unknown>>()
+
 /** What a mark did: how many frames it marked before it finished or was refused. */
 export interface MarkOutcome {
   marked: number
@@ -155,9 +162,11 @@ export interface MarkOutcome {
  * names the revision the first mark recorded.
  */
 export function useReviewWrites(sessionId: string) {
+  // The queue and the lists are the session's, not one Name preset's: a preset switch must not start a second queue or read a stale list.
   const client = useQueryClient()
   return useMemo(() => {
-    const listKey = sessionReviewQuery(sessionId).queryKey
+    const listsKey = libraryKey("pixSessionReviewList", sessionId)
+    const lists = () => client.getQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey })
     const refresh = () =>
       Promise.all([
         client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) }),
@@ -167,9 +176,13 @@ export function useReviewWrites(sessionId: string) {
         // A mark moves a Project's "Review N new frames" on the Projects list as on Home.
         client.invalidateQueries({ queryKey: libraryKey("projectRows") }),
       ])
-    const latest = (frame: ReviewFrame_Serialize) => client.getQueryData(listKey)?.frames.find((f) => f.asset.id === frame.asset.id)?.asset ?? frame.asset
-    let queue: Promise<unknown> = Promise.resolve()
-    const stillUnreviewed = (frame: ReviewFrame_Serialize) => client.getQueryData(listKey)?.frames.find((f) => f.asset.id === frame.asset.id)?.label === "unreviewed"
+    // Marks are keyed by the frame's asset id; the newest revision across every cached preset's list wins.
+    const held = (frame: ReviewFrame_Serialize) =>
+      lists()
+        .flatMap(([, list]) => list?.frames.filter((f) => f.asset.id === frame.asset.id) ?? [])
+        .sort((a, b) => b.asset.decisionRevision - a.asset.decisionRevision)[0]
+    const latest = (frame: ReviewFrame_Serialize) => held(frame)?.asset ?? frame.asset
+    const stillUnreviewed = (frame: ReviewFrame_Serialize) => held(frame)?.label === "unreviewed"
     async function markNow(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed: boolean): Promise<MarkOutcome> {
       let marked = 0
       const written: Restore[] = []
@@ -184,8 +197,8 @@ export function useReviewWrites(sessionId: string) {
           return { marked, written, result }
         }
         // A re-read still in flight began before this mark: drop it, so it cannot put back the revision this mark replaced.
-        await client.cancelQueries({ queryKey: listKey })
-        client.setQueryData(listKey, (list) => (list ? withMarked(list, result.data.asset) : list))
+        await client.cancelQueries({ queryKey: listsKey })
+        client.setQueriesData<SessionReviewList_Serialize>({ queryKey: listsKey }, (list) => (list ? withMarked(list, result.data.asset) : list))
         marked += 1
         written.push({ assetId: frame.asset.id, was: before.quality, revision: result.data.asset.decisionRevision })
       }
@@ -223,19 +236,19 @@ export function useReviewWrites(sessionId: string) {
        * Unreviewed when its turn comes is left alone, and `marked` counts the frames actually marked.
        */
       mark(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed = false): Promise<MarkOutcome> {
-        const run = queue.then(() => markNow(frames, quality, onlyUnreviewed))
-        queue = run.catch(() => undefined)
+        const run = (queues.get(sessionId) ?? Promise.resolve()).then(() => markNow(frames, quality, onlyUnreviewed))
+        queues.set(sessionId, run.catch(() => undefined))
         return run
       },
       async finish(groupingRevision: number): Promise<ActionResult<number>> {
-        await queue
+        await queues.get(sessionId)
         const result = await library.pixFinishReview(sessionId, groupingRevision)
         if (result.ok) await refresh()
         return result
       },
       /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */
       async confirmImport(reviewId: string, resolutions: RowResolution[]): Promise<ActionResult<ConfirmedImport_Serialize>> {
-        await queue
+        await queues.get(sessionId)
         const result = await library.pixConfirmImport(reviewId, resolutions)
         if (result.ok) await client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) })
         return result

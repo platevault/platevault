@@ -206,7 +206,13 @@ function FrameName({ m, display }: { m: Messages; display: Frame["display"] }) {
 /** Every column of the frame table; the Frame column is the row header. */
 export function frameColumns(m: Messages): Column<Frame>[] {
   return [
-    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => <FrameName m={m} display={f.display} /> },
+    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => (
+        // The path shows on hover whether or not the name is cut (PIX-FR-16); titleWhenCut would set it only when cut.
+        <span onPointerEnter={(event) => (event.currentTarget.title = f.display.path.display)}>
+          <FrameName m={m} display={f.display} />
+        </span>
+      ),
+    },
     { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => (f.asset.effective.dateObs ? formatTime(f.asset.effective.dateObs) : "–") },
     { id: "filter", header: m.session_filter(), sortValue: (f) => f.asset.effective.filter, cell: (f) => f.asset.effective.filter ?? "–", hideable: true },
     {

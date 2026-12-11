@@ -278,6 +278,6 @@ impl ClosedSnapshot {
     /// # Errors
     /// `InvalidInput` for an invalid basis.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        self.basis.validate()
+        self.basis.validate().map_err(|error| error.within_field("basis"))
     }
 }

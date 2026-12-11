@@ -339,6 +339,16 @@ fn project_inputs_family_takes_its_arguments() {
         NOT_FOUND,
         project,
     );
+    let key = Uuid::new_v4();
+    for (keys, field) in [(json!([]), "captureKeys"), (json!([key, key]), "captureKeys.1")] {
+        let refused = shell.refusal(
+            "project_set_frames",
+            &edit(json!({ "captureKeys": keys, "choice": "exclude" })),
+            LibraryErrorCode::InvalidInput,
+            project,
+        );
+        assert_eq!(refused["field"], json!(field), "{refused}");
+    }
 }
 
 #[test]

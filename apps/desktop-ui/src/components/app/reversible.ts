@@ -15,6 +15,10 @@ import type { RunOutcome } from "./run-result"
 export interface Reverse<T> {
   message: string
   run: (data: T) => RunOutcome
+  /** Whether the write changed anything; one that changed nothing offers no Undo. Absent: it did. */
+  changed?: (data: T) => boolean
+  /** Re-reads the state the inverse touches, when the inverse does not succeed (`QuickUndo.reread`). */
+  reread: () => Promise<void>
 }
 
 /**
@@ -38,7 +42,12 @@ export function reversible<T>(action: Omit<Action, "run" | "confirm" | "quick">,
         undo: () => {
           const mine: { data?: T } = {}
           box = mine
-          return { message: reverse.message, run: () => (mine.data === undefined ? undefined : reverse.run(mine.data)) }
+          return {
+            message: reverse.message,
+            run: () => (mine.data === undefined ? undefined : reverse.run(mine.data)),
+            offered: () => mine.data !== undefined && (reverse.changed?.(mine.data) ?? true),
+            reread: reverse.reread,
+          }
         },
       },
       openPage: "keep",

@@ -5,7 +5,7 @@
 //! dropdown Kind decodes, and an unknown tag is a typed `InvalidInput`
 //! refusal, never an untyped argument error.
 
-use platevault_model::{LibraryError, OutputKind, OutputKindArg};
+use platevault_model::{LibraryError, LibraryErrorCode, OutputKind, OutputKindArg};
 use serde_json::json;
 
 fn decode(value: serde_json::Value) -> Result<OutputKind, LibraryError> {
@@ -32,11 +32,10 @@ fn every_dropdown_kind_decodes() {
 #[test]
 fn an_unknown_kind_is_a_typed_refusal() {
     for value in [json!({ "kind": "bogus" }), json!("final_image"), json!({ "kind": "other" })] {
-        match decode(value.clone()) {
-            Err(LibraryError::InvalidInput(message)) => {
-                assert!(message.contains("kind"), "{value}: {message}");
-            }
-            other => panic!("{value}: {other:?}"),
-        }
+        let error = decode(value.clone()).expect_err("an unknown kind is refused");
+        assert_eq!(error.code(), LibraryErrorCode::InvalidInput, "{value}: {error:?}");
+        assert_eq!(error.field().map(ToString::to_string).as_deref(), Some("kind"), "{value}");
+        let wire = error.response(None, None).field.map(|field| field.to_string());
+        assert_eq!(wire.as_deref(), Some("kind"), "{value}: the wire names the field");
     }
 }

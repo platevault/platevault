@@ -263,6 +263,70 @@ describe("Targets list", () => {
     TEST_MS,
   )
 
+  /** `targets_search_result_action` as the library answers: open a result in My targets, add any other. */
+  const searchAction = (args: Record<string, unknown>) => {
+    const result = args.result as { target: typeof M31; inMyTargets: boolean }
+    return { action: result.inMyTargets ? "open" : "added", target: { candidate: result.target, decisionRevision: 1 } }
+  }
+
+  it(
+    "offers Undo after adding a search result, and Undo removes the favourite it added (063 FR-029)",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: false, matchedAlias: null }], simbad: { state: "searched" } }),
+        targets_search_result_action: searchAction,
+        targets_set_favourite: () => true,
+      })
+      renderAt("/targets?lookup=1")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "m 3")
+      const results = await screen.findByRole("table", { name: m.targets_caption_search({ query: "m 3" }) })
+      await user.click(await within(results).findByRole("button", { name: m.actions_for({ name: "M 33" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.targets_favourite_add() }))
+      expect(await screen.findByText(m.store_saved_added_to_my_targets({ name: "M 33" }))).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([{ targetId: "t-m33", favourite: false }]))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers Undo after Add to favourites on an unsaved list row",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })]),
+        targets_search_result_action: searchAction,
+        targets_set_favourite: () => true,
+      })
+      renderAt("/targets?mode=browse&cat=messier")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      await user.click(await within(table).findByRole("button", { name: m.actions_for({ name: "M 33" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.targets_favourite_add() }))
+      await user.click(await screen.findByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([{ targetId: "t-m33", favourite: false }]))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers no Undo when a stale row's Add changed nothing, so another view's favourite stays",
+    async () => {
+      const user = userEvent.setup()
+      // The row was read before another view favourited M 31: the library answers that the ★ did not change.
+      const lib = host({ planning_target_rows: () => targetsPage([row(M31, { favourite: false })]), targets_set_favourite: () => false })
+      renderAt("/targets")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      await user.click(await within(table).findByRole("button", { name: m.actions_for({ name: "M 31" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.targets_favourite_add() }))
+      expect(await screen.findByText(m.store_saved_added_to_my_targets({ name: "M 31" }))).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: m.wrapup_undo() })).toBeNull()
+      expect(lib.sent("targets_set_favourite")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
   it(
     "says when a failed Sesame search left the online lookup out, without naming SIMBAD, and keeps a failed add visible with Retry",
     async () => {
