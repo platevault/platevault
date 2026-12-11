@@ -11,7 +11,7 @@ import type { AuditFilterDto } from '@/bindings/index';
 // mock fixture and the generated `@/bindings` contract a *compile* error rather
 // than a silent mock-mode lie (spec 042 US7 T190/T192).
 
-export const mockAuditEntries: AuditEntry[] = [
+const mockAuditEntries: AuditEntry[] = [
   {
     id: 'audit-001',
     timestamp: '2026-05-20T22:15:00Z',

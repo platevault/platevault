@@ -26,7 +26,7 @@ import type {
 } from '@/bindings/index';
 
 /** A `move` action: source relocates to a distinct destination path. */
-export function mockMoveAction(index: number, file: string): InboxPlanAction {
+function mockMoveAction(index: number, file: string): InboxPlanAction {
   return {
     index,
     action: 'move',
@@ -38,10 +38,7 @@ export function mockMoveAction(index: number, file: string): InboxPlanAction {
 }
 
 /** A `catalogue` action: file stays put (toPath == fromPath), no move. */
-export function mockCatalogueAction(
-  index: number,
-  file: string,
-): InboxPlanAction {
+function mockCatalogueAction(index: number, file: string): InboxPlanAction {
   const path = `/astro/library/NGC7000/${file}`;
   return {
     index,

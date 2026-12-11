@@ -14,7 +14,7 @@
 import type { OnboardingFlagsDto, OnboardingItemDto } from '@/bindings/index';
 import { SAMPLE_NOW } from '@/api/mocks/library';
 
-export type MockOnboardingItemSeed = [
+type MockOnboardingItemSeed = [
   itemId: string,
   page: OnboardingItemDto['page'],
   hasAutoTick: boolean,
@@ -24,7 +24,7 @@ export type MockOnboardingItemSeed = [
   jumpPage?: OnboardingItemDto['page'],
 ];
 
-export const MOCK_ONBOARDING_ITEMS: MockOnboardingItemSeed[] = [
+const MOCK_ONBOARDING_ITEMS: MockOnboardingItemSeed[] = [
   ['inbox.confirm_first', 'inbox', true],
   ['inbox.apply_first_plan', 'inbox', true, 'inbox.confirm_first', 'inbox'],
   ['sessions.review_first', 'sessions', false, 'inbox.confirm_first', 'inbox'],
@@ -73,7 +73,7 @@ export const MOCK_ONBOARDING_ITEMS: MockOnboardingItemSeed[] = [
  * prerequisite paths; `prerequisite` used to be flatly `null`, which made the
  * blocked branch untestable in mock mode at all.
  */
-export const E2E_ONBOARDING_UNMET_STORE_ID = 'alm-e2e-onboarding-unmet';
+const E2E_ONBOARDING_UNMET_STORE_ID = 'alm-e2e-onboarding-unmet';
 
 /** Boolean e2e toggle read from `localStorage`; false when unset/unavailable. */
 export function isE2EFlagSet(key: string): boolean {
@@ -90,7 +90,7 @@ export function isE2EFlagSet(key: string): boolean {
 /** Makes `inventory.list` report an empty library (see the handler below). */
 export const E2E_EMPTY_INVENTORY_STORE_ID = 'alm-e2e-empty-inventory';
 
-export function unmetPrerequisiteIds(): Set<string> {
+function unmetPrerequisiteIds(): Set<string> {
   try {
     if (typeof localStorage === 'undefined') return new Set();
     const raw = localStorage.getItem(E2E_ONBOARDING_UNMET_STORE_ID);

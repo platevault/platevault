@@ -462,6 +462,14 @@ jobs:
         if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
         run: pnpm --filter @astro-plan/desktop run lint
 
+      # Unused exports fail here; circular imports already fail in `lint`
+      # (check-circular.mjs). knip needs the generated paraglide modules.
+      - name: Unused exports (knip)
+        if: needs.changes.outputs.frontend == 'true'
+        run: |
+          pnpm --filter @astro-plan/desktop run i18n:compile
+          pnpm --filter @astro-plan/desktop run knip
+
       # `tests/` is outside the pnpm workspace globs (`apps/*`, `packages/*`),
       # so `pnpm -r lint` never reaches it and `apps/desktop/biome.json` scopes
       # itself to `src/**`. Without this step the E2E suite is unlinted and
