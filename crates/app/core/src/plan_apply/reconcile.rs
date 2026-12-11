@@ -181,6 +181,8 @@ pub(super) mod test_hook {
         AfterCommit,
         /// `skip_plan_item`: reservation made, skip row not yet written.
         SkipReserved,
+        /// `retry_plan_item`: item state checked `failed`, nothing else read.
+        RetryChecked,
         /// `retry_plan_item`: item read `failed`, retry UPDATE not yet run.
         RetryRead,
     }

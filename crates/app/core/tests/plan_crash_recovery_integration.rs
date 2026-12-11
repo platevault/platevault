@@ -714,3 +714,61 @@ fn finished_but_unflushed_items_are_interrupted_not_rerun() {
         assert_eq!(after, before, "resume wrote no event for an interrupted item");
     });
 }
+
+// ── x21gg review 2119-4 #3: a queued retry survives a crash ──────────────────
+
+/// A Retry was queued but had not started when the app stopped: the row reads
+/// `failed` and its latest event `retry_queued`, and the in-memory queue is
+/// gone. Resume re-queues it from that event, so the retry runs.
+#[tokio::test]
+async fn a_retry_queued_at_the_crash_runs_after_resume() {
+    let (db, _repo, bus) = support::setup().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = register_root(db.pool(), dir.path()).await;
+    write(&dir.path().join("raw/a.fits"), b"a");
+    let plan = Uuid::new_v4().to_string();
+    let (ids, run_id) = seed_running_plan(
+        db.pool(),
+        &plan,
+        &root,
+        &[Item::new("move", "raw/a.fits", "out/a.fits")],
+    )
+    .await;
+    sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = ?")
+        .bind(&ids[0])
+        .execute(db.pool())
+        .await
+        .expect("mark failed");
+    let failure = apply_repo::EventFailure {
+        code: "io.permission_denied",
+        message: "denied",
+        recoverable: true,
+    };
+    for (prior, new, at, fail) in [
+        ("applying", "failed", "2026-12-01T00:00:01Z", Some(&failure)),
+        ("failed", "retry_queued", "2026-12-01T00:00:02Z", None),
+    ] {
+        apply_repo::append_event(
+            db.pool(),
+            &Uuid::new_v4().to_string(),
+            &run_id,
+            &plan,
+            Some(&ids[0]),
+            prior,
+            new,
+            at,
+            fail,
+            None,
+        )
+        .await
+        .expect("event");
+    }
+
+    boot(db.pool()).await;
+    assert_eq!(plan_state(db.pool(), &plan).await, "paused");
+    app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
+    support::wait_plan_terminal(db.pool(), &plan).await;
+
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "succeeded", "the queued retry ran");
+    assert!(dir.path().join("out/a.fits").exists());
+}

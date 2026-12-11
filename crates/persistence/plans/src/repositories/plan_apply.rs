@@ -497,6 +497,71 @@ pub async fn latest_item_event(
     .await?)
 }
 
+/// An item's row state and its latest `plan_apply_events` row, read in one
+/// statement so the two cannot come apart (astro_plan-x21gg review 2119-4 #1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemSnapshot {
+    /// `plan_items.item_state`.
+    pub state: String,
+    /// Id of the latest event: the failure a Retry observes (`None`: none yet).
+    pub event_id: Option<String>,
+    /// `new_state` of that event; `retry_queued` marks a queued retry.
+    pub event_state: Option<String>,
+}
+
+impl ItemSnapshot {
+    /// The row reads `failed` and its latest event is a queued retry that the
+    /// executor has not claimed yet.
+    #[must_use]
+    pub fn retry_queued(&self) -> bool {
+        self.state == "failed" && self.event_state.as_deref() == Some("retry_queued")
+    }
+}
+
+/// Read [`ItemSnapshot`] for one item; `None` when the plan has no such item.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn item_snapshot(
+    pool: &SqlitePool,
+    plan_id: &str,
+    item_id: &str,
+) -> DbResult<Option<ItemSnapshot>> {
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT i.item_state, e.id, e.new_state FROM plan_items i \
+         LEFT JOIN plan_apply_events e ON e.rowid = \
+           (SELECT rowid FROM plan_apply_events WHERE plan_id = ?2 AND item_id = ?1 \
+            ORDER BY rowid DESC LIMIT 1) \
+         WHERE i.id = ?1 AND i.plan_id = ?2",
+    )
+    .bind(item_id)
+    .bind(plan_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(state, event_id, event_state)| ItemSnapshot { state, event_id, event_state }))
+}
+
+/// Ids of the plan's queued retries the executor never claimed: rows that
+/// read `failed` whose latest event is `retry_queued`. The in-memory retry
+/// queue is only a cache of these; resume re-queues them, so a retry queued
+/// when the app stopped still runs (astro_plan-x21gg review 2119-4 #3).
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn list_queued_retries(pool: &SqlitePool, plan_id: &str) -> DbResult<Vec<String>> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT id FROM plan_items WHERE plan_id = ?2 AND item_state = 'failed' AND ",
+        "(SELECT new_state FROM plan_apply_events WHERE plan_id = ?2 AND item_id = plan_items.id \
+         ORDER BY rowid DESC LIMIT 1) = 'retry_queued' ORDER BY item_index ASC"
+    ))
+    .bind(plan_id)
+    .bind(plan_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Record a Retry of a `failed` item as a `failed -> retry_queued` event, as
 /// a compare-and-set on the failure the caller observed: the write commits only
 /// while the row reads `failed` and `observed` is still its latest event, and
@@ -558,7 +623,11 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
 }
 
 /// Record a user's skip of one item that has not run, as a compare-and-set on
-/// `pending`. `still_current` runs inside the transaction after the UPDATE and
+/// `pending`, or on a queued retry the executor has not claimed: a `failed`
+/// row whose latest event is `retry_queued`. The retry case writes its own
+/// `retry_queued -> skipped` event under that compare-and-set and takes the
+/// item off `items_failed`; any other `failed` row is not eligible
+/// (astro_plan-x21gg review 2119-4 #5). `still_current` runs inside the transaction after the UPDATE and
 /// before the commit; on `false` nothing is written. The caller passes its run
 /// generation's check there, so a Skip held across a pause and resume cannot
 /// mark a row the new run claimed (astro_plan-x21gg R3). A Skip that loses to
@@ -581,6 +650,7 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
 pub async fn skip_pending_item(
     pool: &SqlitePool,
+    run_id: &str,
     plan_id: &str,
     item_id: &str,
     still_current: impl FnOnce() -> bool + Send,
@@ -599,6 +669,8 @@ pub async fn skip_pending_item(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    let rows =
+        if rows == 1 { rows } else { skip_queued_retry(&mut tx, run_id, plan_id, item_id).await? };
     if rows != 1 {
         tx.rollback().await?;
         return Ok(SkipWrite::NotEligible);
@@ -612,6 +684,51 @@ pub async fn skip_pending_item(
     }
     tx.commit().await?;
     Ok(SkipWrite::Skipped)
+}
+
+/// The retry half of [`skip_pending_item`]: append `retry_queued -> skipped`
+/// only while the latest event is the queued retry and the row still reads
+/// `failed`, then mark the row. Returns the rows moved (0 or 1).
+async fn skip_queued_retry(
+    conn: &mut SqliteConnection,
+    run_id: &str,
+    plan_id: &str,
+    item_id: &str,
+) -> DbResult<u64> {
+    let queued = sqlx::query(concat!(
+        "INSERT INTO plan_apply_events (id, run_id, plan_id, item_id, prior_state, new_state, at) \
+         SELECT ?4, ?5, ?2, ?1, 'retry_queued', 'skipped', ?6 \
+         WHERE EXISTS (SELECT 1 FROM plan_items \
+                       WHERE id = ?1 AND plan_id = ?2 AND item_state = 'failed') AND ",
+        retry_queued!()
+    ))
+    .bind(item_id)
+    .bind(plan_id)
+    .bind(CLAIM_LIMIT)
+    .bind(domain_core::ids::new_id())
+    .bind(run_id)
+    .bind(domain_core::ids::Timestamp::now_iso())
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if queued != 1 {
+        return Ok(0);
+    }
+    sqlx::query(
+        "UPDATE plan_items SET item_state = 'skipped' \
+         WHERE id = ? AND plan_id = ? AND item_state = 'failed'",
+    )
+    .bind(item_id)
+    .bind(plan_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE plans SET items_failed = items_failed - 1 WHERE id = ? AND items_failed > 0",
+    )
+    .bind(plan_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(1)
 }
 
 /// What [`skip_pending_item`] did.
@@ -1561,7 +1678,7 @@ mod tests {
         setup_with_approved_plan(&db, "p-ls", 2).await;
         cas_approved_to_applying(db.pool(), "p-ls", "run-ls", "test-token", 2, 2).await.unwrap();
         assert_eq!(
-            skip_pending_item(db.pool(), "p-ls", "p-ls-item-0", || true).await.unwrap(),
+            skip_pending_item(db.pool(), "run-ls", "p-ls", "p-ls-item-0", || true).await.unwrap(),
             SkipWrite::Skipped
         );
         sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = 'p-ls-item-1'")

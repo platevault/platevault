@@ -114,6 +114,8 @@ enum FlushError {
     Begin(sqlx::Error),
     #[error("write item states: {0}")]
     ItemStates(persistence_core::DbError),
+    #[error("plan_apply_events row for item {item_id}: {source}")]
+    Event { item_id: String, source: persistence_core::DbError },
     #[error("audit row for item {item_id}: {source}")]
     Audit { item_id: String, source: persistence_core::DbError },
     #[error("commit: {0}")]
@@ -372,7 +374,9 @@ impl PlanApplyCallbacks {
         .await
         .map_err(FlushError::ItemStates)?;
 
-        // plan_apply_events — one row per item.
+        // plan_apply_events — one row per item, required: the latest event
+        // is the failure a Retry observes, so a `failed` row never commits
+        // without it (astro_plan-x21gg review 2119-4 #4).
         for item in items {
             let failure_ref = event_failure(item);
             let rollback_ref = item.rollback_attempted.then(|| apply_repo::EventRollback {
@@ -380,7 +384,7 @@ impl PlanApplyCallbacks {
                 outcome: item.rollback_outcome.as_str(),
                 message: item.rollback_message.as_deref(),
             });
-            if let Err(e) = apply_repo::append_event_conn(
+            apply_repo::append_event_conn(
                 &mut tx,
                 &new_id(),
                 run_id,
@@ -393,9 +397,7 @@ impl PlanApplyCallbacks {
                 rollback_ref.as_ref(),
             )
             .await
-            {
-                tracing::error!(item_id = %item.item_id, error = %e, "group-commit flush: append_event_conn failed");
-            }
+            .map_err(|source| FlushError::Event { item_id: item.item_id.clone(), source })?;
         }
 
         // audit_log_entry — the item outcome, then its rollback attempt.
@@ -477,6 +479,12 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
             #[cfg(test)]
             if FlushFaults::take(&self.faults.item_starts) {
                 return Err("injected item start failure".to_owned());
+            }
+            // An outcome batch that could not be saved holds every slot, with
+            // free slots or not: no new claim until it commits, and a batch
+            // that failed twice never does (review 2119-4 #2).
+            if self.diverged.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(fs_executor::ItemStart::WindowFull);
             }
             let mut start = apply_repo::item_start_applying(&self.pool, &self.plan_id, &item_id)
                 .await

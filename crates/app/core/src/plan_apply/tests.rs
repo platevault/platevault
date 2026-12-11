@@ -3332,8 +3332,14 @@ async fn a_failed_timed_flush_blocks_the_next_claim_window() {
     let (db, bus) = setup().await;
     let plan_id = "p-b5-failed-flush";
     applying_plan(&db, plan_id, 64).await;
-    let callbacks =
-        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    // The run `applying_plan` opened: item events now commit with the state.
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
     callbacks.hold_auto_flush();
     for i in 0..32 {
         let id = format!("{plan_id}-item-{i}");
@@ -4742,4 +4748,189 @@ async fn a_failed_item_start_journal_is_reported_and_leaves_the_item_pending() {
     assert_eq!(item_state(&db, plan_id).await, "pending");
     callbacks.on_item_start(&item_id).await.expect("the next journal commits");
     assert_eq!(item_state(&db, plan_id).await, "applying");
+}
+
+// ── x21gg review 2119-4: Retry is one persisted compare-and-set ─────────────
+
+fn denied(item_id: &str) -> ItemProgressEvent {
+    ItemProgressEvent::terminal(
+        item_id.to_owned(),
+        "applying",
+        "failed",
+        Some(PlanItemFailure {
+            code: FailureCode::PermissionDenied,
+            message: "denied".into(),
+            recoverable: true,
+        }),
+        None,
+    )
+}
+
+async fn latest_event_state(db: &Database, plan_id: &str, item_id: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT new_state FROM plan_apply_events WHERE plan_id = ? AND item_id = ? \
+         ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(plan_id)
+    .bind(item_id)
+    .fetch_optional(db.pool())
+    .await
+    .unwrap()
+}
+
+/// Review 2119-4 #1: A and B both check the item `failed`. A queues, its
+/// attempt runs and fails again, and only then does B go on. B read the
+/// failure and the row together, so it holds the first failure and loses; it
+/// must not pick up the new failure's id.
+#[tokio::test]
+async fn a_retry_reads_the_state_and_failure_in_one_snapshot() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r4-b1";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    assert_eq!(callbacks.on_item_start(&item).await, Ok(fs_executor::ItemStart::Started));
+    callbacks.on_item_progress(denied(&item)).await;
+    callbacks.flush().await.unwrap();
+    let queue = active_runs().get(plan_id).unwrap().retry_queue.clone();
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryChecked);
+    let (pool_a, id_a) = (db.pool().clone(), item.clone());
+    let a = tokio::spawn(async move { retry_plan_item(&pool_a, "p-r4-b1", &id_a).await });
+    hold.wait_held().await;
+    let (pool_b, id_b) = (db.pool().clone(), item.clone());
+    let b = tokio::spawn(async move { retry_plan_item(&pool_b, "p-r4-b1", &id_b).await });
+    hold.wait_held().await;
+
+    hold.release();
+    a.await.unwrap().expect("A queues the attempt");
+    assert_eq!(queue.drain_all(), vec![item.clone()]);
+    assert_eq!(callbacks.on_item_start(&item).await, Ok(fs_executor::ItemStart::Started));
+    callbacks.on_item_progress(denied(&item)).await;
+    callbacks.flush().await.unwrap();
+
+    hold.release();
+    let err = b.await.unwrap().expect_err("B observed the first failure");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState);
+    assert!(queue.drain_all().is_empty(), "B queued nothing");
+    active_runs().remove(plan_id);
+}
+
+/// Review 2119-4 #2: one item's flush fails twice with every other slot
+/// free. Its outcome is unsaved, so no new item may be claimed.
+#[tokio::test]
+async fn a_failed_flush_below_the_limit_blocks_new_claims() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r4-b2";
+    applying_plan(&db, plan_id, 2).await;
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    callbacks.hold_auto_flush();
+    let first = format!("{plan_id}-item-0");
+    assert_eq!(callbacks.on_item_start(&first).await, Ok(fs_executor::ItemStart::Started));
+    callbacks
+        .on_item_progress(ItemProgressEvent::terminal(
+            first.clone(),
+            "applying",
+            "succeeded",
+            None,
+            None,
+        ))
+        .await;
+    callbacks.faults.commits.store(2, std::sync::atomic::Ordering::SeqCst);
+    assert!(callbacks.flush().await.is_err(), "both commits fail");
+    assert_eq!(callbacks.buffered_len(), 0);
+    assert_eq!(item_state_and_reason(&db, &first).await.0, "applying", "outcome unsaved");
+
+    let second = format!("{plan_id}-item-1");
+    assert_eq!(
+        callbacks.on_item_start(&second).await,
+        Ok(fs_executor::ItemStart::WindowFull),
+        "an unsaved batch blocks the claim with 31 slots free"
+    );
+    assert_eq!(item_state_and_reason(&db, &second).await.0, "pending", "item 2 never ran");
+    active_runs().remove(plan_id);
+}
+
+/// Review 2119-4 #4: the failure event insert is rejected while the outcome
+/// flushes. The failed state must not commit without the event a Retry needs.
+#[tokio::test]
+async fn a_failed_state_never_commits_without_its_failure_event() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r4-b4";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    callbacks.hold_auto_flush();
+    assert_eq!(callbacks.on_item_start(&item).await, Ok(fs_executor::ItemStart::Started));
+    callbacks.on_item_progress(denied(&item)).await;
+    sqlx::query(
+        "CREATE TRIGGER r4_b4_reject_failure_event BEFORE INSERT ON plan_apply_events \
+         WHEN NEW.new_state = 'failed' AND NEW.plan_id = 'p-r4-b4' \
+         BEGIN SELECT RAISE(ABORT, 'injected failure event insert'); END",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    assert!(callbacks.flush().await.is_err(), "the flush cannot save the failure");
+    sqlx::query("DROP TRIGGER r4_b4_reject_failure_event").execute(db.pool()).await.unwrap();
+    assert_eq!(
+        item_state_and_reason(&db, &item).await.0,
+        "applying",
+        "the row stays claimed for recovery, never `failed` without its event"
+    );
+    assert_ne!(latest_event_state(&db, plan_id, &item).await.as_deref(), Some("failed"));
+    active_runs().remove(plan_id);
+}
+
+/// Review 2119-4 #5: Retry, then Skip, with no drain between. Skip wins
+/// against the queued attempt that has not started, by its own event. A
+/// failed row with no queued retry stays unskippable.
+#[tokio::test]
+async fn skip_wins_against_a_queued_retry_that_has_not_started() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-r4-b5";
+    applying_plan(&db, plan_id, 2).await;
+    let queued = format!("{plan_id}-item-0");
+    let failed = format!("{plan_id}-item-1");
+    sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE plan_id = ?")
+        .bind(plan_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    retry_plan_item(db.pool(), plan_id, &queued).await.expect("the Retry is queued");
+
+    let skipped = skip_plan_item(db.pool(), plan_id, &queued).await.expect("Skip wins");
+    assert_eq!(skipped.new_state, "skipped");
+    assert_eq!(item_state_and_reason(&db, &queued).await.0, "skipped");
+    assert_eq!(latest_event_state(&db, plan_id, &queued).await.as_deref(), Some("skipped"));
+    assert!(
+        run_skip_set(plan_id).take_or_start(&queued),
+        "the reservation stops the queued attempt when the executor drains it"
+    );
+    let err = retry_plan_item(db.pool(), plan_id, &queued).await.expect_err("nothing to retry");
+    assert_eq!(err.code, ErrorCode::ItemNotFailed);
+
+    let err = skip_plan_item(db.pool(), plan_id, &failed).await.expect_err("not queued");
+    assert_eq!(err.code, ErrorCode::ItemNotPending);
+    assert_eq!(item_state_and_reason(&db, &failed).await.0, "failed");
+    active_runs().remove(plan_id);
 }

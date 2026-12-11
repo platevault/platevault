@@ -523,6 +523,13 @@ pub async fn resume_plan(
     let cancel_token = CancellationToken::new();
     let skip_set = SkipSet::new();
     let retry_queue = RetryQueue::new();
+    // The queue is a cache of the persisted queued retries: re-queue the ones
+    // the paused (or crashed) run never claimed, so none is lost with the old
+    // run's memory (astro_plan-x21gg review 2119-4 #3).
+    for queued in apply_repo::list_queued_retries(pool, plan_id).await.map_err(db_err)? {
+        // A fresh queue is open, so the push cannot be refused.
+        let _ = retry_queue.push(&queued);
+    }
     let run_guard = check_overlap_and_register(
         plan_id,
         ActiveRun {
@@ -611,22 +618,26 @@ pub async fn skip_plan_item(
     }
 
     // Find the item.
-    let items = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
-    let item = items.iter().find(|i| i.id == item_id).ok_or_else(|| {
-        ContractError::new(
-            ErrorCode::ItemNotFound,
-            format!("item {item_id} not found in plan {plan_id}"),
-            ErrorSeverity::Blocking,
-            false,
-        )
-    })?;
+    let item = apply_repo::item_snapshot(pool, plan_id, item_id)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| {
+            ContractError::new(
+                ErrorCode::ItemNotFound,
+                format!("item {item_id} not found in plan {plan_id}"),
+                ErrorSeverity::Blocking,
+                false,
+            )
+        })?;
 
-    // `applying` is a start claim or a queued retry the executor may not have
-    // reached yet; the SkipSet reservation below decides (astro_plan-x21gg).
-    if !matches!(item.item_state.as_str(), "pending" | "applying") {
+    // `applying` is a start claim the executor may not have reached yet; the
+    // SkipSet reservation below decides (astro_plan-x21gg). A `failed` row is
+    // skippable only while its latest event is a queued retry that has not
+    // started; the write below re-checks that (review 2119-4 #5).
+    if !(matches!(item.state.as_str(), "pending" | "applying") || item.retry_queued()) {
         return Err(ContractError::new(
             ErrorCode::ItemNotPending,
-            format!("item {} is not pending; current state is '{}'", item_id, item.item_state),
+            format!("item {} is not pending; current state is '{}'", item_id, item.state),
             ErrorSeverity::Blocking,
             false,
         ));
@@ -642,14 +653,16 @@ pub async fn skip_plan_item(
     // refuse while it holds the plan, before the write below (x21gg).
     let skip_set = {
         let registry = active_runs();
-        let handle = registry.get(plan_id).map(|run| (run.is_recovery(), run.skip_set.clone()));
+        let handle = registry
+            .get(plan_id)
+            .map(|run| (run.is_recovery(), (run.skip_set.clone(), run.run_id.clone())));
         drop(registry);
         handle
     };
     if matches!(skip_set, Some((true, _))) {
         return Err(recovery_holds_plan(plan_id));
     }
-    let skip_set = skip_set.map(|(_, set)| set).ok_or_else(|| {
+    let (skip_set, run_id) = skip_set.map(|(_, run)| run).ok_or_else(|| {
         ContractError::new(
             ErrorCode::RunNotFound,
             format!("no active run found for plan {plan_id}; the run may have already finished"),
@@ -693,7 +706,8 @@ pub async fn skip_plan_item(
     // the reservation is no proof, its event may still be buffered (R2).
     // The commit is bound to this run: once the set is closed, a resume may
     // have claimed the row for a new run, so the write is refused (R3).
-    let write = apply_repo::skip_pending_item(pool, plan_id, item_id, || skip_set.is_open()).await;
+    let write =
+        apply_repo::skip_pending_item(pool, &run_id, plan_id, item_id, || skip_set.is_open()).await;
     if !matches!(write, Ok(apply_repo::SkipWrite::Skipped)) {
         // Our own reservation only. `false` means the executor consumed it and
         // skips the item in this run, but nothing durable says so.
@@ -760,32 +774,39 @@ pub async fn retry_plan_item(
         ));
     }
 
-    let items = plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)?;
-    let item = items.iter().find(|i| i.id == item_id).ok_or_else(|| {
-        ContractError::new(
-            ErrorCode::ItemNotFound,
-            format!("item {item_id} not found in plan {plan_id}"),
-            ErrorSeverity::Blocking,
-            false,
-        )
-    })?;
+    // The row state and the failure this caller observed, in one read: the
+    // Retry below is a compare-and-set on that failure, so two Retry calls
+    // for one failure queue one attempt, and a call that waited across a
+    // later failure cannot pick up the new one (B4, review 2119-4 #1).
+    let item = apply_repo::item_snapshot(pool, plan_id, item_id)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| {
+            ContractError::new(
+                ErrorCode::ItemNotFound,
+                format!("item {item_id} not found in plan {plan_id}"),
+                ErrorSeverity::Blocking,
+                false,
+            )
+        })?;
 
-    if item.item_state != "failed" {
+    if item.state != "failed" {
         return Err(ContractError::new(
             ErrorCode::ItemNotFailed,
             format!(
                 "item {} is not failed; current state is '{}'. \
                  For plan-level retry use plan.retry on a terminal plan.",
-                item_id, item.item_state
+                item_id, item.state
             ),
             ErrorSeverity::Blocking,
             false,
         ));
     }
+    let observed = item.event_id;
 
-    // The failure this caller observed: the Retry below is a compare-and-set
-    // on it, so two Retry calls for one failure queue one attempt (B4).
-    let observed = apply_repo::latest_item_event(pool, plan_id, item_id).await.map_err(db_err)?;
+    #[cfg(test)]
+    super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::RetryChecked)
+        .await;
 
     // Require a live ActiveRun for this plan BEFORE mutating any DB state
     // (see doc comment above). This does not fully eliminate the race (the
