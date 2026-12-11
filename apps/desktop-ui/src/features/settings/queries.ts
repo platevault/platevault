@@ -17,6 +17,12 @@ import { libraryKey, libraryQuery } from "@/api/query"
 /** How many durable operations one Activity read lists per kind; the page names the rest it does not show. */
 export const ACTIVITY_PAGE = 200
 
+/** Activity's feed of everything the library recorded as one operation: archives and transfers read here. */
+export const activityFeedQuery = () => ({ ...libraryQuery("activityListOperations", null, 0, ACTIVITY_PAGE), refetchInterval: 3000 })
+/** The stored default reminder lead time, at its own revision. */
+export const reminderLeadTimeQuery = () => libraryQuery("planningReminderLeadTime")
+/** Reminder subscriptions, the permission and the recorded deliveries, in one read. */
+export const reminderStatusQuery = () => ({ ...libraryQuery("planningReminderStatus", 0, ACTIVITY_PAGE), refetchInterval: 5000 })
 export const locationsQuery = () => libraryQuery("libraryListLocations")
 /** Every location's scans, newest first: Activity's list. */
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
