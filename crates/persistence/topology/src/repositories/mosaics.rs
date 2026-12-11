@@ -487,11 +487,17 @@ pub async fn upsert_mosaic_revision(
     let new_rev_num = current_revision_number.map_or(1, |n| n + 1);
 
     sqlx::query(
+        // See `append_panel_revision`: the revision records its proposal's
+        // envelope and the matching-settings head (astro_plan-ucpii).
         "INSERT INTO mosaic_revision
              (public_id, mosaic_row_id, revision_number, parent_revision_row_id,
-              proposal_row_id, config_revision_row_id, actor_row_id,
+              proposal_row_id, captured_union_evidence_row_id,
+              matching_settings_revision_row_id, config_revision_row_id, actor_row_id,
               reason_code, created_sequence, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?1, ?2, ?3, ?4, ?5,
+                 (SELECT evidence_row_id FROM relation_proposal WHERE row_id = ?5),
+                 (SELECT head_revision_row_id FROM matching_settings_head WHERE singleton = 1),
+                 ?6, ?7, ?8, ?9, ?10)",
     )
     .bind(input.revision_public_id)
     .bind(mosaic_row_id)
@@ -602,6 +608,9 @@ pub struct InsertEdgeEvidence<'a> {
     pub parity_match: bool,
     pub evidence_digest: &'a str,
     pub config_revision_row_id: i64,
+    /// The edge's `relation_evidence` envelope, written in the edge's own
+    /// transaction; `None` when the edge has none.
+    pub evidence_row_id: Option<i64>,
     pub created_sequence: i64,
     pub created_at: &'a str,
 }
@@ -615,8 +624,8 @@ pub async fn insert_edge_evidence(
              (public_id, left_panel_revision_row_id, right_panel_revision_row_id,
               overlap_ppm, centre_separation_udeg, residual_orientation_udeg,
               parity_match, evidence_digest, config_revision_row_id,
-              created_sequence, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              evidence_row_id, created_sequence, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(input.public_id)
     .bind(input.left_panel_revision_row_id)
@@ -627,6 +636,7 @@ pub async fn insert_edge_evidence(
     .bind(i64::from(input.parity_match))
     .bind(input.evidence_digest)
     .bind(input.config_revision_row_id)
+    .bind(input.evidence_row_id)
     .bind(input.created_sequence)
     .bind(input.created_at)
     .execute(&mut *conn)

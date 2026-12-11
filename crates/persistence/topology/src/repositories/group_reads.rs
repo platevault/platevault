@@ -62,6 +62,10 @@ pub struct PanelRevisionView {
     pub cross_target_association_id: Option<String>,
     pub session_count: i64,
     pub representative_session_id: String,
+    /// Public ID of the `relation_evidence` envelope the revision was accepted on.
+    pub representative_evidence_id: Option<String>,
+    /// `matching_settings_revision.revision_number` the revision was accepted under.
+    pub matching_settings_revision: Option<i64>,
     pub config_revision_number: i64,
     pub accepted_at: String,
     pub accepted_by: String,
@@ -147,6 +151,7 @@ pub async fn fetch_panel_revision_view(
             "panel revision group={group_public_id} revision={revision_public_id:?}"
         ))
     })?;
+    let links = panel_revision_links(conn, &r.1).await?;
     Ok(PanelRevisionView {
         panel_group_id: r.0,
         revision_id: r.1,
@@ -158,6 +163,8 @@ pub async fn fetch_panel_revision_view(
         cross_target_association_id: r.7,
         session_count: r.8,
         representative_session_id: r.9,
+        representative_evidence_id: links.0,
+        matching_settings_revision: links.1,
         config_revision_number: r.10,
         accepted_at: r.11,
         accepted_by: r.12,
@@ -165,6 +172,26 @@ pub async fn fetch_panel_revision_view(
         predecessor_group_count: r.14,
         successor_group_count: r.15,
     })
+}
+
+/// The envelope public ID and matching-settings revision number a panel
+/// revision stores; either is `None` when the revision stores no link.
+async fn panel_revision_links(
+    conn: &mut SqliteConnection,
+    revision_public_id: &str,
+) -> DbResult<(Option<String>, Option<i64>)> {
+    let links = sqlx::query_as(
+        "SELECT re.public_id, msr.revision_number
+         FROM panel_group_revision pgr
+         LEFT JOIN relation_evidence re ON re.row_id = pgr.representative_evidence_row_id
+         LEFT JOIN matching_settings_revision msr
+                ON msr.row_id = pgr.matching_settings_revision_row_id
+         WHERE pgr.public_id = ?",
+    )
+    .bind(revision_public_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(links)
 }
 
 /// Whether a panel group created at or before `watermark`, in the scope of
@@ -320,6 +347,10 @@ pub struct MosaicRevisionView {
     pub cross_target_association_id: Option<String>,
     pub panel_count: i64,
     pub edge_count: i64,
+    /// Public ID of the captured-union `relation_evidence` envelope.
+    pub captured_union_evidence_id: Option<String>,
+    /// `matching_settings_revision.revision_number` the revision was accepted under.
+    pub matching_settings_revision: Option<i64>,
     pub config_revision_number: i64,
     pub accepted_at: String,
     pub accepted_by: String,
@@ -401,6 +432,7 @@ pub async fn fetch_mosaic_revision_view(
             "mosaic revision mosaic={mosaic_public_id} revision={revision_public_id:?}"
         ))
     })?;
+    let links = mosaic_revision_links(conn, &r.1).await?;
     Ok(MosaicRevisionView {
         mosaic_id: r.0,
         revision_id: r.1,
@@ -412,6 +444,8 @@ pub async fn fetch_mosaic_revision_view(
         cross_target_association_id: r.7,
         panel_count: r.8,
         edge_count: r.9,
+        captured_union_evidence_id: links.0,
+        matching_settings_revision: links.1,
         config_revision_number: r.10,
         accepted_at: r.11,
         accepted_by: r.12,
@@ -419,6 +453,25 @@ pub async fn fetch_mosaic_revision_view(
         predecessor_mosaic_count: r.14,
         successor_mosaic_count: r.15,
     })
+}
+
+/// The links a mosaic revision stores; see [`panel_revision_links`].
+async fn mosaic_revision_links(
+    conn: &mut SqliteConnection,
+    revision_public_id: &str,
+) -> DbResult<(Option<String>, Option<i64>)> {
+    let links = sqlx::query_as(
+        "SELECT re.public_id, msr.revision_number
+         FROM mosaic_revision mr
+         LEFT JOIN relation_evidence re ON re.row_id = mr.captured_union_evidence_row_id
+         LEFT JOIN matching_settings_revision msr
+                ON msr.row_id = mr.matching_settings_revision_row_id
+         WHERE mr.public_id = ?",
+    )
+    .bind(revision_public_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(links)
 }
 
 /// Whether a mosaic with this public ID exists at `watermark`.
@@ -496,6 +549,14 @@ pub struct MosaicEdgeView {
     pub invalidation_reason_code: Option<String>,
     pub applied_plan_revision_id: Option<String>,
     pub ordinal: i64,
+    /// Public ID of the edge's `relation_evidence` envelope.
+    pub evidence_id: Option<String>,
+    /// The envelope's `acquisition_geometry`: `compatible`, `incompatible` or
+    /// `unknown`. `None` without an envelope.
+    pub acquisition_geometry: Option<String>,
+    /// The envelope's allowed residual rotation ranges, `(lower, upper)` in
+    /// microdegrees, in ordinal order. `None` without an envelope.
+    pub allowed_rotation_udeg: Option<Vec<(i64, i64)>>,
 }
 
 /// List the edges of a mosaic revision after the exclusive `after_ordinal`.
@@ -511,13 +572,28 @@ pub async fn list_mosaic_edges(
     limit: u32,
     watermark: i64,
 ) -> DbResult<Vec<MosaicEdgeView>> {
-    let rows: Vec<(String, String, String, i64, i64, bool, Option<String>, Option<String>, i64)> =
-        sqlx::query_as(
-            "SELECT mee.public_id, l.public_id, r.public_id, mee.overlap_ppm,
+    type EdgeRow = (
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        bool,
+        Option<String>,
+        Option<String>,
+        i64,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<EdgeRow> = sqlx::query_as(
+        "SELECT mee.public_id, l.public_id, r.public_id, mee.overlap_ppm,
                     mee.residual_orientation_udeg, mee.parity_match,
-                    inv.reason_code, rpr.public_id, mre.ordinal
+                    inv.reason_code, rpr.public_id, mre.ordinal,
+                    re.row_id, re.public_id, re.acquisition_geometry
              FROM mosaic_revision_edge mre
              JOIN mosaic_edge_evidence mee ON mee.row_id = mre.edge_evidence_row_id
+             LEFT JOIN relation_evidence re ON re.row_id = mee.evidence_row_id
              JOIN panel_group_revision l ON l.row_id = mee.left_panel_revision_row_id
              JOIN panel_group_revision r ON r.row_id = mee.right_panel_revision_row_id
              LEFT JOIN mosaic_edge_invalidation inv
@@ -535,16 +611,20 @@ pub async fn list_mosaic_edges(
              WHERE mre.mosaic_revision_row_id = ?1 AND (?2 IS NULL OR mre.ordinal > ?2)
              ORDER BY mre.ordinal ASC, mee.public_id ASC
              LIMIT ?3",
-        )
-        .bind(mosaic_revision_row_id)
-        .bind(after_ordinal)
-        .bind(i64::from(limit))
-        .bind(watermark)
-        .fetch_all(&mut *conn)
-        .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| MosaicEdgeView {
+    )
+    .bind(mosaic_revision_row_id)
+    .bind(after_ordinal)
+    .bind(i64::from(limit))
+    .bind(watermark)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut edges = Vec::with_capacity(rows.len());
+    for r in rows {
+        let allowed_rotation_udeg = match r.9 {
+            Some(evidence_row_id) => Some(allowed_rotation_ranges(conn, evidence_row_id).await?),
+            None => None,
+        };
+        edges.push(MosaicEdgeView {
             edge_id: r.0,
             left_panel_revision_id: r.1,
             right_panel_revision_id: r.2,
@@ -554,8 +634,26 @@ pub async fn list_mosaic_edges(
             invalidation_reason_code: r.6,
             applied_plan_revision_id: r.7,
             ordinal: r.8,
-        })
-        .collect())
+            evidence_id: r.10,
+            acquisition_geometry: r.11,
+            allowed_rotation_udeg,
+        });
+    }
+    Ok(edges)
+}
+
+/// An envelope's allowed residual rotation ranges in ordinal order.
+async fn allowed_rotation_ranges(
+    conn: &mut SqliteConnection,
+    evidence_row_id: i64,
+) -> DbResult<Vec<(i64, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT lower_udeg, upper_udeg FROM relation_evidence_allowed_rotation
+         WHERE evidence_row_id = ? ORDER BY ordinal",
+    )
+    .bind(evidence_row_id)
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// One canonical object intersecting a mosaic revision's captured union.

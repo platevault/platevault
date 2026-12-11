@@ -625,12 +625,19 @@ pub async fn append_panel_revision(
     let new_revision_number = input.current_revision_number + 1;
 
     sqlx::query(
+        // The revision records the envelope of the proposal it accepts, when
+        // the proposal has one, and the matching-settings head it was accepted
+        // under, when one exists (astro_plan-ucpii).
         "INSERT INTO panel_group_revision
              (public_id, panel_group_row_id, revision_number, parent_revision_row_id,
               representative_session_row_id, representative_session_kind,
-              proposal_row_id, config_revision_row_id, actor_row_id,
+              proposal_row_id, representative_evidence_row_id,
+              matching_settings_revision_row_id, config_revision_row_id, actor_row_id,
               reason_code, created_sequence, created_at)
-         VALUES (?, ?, ?, ?, ?, 'light', ?, ?, ?, ?, ?, ?)",
+         VALUES (?1, ?2, ?3, ?4, ?5, 'light', ?6,
+                 (SELECT evidence_row_id FROM relation_proposal WHERE row_id = ?6),
+                 (SELECT head_revision_row_id FROM matching_settings_head WHERE singleton = 1),
+                 ?7, ?8, ?9, ?10, ?11)",
     )
     .bind(input.revision_public_id)
     .bind(input.panel_group_row_id)
