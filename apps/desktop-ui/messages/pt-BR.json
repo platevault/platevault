@@ -7319,9 +7319,9 @@
         "countPlural"
       ],
       "match": {
-        "count=0, countPlural=*": "{n} cópias corrigidas",
-        "count=*, countPlural=one": "{n} cópia corrigida",
-        "count=*, countPlural=*": "{n} cópias corrigidas"
+        "count=0, countPlural=*": "{n} valores corrigidos gravados em cópias corrigidas",
+        "count=*, countPlural=one": "{n} valor corrigido gravado em cópias corrigidas",
+        "count=*, countPlural=*": "{n} valores corrigidos gravados em cópias corrigidas"
       }
     }
   ],
