@@ -52,6 +52,14 @@ pub struct LevelSample {
 /// too small to sample: the pass would read most of it.
 const MIN_SAMPLES_PER_SAMPLED: u64 = 16;
 
+/// Fewest valid samples a measurement needs, whatever the grid: a handful of
+/// pixels is no background, even when they are half of a tiny grid (FR-002).
+pub const MIN_VALID_SAMPLES: usize = 64;
+
+/// Fewest at-least-half-valid patches a measurement needs, whatever the
+/// grid: one region is no spatially distributed background (FR-002).
+pub const MIN_COVERED_PATCHES: usize = 4;
+
 /// Fixed seed, so a frame always samples the same places.
 const SEED: u64 = 0x5EED_0053_F7A7_0001;
 
@@ -68,23 +76,36 @@ fn next(state: &mut u64) -> u64 {
 ///
 /// # Errors
 ///
-/// `Malformed` when the inner 80% cannot hold one sample per cell, or when
-/// the patches would cover more than 1/16 of the plane.
+/// `Malformed` when the grid has fewer than [`MIN_COVERED_PATCHES`] patches
+/// or reads fewer than [`MIN_VALID_SAMPLES`] samples, when the inner 80%
+/// cannot hold one sample per cell, or when the patches would cover more
+/// than 1/16 of the plane.
 pub fn patch_origins(
     width: u32,
     height: u32,
     grid: SampleGrid,
 ) -> Result<(Vec<(u32, u32)>, u32), PixelError> {
+    let patches = u64::from(grid.patches_x) * u64::from(grid.patches_y);
+    if patches < MIN_COVERED_PATCHES as u64 {
+        return Err(PixelError::Malformed(format!(
+            "a grid of {patches} patches is below the {MIN_COVERED_PATCHES} a measurement needs"
+        )));
+    }
     let (x0, span_x) = (width / 10, width - 2 * (width / 10));
     let (y0, span_y) = (height / 10, height - 2 * (height / 10));
     let cell_x = span_x / grid.patches_x.max(1);
     let cell_y = span_y / grid.patches_y.max(1);
     let patch = grid.patch.min(cell_x).min(cell_y);
-    let sampled = u64::from(grid.patches_x) * u64::from(grid.patches_y) * u64::from(patch).pow(2);
+    let sampled = patches * u64::from(patch).pow(2);
     let plane = u64::from(width) * u64::from(height);
     if patch == 0 || sampled.saturating_mul(MIN_SAMPLES_PER_SAMPLED) > plane {
         return Err(PixelError::Malformed(format!(
             "frame {width}x{height} is too small to sample"
+        )));
+    }
+    if sampled < MIN_VALID_SAMPLES as u64 {
+        return Err(PixelError::Malformed(format!(
+            "a grid reading {sampled} samples is below the {MIN_VALID_SAMPLES} a measurement needs"
         )));
     }
     let mut state = SEED;
@@ -142,9 +163,14 @@ pub fn sample_level<R: Read + Seek>(
     // At least half the sampled pixels valid, and at least half the patches
     // each at least half valid: a few surviving pixels, or valid data in one
     // region, is no spatially distributed background (FR-002). Half is the
-    // loosest bar that still keeps the median a majority of the frame.
+    // loosest bar that still keeps the median a majority of the frame. The
+    // absolute floors hold whatever grid the caller asked for.
     let samples = values.len();
-    if 2 * samples < read || 2 * covered_patches < origins.len() {
+    if 2 * samples < read
+        || 2 * covered_patches < origins.len()
+        || samples < MIN_VALID_SAMPLES
+        || covered_patches < MIN_COVERED_PATCHES
+    {
         return Err(PixelError::Malformed(format!(
             "{samples} of {read} sampled pixels valid, {covered_patches} of {} patches covered: \
              too few to measure the background",
@@ -437,10 +463,42 @@ mod tests {
 
     #[test]
     fn valid_samples_in_too_few_patches_is_not_a_measurement() {
-        // Every pixel of the first 31 of 64 patches valid, the rest NaN.
-        let bytes = fits_f64_at_patches(|index| if index < 31 * 64 { 500.0 } else { f64::NAN });
+        // Every pixel of the first 31 of 64 patches valid and two in each of
+        // the rest: 2,050 of 4,096 pixels pass, only 31 patches are covered.
+        let bytes =
+            fits_f64_at_patches(
+                |index| {
+                    if index < 31 * 64 || index % 64 < 2 {
+                        500.0
+                    } else {
+                        f64::NAN
+                    }
+                },
+            );
         let error = sample_result(bytes).unwrap_err();
         assert!(matches!(error, PixelError::Malformed(_)), "{error}");
+    }
+
+    #[test]
+    fn a_one_pixel_grid_is_refused() {
+        let grid = SampleGrid { patches_x: 1, patches_y: 1, patch: 1 };
+        let error = patch_origins(512, 512, grid).unwrap_err();
+        assert!(matches!(error, PixelError::Malformed(_)), "{error}");
+    }
+
+    #[test]
+    fn grids_below_the_absolute_floors_are_refused() {
+        // Enough patches but too few samples, and enough samples in too few patches.
+        for grid in [
+            SampleGrid { patches_x: 4, patches_y: 4, patch: 1 },
+            SampleGrid { patches_x: 1, patches_y: 2, patch: 16 },
+        ] {
+            let error = patch_origins(2000, 2000, grid).unwrap_err();
+            assert!(matches!(error, PixelError::Malformed(_)), "{grid:?}: {error}");
+        }
+        assert!(
+            patch_origins(2000, 2000, SampleGrid { patches_x: 2, patches_y: 2, patch: 4 }).is_ok()
+        );
     }
 
     #[test]

@@ -209,8 +209,9 @@ pub fn suggest(measured: Measured) -> Result<Suggestion, String> {
             Confidence::Medium,
             None,
             format!(
-                "sampled range {:.3} to {:.3} lies in [0, 1]: normalized master or processed \
-                 frame, raw level rule not applied",
+                "sampled range {:.3} to {:.3} lies in the normalized range \
+                 [{NORMALIZED_MIN}, {NORMALIZED_MAX}]: normalized master or processed frame, \
+                 raw level rule not applied",
                 level.min, level.max
             ),
         ));
@@ -577,7 +578,7 @@ mod tests {
         assert_eq!(suggestion.verdict, Verdict::MasterOrProcessed);
         assert!(suggestion.median_fraction.is_none());
         assert_eq!(suggestion.candidates(), Vec::new());
-        assert!(suggestion.reason.contains("[0, 1]"), "{}", suggestion.reason);
+        assert!(suggestion.reason.contains("[-0.5, 1.5]"), "{}", suggestion.reason);
     }
 
     #[test]
@@ -727,6 +728,38 @@ mod tests {
                 panic!("{:?}", report.outcomes)
             };
             assert_eq!(suggestion.verdict, Verdict::MasterOrProcessed);
+        }
+
+        #[test]
+        fn one_bright_pixel_in_a_one_pixel_grid_is_no_suggestion() {
+            // (412, 55) is where a 1x1 grid of 1-sample patches reads on a
+            // 512x512 plane; every other pixel is NaN.
+            let mut values = vec![f64::NAN; 512 * 512];
+            values[55 * 512 + 412] = 65535.0;
+            let samples = quantize(&values, SampleFormat::F64, Scaling::IDENTITY);
+            let bytes = write_fits(&FitsImage {
+                width: 512,
+                height: 512,
+                channels: 1,
+                samples: &samples,
+                scaling: Scaling::IDENTITY,
+                blank: None,
+                cards: &[],
+            })
+            .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("one.fits");
+            std::fs::write(&path, bytes).unwrap();
+            let request = DeepClassifyRequest {
+                grid: SampleGrid { patches_x: 1, patches_y: 1, patch: 1 },
+                ..request()
+            };
+            let frames = [FrameToMeasure { path, exposure_s: Some(0.0) }];
+            let report = deep_classify(&request, &frames, &AtomicBool::new(false));
+            let FrameOutcome::CouldNotMeasure(reason) = &report.outcomes[0] else {
+                panic!("{:?}", report.outcomes)
+            };
+            assert_ne!(reason, "");
         }
 
         #[test]
