@@ -802,4 +802,8 @@ async fn a_refused_import_review_names_its_field() {
     repeated.columns[3].position = 1;
     let error = ix.catalog.create_import_review(&repeated).await.unwrap_err();
     assert_eq!(field(error), "columns.3.position");
+    let mut twice = review_input(&ix);
+    twice.scope = vec![ix.assets[0].id, ix.assets[1].id, ix.assets[0].id];
+    let error = ix.catalog.create_import_review(&twice).await.unwrap_err();
+    assert_eq!(field(error), "scope.2");
 }

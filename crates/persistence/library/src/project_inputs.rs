@@ -557,7 +557,7 @@ pub fn live_quality(live: &[&Asset]) -> Option<ApplicableQuality> {
 }
 
 /// Each of `ids` once; a repeat is refused at its position in `field`.
-fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str, field: &str) -> Result<()> {
+pub fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str, field: &str) -> Result<()> {
     let mut seen = BTreeSet::new();
     for (index, id) in ids.enumerate() {
         if !seen.insert(id) {

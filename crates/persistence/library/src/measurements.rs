@@ -995,7 +995,8 @@ fn validate_review(review: &ImportReviewInput) -> Result<BTreeSet<Uuid>> {
     if review.scope.is_empty() {
         return Err(LibraryError::invalid_field("scope", "an import review needs a scope"));
     }
-    let scope = unique(&review.scope)?;
+    super::project_inputs::require_distinct(review.scope.iter().copied(), "asset", "scope")?;
+    let scope: BTreeSet<Uuid> = review.scope.iter().copied().collect();
     if review.source.sha256.trim().is_empty() {
         return Err(LibraryError::invalid_field(
             "source.sha256",
