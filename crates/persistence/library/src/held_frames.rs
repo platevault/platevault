@@ -86,7 +86,8 @@ impl Catalog {
 }
 
 /// Every copy Project `id` holds in the caller's snapshot, in capture then
-/// asset order. A copy that reads Retired or Trashed is `Unresolved`; any other
+/// asset order. A copy that reads Retired is `Unresolved` and one that reads
+/// Trashed is `Trashed` (LIB-FR-18); any other
 /// availability (offline, missing and so on) is a live copy that is only
 /// unreachable.
 ///
@@ -108,7 +109,8 @@ pub async fn read_held_frames(conn: &mut SqliteConnection, id: Uuid) -> Result<V
         .map(|row| {
             // The typed read every asset read uses: corrupt values are refused.
             let state = match read_availability(row)? {
-                Availability::Retired | Availability::Trashed => HeldFrameState::Unresolved,
+                Availability::Retired => HeldFrameState::Unresolved,
+                Availability::Trashed => HeldFrameState::Trashed,
                 _ => HeldFrameState::Resolved,
             };
             Ok(HeldFrame {
