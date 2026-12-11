@@ -53,14 +53,20 @@ function DialogOverlay({
 
 const TABBABLE = 'a[href],button,input,select,textarea,summary,[contenteditable="true"],[tabindex]'
 
+/** A control the browser can focus: `display:none` and `visibility:hidden` ones are not Tab stops. */
+function isRendered(el: HTMLElement) {
+  return typeof el.checkVisibility === "function" ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0
+}
+
 /**
  * Keeps Tab and Shift+Tab inside the dialog (WCAG 2.4.3). Base UI's focus guards alone let focus
- * fall through to the page behind in Chromium and the webview (J16 S6), so wrap at the ends here.
+ * fall through to the page behind in Chromium (J16 S6), so wrap at the ends here.
+ * shortcut: verified in Chromium with a mocked Tauri only; the native webview (WebKitGTK/WebView2) is unverified.
  */
 function trapTab(event: KeyboardEvent, popup: HTMLElement) {
   if (event.key !== "Tab") return
   const stops = Array.from(popup.querySelectorAll<HTMLElement>(TABBABLE)).filter(
-    (el) => el.tabIndex >= 0 && !el.hasAttribute("disabled") && !el.closest("[inert],[hidden]")
+    (el) => el.tabIndex >= 0 && !el.hasAttribute("disabled") && !el.closest("[inert],[hidden]") && isRendered(el)
   )
   const first = stops[0]
   const last = stops[stops.length - 1]
@@ -81,12 +87,19 @@ function trapTab(event: KeyboardEvent, popup: HTMLElement) {
 function useTabTrap(forwarded: React.Ref<HTMLDivElement> | undefined) {
   return React.useCallback(
     (node: HTMLDivElement | null) => {
-      if (typeof forwarded === "function") forwarded(node)
+      // React 19 runs the returned cleanup instead of calling this ref with null, so undo the caller's ref there too.
+      let callerCleanup: void | (() => void)
+      if (typeof forwarded === "function") callerCleanup = forwarded(node)
       else if (forwarded) (forwarded as React.RefObject<HTMLDivElement | null>).current = node
-      if (!node) return
-      const onKeyDown = (event: KeyboardEvent) => trapTab(event, node)
-      node.addEventListener("keydown", onKeyDown, true)
-      return () => node.removeEventListener("keydown", onKeyDown, true)
+      const onKeyDown = (event: KeyboardEvent) => trapTab(event, node as HTMLDivElement)
+      node?.addEventListener("keydown", onKeyDown, true)
+      return () => {
+        node?.removeEventListener("keydown", onKeyDown, true)
+        if (typeof forwarded === "function") {
+          if (typeof callerCleanup === "function") callerCleanup()
+          else forwarded(null)
+        } else if (forwarded) (forwarded as React.RefObject<HTMLDivElement | null>).current = null
+      }
     },
     [forwarded]
   )

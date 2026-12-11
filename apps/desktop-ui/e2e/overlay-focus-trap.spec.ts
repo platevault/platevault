@@ -59,3 +59,36 @@ for (const [name, opener] of OPENERS) {
     })
   }
 }
+
+test("shortcuts dialog: Shift+Tab from the first stop moves focus to a visible stop, never a display:none control", async ({ page }) => {
+  await launch(page)
+  await page.keyboard.press("Tab")
+  await page.keyboard.press("Shift+?")
+  await expect(page.getByRole("dialog")).toBeVisible()
+  // Put a hidden button last in the dialog, then start from the first Tab stop (found by pressing Tab once from the popup).
+  await page.evaluate(() => {
+    const popup = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const hidden = document.createElement("button")
+    hidden.id = "hidden-stop"
+    hidden.style.display = "none"
+    popup.append(hidden)
+    popup.focus()
+  })
+  await page.keyboard.press("Tab")
+  const first = await page.evaluate(() => {
+    ;(document.activeElement as HTMLElement).dataset.first = "1"
+    return true
+  })
+  expect(first).toBe(true)
+  await page.keyboard.press("Shift+Tab")
+  const landed = await page.evaluate(() => {
+    const el = document.activeElement as HTMLElement
+    return {
+      moved: !el.dataset.first,
+      hidden: el.id === "hidden-stop",
+      inside: !!el.closest('[role="dialog"]'),
+      visible: el.checkVisibility({ visibilityProperty: true }),
+    }
+  })
+  expect(landed).toEqual({ moved: true, hidden: false, inside: true, visible: true })
+})
