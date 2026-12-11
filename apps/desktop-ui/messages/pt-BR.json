@@ -5799,6 +5799,8 @@
   "location_col_used": "Usado",
   "location_col_free": "Livre",
   "location_col_footprint": "Ocupação",
+  "location_footprint_not_read": "Não lido",
+  "location_footprint_read_failed": "Não foi possível ler as contagens de quadros e a ocupação.",
   "location_free_of": "{free} de {capacity}",
   "location_offline_count": [
     {
