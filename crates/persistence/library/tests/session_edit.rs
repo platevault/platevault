@@ -10,8 +10,10 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use persistence_library::{Catalog, SessionQuery};
-use platevault_model::{CorrectionInput, LibraryError, Session};
+use persistence_library::{Catalog, Grouping, SessionQuery};
+use platevault_model::{
+    Asset, CorrectionInput, GroupingResult, LibraryError, Session, StandingSession,
+};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
 use support::*;
@@ -160,6 +162,120 @@ async fn a_resplit_that_moves_the_first_frame_takes_the_text_with_it() {
     assert_eq!(holder.notes.as_deref(), Some("north field"));
     assert!(holder.asset_ids.len() <= 2);
     assert!(others.iter().all(|s| s.name.is_none() && s.notes.is_none()));
+}
+
+/// [`group`] with a capture order like intake's over this suite's frames:
+/// `DATE-OBS`, else `DATE-LOC` (one zone here, so text order is time order),
+/// then file name, then id.
+#[derive(Clone, Copy)]
+struct Timed;
+
+impl Grouping for Timed {
+    fn group(&mut self, assets: &[Asset], _standing: &[StandingSession]) -> GroupingResult {
+        group(assets)
+    }
+
+    fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..assets.len()).collect();
+        order.sort_by_key(|&index| {
+            let meta = &assets[index].effective;
+            let time = meta.date_obs.clone().or_else(|| meta.date_local.clone());
+            (time.is_none(), time, assets[index].relative_path.display(), assets[index].id)
+        });
+        order
+    }
+}
+
+/// Apply `fields` as one correction under [`Timed`]; the successors it made.
+async fn correct(catalog: &Catalog, fields: &[(Uuid, &str, serde_json::Value)]) -> Vec<Session> {
+    let location = catalog.list_locations().await.unwrap()[0].id;
+    let assets = catalog.location_assets(location).await.unwrap();
+    let ids: BTreeSet<Uuid> = fields.iter().map(|(id, _, _)| *id).collect();
+    let expected: Vec<_> = assets.iter().filter(|a| ids.contains(&a.id)).map(expected).collect();
+    let correction: Vec<CorrectionInput> = fields
+        .iter()
+        .map(|(id, field, value)| CorrectionInput {
+            asset_id: *id,
+            field: (*field).into(),
+            value: value.clone(),
+        })
+        .collect();
+    let preview = catalog.preview_correction(&expected, &correction, Timed).await.unwrap();
+    let outcome = catalog.confirm_correction(preview.id, &expected, Timed).await.unwrap();
+    let mut successors = Vec::new();
+    for id in outcome.lineage.map(|lineage| lineage.successors).unwrap_or_default() {
+        successors.push(catalog.session(id).await.unwrap().summary.session);
+    }
+    successors
+}
+
+/// Name and annotate the session holding all three frames.
+async fn name_the_three(catalog: &Catalog) {
+    let session = catalog
+        .list_sessions(&SessionQuery::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|summary| summary.session)
+        .find(|session| session.asset_ids.len() == 3)
+        .unwrap();
+    catalog
+        .edit_session(session.id, session.decision_revision, Some("M 31 · Ha"), Some("north field"))
+        .await
+        .unwrap();
+}
+
+/// The text of the successor holding `frame`, and whether any other successor
+/// has text.
+fn text_of(successors: &[Session], frame: Uuid) -> (Option<&str>, Option<&str>, bool) {
+    assert_eq!(successors.len(), 2, "the correction split the session in two");
+    let holder = successors.iter().find(|s| s.asset_ids.contains(&frame)).unwrap();
+    let others = successors
+        .iter()
+        .filter(|s| s.id != holder.id)
+        .any(|s| s.name.is_some() || s.notes.is_some());
+    (holder.name.as_deref(), holder.notes.as_deref(), others)
+}
+
+#[tokio::test]
+async fn a_correction_that_retimes_the_first_frame_sends_the_text_where_that_frame_goes() {
+    let (fx, catalog, session) = scanned().await;
+    let first = session.asset_ids[1];
+    let times: Vec<_> = session
+        .asset_ids
+        .iter()
+        .map(|id| {
+            let time = if *id == first { "2026-09-12T20:00:00" } else { "2026-09-12T21:00:00" };
+            (*id, "dateObs", serde_json::json!(time))
+        })
+        .collect();
+    correct(&catalog, &times).await;
+    name_the_three(&catalog).await;
+    // One correction moves the first frame to 22:00 and out of the session.
+    let successors = correct(
+        &catalog,
+        &[
+            (first, "dateObs", serde_json::json!("2026-09-12T22:00:00")),
+            (first, "filter", serde_json::json!("OIII")),
+        ],
+    )
+    .await;
+    assert_eq!(text_of(&successors, first), (Some("M 31 · Ha"), Some("north field"), false));
+    drop(fx);
+}
+
+#[tokio::test]
+async fn text_follows_the_grouping_capture_order_not_the_lowest_id() {
+    let (fx, catalog, session) = scanned().await;
+    let mut ids = session.asset_ids.clone();
+    ids.sort_unstable();
+    let (lowest, highest) = (ids[0], ids[2]);
+    // No frame has DATE-OBS: DATE-LOC makes the highest id the first frame.
+    correct(&catalog, &[(highest, "dateLocal", serde_json::json!("2026-09-12T22:00:00"))]).await;
+    name_the_three(&catalog).await;
+    let successors = correct(&catalog, &[(lowest, "filter", serde_json::json!("OIII"))]).await;
+    assert_eq!(text_of(&successors, highest), (Some("M 31 · Ha"), Some("north field"), false));
+    drop(fx);
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use platevault_model::{Asset, LibraryError, Revision, Session};
+use platevault_model::{LibraryError, Revision, Session};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 use uuid::Uuid;
@@ -100,18 +100,10 @@ impl Catalog {
     }
 }
 
-/// Capture order: earliest start first, an asset without one last, the lowest
-/// asset id breaking a tie.
-type FirstFrame<'a> = (bool, Option<&'a str>, Uuid);
-
-fn first_frame_key(asset: &Asset) -> FirstFrame<'_> {
-    let start = asset.effective.date_obs.as_deref();
-    (start.is_none(), start, asset.id)
-}
-
 /// A new session's name and notes from the superseded sessions whose first
-/// frame it holds. Of several, the one whose first frame is earliest and has
-/// any text wins (LIB-FR-28).
+/// frame it holds, the frame each had before the change. Of several, the one
+/// whose first frame comes first in the grouping's capture order and has any
+/// text wins (LIB-FR-28).
 pub async fn carry_text(
     conn: &mut SqliteConnection,
     id: Uuid,
@@ -119,23 +111,15 @@ pub async fn carry_text(
     superseded: &BTreeSet<Uuid>,
     context: &GroupContext<'_>,
 ) -> Result<()> {
-    let mut best: Option<(FirstFrame<'_>, &Option<String>, &Option<String>)> = None;
-    for predecessor in superseded {
-        let Some(prior) = context.prior.get(predecessor) else { continue };
-        if prior.name.is_none() && prior.notes.is_none() {
-            continue;
-        }
-        let first = context
-            .assets
-            .iter()
-            .filter(|asset| prior.members.contains(&asset.id))
-            .min_by(|a, b| first_frame_key(a).cmp(&first_frame_key(b)));
-        let Some(first) = first.filter(|asset| members.contains(&asset.id)) else { continue };
-        let key = first_frame_key(first);
-        if best.as_ref().is_none_or(|(held, _, _)| key < *held) {
-            best = Some((key, &prior.name, &prior.notes));
-        }
-    }
+    let best = superseded
+        .iter()
+        .filter_map(|predecessor| context.prior.get(predecessor))
+        .filter(|prior| prior.name.is_some() || prior.notes.is_some())
+        .filter_map(|prior| {
+            let (rank, first) = prior.first_frame?;
+            members.contains(&first).then_some((rank, &prior.name, &prior.notes))
+        })
+        .min_by_key(|(rank, _, _)| *rank);
     if let Some((_, name, notes)) = best {
         sqlx::query("UPDATE sessions SET name = ?1, notes = ?2 WHERE id = ?3")
             .bind(name.as_deref())
