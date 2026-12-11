@@ -1620,6 +1620,7 @@
   "target_no_available_session": "No session is available: every copy is offline",
   "target_select_session": "Select a session",
   "target_sessions_partial": "Added: {added}. Not added: {remaining}.",
+  "target_subject_added": "Added to {project}",
   "target_add_sessions": [
     {
       "declarations": [
