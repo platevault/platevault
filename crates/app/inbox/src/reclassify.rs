@@ -365,6 +365,11 @@ pub async fn reclassify_v2(
 
     let sub_item_ids = guard_no_open_plans(pool, &source_group_id).await?;
 
+    // The group's revision before any record is read: the re-split's write
+    // transaction checks it, so a classify that wrote the group meanwhile
+    // makes this call `ClassificationStale` instead of deleting its child.
+    let revision_before = super::classify::group_revision(pool, &source_group_id).await?;
+
     // Evidence now lives on whichever items are CURRENTLY authoritative for
     // this group's files. Once classify has split the group, each
     // materialized single-type sub-item (`group_key != ''`) carries its own
@@ -493,6 +498,7 @@ pub async fn reclassify_v2(
 
     super::classify::materialize_sub_items(
         pool,
+        &revision_before,
         &source_group_id,
         &root_id,
         &relative_path,

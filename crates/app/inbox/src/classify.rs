@@ -444,19 +444,10 @@ pub async fn classify(
     }
     if let (Some(sg_id), Some(before)) = (item.source_group_id.as_deref(), &revision_before) {
         check_group_revision(conn, sg_id, before, &req.inbox_item_id).await?;
-        // A child a plan links is never changed by a rescan.
-        if !item.group_key.is_empty() && !is_master_item {
-            let linked = repo::list_plan_linked_item_ids_conn(conn, sg_id)
-                .await
-                .map_err(|e| db_internal_ctx(e, "classify: read plan links"))?;
-            if item.state == "plan_open" || linked.contains(&item.id) {
-                return Err(ContractError::new(
-                    ErrorCode::InboxHasOpenPlan,
-                    format!("Inbox item {} has an open plan; a rescan cannot change it", item.id),
-                    ErrorSeverity::Blocking,
-                    false,
-                ));
-            }
+        // A group with a plan-linked child is never rescanned, from any entry.
+        refuse_if_group_linked(conn, sg_id).await?;
+        if !item.group_key.is_empty() && !is_master_item && item.state == "plan_open" {
+            return Err(has_open_plan(&item.id));
         }
     }
 
@@ -766,7 +757,10 @@ async fn group_revision_conn(
 }
 
 /// [`group_revision_conn`] on a connection of its own, read before a scan.
-async fn group_revision(pool: &SqlitePool, source_group_id: &str) -> Result<String, ContractError> {
+pub(crate) async fn group_revision(
+    pool: &SqlitePool,
+    source_group_id: &str,
+) -> Result<String, ContractError> {
     let mut conn =
         pool.acquire().await.map_err(|e| db_internal_ctx(e, "classify: acquire connection"))?;
     group_revision_conn(&mut conn, source_group_id)
@@ -776,7 +770,7 @@ async fn group_revision(pool: &SqlitePool, source_group_id: &str) -> Result<Stri
 
 /// Refuse with `ClassificationStale` when the group's children changed since
 /// `before` was read: another classify wrote the group during this scan.
-async fn check_group_revision(
+pub(crate) async fn check_group_revision(
     conn: &mut SqliteConnection,
     source_group_id: &str,
     before: &str,
@@ -790,6 +784,33 @@ async fn check_group_revision(
     } else {
         Err(stale_classification(key))
     }
+}
+
+/// Refuse with `InboxHasOpenPlan` when a plan links any child of
+/// `source_group_id`: a rescan could regroup a file into or out of that
+/// child, so the whole group waits until the plan is done. Call it in the
+/// write transaction, before any write.
+pub(crate) async fn refuse_if_group_linked(
+    conn: &mut SqliteConnection,
+    source_group_id: &str,
+) -> Result<(), ContractError> {
+    let linked = repo::list_plan_linked_item_ids_conn(conn, source_group_id)
+        .await
+        .map_err(|e| db_internal_ctx(e, "classify: read plan links"))?;
+    match linked.first() {
+        Some(id) => Err(has_open_plan(id)),
+        None => Ok(()),
+    }
+}
+
+/// The refusal for a rescan that would change a child an open plan uses.
+fn has_open_plan(id: &str) -> ContractError {
+    ContractError::new(
+        ErrorCode::InboxHasOpenPlan,
+        format!("Inbox item {id} has an open plan; its source group cannot be rescanned"),
+        ErrorSeverity::Blocking,
+        false,
+    )
 }
 
 /// The refusal for a classify whose folder or item changed while it ran.
@@ -894,6 +915,7 @@ pub async fn classify_source_group(
         .await
         .map_err(|e| db_internal_ctx(e, "classify source group: begin transaction"))?;
     check_group_revision(&mut tx, &sg.id, &revision_before, &sg.id).await?;
+    refuse_if_group_linked(&mut tx, &sg.id).await?;
     let children = classify_group_conn(
         &mut tx,
         &group,
@@ -1814,11 +1836,17 @@ pub(crate) fn build_frame_metadata(
 ///    group_key)` — stable across rescans of unchanged content (FR-042).
 /// 5. Update the source group's `child_count`.
 ///
+/// `revision_before` is the group's [`group_revision`], read before the
+/// caller read the records: the write transaction checks it, so a group
+/// another classify wrote meanwhile is `ClassificationStale`. A group with a
+/// plan-linked child is `InboxHasOpenPlan`. Both refuse before any write.
+///
 /// Every write error propagates: the caller's transaction then rolls back,
 /// keeping the previous children.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn materialize_sub_items(
     pool: &sqlx::SqlitePool,
+    revision_before: &str,
     source_group_id: &str,
     root_id: &str,
     relative_path: &str,
@@ -1843,12 +1871,14 @@ pub(crate) async fn materialize_sub_items(
     .map_err(|e| worker_failed("classify: read file identities", &e))?;
     let preview_ctx = load_preview_context(pool).await;
     let plan = plan_sub_items(&identities, file_records).with_previews(&preview_ctx);
-    write_sub_items(pool, source_group_id, root_id, relative_path, lane, &plan).await
+    write_sub_items(pool, revision_before, source_group_id, root_id, relative_path, lane, &plan)
+        .await
 }
 
 /// Apply `plan` in one transaction of its own.
 async fn write_sub_items(
     pool: &sqlx::SqlitePool,
+    revision_before: &str,
     source_group_id: &str,
     root_id: &str,
     relative_path: &str,
@@ -1857,6 +1887,8 @@ async fn write_sub_items(
 ) -> Result<(), ContractError> {
     let mut tx =
         pool.begin().await.map_err(|e| db_internal_ctx(e, "classify: begin sub-item write"))?;
+    check_group_revision(&mut tx, source_group_id, revision_before, source_group_id).await?;
+    refuse_if_group_linked(&mut tx, source_group_id).await?;
     let files: Vec<&str> = plan.file_texts().collect();
     let manual_by_path =
         read_child_manual_overrides_conn(&mut tx, source_group_id, &files)
@@ -2069,22 +2101,10 @@ pub(crate) async fn materialize_sub_items_tx(
     // Each upsert returns the id that ACTUALLY persisted (ON CONFLICT keeps the
     // pre-existing row's id). All subsequent batch writes key on persisted_id,
     // not on the freshly-generated candidate id (issue #854).
-    // A child a plan links is never changed by a rescan: its row, evidence
-    // and counts stay as the plan saw them.
-    let linked: std::collections::HashSet<String> =
-        repo::list_plan_linked_item_ids_conn(conn, source_group_id).await?.into_iter().collect();
-    let linked_keys: std::collections::HashSet<String> =
-        repo::list_inbox_sub_items_conn(conn, source_group_id)
-            .await?
-            .into_iter()
-            .filter(|row| linked.contains(&row.id))
-            .map(|row| row.group_key)
-            .collect();
+    // Callers refuse a group with a plan-linked child before this runs
+    // (`refuse_if_group_linked`).
     let mut seeds: Vec<SubItemSeed<'_>> = Vec::with_capacity(plan.groups.len());
     for group in &plan.groups {
-        if linked_keys.contains(&group.group_key) {
-            continue;
-        }
         let file_count = i64::try_from(group.files.len()).unwrap_or(i64::MAX);
         let sub_id = Uuid::new_v4().to_string();
         let sub_item = UpsertInboxSubItem {
@@ -5579,8 +5599,10 @@ mod tests {
         test_hooks::set(test_hooks::Point::ReadWorker, "sg-panic", || {
             panic!("injected worker panic")
         });
+        let revision = group_revision(db.pool(), "sg-panic").await.unwrap();
         let err = materialize_sub_items(
             db.pool(),
+            &revision,
             "sg-panic",
             "root-panic",
             "",
@@ -6046,9 +6068,15 @@ mod tests {
 
         /// A complete light: type, target, filter, exposure and date.
         fn write_complete_light(dir: &Path, name: &str) {
+            write_complete_frame(dir, name, "Light Frame");
+        }
+
+        /// A light's header cards with `imagetyp` as its frame type.
+        fn write_complete_frame(dir: &Path, name: &str, imagetyp: &str) {
             let mut block = vec![b' '; 2880];
+            let typ = format!("IMAGETYP= '{imagetyp}'");
             let cards = [
-                "IMAGETYP= 'Light Frame'",
+                typ.as_str(),
                 "OBJECT  = 'M42'",
                 "FILTER  = 'Ha'",
                 "EXPTIME = 300.0",
@@ -6192,29 +6220,173 @@ mod tests {
             assert!(before.starts_with("plan_open 1 "), "{before}");
         }
 
-        /// Finding 2: rescanning the linked child's sibling leaves the linked
-        /// child as the plan saw it.
+        /// Every child of the group, with its files and manual types.
+        async fn group_snapshot(db: &Database, sg: &str) -> String {
+            let mut out = Vec::new();
+            for row in children(db, sg).await {
+                out.push(linked_snapshot(db, &row.id).await);
+                let evidence = inbox_repo::list_evidence(db.pool(), &row.id).await.unwrap();
+                let manual: Vec<_> = evidence
+                    .iter()
+                    .map(|e| (e.relative_file_path.clone(), e.manual_override.clone()))
+                    .collect();
+                out.push(format!("{} {manual:?}", row.id));
+            }
+            out.sort();
+            out.join("\n")
+        }
+
+        /// Finding 2 (review 5) and the review-6 ruling: rescanning the
+        /// linked child's sibling is refused and changes no row.
         #[tokio::test]
-        async fn sibling_rescan_leaves_the_linked_child() {
+        async fn sibling_rescan_of_a_linked_group_is_refused() {
             let db = test_db().await;
             let sg = "sg-r5-link-sibling";
             let (tmp, light) = linked_light(&db, sg).await;
-            let before = linked_snapshot(&db, &light).await;
+            let before = group_snapshot(&db, sg).await;
             let dark = child_of(&children(&db, sg).await, "type=dark").id.clone();
-            classify(db.pool(), force(&dark, tmp.path())).await.unwrap();
-            assert_eq!(linked_snapshot(&db, &light).await, before);
+            let err = classify(db.pool(), force(&dark, tmp.path()))
+                .await
+                .expect_err("a group with a linked child must not be rescanned");
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "{err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+            assert!(linked_snapshot(&db, &light).await.starts_with("plan_open 1 "));
         }
 
-        /// Finding 2: the source-group command leaves the linked child as
-        /// the plan saw it.
+        /// Finding 2 (review 5) and the review-6 ruling: the source-group
+        /// command is refused and changes no row.
         #[tokio::test]
-        async fn group_rescan_leaves_the_linked_child() {
+        async fn group_rescan_of_a_linked_group_is_refused() {
             let db = test_db().await;
             let sg = "sg-r5-link-group";
+            let (tmp, _light) = linked_light(&db, sg).await;
+            let before = group_snapshot(&db, sg).await;
+            let err = classify_source_group(db.pool(), sg, tmp.path())
+                .await
+                .expect_err("a group with a linked child must not be rescanned");
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "{err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+        }
+
+        /// Review 6 blocker 1: the dark sibling's file is saved as `light`
+        /// with light grouping metadata, so a rescan would move it into the
+        /// linked light child and delete the sibling. Every entry refuses
+        /// before any write; both children and the saved type survive.
+        #[tokio::test]
+        async fn regroup_into_a_linked_child_is_refused() {
+            let db = test_db().await;
+            let sg = "sg-r6-into-linked";
+            let (tmp, _light) = linked_light(&db, sg).await;
+            std::fs::remove_file(tmp.path().join("light_c.fits")).unwrap();
+            write_complete_frame(tmp.path(), "dark_b.fits", "Dark Frame");
+            let dark = child_of(&children(&db, sg).await, "type=dark").id.clone();
+            repo::set_overrides(db.pool(), &dark, "dark_b.fits", Some("light"), None, None, None)
+                .await
+                .unwrap();
+            let before = group_snapshot(&db, sg).await;
+            assert!(before.contains("Some(\"light\")"), "{before}");
+
+            let err = classify_source_group(db.pool(), sg, tmp.path()).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "group: {err:?}");
+            let err = classify(db.pool(), force(&dark, tmp.path())).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "sibling: {err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+            assert_eq!(children(&db, sg).await.len(), 2);
+        }
+
+        /// Review 6 blocker 2: the linked light's own file now reads as a
+        /// dark of another size, so a rescan would list it in a second
+        /// child. The rescan refuses; the path keeps exactly one owner.
+        #[tokio::test]
+        async fn regroup_out_of_a_linked_child_is_refused() {
+            let db = test_db().await;
+            let sg = "sg-r6-out-of-linked";
             let (tmp, light) = linked_light(&db, sg).await;
-            let before = linked_snapshot(&db, &light).await;
+            std::fs::remove_file(tmp.path().join("light_c.fits")).unwrap();
+            write_fits_full(
+                tmp.path(),
+                "light_a.fits",
+                "Dark Frame",
+                None,
+                None,
+                Some(300.0),
+                None,
+            );
+            let before = group_snapshot(&db, sg).await;
+
+            let err = classify_source_group(db.pool(), sg, tmp.path()).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "group: {err:?}");
+            let err = classify(db.pool(), force(&light, tmp.path())).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InboxHasOpenPlan, "child: {err:?}");
+            assert_eq!(group_snapshot(&db, sg).await, before);
+            let mut owners = 0;
+            for row in children(&db, sg).await {
+                let evidence = inbox_repo::list_evidence(db.pool(), &row.id).await.unwrap();
+                owners +=
+                    evidence.iter().filter(|e| e.relative_file_path == "light_a.fits").count();
+            }
+            assert_eq!(owners, 1, "light_a.fits must have one owner");
+        }
+
+        /// Review 6 blocker 3: a `reclassify_v2` that collected its records
+        /// before a group scan committed a new child is stale; it never
+        /// deletes the newer child or its saved type.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn older_reclassify_keeps_the_newer_child_and_its_edit() {
+            use contracts_core::inbox::InboxReclassifyV2Request;
+            let db = test_db().await;
+            let sg = "sg-r6-reclassify";
+            let tmp = tempfile::tempdir().unwrap();
+            write_complete_light(tmp.path(), "light_a.fits");
+            insert_source_group_with_item(&db, sg, "item-r6-recl", "root-r6-recl", "").await;
             classify_source_group(db.pool(), sg, tmp.path()).await.unwrap();
-            assert_eq!(linked_snapshot(&db, &light).await, before);
+
+            let (pool, folder) = (db.pool().clone(), tmp.path().to_owned());
+            test_hooks::set(test_hooks::Point::ReadWorker, sg, move || {
+                write_fits_full(
+                    &folder,
+                    "dark_b.fits",
+                    "Dark Frame",
+                    None,
+                    None,
+                    Some(300.0),
+                    None,
+                );
+                block_on_db(classify_source_group(&pool, "sg-r6-reclassify", &folder)).unwrap();
+                let rows = block_on_db(inbox_repo::list_inbox_sub_items(&pool, "sg-r6-reclassify"))
+                    .unwrap();
+                let dark = child_of(&rows, "type=dark").id.clone();
+                block_on_db(repo::set_overrides(
+                    &pool,
+                    &dark,
+                    "dark_b.fits",
+                    Some("dark"),
+                    None,
+                    None,
+                    None,
+                ))
+                .unwrap();
+            });
+            let err = crate::reclassify::reclassify_v2(
+                db.pool(),
+                InboxReclassifyV2Request {
+                    root_absolute_path: tmp.path().to_string_lossy().into_owned(),
+                    source_group_id: Some(sg.to_owned()),
+                    inbox_item_id: None,
+                    overrides: vec![],
+                    bulk: vec![],
+                },
+            )
+            .await
+            .expect_err("the older reclassify must be stale");
+            assert_eq!(err.code, ErrorCode::ClassificationStale, "{err:?}");
+
+            let rows = children(&db, sg).await;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            let dark = child_of(&rows, "type=dark");
+            let evidence = inbox_repo::list_evidence(db.pool(), &dark.id).await.unwrap();
+            assert_eq!(evidence.len(), 1, "{evidence:#?}");
+            assert_eq!(evidence[0].manual_override.as_deref(), Some("dark"));
         }
 
         /// Finding 4: a filter-only override keeps its stale warning across
