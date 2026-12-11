@@ -123,8 +123,8 @@ Removing this data deletes your catalogue and everything in it, such as projects
 
 1. In PlateVault, open **Settings** > **About** and note the folder next to **Stored in**. That folder holds the catalogue you are about to delete.
 2. Quit PlateVault, or uninstall it.
-3. If **Stored in** is a folder from the table in [Find your PlateVault data](#find-your-platevault-data), delete each folder for your system.
-4. If you started PlateVault with `PV_LIBRARY_DATA_DIR` set, **Stored in** is your own folder. Do not delete it. It may hold other files. In that folder, delete only these files:
+3. If you did not set `PV_LIBRARY_DATA_DIR`, or it was empty, delete each folder for your system from the table in [Find your PlateVault data](#find-your-platevault-data). Otherwise skip this step and follow step 4 only.
+4. If you set `PV_LIBRARY_DATA_DIR` to a non-empty value, **Stored in** is your own folder. Do not delete it. It may hold other files. In that folder, delete only these files:
    - `catalog.sqlite`
    - `catalog.sqlite-wal`
    - `catalog.sqlite-shm`
