@@ -25,7 +25,7 @@ function inputs(): ProjectInputs_Serialize {
       revision: 1,
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: null },
-      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, focalLengthMm: null, reducer: null }, framing: null, position: 0 }],
+      groups: [{ id: G1, rigId: "r", name: "RedCat 51 / ASI2600MM", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
       sessions: [member(S1), member(S2)],
       captures: [
         { captureKey: "c1", sessionId: S1, copies: [], inclusion: { state: "included", basis: "default" }, qualityWhenAdded: "unknown" },

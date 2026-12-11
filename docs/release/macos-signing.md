@@ -68,6 +68,31 @@ Compare the output with this fingerprint:
 E9:6A:01:D4:3D:87:F8:BA:86:94:53:71:09:15:28:B6:BB:A4:E6:D1:38:93:D9:5A:70:9F:41:64:26:33:1B:D9
 ```
 
+The release build fails when the .app, the .dmg or the .app inside the .dmg
+carries any other certificate (`scripts/release/macos-signing-cert.sha256`),
+and when any updater payload of a leg lacks a valid `.sig`; both checks run
+before the leg uploads anything. To check the signing secrets without a
+release, dispatch the **Signed build check** workflow. It runs on a
+`repository_dispatch`, so GitHub always runs the copy on `main`, and it takes
+the candidate as data: `main`, an `rc/vX.Y.Z-rc.N` tag or a full commit SHA.
+It builds that commit only when it is on `main`:
+
+```sh
+gh api repos/platevault/platevault/dispatches \
+  -f event_type=signed-build-check -f 'client_payload[candidate]=main'
+```
+
+It signs and verifies a macOS build, writes the results to the run's summary,
+keeps no bundle and publishes nothing. It never runs on a pull request.
+
+With Developer ID signing on (`ENABLE_MACOS_SIGNING`), the release build checks
+the .app, the .dmg and the .app inside the .dmg against
+`vars.APPLE_SIGNING_IDENTITY` instead. In place of the self-signed
+certificate pin, `codesign --verify --strict` must accept each of them against
+a requirement anchored to Apple: `anchor apple generic`, the Developer ID
+intermediate and Developer ID Application leaf markers, and the leaf's team
+equal to `vars.APPLE_TEAM_ID`. Matching certificate names are not enough.
+
 ## Certificate rotation
 
 The certificate is valid until 7 October 2051. A new certificate, before
@@ -84,7 +109,8 @@ needs:
    `scripts/macos-signing-identity-create.sh --op-vault Private` (see
    [For maintainers](#for-maintainers)).
 3. A release signed with the new certificate, with the new fingerprint in
-   this page. Users re-grant folder and drive access once, as in the
+   this page and in `scripts/release/macos-signing-cert.sha256`, which the
+   macOS build leg checks every signed .app and .dmg against. Users re-grant folder and drive access once, as in the
    [switch from ad-hoc signing](#folder-and-drive-access-after-the-switch-from-ad-hoc-signing).
 
 If the private key leaks, rotate at once. Updates stay protected meanwhile:
@@ -107,15 +133,19 @@ key embedded in the app.
   (`ENABLE_MACOS_SIGNING`) is off. The script imports the identity into a
   temporary keychain, trusts it for code signing on that runner, and exports
   `APPLE_SIGNING_IDENTITY`, so the Tauri bundler signs the `.app` with it. No
-  notarization credentials are set, so the bundler skips notarization. With
-  the secrets absent, the script does nothing and the build stays ad-hoc
-  signed.
+  notarization credentials are set, so the bundler skips notarization. The
+  script does nothing when the secrets are absent, so the next step fails a
+  release or candidate macOS leg that has no imported identity, before it
+  builds or stages anything. Only a local build (outside
+  `build-installers.yml`) stays ad-hoc signed.
 - After the build, `scripts/macos-check-app-signature.sh` logs
-  `codesign -dv` and the designated requirement. If the identity was
-  imported, it fails the leg when the `.app` is ad-hoc signed, signed by
-  another authority, or fails `codesign --verify --strict`. Without the
-  identity, an ad-hoc `.app` is only reported. A later step deletes the
-  signing keychain, even when an earlier step failed.
+  `codesign -dv` and the designated requirement. On a release or candidate
+  leg (`MACOS_REQUIRE_SIGNED=1`) it fails the leg when no identity was
+  imported, or when the `.app`, a `.dmg` or the `.app` inside it is ad-hoc
+  signed, signed by another authority or certificate, or fails
+  `codesign --verify --strict`. In a local run without the identity, an
+  ad-hoc `.app` is only reported. A later step deletes the signing keychain,
+  even when an earlier step failed.
 
 ### Check before the first self-signed release
 
@@ -167,8 +197,8 @@ certificate, with PlateVault v0.6.1 installed from its GitHub release.
    after a second launch.
 
 If any step fails, do not publish the release. Deleting the
-`MACOS_SELF_SIGNED_*` secrets returns the release workflow to ad-hoc
-signing.
+`MACOS_SELF_SIGNED_*` secrets stops every release and candidate macOS leg;
+the workflow no longer ships an ad-hoc build.
 
 The in-app updater path itself, from v0.6.1 to the first self-signed
 release, can only be checked after that release is published. Install the

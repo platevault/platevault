@@ -2657,6 +2657,8 @@
   "naming_preview_library": "Library · {from}",
   "equipment_pick_band": "Pick a band",
   "equipment_add_filter": "Add filter",
+  "equipment_reload_filters": "Reload",
+  "equipment_filters_reload_first": "Reload the filters first",
   "equipment_matches_filter": "Matches FILTER",
   "equipment_matches_instrume": "Matches INSTRUME",
   "equipment_bands": "Bands",
@@ -5054,10 +5056,12 @@
   "picker_place_hint": "Type at least 3 characters",
   "picker_place_searching": "Searching",
   "picker_place_none": "No places found",
+  "picker_place_submit": "Search",
   "picker_locate": "Use my location",
   "picker_locate_denied": "Location access denied",
   "picker_locate_unavailable": "Location unavailable",
   "picker_map_unavailable": "Map unavailable",
+  "picker_map_show": "Show map",
   "picker_map_label": "Site map",
   "picker_map_zoom_in": "Zoom in",
   "picker_map_zoom_out": "Zoom out",
@@ -6261,6 +6265,7 @@
   ],
   "equipment_in_use": "In use",
   "equipment_no_cameras": "No cameras",
+  "equipment_deleted_elsewhere": "{name} was deleted elsewhere. Your changes stay in this dialog until you close it.",
   "equipment_no_telescopes": "No telescopes",
   "equipment_no_reducers": "No reducers",
   "equipment_pixel_size_short": "Pixel size",
@@ -7945,5 +7950,9 @@
         "countPlural=*": "{count} windows of {targets} Targets"
       }
     }
-  ]
+  ],
+  "targets_filter_criteria": "Planning criteria",
+  "targets_filter_search_label": "Filter by name or catalogue ID",
+  "targets_filter_search_placeholder": "Name or catalogue ID",
+  "targets_filter_lookup": "Search online"
 }

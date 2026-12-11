@@ -60,8 +60,11 @@ time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct SiteInput {
     pub name: String,
+    // Required: rendered `number`, not specta's `number | null` for `f64`.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub latitude_deg: f64,
     /// East-positive.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub longitude_deg: f64,
     #[serde(default)]
     pub elevation_m: Option<f64>,
@@ -222,6 +225,18 @@ pub struct SiteSaved {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct DefaultSiteSaved {
+    pub settings: PlanningSettings,
+    pub needs_reconfirmation: Vec<Uuid>,
+}
+
+/// A committed site removal: the planning settings after it (the default moves
+/// to the first remaining site by name when the default was removed) and the
+/// Targets whose subscriptions it moved to `needs_reconfirmation`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SiteRemoved {
+    pub site_id: Uuid,
     pub settings: PlanningSettings,
     pub needs_reconfirmation: Vec<Uuid>,
 }

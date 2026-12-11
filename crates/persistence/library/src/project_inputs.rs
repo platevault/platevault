@@ -42,6 +42,7 @@ use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::projects::{candidates, commit_revision, next_project_revision, require_project};
+use super::rigs::require_optics_records;
 use super::workflow_settings::read_workflow_settings;
 use super::{
     admission, from_json, from_text, load_assets, load_session_row, now, parse_uuid, revision,
@@ -426,6 +427,55 @@ impl Catalog {
         Ok(desired)
     }
 
+    /// Discard one of Project `id`'s own pending changes back to the basis
+    /// of its installed View, in one edit (D-W109, VSEL-FR-12): an added
+    /// session goes; a removed session rejoins its basis group through
+    /// admission with its frames and choices; a moved session returns to
+    /// its basis group and placement; frame choices, a group's name and
+    /// mosaic mark, the input mode and the keywords return; an added empty
+    /// group goes; a removed group comes back. A group the change needs
+    /// that the Project removed comes back with it.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale revision; `NotFound` for an unknown Project;
+    /// `InvalidInput` for a Library or calibration change (fixed at its
+    /// source), a change that is not pending at this revision, a Project
+    /// that isn't open or has no View, a basis name another group now has,
+    /// an added group that still holds sessions or goals, a panel group
+    /// with goals, or a removed session that can no longer join.
+    pub async fn discard_project_change(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        change: &PendingChange,
+    ) -> Result<ProjectDesired> {
+        if !change.discardable() {
+            return Err(LibraryError::InvalidInput(
+                "a Library or calibration change is fixed at its source, not discarded on the \
+                 Project"
+                    .into(),
+            ));
+        }
+        let desired = write_txn!(self, |conn| {
+            let next = begin_edit(conn, id, expected).await?;
+            let Some(applied) = installed_basis(conn, id).await? else {
+                return Err(LibraryError::InvalidInput(format!(
+                    "project {id} has no View yet, so it has no pending edit to discard"
+                )));
+            };
+            let desired = read_desired(conn, id).await?;
+            if !changes_against(conn, &desired, &applied).await?.contains(change) {
+                return Err(LibraryError::InvalidInput(format!(
+                    "that change is not pending on project {id}; read its pending changes again"
+                )));
+            }
+            discard_one(conn, &desired, &applied, change).await?;
+            commit_revision(conn, id, next).await?;
+            read_desired(conn, id).await?
+        });
+        Ok(desired)
+    }
+
     /// The pending changes of Project `id` (VSEL-FR-12, D-W100, D-W109):
     /// its desired state with the live Library against the basis of its
     /// installed View, each labelled with its source. The Project's own
@@ -602,6 +652,7 @@ pub async fn insert_group(
     if let Some(framing) = &group.framing {
         framing.validate()?;
     }
+    require_optics_records(conn, &group.optics).await?;
     require_free_name(conn, project, &group.name, None).await?;
     sqlx::query(
         "INSERT INTO project_groups (id, project_id, rig_id, name, name_key, panel, origin, \
@@ -1567,6 +1618,7 @@ async fn restore_group(
     if let Some(framing) = &group.framing {
         framing.validate()?;
     }
+    require_optics_records(conn, &group.optics).await?;
     sqlx::query(
         "INSERT INTO project_groups (id, project_id, rig_id, name, name_key, panel, origin, \
          optics, framing, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
@@ -1783,12 +1835,29 @@ async fn restore_settings(
     desired: &ProjectDesired,
     applied: &ProjectBasis,
 ) -> Result<()> {
-    let project = desired.project_id.to_string();
+    restore_mode(conn, desired, applied).await?;
+    restore_keywords(conn, desired, applied).await
+}
+
+async fn restore_mode(
+    conn: &mut SqliteConnection,
+    desired: &ProjectDesired,
+    applied: &ProjectBasis,
+) -> Result<()> {
     sqlx::query("UPDATE projects SET view_mode = ?2 WHERE id = ?1")
-        .bind(&project)
+        .bind(desired.project_id.to_string())
         .bind(to_text(&applied.mode)?)
         .execute(&mut *conn)
         .await?;
+    Ok(())
+}
+
+async fn restore_keywords(
+    conn: &mut SqliteConnection,
+    desired: &ProjectDesired,
+    applied: &ProjectBasis,
+) -> Result<()> {
+    let project = desired.project_id.to_string();
     let follow = read_workflow_settings(conn).await?.0.keywords;
     if *desired.settings.keywords.as_ref().unwrap_or(&follow) == applied.keywords {
         return Ok(());
@@ -1798,6 +1867,186 @@ async fn restore_settings(
         .bind(&project)
         .bind(own.map(|keywords| keywords.group().as_str()))
         .bind(own.map(|keywords| keywords.panel().as_str()))
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+// ── Discard one change ──────────────────────────────────────────────────────────
+
+/// One Project-sourced `change` of [`Catalog::discard_project_change`] put
+/// back to `applied`; the caller checked it is pending and discardable.
+async fn discard_one(
+    conn: &mut SqliteConnection,
+    desired: &ProjectDesired,
+    applied: &ProjectBasis,
+    change: &PendingChange,
+) -> Result<()> {
+    let project = desired.project_id;
+    let carried = Carried::of(desired, applied);
+    match change {
+        PendingChange::SessionAdded { session_id, .. } => {
+            let left = held_group(desired, *session_id)?;
+            delete_member(conn, project, *session_id).await?;
+            drop_group_it_created(conn, applied, left).await
+        }
+        PendingChange::SessionRemoved { session_id, .. } => {
+            let (group, session) = basis_session(applied, *session_id)?;
+            bring_back_group(conn, desired, group).await?;
+            rejoin(conn, project, group.id, session).await
+        }
+        PendingChange::SessionMoved { session_id, .. } => {
+            let (group, session) = basis_session(applied, carried.basis_of(*session_id))?;
+            let left = held_group(desired, *session_id)?;
+            bring_back_group(conn, desired, group).await?;
+            sqlx::query(
+                "UPDATE project_sessions SET group_id = ?3, placement = ?4 \
+                 WHERE project_id = ?1 AND session_id = ?2",
+            )
+            .bind(project.to_string())
+            .bind(session_id.to_string())
+            .bind(group.id.to_string())
+            .bind(to_text(&session.placement)?)
+            .execute(&mut *conn)
+            .await?;
+            drop_group_it_created(conn, applied, left).await
+        }
+        PendingChange::FramesIncluded { session_id, capture_keys }
+        | PendingChange::FramesExcluded { session_id, capture_keys } => {
+            let (_, session) = basis_session(applied, carried.basis_of(*session_id))?;
+            for was in session.captures.iter().filter(|was| capture_keys.contains(&was.capture_key))
+            {
+                write_inclusion(conn, project, was.capture_key, was.inclusion).await?;
+            }
+            Ok(())
+        }
+        PendingChange::GroupAdded { group_id, name } => {
+            let held: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM project_sessions WHERE group_id = ?1")
+                    .bind(group_id.to_string())
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if held > 0 {
+                return Err(LibraryError::InvalidInput(format!(
+                    "group {} still holds {held} sessions; discard their changes first",
+                    name.as_str()
+                )));
+            }
+            if has_goals(conn, *group_id).await? {
+                return Err(LibraryError::InvalidInput(format!(
+                    "group {} is new since the View and has goals; remove them before discarding",
+                    name.as_str()
+                )));
+            }
+            sqlx::query("DELETE FROM project_groups WHERE id = ?1")
+                .bind(group_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        }
+        PendingChange::GroupRemoved { group_id, .. } => {
+            bring_back_group(conn, desired, basis_group(applied, *group_id)?).await
+        }
+        PendingChange::GroupRenamed { group_id, .. } => {
+            let group = basis_group(applied, *group_id)?;
+            rename(conn, project, group.id, &group.name).await
+        }
+        PendingChange::GroupPanelChanged { group_id, .. } => {
+            let group = basis_group(applied, *group_id)?;
+            if !group.panel && has_goals(conn, group.id).await? {
+                return Err(LibraryError::InvalidInput(format!(
+                    "group {} has panel goals and stays a panel; remove them before discarding",
+                    group.name.as_str()
+                )));
+            }
+            sqlx::query("UPDATE project_groups SET panel = ?2 WHERE id = ?1")
+                .bind(group.id.to_string())
+                .bind(i64::from(group.panel))
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        }
+        PendingChange::ModeSwitched { .. } => restore_mode(conn, desired, applied).await,
+        PendingChange::KeywordsChanged { .. } => restore_keywords(conn, desired, applied).await,
+        PendingChange::LibraryRejected { .. }
+        | PendingChange::LibraryRestored { .. }
+        | PendingChange::CalibrationChanged { .. }
+        | PendingChange::SessionNotReady { .. }
+        | PendingChange::SessionRegrouped { .. } => Err(LibraryError::InvalidInput(
+            "a Library or calibration change is fixed at its source, not discarded on the Project"
+                .into(),
+        )),
+    }
+}
+
+/// The group `session` sits in now.
+fn held_group(desired: &ProjectDesired, session: Uuid) -> Result<Uuid> {
+    desired
+        .sessions
+        .iter()
+        .find(|member| member.session_id == session)
+        .map(|member| member.group_id)
+        .ok_or_else(|| LibraryError::PersistenceFailure(format!("session {session} is not held")))
+}
+
+/// The framing group a discarded change put a session in goes once that
+/// session has left it, unless the View's basis has it or it holds
+/// sessions or goals. Only this group is looked at: another empty framing
+/// group, such as one a previous discard brought back, stays.
+async fn drop_group_it_created(
+    conn: &mut SqliteConnection,
+    applied: &ProjectBasis,
+    group: Uuid,
+) -> Result<()> {
+    if applied.groups.iter().any(|was| was.id == group) {
+        return Ok(());
+    }
+    sqlx::query(
+        "DELETE FROM project_groups WHERE id = ?1 AND origin = 'framing' \
+         AND NOT EXISTS (SELECT 1 FROM project_sessions WHERE group_id = ?1) \
+         AND NOT EXISTS (SELECT 1 FROM project_goals WHERE group_id = ?1)",
+    )
+    .bind(group.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+fn basis_group(applied: &ProjectBasis, group: Uuid) -> Result<&BasisGroup> {
+    applied.groups.iter().find(|was| was.id == group).ok_or_else(|| {
+        LibraryError::PersistenceFailure(format!("group {group} is not in the View's basis"))
+    })
+}
+
+fn basis_session(applied: &ProjectBasis, session: Uuid) -> Result<(&BasisGroup, &BasisSession)> {
+    applied
+        .groups
+        .iter()
+        .find_map(|group| {
+            group.sessions.iter().find(|was| was.session_id == session).map(|was| (group, was))
+        })
+        .ok_or_else(|| {
+            LibraryError::PersistenceFailure(format!(
+                "session {session} is not in the View's basis"
+            ))
+        })
+}
+
+/// A basis group the Project removed comes back under its basis name;
+/// a group the Project still has is left as it is.
+async fn bring_back_group(
+    conn: &mut SqliteConnection,
+    desired: &ProjectDesired,
+    group: &BasisGroup,
+) -> Result<()> {
+    if desired.groups.iter().any(|held| held.id == group.id) {
+        return Ok(());
+    }
+    require_free_name(conn, desired.project_id, &group.name, None).await?;
+    restore_group(conn, desired.project_id, group).await?;
+    sqlx::query("UPDATE project_groups SET name_key = ?2 WHERE id = ?1")
+        .bind(group.id.to_string())
+        .bind(group.name.key())
         .execute(&mut *conn)
         .await?;
     Ok(())

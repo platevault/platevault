@@ -91,7 +91,7 @@ pub async fn apply_plan(
             // back to `registered_sources` when `library_root` has no row.
             // Without this, inbox `move` plans resolve to bare relative paths
             // and every apply fails with `source.missing`.
-            if let Some(path) = resolve_root_path(pool, rid).await {
+            if let Some(path) = resolve_root_path(pool, rid).await.map_err(db_err)? {
                 root_map.insert(rid.clone(), Utf8PathBuf::from(path));
             } else {
                 tracing::warn!(root_id = %rid, "plan item references unknown root (not in library_root or registered_sources); path gate will be inactive for this item");

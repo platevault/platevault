@@ -141,7 +141,7 @@ pub async fn send_archive_to_trash(
         ));
     }
 
-    let root_map = build_root_map(pool, &archive_items).await;
+    let root_map = build_root_map(pool, &archive_items).await?;
 
     let mut items_moved: i64 = 0;
     let mut last_failure: Option<(FailureCode, String)> = None;
@@ -255,7 +255,7 @@ pub async fn permanently_delete_archive(
         ));
     }
 
-    let root_map = build_root_map(pool, &archive_items).await;
+    let root_map = build_root_map(pool, &archive_items).await?;
 
     let mut items_deleted: i64 = 0;
     let mut last_failure: Option<(FailureCode, String)> = None;

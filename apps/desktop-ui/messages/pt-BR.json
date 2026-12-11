@@ -2843,6 +2843,8 @@
   "naming_preview_library": "Biblioteca · {from}",
   "equipment_pick_band": "Escolha uma banda",
   "equipment_add_filter": "Adicionar filtro",
+  "equipment_reload_filters": "Recarregar",
+  "equipment_filters_reload_first": "Recarregue os filtros primeiro",
   "equipment_matches_filter": "Corresponde a FILTER",
   "equipment_matches_instrume": "Corresponde a INSTRUME",
   "equipment_bands": "Bandas",
@@ -5418,10 +5420,12 @@
   "picker_place_hint": "Digite pelo menos 3 caracteres",
   "picker_place_searching": "Buscando",
   "picker_place_none": "Nenhum lugar encontrado",
+  "picker_place_submit": "Buscar",
   "picker_locate": "Usar minha localização",
   "picker_locate_denied": "Acesso à localização negado",
   "picker_locate_unavailable": "Localização indisponível",
   "picker_map_unavailable": "Mapa indisponível",
+  "picker_map_show": "Mostrar mapa",
   "picker_map_label": "Mapa do local",
   "picker_map_zoom_in": "Aproximar",
   "picker_map_zoom_out": "Afastar",
@@ -6707,6 +6711,7 @@
   ],
   "equipment_in_use": "Em uso",
   "equipment_no_cameras": "Sem câmeras",
+  "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas alterações ficam nesta caixa de diálogo até você fechá-la.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
   "equipment_pixel_size_short": "Tamanho do pixel",
@@ -8493,5 +8498,9 @@
         "countPlural=*": "{count} janelas de {targets} Alvos"
       }
     }
-  ]
+  ],
+  "targets_filter_criteria": "Critérios de planejamento",
+  "targets_filter_search_label": "Filtrar por nome ou ID de catálogo",
+  "targets_filter_search_placeholder": "Nome ou ID de catálogo",
+  "targets_filter_lookup": "Pesquisar online"
 }

@@ -174,16 +174,46 @@ pub struct ProcessingMasterOffer {
     pub state: MasterOfferState,
     pub offered_at: String,
     pub decided_at: Option<String>,
+    /// The master's capture date (`YYYY-MM-DD`, UTC) read from the header of
+    /// the bytes with `sha256` when they were offered (CAL-FR-15); `None`
+    /// when that header named none, or for an offer recorded before dates
+    /// were kept.
+    pub captured_on: Option<String>,
+}
+
+/// One row of the Output step's generated-master list (J26 S8-S9c, RES-FR-11,
+/// CAL-FR-06, CAL-FR-15): an offer with the age of the master it names. The age
+/// comes from the master's capture DATE-OBS, never from when it was offered; a
+/// flat, or a master whose header names no capture date, has none.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ProcessingMasterListing {
+    pub offer: ProcessingMasterOffer,
+    /// The offer was declined with Hide; Restore offers it again.
+    pub hidden: bool,
+    /// Whole days from the capture date to today; `None` for a flat or an
+    /// unreadable or missing capture date.
+    pub age_days: Option<u32>,
+    /// `age_days` exceeds the Old threshold of Settings.
+    pub old: bool,
 }
 
 impl ProcessingMasterOffer {
     /// # Errors
     /// `InvalidInput` for a path outside `Processing/`, a file that is not a
-    /// master, a malformed digest, or a decision time that disagrees with the
-    /// state.
+    /// master, a malformed digest or capture date, or a decision time that
+    /// disagrees with the state.
     pub fn validate(&self) -> Result<(), LibraryError> {
         relative_parts("a Processing path", &self.path)?;
         require_sha256("an offered master's digest", &self.sha256)?;
+        if let Some(date) = &self.captured_on {
+            const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
+                time::macros::format_description!("[year]-[month]-[day]");
+            time::Date::parse(date, DATE).map_err(|_| {
+                invalid(format!("{}: capture date {date:?} is not YYYY-MM-DD", self.path.display()))
+            })?;
+        }
         if self.classification.master.is_none() {
             return Err(invalid(format!("{} is not a master", self.path.display())));
         }
