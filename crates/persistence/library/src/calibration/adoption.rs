@@ -8,15 +8,14 @@
 //! turns a Running operation Interrupted, and a retry of the same review resumes
 //! only from an installed copy that still holds the recorded identity and digest.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
     AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, Classification,
-    CreatedFile, FileIdentity, LibraryError, LibraryErrorCode, Location, LocationRole,
-    MasterProvenance, NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
+    CreatedFile, LibraryError, LibraryErrorCode, Location, LocationRole, MasterProvenance,
+    NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -819,40 +818,31 @@ async fn register(
 
 /// The camera import review chose for the master file under review, the
 /// same answer its raw frames' sessions are confirmed on (LIB-FR-26,
-/// LIB-AC-28): the indexed import items that wrote this very file, at its
-/// location and path with its identity, when they name one camera that
-/// still exists. The SHA-256 must agree too, as evidence, never as the
-/// identity: another file with these bytes borrows no answer. `None`
-/// leaves the master matching by its header model.
+/// LIB-AC-28): the indexed import items whose landed copy indexing found as
+/// the reviewed asset, when they name one camera that still exists. The
+/// asset ID is the key, so a verified remap or a case-only rename keeps the
+/// answer; the SHA-256 must agree too, as evidence only. Another scanned copy
+/// of these bytes is another asset and borrows no answer. `None` leaves the
+/// master matching by its header model.
 async fn import_camera_choice(
     conn: &mut SqliteConnection,
     source: &ReviewedSource,
 ) -> Result<Option<Uuid>> {
-    let rows: Vec<(Option<String>, String)> = sqlx::query_as(
-        "SELECT json_extract(i.detail, '$.written'), json_extract(i.detail, '$.camera.chosen') \
-         FROM import_items i \
-         WHERE i.destination_location_id = ?1 AND i.destination_path = ?2 AND i.sha256 = ?3 \
+    let Some(asset_id) = source.asset_id else { return Ok(None) };
+    let chosen: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT json_extract(i.detail, '$.camera.chosen') FROM import_items i \
+         WHERE json_extract(i.detail, '$.indexedAsset') = ?1 AND i.sha256 = ?2 \
          AND json_extract(i.detail, '$.indexed') = 1 \
          AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
          AND EXISTS (SELECT 1 FROM cameras c \
                      WHERE c.id = json_extract(i.detail, '$.camera.chosen'))",
     )
-    .bind(source.location_id.to_string())
-    .bind(path_key(&source.relative_path))
+    .bind(asset_id.to_string())
     .bind(&source.sha256)
     .fetch_all(&mut *conn)
     .await?;
-    let mut chosen = BTreeSet::new();
-    for (written, camera) in rows {
-        let Some(written) = written else { continue };
-        let written: FileIdentity = from_json(&written)?;
-        if source.fingerprint.identity.is_recorded(&written) {
-            chosen.insert(camera);
-        }
-    }
-    let mut chosen = chosen.into_iter();
-    match (chosen.next(), chosen.next()) {
-        (Some(one), None) => Ok(Some(parse_uuid(&one)?)),
+    match chosen.as_slice() {
+        [one] => Ok(Some(parse_uuid(one)?)),
         _ => Ok(None),
     }
 }

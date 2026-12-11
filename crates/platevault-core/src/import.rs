@@ -470,8 +470,8 @@ impl Library {
     /// the files of a capture key, and the session of that key already in the
     /// library, must all give the same answer or none. A disagreement or a
     /// partial answer would otherwise drop the answers or label the
-    /// unanswered frames; the refusal names the files. A chosen camera
-    /// deleted since review refuses too, before anything moves.
+    /// unanswered frames; the refusal names the files. The catalog's Start
+    /// refuses a chosen camera deleted since review, in its own transaction.
     async fn require_one_camera(&self, record: &ImportRecord) -> Result<(), LibraryError> {
         let mut groups: BTreeMap<String, Vec<&ImportItem>> = BTreeMap::new();
         for record in &record.items {
@@ -546,13 +546,6 @@ impl Library {
                 return Err(refuse(format!(
                     "{} join a library session with no confirmed camera; confirm its camera \
                      first",
-                    files.join(", ")
-                )));
-            }
-            if let Some(gone) = answers.iter().find(|id| !cameras.iter().any(|c| c.id == **id)) {
-                let files: Vec<String> = items.iter().map(|item| named(item)).collect();
-                return Err(refuse(format!(
-                    "camera {gone} chosen for {} no longer exists",
                     files.join(", ")
                 )));
             }
@@ -1512,6 +1505,7 @@ impl Library {
             }
             let mut next = record.clone();
             next.item.indexed = true;
+            next.indexed_asset = Some(asset_id);
             indexed.push(next);
         }
         self.record_decisions(&decisions, &margins).await?;
@@ -1748,7 +1742,25 @@ impl Library {
             Ok((availability, volumes))
         })
         .await?;
-        let items: Vec<ImportItem> = record.items.into_iter().map(|record| record.item).collect();
+        let cameras = self.catalog().cameras().await?;
+        let items: Vec<ImportItem> = record
+            .items
+            .into_iter()
+            .map(|record| {
+                let mut item = record.item;
+                // A camera deleted since review is no longer offered: its
+                // files ask again, and Start refuses them until answered.
+                if let Some(question) = item.camera.as_mut() {
+                    question.choices.retain(|option| {
+                        cameras.iter().any(|camera| camera.id == option.camera_id)
+                    });
+                    question.chosen = question
+                        .chosen
+                        .filter(|id| question.choices.iter().any(|o| o.camera_id == *id));
+                }
+                item
+            })
+            .collect();
         let destinations = locations
             .iter()
             .zip(volumes)
@@ -1981,6 +1993,7 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
         metadata: None,
         storage: None,
         written: None,
+        indexed_asset: None,
     }
 }
 
