@@ -1429,6 +1429,148 @@ async fn a_sessions_keep_archive_ends_when_its_last_move_settles() {
     );
 }
 
+/// A Sessions > Archive Keep of OIII's two files under `control`; the
+/// Project is Closed first, so it holds no session.
+async fn sessions_keep_archive(
+    world: &World,
+    archive: &Location,
+    trash: &Arc<ScopedTrash>,
+    control: &dyn ArchiveControl,
+) -> ArchiveProgress {
+    skip_to_archive(world, trash).await;
+    let close = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(world).await,
+        archive: None,
+    };
+    world.library.close_project(&close, trash.dyn_trash(), &Unattended).await.unwrap();
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+    let review = world.library.sessions_archive_review(&[oiii], archive.id).await.unwrap();
+    let selection = ArchiveSelection {
+        destination: archive.id,
+        sessions: vec![oiii],
+        digest: review.digest.clone(),
+        originals: ArchiveOriginals::Keep,
+    };
+    world.library.sessions_archive(&selection, trash.dyn_trash(), control).await.unwrap()
+}
+
+/// [`sessions_keep_archive`] stopped before its first step.
+async fn stopped_sessions_keep_archive(
+    world: &World,
+    archive: &Location,
+    trash: &Arc<ScopedTrash>,
+) -> Uuid {
+    let stop = StopAfter(AtomicUsize::new(0));
+    let progress = sessions_keep_archive(world, archive, trash, &stop).await;
+    assert!(!progress.settled, "{progress:#?}");
+    progress.storage_operation_id
+}
+
+/// Review 4, B1: the archive root refuses every file of a Sessions > Archive
+/// Keep, which has no Project operation. The last refusal settles the
+/// storage operation in its own transaction, so a stop right after it never
+/// leaves the operation Running with every file settled, and a restart
+/// settles it with the folder's reason.
+#[tokio::test]
+async fn a_sessions_keep_archive_stopped_after_its_last_refusal_settles_on_restart() {
+    let mut world = world(ViewMode::Symlinks).await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    let storage = stopped_sessions_keep_archive(&world, &archive, &trash).await;
+    replace_folder(&archive_root);
+    // The process stops once the last refusal commits, before anything else
+    // settles the storage operation.
+    world
+        .sql(
+            "CREATE TRIGGER stop_after_last_refusal BEFORE UPDATE ON storage_operations \
+             WHEN NEW.state = 'settled' BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+            &[],
+        )
+        .await;
+    world.reopen().await;
+    let _stopped = world.library.recover_wrap_up(trash.dyn_trash()).await;
+    let progress = world.catalog().archive_run(storage).await.unwrap();
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    assert!(
+        progress.moves.iter().any(|step| step.outcome.is_none())
+            || journal.state == StorageOperationState::Settled,
+        "every file settled while the operation stayed Running: {progress:#?} {journal:#?}"
+    );
+    world.sql("DROP TRIGGER stop_after_last_refusal", &[]).await;
+    world.reopen().await;
+    world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    assert_eq!(journal.state, StorageOperationState::Settled, "{journal:#?}");
+
+    let row = activity_row(&world, storage).await;
+    assert_ne!(row.status, OperationStatus::Running, "{row:#?}");
+    assert!(
+        row.reasons.iter().any(|reason| reason
+            == "The archive stopped at the archive folder: it changed or is not connected"),
+        "{row:#?}"
+    );
+}
+
+/// Review 4, B1: an archive an older build left with every file settled
+/// and its storage operation Running resumes on restart and settles.
+#[tokio::test]
+async fn a_keep_archive_left_running_with_every_file_settled_settles_on_restart() {
+    let mut world = world(ViewMode::Symlinks).await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    let storage = stopped_sessions_keep_archive(&world, &archive, &trash).await;
+    replace_folder(&archive_root);
+    world.reopen().await;
+    world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    // What an older build left: the moves and items settled, the operation not.
+    world
+        .sql(
+            "UPDATE storage_operations SET state = 'running' WHERE id = ?1",
+            &[&storage.to_string()],
+        )
+        .await;
+    assert_eq!(activity_row(&world, storage).await.status, OperationStatus::Running);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    assert_eq!(settled.len(), 1, "{settled:#?}");
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    assert_eq!(journal.state, StorageOperationState::Settled, "{journal:#?}");
+    assert_ne!(activity_row(&world, storage).await.status, OperationStatus::Running);
+}
+
+/// Review 4, B2: the finish time is the latest settle by time, not by
+/// RFC 3339 text, whose fractional precision varies: `.12Z` sorts after
+/// `.123Z` as text.
+#[tokio::test]
+async fn a_sessions_keep_archive_ends_at_its_latest_settle_by_time() {
+    let world = world(ViewMode::Symlinks).await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    let progress = sessions_keep_archive(&world, &archive, &trash, &Unattended).await;
+    let storage = progress.storage_operation_id;
+    assert!(progress.settled, "{progress:#?}");
+    let [first, second] = progress.moves.as_slice() else { panic!("{progress:#?}") };
+    let id = storage.to_string();
+    let (first, second) = (first.seq.to_string(), second.seq.to_string());
+    world
+        .sql(
+            "UPDATE archive_move_settlements SET settled_at = '2026-01-01T05:42:00.12Z' \
+             WHERE storage_operation_id = ?1 AND seq = ?2",
+            &[&id, &first],
+        )
+        .await;
+    world
+        .sql(
+            "UPDATE archive_move_settlements SET settled_at = '2026-01-01T05:42:00.123Z' \
+             WHERE storage_operation_id = ?1 AND seq = ?2",
+            &[&id, &second],
+        )
+        .await;
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.settled_at.as_deref(), Some("2026-01-01T05:42:00.123Z"), "{row:#?}");
+}
+
 /// The Activity row of the storage operation `id`.
 async fn activity_row(world: &World, id: Uuid) -> ActivityOperation {
     let rows = world.catalog().activity_operations(None, 0, 100).await.unwrap();

@@ -1826,7 +1826,9 @@ impl Catalog {
     }
 
     /// Every archive a stop left unsettled: one with a move that has no
-    /// outcome, or a Closing Project's whose operation is still active.
+    /// outcome, a Closing Project's whose operation is still active, or one
+    /// whose storage operation is still Running (every item settled before
+    /// the operation did).
     ///
     /// # Errors
     /// `PersistenceFailure` for a corrupt record.
@@ -1835,7 +1837,8 @@ impl Catalog {
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT m.storage_operation_id FROM archive_moves m \
              LEFT JOIN project_operations o ON o.id = m.project_operation_id \
-             WHERE m.outcome IS NULL OR o.state = 'active' ORDER BY 1",
+             JOIN storage_operations s ON s.id = m.storage_operation_id \
+             WHERE m.outcome IS NULL OR o.state = 'active' OR s.state = 'running' ORDER BY 1",
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -1955,7 +1958,8 @@ impl Catalog {
 
     /// Settle journal item `seq` with `change` and its archive move with
     /// `outcome` in one transaction, so a restart never reads the item
-    /// settled without the move's outcome and what refused it.
+    /// settled without the move's outcome and what refused it. The last
+    /// item settles its storage operation in the same transaction.
     ///
     /// # Errors
     /// As [`Catalog::advance_storage_item`] and [`Catalog::settle_archive_move`].
@@ -1974,6 +1978,7 @@ impl Catalog {
             storage::advance_item(conn, storage_operation_id, seq, expected, change).await?;
             settle_move(conn, storage_operation_id, seq, outcome, Some(reason), Some(refused))
                 .await?;
+            storage::settle_when_done(conn, storage_operation_id).await?;
         });
         Ok(())
     }

@@ -121,12 +121,7 @@ impl Catalog {
                     ));
                 }
             }
-            let open: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM storage_items WHERE op_id = ?1 AND outcome IS NULL",
-            )
-            .bind(id.to_string())
-            .fetch_one(&mut *conn)
-            .await?;
+            let open = open_items(conn, id).await?;
             if open > 0 {
                 return Err(LibraryError::InvalidInput(format!(
                     "{open} storage item(s) have no outcome yet"
@@ -325,6 +320,27 @@ fn validate_change(kind: StorageOperationKind, change: &ItemChange) -> Result<()
     }
     if kind == StorageOperationKind::Trash && change.written.is_some() {
         return Err(invalid("a Trash item writes no copy"));
+    }
+    Ok(())
+}
+
+async fn open_items(conn: &mut SqliteConnection, id: Uuid) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM storage_items WHERE op_id = ?1 AND outcome IS NULL",
+    )
+    .bind(id.to_string())
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// Settle running operation `id` when its last item has an outcome, in the
+/// caller's transaction, so a stop never leaves it Running with every item
+/// settled.
+pub(crate) async fn settle_when_done(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+    if operation_state(conn, id).await? == StorageOperationState::Running
+        && open_items(conn, id).await? == 0
+    {
+        set_operation_state(conn, id, StorageOperationState::Settled).await?;
     }
     Ok(())
 }

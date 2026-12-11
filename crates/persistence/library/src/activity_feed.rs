@@ -313,7 +313,9 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
 // Project operation the moves name. It stays Running until every move and
 // that operation settled, and ends when that operation settled, which Wrap
 // up does after the journal; Sessions > Archive has none, so it ends when
-// its last move settled, never when its last copy verified. A file still
+// its last move settled, never when its last copy verified. Settle times are
+// RFC 3339 text with varying fractional digits, so the latest is picked by
+// `julianday`, not by text. A file still
 // moving counts in no class; one the archive
 // refused after its copy verified counts `archive_blocked`; one whose record
 // moved counts `links_unrepaired` when a kept-View link refused it (or the
@@ -332,11 +334,13 @@ async fn transfer_rows(
            ON p.id = m.project_operation_id WHERE m.storage_operation_id = o.id \
            AND (m.outcome IS NULL OR p.state = 'active')) THEN 'running' \
           ELSE o.state END AS state, o.created_at, CASE WHEN o.kind = 'copy' THEN \
-          COALESCE((SELECT MAX(p.settled_at) FROM archive_moves m \
+          COALESCE((SELECT p.settled_at FROM archive_moves m \
            JOIN project_operations p ON p.id = m.project_operation_id \
-           WHERE m.storage_operation_id = o.id), \
-           (SELECT MAX(z.settled_at) FROM archive_move_settlements z \
-           WHERE z.storage_operation_id = o.id), o.updated_at) \
+           WHERE m.storage_operation_id = o.id AND p.settled_at IS NOT NULL \
+           ORDER BY julianday(p.settled_at) DESC LIMIT 1), \
+           (SELECT z.settled_at FROM archive_move_settlements z \
+           WHERE z.storage_operation_id = o.id \
+           ORDER BY julianday(z.settled_at) DESC, z.rowid DESC LIMIT 1), o.updated_at) \
           ELSE o.updated_at END AS ended_at, ",
         class_counts!(),
         ", COUNT(CASE k.class WHEN 'archive_blocked' THEN 1 END) AS archive_blocked, \
