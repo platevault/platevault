@@ -46,6 +46,29 @@ impl Catalog {
         read_activity_feed(&mut conn, location_id, offset, limit).await
     }
 
+    /// The transfers and archive moves running now, newest first: the one read
+    /// the status bar polls. It touches only running rows, so its cost follows
+    /// the work in flight, not the size of the history.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn running_activity_operations(&self) -> Result<Vec<ActivityOperation>> {
+        let mut conn = self.reader().await?;
+        let mut tx = conn.begin().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT o.id FROM storage_operations o \
+             WHERE o.kind IN ('copy', 'move') AND o.state = 'running' \
+             AND NOT EXISTS (SELECT 1 FROM import_transfers t WHERE t.storage_op_id = o.id) \
+             ORDER BY o.created_at DESC, o.id DESC",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let ids = ids.iter().map(|id| parse_uuid(id)).collect::<Result<Vec<_>>>()?;
+        let rows = transfer_rows(&mut tx, &ids).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
     /// Record a refusal or failed save and return its Activity row.
     ///
     /// # Errors

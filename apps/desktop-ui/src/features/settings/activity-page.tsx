@@ -9,7 +9,8 @@
  * The library keeps no history of refusals and failed saves yet, so the
  * page names that gap instead of listing any.
  */
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useRef } from "react"
 import { useRefreshOnEvent } from "@/api/events"
 import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
@@ -21,7 +22,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
-import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, scansQuery } from "./queries"
+import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
 
 type Outcome = StatusValue<"operation">
 
@@ -109,10 +110,20 @@ export function ActivityPage() {
   const adoptions = useQuery(adoptionsQuery())
   const locations = useQuery(locationsQuery())
   const feed = useQuery(activityFeedQuery())
+  // Poll only the running rows; the feed is read again when that set changes, so a run that just ended shows its outcome.
+  const running = useQuery(runningActivityQuery())
+  const client = useQueryClient()
+  const runningIds = running.data?.map((op) => op.id).sort().join(",")
+  const seen = useRef(runningIds)
+  useEffect(() => {
+    if (seen.current === runningIds) return
+    seen.current = runningIds
+    void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
+  }, [client, runningIds])
   const reminders = useQuery(reminderStatusQuery())
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
-  const reads = [scans, runs, adoptions, locations, feed, reminders]
+  const reads = [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
   const rows = scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []

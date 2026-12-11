@@ -321,6 +321,20 @@ async fn transfer_rows_read_as_their_outcome_and_exclude_imports_and_unreviewed(
 }
 
 #[tokio::test]
+async fn the_running_read_lists_every_running_transfer_however_old_and_nothing_else() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let old = transfer(&mut conn, "running", &[None], "2026-01-01T00:00:00Z").await;
+    for _ in 0..30 {
+        transfer(&mut conn, "settled", &[Some("copied")], "2026-12-01T12:00:00Z").await;
+    }
+    let rows = catalog.running_activity_operations().await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![old]);
+    assert_eq!(rows[0].status, OperationStatus::Running);
+}
+
+#[tokio::test]
 async fn feed_is_one_ordered_page_across_kinds() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();

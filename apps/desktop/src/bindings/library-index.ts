@@ -290,6 +290,14 @@ export const commands = {
 	 */
 	activityListOperations: (locationId: string | null, offset: number, limit: number) => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_list_operations", { locationId, offset, limit })),
 	/**
+	 *  The transfers and archive moves running now, newest first: the cheap read
+	 *  the status bar polls, whose cost follows the running work, not the history.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	activityRunningOperations: () => typedError<ActivityOperation[], ErrorResponse>(__TAURI_INVOKE("activity_running_operations")),
+	/**
 	 *  Record a refusal or failed save the UI saw, so Activity lists it with its
 	 *  identity and retry. Returns the row Activity will list.
 	 * 

@@ -36,14 +36,24 @@ const status: ReminderStatus_Serialize = {
 }
 
 /** The settings host with the commands this page reads answered from `over`. */
-function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number } }) {
+function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }; failFeedAfter?: number }) {
   const host = settingsHost(catalog({ sites: over.sites ?? [], defaultSiteId: over.defaultSiteId ?? null, settingsRevision: 3 }))
+  let running = 0
   mockIPC((command, args) => {
     switch (command) {
-      case "activity_list_operations":
+      case "activity_list_operations": {
         host.calls.push({ command, args: args as Record<string, unknown> })
-        return over.feed ?? []
+        // The feed is one newest-first page, as the library cuts it.
+        const { offset, limit } = args as { offset: number; limit: number }
+        return (over.feed ?? []).slice(offset, offset + limit)
+      }
+      case "activity_running_operations":
+        host.calls.push({ command, args: args as Record<string, unknown> })
+        running += 1
+        if (over.failFeedAfter !== undefined && running > over.failFeedAfter) throw { kind: "persistence_failure", message: "unreadable" }
+        return (over.feed ?? []).filter((op) => op.status === "running")
       case "planning_reminder_status":
+        host.calls.push({ command, args: args as Record<string, unknown> })
         return over.reminders ?? status
       case "planning_reminder_lead_time":
         return over.lead ?? { leadMinutes: 720, revision: 4 }
@@ -129,6 +139,48 @@ describe("Activity and running work", () => {
   )
 })
 
+describe("Running work reads", () => {
+  it(
+    "shows a running archive behind twenty newer records in the status bar",
+    async () => {
+      const newer = Array.from({ length: 25 }, (_, i) => operation({ id: `done-${i}`, kind: "transfer", status: "succeeded", startedAt: `2026-12-11T09:${String(i).padStart(2, "0")}:00Z`, settledAt: "2026-12-11T10:00:00Z" }))
+      serve({ feed: [...newer, operation({ id: "old-run" })] })
+      renderAt("/activity")
+      const bar = await screen.findByRole("contentinfo")
+      await waitFor(() => expect(bar.querySelector('[data-status-work="archive"]')).not.toBeNull(), { timeout: 10_000 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "says the running work is unknown, with its own Retry, once the read fails; the old archive is not left standing",
+    async () => {
+      serve({ feed: [operation({})], failFeedAfter: 1 })
+      renderAt("/activity")
+      const bar = await screen.findByRole("contentinfo")
+      await waitFor(() => expect(bar.querySelector('[data-status-work="archive"]')).not.toBeNull())
+      await waitFor(() => expect(bar.querySelector('[data-status-work="failed"]')).not.toBeNull(), { timeout: 15_000 })
+      expect(bar.querySelector('[data-status-work="archive"]')).toBeNull()
+      expect(within(bar.querySelector('[data-status-work="failed"]') as HTMLElement).getByRole("button", { name: new RegExp(m.verb_retry()) })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "does not poll the full feed or the reminder plans while Activity is open",
+    async () => {
+      const host = serve({ feed: [operation({})] })
+      renderAt("/activity")
+      await screen.findByText(m.op_archive_title({ name: "NGC 7000" }), undefined, { timeout: 10_000 })
+      const count = (command: string) => host.calls.filter((c) => c.command === command).length
+      const before = [count("activity_list_operations"), count("planning_reminder_status")]
+      await new Promise((resolve) => setTimeout(resolve, 7000))
+      expect([count("activity_list_operations"), count("planning_reminder_status")]).toEqual(before)
+    },
+    TEST_MS,
+  )
+})
+
 describe("Settings › Observing sites › reminders", () => {
   it(
     "confirms the default site before the reminders move, and sends nothing on cancel (J29 S14)",
@@ -153,10 +205,12 @@ describe("Settings › Observing sites › reminders", () => {
     "saves the default lead time from a preset over its own revision, and counts reminders by state",
     async () => {
       const subscription = { targetId: "t", siteId: "b", siteName: "Backyard", siteRevision: 1, settingsRevision: 3, criteria: {} as never, leadMinutes: 720, state: "blocked" as const, blockReason: "permission_denied" as const, actions: [], revision: 1, activatedAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" }
-      const host = serve({ sites: [site("b", "Backyard")], defaultSiteId: "b", reminders: { ...status, permission: { state: "denied" }, subscriptions: [subscription] } })
+      const host = serve({ sites: [site("b", "Backyard")], defaultSiteId: "b", reminders: { ...status, permission: { state: "denied" }, subscriptions: [subscription, { ...subscription, targetId: "u", state: "disabled" as const, blockReason: null }] } })
       const user = renderAt("/settings/sites")
       expect(await screen.findByText(m.plan_lead_hours({ count: 12 }))).toBeInTheDocument()
       expect(screen.getByText(m.targets_permission_denied())).toBeInTheDocument()
+      const off = screen.getByText(m.status_off())
+      expect(off.nextElementSibling?.textContent ?? off.parentElement?.textContent).toContain("1")
       const reminders = screen.getByRole("heading", { name: m.plan_reminders() }).closest("section") as HTMLElement
       await user.click(within(reminders).getByRole("button", { name: new RegExp(`^${m.settings_edit()}`) }))
       const dialog = await screen.findByRole("dialog")
