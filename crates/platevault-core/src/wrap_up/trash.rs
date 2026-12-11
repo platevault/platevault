@@ -169,7 +169,12 @@ impl Library {
             for token in offer.approved() {
                 let (hash, tag) = split_token(token);
                 let Some(planned) = current.remove(hash) else {
-                    refused.extend(refusal(group, plan.processing.as_deref(), tag, current.values()));
+                    refused.extend(refusal(
+                        group,
+                        plan.processing.as_deref(),
+                        tag,
+                        current.values(),
+                    ));
                     continue;
                 };
                 // A copy the rejected-frames row moves isn't moved again.
