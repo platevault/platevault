@@ -1040,6 +1040,20 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Held frames of a frozen Project (LIB-FR-18)", { timeout: TEST_MS }, () => {
+  const copy = (assetId: string) => ({ captureKey: `k-${assetId}`, sessionId: S1, copies: [{ assetId }], inclusion: { state: "included" as const, basis: "usable" as const }, qualityWhenAdded: "usable" as const })
+  it.each(["closed", "archived"] as const)("marks the trashed copy of a %s Project Trashed and leaves its live sibling plain", async (lifecycle) => {
+    const inputs = { ...INPUTS, desired: { ...INPUTS.desired, lifecycle, captures: [copy("live-a"), copy("gone-a")] }, heldFrames: [{ captureKey: "k-live-a", assetId: "live-a", state: "resolved" as const }, { captureKey: "k-gone-a", assetId: "gone-a", state: "trashed" as const }] }
+    host({ project_list: () => [summary(lifecycle)], project_inputs: () => inputs })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const marks = await screen.findAllByText(m.status_trashed())
+    expect(marks).toHaveLength(1)
+    expect(marks[0]).toHaveAttribute("data-asset-id", "gone-a")
+    expect(document.querySelector("[data-asset-id='live-a']")).toBeNull()
+  })
+})
+
 describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: TEST_MS }, () => {
   const suggestion = { sessionId: S1, subjectId: "s1", rigId: "rig-redcat", basis: {}, blockers: [] }
   const withInputs = () => ({ project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })

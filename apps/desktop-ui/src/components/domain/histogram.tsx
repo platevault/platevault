@@ -10,8 +10,8 @@
  *   samples of the region, and that MAD is unscaled.
  * - Bin readout (HistogramTransformation's information panel): hovering a
  *   bin draws a hairline there and the first caption line reads
- *   "1,512-1,528 ADU · 3,412 px · 4.1 %"; the last bin, which also holds every
- *   brighter sample, reads "≥ 2,940 ADU · …". The figure takes focus, and ←/→
+ *   "1,512 to 1,528 ADU · 3,412 px · 4.1 %"; the last bin, when it also holds brighter
+ *   samples, reads "≥ 2,940 ADU · …". The figure takes focus, and ←/→
  *   (Home/End) step the bins, so the readout is not pointer-only.
  * - `readout`: a value from elsewhere (the plate's cursor readout) drawn as a
  *   vertical line, so a pixel reads at a glance as sky, star or clipped.
@@ -26,6 +26,12 @@ export interface HistogramData {
   /** Counts per bin over linear 0..`rangeMax` ADU; the last bin also holds every brighter sample. */
   bins: readonly number[]
   rangeMax: number
+  /** The low edge of the first bin; 0 when absent. */
+  rangeMin?: number
+  /** False for float samples: edges and statistics then show decimals. Absent means integer. */
+  integer?: boolean
+  /** The counts cover the whole plane, not the region on screen. */
+  whole?: boolean
   median: number
   /** Median absolute deviation, in ADU, unscaled. */
   mad: number
@@ -51,6 +57,11 @@ export interface HistogramProps {
 const W = 240
 const H = 56
 
+/** Decimals that tell float bin edges apart: one more than the digits of the bin width. */
+function floatDigits(width: number): number {
+  return width > 0 ? Math.min(6, Math.max(0, Math.ceil(-Math.log10(width)))) : 3
+}
+
 /** Bars on a log count scale, the median line, the bin readout, and the summary caption. */
 export function Histogram({ data, readout = null }: HistogramProps) {
   const m = useMessages()
@@ -58,16 +69,22 @@ export function Histogram({ data, readout = null }: HistogramProps) {
   const count = data.bins.length
   const max = Math.max(1, ...data.bins.map((c) => Math.log1p(c)))
   const bw = W / Math.max(1, count)
-  const xOf = (adu: number) => (Math.min(adu, data.rangeMax) / Math.max(1, data.rangeMax)) * W
-  const median = Math.round(data.median)
+  const low = data.rangeMin ?? 0
+  const span = data.rangeMax - low
+  const integer = data.integer !== false
+  const digits = integer ? 0 : floatDigits(span / Math.max(1, count))
+  // Integers read whole; floats keep the digits their bin width needs (one more for statistics).
+  const fmt = (value: number, extra = 0) => (integer ? formatCount(Math.round(value)) : formatDecimal(value, digits + extra)).replace("-", "\u2212")
+  const xOf = (adu: number) => (span > 0 ? ((Math.min(Math.max(adu, low), data.rangeMax) - low) / span) * W : 0)
+  const median = fmt(data.median, 1)
   const shown = bin !== null && bin < count ? bin : null
 
   function binText(index: number): string {
-    const from = formatCount(Math.round((index * data.rangeMax) / count))
-    const to = formatCount(Math.round(((index + 1) * data.rangeMax) / count))
+    const from = fmt(low + (index * span) / count)
+    const to = fmt(low + ((index + 1) * span) / count)
     const n = data.bins[index] ?? 0
     const said = { from, to, count: formatCount(n), percent: formatDecimal(data.samples > 0 ? (n / data.samples) * 100 : 0, 1) }
-    return index === count - 1 ? m.review_histogram_bin_last(said) : m.review_histogram_bin(said)
+    return index === count - 1 && data.above > 0 ? m.review_histogram_bin_last(said) : m.review_histogram_bin(said)
   }
 
   function onPointerMove(event: PointerEvent<SVGSVGElement>) {
@@ -94,7 +111,7 @@ export function Histogram({ data, readout = null }: HistogramProps) {
     setBin((current) => Math.max(0, Math.min(count - 1, (current ?? Math.floor(xOf(data.median) / bw)) + step)))
   }
 
-  const extremes = data.min != null && data.max != null ? m.review_histogram_extremes({ min: formatCount(Math.round(data.min)), max: formatCount(Math.round(data.max)) }) : null
+  const extremes = data.min != null && data.max != null ? m.review_histogram_extremes({ min: fmt(data.min, 1), max: fmt(data.max, 1) }) : null
   const second: string[] = []
   if (extremes) second.push(extremes)
   if (data.saturated > 0) second.push(m.review_histogram_saturated({ count: data.saturated }))
@@ -128,7 +145,7 @@ export function Histogram({ data, readout = null }: HistogramProps) {
       </svg>
       <figcaption className="text-xs text-muted-foreground tabular-nums">
         <span className="block" aria-live="polite">
-          {shown !== null ? binText(shown) : m.review_histogram_median({ median: formatCount(median), mad: formatCount(Math.round(data.mad)) })}
+          {shown !== null ? binText(shown) : m.review_histogram_median({ median, mad: fmt(data.mad, 1) })}
         </span>
         <span className="block">
           {second.join(" · ")}
@@ -136,8 +153,8 @@ export function Histogram({ data, readout = null }: HistogramProps) {
           <NoteMarker
             label={m.review_histogram_note()}
             rows={[
-              { label: m.review_note_data(), value: m.review_histogram_range({ max: formatCount(Math.round(data.rangeMax)) }) },
-              { label: m.review_note_samples(), value: data.total !== undefined ? m.review_note_samples_of({ count: samples, total: formatCount(data.total) }) : m.review_note_samples_value({ count: samples }) },
+              { label: m.review_note_data(), value: m.review_histogram_range({ min: fmt(low), max: fmt(data.rangeMax) }) },
+              { label: m.review_note_samples(), value: data.whole ? m.review_note_samples_plane({ count: samples }) : data.total !== undefined ? m.review_note_samples_of({ count: samples, total: formatCount(data.total) }) : m.review_note_samples_value({ count: samples }) },
               { label: m.review_note_mad(), value: m.review_note_mad_unscaled() },
             ]}
           />

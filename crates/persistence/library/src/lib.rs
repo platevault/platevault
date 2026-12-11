@@ -274,6 +274,8 @@ pub use measurements::{FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
+#[doc(hidden)]
+pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
 mod session_filters;
 mod storage;

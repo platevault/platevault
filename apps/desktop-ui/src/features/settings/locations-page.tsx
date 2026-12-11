@@ -42,7 +42,7 @@ export function LocationsPage() {
   const m = useMessages()
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as Record<string, string | undefined>
-  const { rows, error, retry } = useLocationRows()
+  const { rows, error, retry, footprintError, retryFootprints } = useLocationRows()
   const actions = useLocationActions(rows)
   const [adding, setAdding] = useState(false)
   const focusId = search.locationId ?? null
@@ -65,6 +65,8 @@ export function LocationsPage() {
   return (
     <SettingsPage title={m.common_locations()} notice={notice}>
       {shown ? (
+        <>
+        {footprintError ? <ActionError message={m.location_footprint_read_failed()} onRetry={retryFootprints} /> : null}
         <ListSection
           title={m.location_list_title()}
           add={{ id: "add-location", label: m.storage_add_location(), icon: FolderPlus, opensDialog: true, run: () => setAdding(true) }}
@@ -81,6 +83,7 @@ export function LocationsPage() {
             empty: m.storage_no_locations(),
           }}
         />
+        </>
       ) : error ? (
         <ActionError message={readError(m, error)} onRetry={retry} />
       ) : (
