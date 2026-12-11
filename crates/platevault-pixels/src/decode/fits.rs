@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use fits_header::Header;
 
-use super::{check, data_len, read_exact, samples_from_bytes, type_maximum, Footprint};
+use super::{check, data_len, read_exact, samples_from_bytes, type_maximum, Footprint, RawLayout};
 use crate::{
     ByteOrder, CfaEvidence, CfaSource, Container, DecodedImage, PixelError, Plane, PlaneKind,
     SampleFormat, Saturation, SaturationSource, Scaling, StructureEvidence,
@@ -100,25 +100,31 @@ fn axis(header: &Header, key: &str) -> Result<u32, PixelError> {
     u32::try_from(value).map_err(|_| malformed(format!("FITS {key} = {value} out of range")))
 }
 
-pub(super) fn decode<G>(
-    reader: &mut dyn Read,
-    canceled: &AtomicBool,
-    admit: impl FnOnce(Footprint) -> Result<G, PixelError>,
-) -> Result<(DecodedImage, G), PixelError> {
-    let (header, header_len) = read_header(reader, canceled)?;
+/// The primary image's geometry, sample type and scaling, checked.
+struct Primary {
+    naxis: i64,
+    format: SampleFormat,
+    width: u32,
+    height: u32,
+    channels: u32,
+    scaling: Scaling,
+    blank: Option<i64>,
+}
+
+/// Reads the primary image's parameters; `None` when NAXIS is 0.
+fn primary(header: &Header) -> Result<Option<Primary>, PixelError> {
     match header.get::<bool>("SIMPLE") {
         Ok(Some(true)) => {}
         _ => return Err(malformed("FITS SIMPLE card is not T")),
     }
-    let naxis = integer(&header, "NAXIS")?.ok_or_else(|| malformed("FITS NAXIS card missing"))?;
+    let naxis = integer(header, "NAXIS")?.ok_or_else(|| malformed("FITS NAXIS card missing"))?;
     if naxis == 0 {
-        return Err(extension_feature(reader, canceled));
+        return Ok(None);
     }
     if !(2..=3).contains(&naxis) {
         return Err(PixelError::Unsupported(format!("FITS NAXIS = {naxis}")));
     }
-    let bitpix =
-        integer(&header, "BITPIX")?.ok_or_else(|| malformed("FITS BITPIX card missing"))?;
+    let bitpix = integer(header, "BITPIX")?.ok_or_else(|| malformed("FITS BITPIX card missing"))?;
     let format = match bitpix {
         8 => SampleFormat::U8,
         16 => SampleFormat::I16,
@@ -128,17 +134,60 @@ pub(super) fn decode<G>(
         -64 => SampleFormat::F64,
         other => return Err(malformed(format!("FITS BITPIX = {other}"))),
     };
-    let width = axis(&header, "NAXIS1")?;
-    let height = axis(&header, "NAXIS2")?;
-    let channels = if naxis == 3 { axis(&header, "NAXIS3")? } else { 1 };
+    let width = axis(header, "NAXIS1")?;
+    let height = axis(header, "NAXIS2")?;
+    let channels = if naxis == 3 { axis(header, "NAXIS3")? } else { 1 };
     let scaling = Scaling {
-        zero: float(&header, "BZERO")?.unwrap_or(0.0),
-        scale: float(&header, "BSCALE")?.unwrap_or(1.0),
+        zero: float(header, "BZERO")?.unwrap_or(0.0),
+        scale: float(header, "BSCALE")?.unwrap_or(1.0),
     };
     if !scaling.zero.is_finite() || !scaling.scale.is_finite() || scaling.scale == 0.0 {
         return Err(malformed(format!("FITS BZERO/BSCALE = {}/{}", scaling.zero, scaling.scale)));
     }
-    let blank = if format.is_float() { None } else { integer(&header, "BLANK")? };
+    let blank = if format.is_float() { None } else { integer(header, "BLANK")? };
+    Ok(Some(Primary { naxis, format, width, height, channels, scaling, blank }))
+}
+
+/// Where the first plane's samples sit, from the header alone (spec 053).
+pub(super) fn layout(
+    reader: &mut dyn Read,
+    canceled: &AtomicBool,
+) -> Result<RawLayout, PixelError> {
+    let (header, header_len) = read_header(reader, canceled)?;
+    let Some(image) = primary(&header)? else {
+        return Err(PixelError::Unsupported("FITS file without a primary image".into()));
+    };
+    let data_bytes = data_len(
+        u64::from(image.width),
+        u64::from(image.height),
+        u64::from(image.channels),
+        image.format,
+        "FITS",
+    )? as u64;
+    Ok(RawLayout {
+        offset: header_len as u64,
+        data_bytes,
+        width: image.width,
+        height: image.height,
+        format: image.format,
+        order: ByteOrder::Big,
+        sample_stride: image.format.bytes() as u64,
+        scaling: image.scaling,
+        blank: image.blank,
+    })
+}
+
+pub(super) fn decode<G>(
+    reader: &mut dyn Read,
+    canceled: &AtomicBool,
+    admit: impl FnOnce(Footprint) -> Result<G, PixelError>,
+) -> Result<(DecodedImage, G), PixelError> {
+    let (header, header_len) = read_header(reader, canceled)?;
+    let Some(Primary { naxis, format, width, height, channels, scaling, blank }) =
+        primary(&header)?
+    else {
+        return Err(extension_feature(reader, canceled));
+    };
     let saturation = match float(&header, "SATURATE")? {
         Some(level) if level.is_finite() => {
             Saturation { level: Some(level), source: SaturationSource::SaturateKeyword }
