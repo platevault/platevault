@@ -1093,15 +1093,17 @@ export const commands = {
 	 */
 	pixConfirmImport: (reviewId: string, resolutions: RowResolution[]) => typedError<ConfirmedImport_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_confirm_import", { reviewId, resolutions })),
 	/**
-	 *  One thumbnail state per asset in request order. Thumbnails cached for the
-	 *  frame's current bytes come from the catalog without reading the source;
-	 *  others read `pending` while they decode, so clients request again. Starts
-	 *  no measurement and changes no library record.
+	 *  One thumbnail state per asset in request order, rendered under `stretch`
+	 *  (the view's display stretch; Auto when absent). Thumbnails cached for the
+	 *  frame's current bytes under that stretch come from the catalog without
+	 *  reading the source; others read `pending` while they decode, so clients
+	 *  request again. Starts no measurement and changes no library record.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice.
+	 *  `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice;
+	 *  `InvalidField` naming the stretch field for an invalid stretch.
 	 */
-	pixThumbnails: (assets: string[]) => typedError<ThumbnailEntry_Serialize[], ErrorResponse>(__TAURI_INVOKE("pix_thumbnails", { assets })),
+	pixThumbnails: (assets: string[], stretch: { kind: "linear"; black: number | null; white: number | null } | { kind: "mtf"; shadows: number | null; midtones: number | null; highlights: number | null } | { kind: "auto" } | null) => typedError<ThumbnailEntry_Serialize[], ErrorResponse>(__TAURI_INVOKE("pix_thumbnails", { assets, stretch })),
 	/**
 	 *  Review frames over a Project's candidate sessions (PIX-FR-17, PIX-FR-18):
 	 *  the frames `filter` admits with their two-level labels, sorted (capture
