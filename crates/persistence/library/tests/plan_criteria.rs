@@ -16,7 +16,8 @@ use persistence_library::{
 };
 use platevault_model::{
     Band, CriteriaSource, Darkness, HomeCriteria, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
-    MoonCriterion, PlanCriteria, PlanCriteriaOverride, PlanCriteriaValues, SiteInput,
+    MoonCriterion, PlanCriteria, PlanCriteriaOverride, PlanCriteriaValues, ProjectLifecycle,
+    SiteInput,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -76,9 +77,12 @@ const KNOWN_VERSIONS: [(i64, &str); 1] = [(29, include_str!("fixtures/catalog_v2
 
 /// The site [`old_catalog`] saves.
 const OLD_SITE: Uuid = Uuid::from_u128(0x5);
+/// The Project [`old_catalog`] saves.
+const OLD_PROJECT: Uuid = Uuid::from_u128(0x7);
 
 /// A catalog at schema `version`, created from that version's own DDL, with
-/// one saved site and `home_criteria` and the workflow settings as given.
+/// one saved site, one saved Project, and `home_criteria` and the workflow
+/// settings as given.
 async fn old_catalog(db: &Path, version: i64, home: Option<&str>, moon: Option<serde_json::Value>) {
     let (_, ddl) = KNOWN_VERSIONS
         .iter()
@@ -98,6 +102,14 @@ async fn old_catalog(db: &Path, version: i64, home: Option<&str>, moon: Option<s
          revision, created_at, updated_at) VALUES (?1, 'Backyard', 52, 5, 'UTC', 1, 'x', 'x')",
     )
     .bind(OLD_SITE.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
+         VALUES (?1, 'M31', 'Andromeda mosaic', 2, '2026-01-02T03:04:05Z', '2026-02-03T04:05:06Z')",
+    )
+    .bind(OLD_PROJECT.to_string())
     .execute(&mut conn)
     .await
     .unwrap();
@@ -142,7 +154,8 @@ async fn recorded_version(db: &Path) -> i64 {
 
 /// Every version from `UPGRADE_FROM` up to the current one has a fixture,
 /// and a catalog at each opens at the current version with its site kept at
-/// floor 0 and the library seeded; a second open changes nothing.
+/// floor 0, its Project's saved values kept with no override, and the library
+/// seeded; a second open changes nothing.
 #[tokio::test]
 async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
     let known: Vec<i64> = KNOWN_VERSIONS.iter().map(|(version, _)| *version).collect();
@@ -156,6 +169,33 @@ async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
         let sites = catalog.list_sites().await.unwrap().sites;
         assert_eq!(sites.len(), 1, "v{version}");
         assert!(sites[0].obstruction_floor_deg.abs() < f64::EPSILON, "v{version}");
+        let project = catalog.project(OLD_PROJECT).await.unwrap();
+        assert_eq!(
+            (
+                project.name.as_str(),
+                project.notes.as_deref(),
+                project.lifecycle,
+                project.closed_at.as_deref(),
+                project.revision,
+                project.created_at.as_str(),
+                project.updated_at.as_str(),
+            ),
+            (
+                "M31",
+                Some("Andromeda mosaic"),
+                ProjectLifecycle::Open,
+                None,
+                2,
+                "2026-01-02T03:04:05Z",
+                "2026-02-03T04:05:06Z",
+            ),
+            "v{version}: the Project keeps its saved values"
+        );
+        let criteria = catalog.project_plan_criteria(OLD_PROJECT).await.unwrap();
+        assert_eq!(criteria.r#override, PlanCriteriaOverride::default(), "v{version}");
+        assert_eq!(criteria.revision, 0, "v{version}: no override row");
+        assert_eq!(criteria.effective.values, PlanCriteriaValues::SEED, "v{version}");
+        assert_eq!(criteria.effective.library_revision, 1, "v{version}");
         catalog.close().await.unwrap();
         assert_eq!(recorded_version(&fx.db).await, SCHEMA_VERSION, "v{version}");
         Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
@@ -422,6 +462,95 @@ async fn an_upgrade_leaves_the_stored_workflow_settings_as_they_are() {
         .await
         .unwrap();
     assert_eq!(after, before);
+}
+
+/// A version 23 catalog, as release `rc/v0.7.0-rc.2` created it.
+const RELEASED_V23: &str = include_str!("fixtures/catalog_v23.sql");
+
+/// Every table's schema and rows, and the recorded version, in one value.
+async fn dump(db: &Path) -> (Vec<(String, String)>, i64, Vec<(String, Vec<String>)>) {
+    let mut conn = raw(db).await;
+    let schema: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    let version = sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+         ORDER BY name",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for table in tables {
+        let columns: Vec<String> =
+            // AssertSqlSafe: `table` comes from this catalog's own sqlite_master.
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT name FROM pragma_table_info('{table}')"
+            )))
+                .fetch_all(&mut conn)
+                .await
+                .unwrap();
+        let quoted: Vec<String> = columns.iter().map(|c| format!("quote(\"{c}\")")).collect();
+        let values: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM \"{table}\" ORDER BY 1",
+            quoted.join(" || ',' || ")
+        )))
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+        rows.push((table, values));
+    }
+    conn.close().await.unwrap();
+    (schema, version, rows)
+}
+
+/// A populated catalog from the released v23 build is refused, and neither
+/// its schema, its version nor any row changes (contract v4.1).
+#[tokio::test]
+async fn a_released_version_23_catalog_is_refused_unchanged() {
+    let fx = Fixture::new();
+    let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
+    // A released catalog is in WAL mode: the release opened it that way.
+    let options = options.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(RELEASED_V23).execute(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, time_zone, \
+         revision, created_at, updated_at) VALUES (?1, 'Backyard', 52, 5, 'UTC', 4, 'x', 'x')",
+    )
+    .bind(OLD_SITE.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
+         VALUES (?1, 'M31', 'Andromeda mosaic', 2, 'x', 'x')",
+    )
+    .bind(OLD_PROJECT.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let before = dump(&fx.db).await;
+    assert_eq!(before.1, 23, "the fixture records its own version");
+    let populated = |rows: &[(String, Vec<String>)], table: &str| {
+        rows.iter().find(|(name, _)| name == table).map_or(0, |(_, values)| values.len())
+    };
+    assert_eq!(populated(&before.2, "observing_sites"), 1);
+    assert_eq!(populated(&before.2, "projects"), 1);
+    let bytes = std::fs::read(&fx.db).unwrap();
+
+    let error = Catalog::open(&fx.db).await.err().expect("refused");
+    assert_eq!(error.to_string(), "invalid input: unsupported catalog schema version 23");
+    assert_eq!(dump(&fx.db).await, before, "schema, version and rows stay");
+    assert_eq!(std::fs::read(&fx.db).unwrap(), bytes, "the file stays byte for byte");
 }
 
 #[tokio::test]
