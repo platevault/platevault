@@ -12,13 +12,14 @@
 use std::sync::Arc;
 
 use persistence_library::{SessionBrowse, SessionBrowseQuery};
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use tauri::State;
 
 use super::library::{fail, Reply};
 
 /// One Sessions browse page: rows, matched-set total, group totals and facet
-/// counts, all from one snapshot. Writes nothing.
+/// counts, all from one snapshot, after the drifted pins it reads are hashed
+/// (LIB-AC-33). Writes only those digests.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog or the issue set cannot be read.
@@ -29,5 +30,9 @@ pub async fn library_sessions_browse(
     query: SessionBrowseQuery,
 ) -> Reply<SessionBrowse> {
     let location = query.location_id;
-    library.catalog().sessions_browse(&query).await.map_err(fail(location))
+    library
+        .catalog()
+        .sessions_browse_hashed(&query, InventoryProbe::default())
+        .await
+        .map_err(fail(location))
 }

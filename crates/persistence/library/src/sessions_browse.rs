@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{
     admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
     session_filters, summarize_rows, Catalog, Members, Result, SessionFilter, SessionSummary,
-    MAX_PAGE,
+    SourceProbe, MAX_PAGE,
 };
 
 /// A session's confirmed rig, named as it is now (EQB-FR-11).
@@ -182,6 +182,26 @@ impl Catalog {
     pub async fn sessions_browse(&self, query: &SessionBrowseQuery) -> Result<SessionBrowse> {
         let mut conn = self.reader().await?;
         read_browse(&mut conn, query, || async {}).await
+    }
+
+    /// [`Self::sessions_browse`] for the Sessions page. The drifted pins of
+    /// the Needs calibration sessions in `query`'s scope, and in the default
+    /// scope its issues read, are hashed first, as for the queue and its
+    /// count, so the browse agrees with them whichever loads first
+    /// (LIB-AC-33). `probe` revalidates the live root around each read.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog, or the issue set, cannot be read.
+    pub async fn sessions_browse_hashed<P: SourceProbe + Clone>(
+        &self,
+        query: &SessionBrowseQuery,
+        probe: P,
+    ) -> Result<SessionBrowse> {
+        self.hash_listed_drift(query.include_superseded, query.location_id, probe.clone()).await?;
+        if query.include_superseded || query.location_id.is_some() {
+            self.hash_queued_drift(probe).await?;
+        }
+        self.sessions_browse(query).await
     }
 }
 
@@ -703,6 +723,23 @@ mod tests {
     use crate::tests::indexed_catalog;
     use crate::SessionQuery;
 
+    /// No pin drifted, so no source is read.
+    struct UnusedProbe;
+    impl SourceProbe for UnusedProbe {
+        fn fingerprint(
+            &self,
+            _: &std::path::Path,
+        ) -> Result<platevault_model::ObservationFingerprint> {
+            unreachable!("no pinned source is read")
+        }
+        fn root_identity(
+            &self,
+            _: &platevault_model::Location,
+        ) -> Result<platevault_model::FileIdentity> {
+            unreachable!("no pinned source is read")
+        }
+    }
+
     /// S has changed content (one issue); S2 holds only Trashed copies. The
     /// writer lists S2 again and, in the same transaction, ends S's issue by
     /// `resolve` or dismisses it. A browse sees one side whole: `(1, 1)` or
@@ -852,7 +889,7 @@ mod tests {
                 .unwrap();
             drop(writer);
         }
-        let sources = catalog.session_issue_sources().await.unwrap();
+        let sources = catalog.session_issue_sources(UnusedProbe).await.unwrap();
         assert!(sources.changed_frames.is_empty(), "core raises no issue for it");
         let query = SessionBrowseQuery { include_superseded: true, ..Default::default() };
         let all = catalog.sessions_browse(&query).await.unwrap();
