@@ -207,10 +207,11 @@ fn only_a_shared_profile_failure_passes_the_control() {
 /// the timeouts and refuses at the `main`-window wait, one that refuses while
 /// the driver holds its timeouts reply, and a driver that starts three
 /// seconds late, which is not an exit, before its app refuses. Each app is
-/// also run gone before any process check can see it, with no zombie left
-/// (the driver reaps it): its start file and its session prove it ran, as
-/// they must on Windows, where an exited app leaves the process list. Only the app
-/// prints the refusal, so the log proves the app itself ran and refused.
+/// also run gone at once and reaped by the driver, the first before its
+/// `main` could write anything, and each also under a driver that keeps a
+/// live child of its own: the app wrapper's status file alone proves the
+/// exit, whatever the process table shows. Only the app prints the refusal,
+/// so the log proves the app itself ran and refused.
 #[tokio::test]
 async fn a_refusing_app_ends_its_launch_at_once() {
     let standin = standin_path();
@@ -222,10 +223,15 @@ async fn a_refusing_app_ends_its_launch_at_once() {
         std::fs::copy(&standin, &path).expect("copy the stand-in");
         path
     };
-    let (splash, hold, slow) =
-        (copy("pv-standin-splash"), copy("pv-standin-hold"), copy("pv-standin-slowdriver"));
-    // Gone before the first process check returns, with no zombie (`REAP`):
-    // as on Windows, where an exited app leaves the process list at once.
+    let (splash, hold, slow, sidecar) = (
+        copy("pv-standin-splash"),
+        copy("pv-standin-hold"),
+        copy("pv-standin-slowdriver"),
+        copy("pv-standin-sidecar"),
+    );
+    // Gone at once and reaped by the driver (`REAP`), the first before its
+    // `main` could write anything: as on Windows, where an exited app leaves
+    // the process list at once.
     let (reaped, reaped_splash, reaped_hold) =
         (copy("pv-reaped"), copy("pv-standin-splash-pv-reaped"), copy("pv-standin-hold-pv-reaped"));
     let refusing = Path::new(&standin);
@@ -237,11 +243,16 @@ async fn a_refusing_app_ends_its_launch_at_once() {
         (refusing, reaped.as_path()),
         (refusing, reaped_splash.as_path()),
         (refusing, reaped_hold.as_path()),
+        // A driver with a live child of its own: its children are never all gone.
+        (sidecar.as_path(), refusing),
+        (sidecar.as_path(), splash.as_path()),
+        (sidecar.as_path(), hold.as_path()),
+        (sidecar.as_path(), reaped.as_path()),
     ];
     for (driver, app) in cases {
         for (shared, windows) in [(false, true), (true, true), (true, false)] {
             let started = std::time::Instant::now();
-            let launch = E2eApp::launch_through(driver.as_os_str(), app);
+            let launch = E2eApp::launch_through(driver.as_os_str(), app, LAUNCH_DEADLINE);
             // Far inside nextest's 300 s limit; the old loop waited 240 s per attempt.
             let err = match tokio::time::timeout(Duration::from_secs(60), launch).await {
                 Ok(Ok(_)) => panic!("the refusing app launched: {}", app.display()),
@@ -267,6 +278,33 @@ async fn a_refusing_app_ends_its_launch_at_once() {
             );
         }
     }
+}
+
+/// Each launch attempt's deadline in the stand-in tests: far below the real
+/// [`common::LAUNCH_TIMEOUT`], so a launch that relies on it fails the test.
+const LAUNCH_DEADLINE: Duration = Duration::from_secs(30);
+
+/// A driver that never answers the session request, while its app stays up,
+/// fails each launch attempt at that attempt's deadline: no wait outlives it,
+/// and the launch is not mistaken for an exit.
+#[tokio::test]
+async fn a_hung_driver_cannot_outlast_the_launch_deadline() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let hung = dir.path().join(format!("pv-standin-hangdriver{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(standin_path(), &hung).expect("copy the stand-in");
+    let deadline = Duration::from_secs(3);
+    let started = std::time::Instant::now();
+    let app = standin_path();
+    let launch = E2eApp::launch_through(hung.as_os_str(), Path::new(&app), deadline);
+    // Three attempts, each its deadline plus a bounded (5 s) cleanup request.
+    let err = match tokio::time::timeout(Duration::from_secs(45), launch).await {
+        Ok(Ok(_)) => panic!("a hung driver launched"),
+        Ok(Err(err)) => err,
+        Err(_) => panic!("the launch outlived its deadline: {:?}", started.elapsed()),
+    };
+    assert!(err.downcast_ref::<AppExited>().is_none(), "a live app counted as exited: {err:#}");
+    assert!(format!("{err:#}").contains("launch deadline"), "{err:#}");
+    eprintln!("hung driver gave up in {:?}", started.elapsed());
 }
 
 /// Write `value` under [`STORAGE_PROBE_KEY`] when given, then read the key

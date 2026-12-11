@@ -76,4 +76,4 @@ pub use fixtures::{
     scan_and_classify_one_item, settle_first_run_redirect, write_minimal_fits,
     write_minimal_fits_with_exposure,
 };
-pub use helpers::{has_display, standin_path, AppExited};
+pub use helpers::{has_display, standin_path, wrapper_path, AppExited};

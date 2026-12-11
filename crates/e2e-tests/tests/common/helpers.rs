@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 
-use super::boot::{BridgeRun, InstanceEnv};
+use super::boot::{check_status_path, BridgeRun, InstanceEnv};
 
 // ---------------------------------------------------------------------------
 // Private helpers
@@ -25,7 +25,21 @@ use super::boot::{BridgeRun, InstanceEnv};
 ///
 /// `std::process::Child` does NOT kill on drop — letting it fall out of scope
 /// leaves the CLI alive and its port occupied (the CI TRY-2 leak).
+///
+/// The driver's app is the wrapper's child, so killing the driver's own
+/// process alone would leave it running. On Unix the driver leads its own
+/// process group ([`spawn_logged`]), and the whole group is killed: driver,
+/// wrapper and app. On Windows `tauri-webdriver` puts itself in a job object
+/// that kills every process in it when the driver ends, the wrapper and the
+/// app it spawned included.
 pub(super) fn kill_driver_proc(child: &mut Child) {
+    // shortcut: `kill(1)` because the workspace forbids the `unsafe` a
+    // `killpg` call needs; replace it if a safe process-group API appears.
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stderr(Stdio::null())
+        .status();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -273,73 +287,6 @@ impl std::fmt::Display for AppExited {
 
 impl std::error::Error for AppExited {}
 
-/// What the process table shows of the app `tauri-webdriver` (process
-/// `driver`) launched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct AppChildren {
-    /// The driver has a child, an exited one included: the driver keeps its
-    /// child's handle and never reaps it, so on Unix an exited app stays a
-    /// zombie.
-    pub spawned: bool,
-    /// At least one child is still running.
-    pub live: bool,
-}
-
-/// The driver's children, or `None` when the process table cannot be read.
-pub(super) fn app_children(driver: u32) -> Option<AppChildren> {
-    live_children(driver)
-}
-
-#[cfg(unix)]
-fn live_children(parent: u32) -> Option<AppChildren> {
-    let out = Command::new("ps")
-        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "stat="])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(parse_ps(&String::from_utf8_lossy(&out.stdout), parent))
-}
-
-/// The children of `parent` in `ps -o pid=,ppid=,stat=` output; a zombie
-/// counts as spawned but not live.
-fn parse_ps(table: &str, parent: u32) -> AppChildren {
-    let mut children = AppChildren { spawned: false, live: false };
-    for line in table.lines() {
-        let mut fields = line.split_whitespace();
-        let (Some(_pid), Some(ppid), Some(stat)) = (fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        if ppid.parse() == Ok(parent) {
-            children.spawned = true;
-            children.live |= !stat.starts_with('Z');
-        }
-    }
-    children
-}
-
-/// shortcut: one PowerShell start per check (about a second), and an exited
-/// process leaves the list, so an app is seen only while it runs; use the
-/// Toolhelp API if a faster or exit-aware check is ever needed.
-#[cfg(windows)]
-fn live_children(parent: u32) -> Option<AppChildren> {
-    let query = format!(
-        "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent}' | \
-         ForEach-Object {{ $_.ProcessId }}"
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &query])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let any = String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim().parse::<u32>().is_ok());
-    Some(AppChildren { spawned: any, live: any })
-}
-
 /// The launcher stand-in binary (`src/bin/e2e_launcher_standin.rs`): from
 /// nextest's runtime variable, which points at the binary where an extracted
 /// archive put it, else Cargo's build-time path (`cargo test`, where the
@@ -348,6 +295,16 @@ pub fn standin_path() -> std::ffi::OsString {
     std::env::var_os("NEXTEST_BIN_EXE_e2e_launcher_standin")
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_e2e_launcher_standin").into())
+}
+
+/// The app wrapper binary (`src/bin/e2e_app_wrapper.rs`), the program every
+/// launch hands the driver as its app, found as [`standin_path`] finds the
+/// stand-in. On Windows both variables name `e2e_app_wrapper.exe`, suffix
+/// included, so the path is used as given.
+pub fn wrapper_path() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_e2e_app_wrapper")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_e2e_app_wrapper")), PathBuf::from)
 }
 
 /// The `tauri-webdriver` launcher for one spawn: this instance's isolated
@@ -414,6 +371,9 @@ pub(super) fn launcher_command(
 /// Spawn [`webdriver_command`]'s launcher, draining its output into a
 /// [`ProcLog`].
 fn spawn_logged(mut cmd: Command) -> Result<(Child, ProcLog)> {
+    // Its own process group, so [`kill_driver_proc`] reaches its grandchildren.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn().map_err(|e| {
         anyhow!(
             "failed to spawn tauri-webdriver: {e} \
@@ -800,20 +760,28 @@ mod window_state_tests {
 #[cfg(test)]
 mod launcher_tests {
     use std::io::{BufRead as _, BufReader, Write as _};
+    use std::path::Path;
     use std::process::Stdio;
 
     use super::{
-        launcher_command, parse_ps, standin_path, webdriver_command, AppChildren, BridgeRun,
+        check_status_path, launcher_command, standin_path, webdriver_command, BridgeRun,
         InstanceEnv,
     };
 
-    /// Only the parent's children count, and a zombie is spawned but not alive.
+    /// A status path the wrapper cannot write fails the launch setup, before
+    /// any driver starts; a writable one is left empty for the wrapper.
     #[test]
-    fn only_live_children_of_the_driver_count() {
-        let table = "  10   1 Ss\n  11  10 Sl\n  12  10 Z\n  13  11 S+\n 14 10 R\n";
-        assert_eq!(parse_ps(table, 10), AppChildren { spawned: true, live: true });
-        assert_eq!(parse_ps("  12  10 Z+\n", 10), AppChildren { spawned: true, live: false });
-        assert_eq!(parse_ps(table, 13), AppChildren { spawned: false, live: false });
+    fn an_unwritable_status_path_is_a_setup_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("app-status");
+        check_status_path(&ok).unwrap();
+        assert!(!ok.exists(), "the check left a status behind");
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "").unwrap();
+        let err = check_status_path(&file.join("app-status")).unwrap_err();
+        assert!(format!("{err:#}").contains("test setup error"), "{err:#}");
+        std::fs::write(&ok, "exit 0").unwrap();
+        assert!(check_status_path(&ok).is_err(), "a stale status passed");
     }
 
     fn env_of(cmd: &std::process::Command, key: &str) -> Option<String> {
@@ -830,8 +798,8 @@ mod launcher_tests {
     fn the_launcher_passes_each_spawn_its_own_bridge_identity() {
         let env = InstanceEnv::isolated().unwrap();
         let data = env._root.path().join("appdata").display().to_string();
-        let first = BridgeRun::new(&env).unwrap();
-        let retry = BridgeRun::new(&env).unwrap();
+        let first = BridgeRun::new(&env, Path::new("app")).unwrap();
+        let retry = BridgeRun::new(&env, Path::new("app")).unwrap();
         assert_ne!(first.token, retry.token, "a retry gets a new token");
         assert_ne!(first.handoff, retry.handoff, "a retry gets a new hand-off path");
         for bridge in [&first, &retry] {
@@ -880,7 +848,8 @@ mod launcher_tests {
         let standin = standin_path();
         let standin = standin.as_os_str();
         let envs = [InstanceEnv::isolated().unwrap(), InstanceEnv::isolated().unwrap()];
-        let bridges: Vec<BridgeRun> = envs.iter().map(|env| BridgeRun::new(env).unwrap()).collect();
+        let bridges: Vec<BridgeRun> =
+            envs.iter().map(|env| BridgeRun::new(env, Path::new("app")).unwrap()).collect();
         // Distinct ports per journey, as the launcher gets them in a real run.
         let ports: [(u16, u16); 2] = [(4444, 4445), (4446, 4447)];
         let mut spawned: Vec<Spawned> = envs

@@ -13,14 +13,19 @@
 //!
 //! Without `PV_STANDIN_STORAGE` it stands in for `tauri-webdriver` with an app
 //! that refuses to start. It serves WebDriver on `--port`: a session request
-//! carrying `tauri:options.application` spawns that program as the app (with
-//! `PV_STANDIN_APP=refuse`), never reaps it, and every request is answered
+//! carrying `tauri:options.application` spawns that program (the harness's app
+//! wrapper, which launches `PV_E2E_APP`) with `PV_STANDIN_APP=refuse`, never
+//! reaps it, and every request is answered
 //! `session not created`, as the driver does when its app's plugin never
 //! comes up. The app runs for a second, prints WebView2's profile-in-use
 //! refusal and exits 1. Only the app prints the refusal; the driver's
 //! answers are generic, so a refusal in the log proves the app ran.
 //!
-//! When the application's file name contains [`SPLASH`], the app instead
+//! The modes below key on the real app's file name, `PV_E2E_APP` (the
+//! application the driver is given is always the wrapper). The app writes
+//! nothing: only the wrapper reports its exit.
+//!
+//! When the app's file name contains [`SPLASH`], the app instead
 //! opens its splash first: the driver answers `/status`, creates session
 //! `splash-session` and accepts its timeouts, and on
 //! `/session/splash-session/window/handles` the app prints the same refusal
@@ -38,7 +43,10 @@
 //!
 //! When the stand-in's own file name contains [`SLOW_DRIVER`], the driver
 //! waits three seconds before it binds its port, as a slow `tauri-webdriver`
-//! start does.
+//! start does. With [`SIDECAR`] the driver keeps a live child of its own for
+//! its whole life, so a process check of the driver's children never finds
+//! them all gone. With [`HANG_DRIVER`] it launches a splash app that stays
+//! up and never answers the session request.
 
 use std::io::BufRead as _;
 use std::path::PathBuf;
@@ -76,12 +84,21 @@ const SLOW_DRIVER: &str = "pv-standin-slowdriver";
 /// (as Windows lists only running processes).
 const REAP: &str = "pv-reaped";
 
+/// The stand-in's own file-name marker for a driver with a live child of its
+/// own besides the app.
+const SIDECAR: &str = "pv-standin-sidecar";
+
+/// The stand-in's own file-name marker for a driver that never answers the
+/// session request.
+const HANG_DRIVER: &str = "pv-standin-hangdriver";
+
 fn main() -> Result<(), String> {
+    if std::env::var_os("PV_STANDIN_SIDECAR").is_some() {
+        // Live until the driver that holds its stdin ends.
+        let _ = std::io::stdin().lock().read_line(&mut String::new());
+        return Ok(());
+    }
     if let Some(mode) = std::env::var_os("PV_STANDIN_APP") {
-        // The app's proof that it ran, as the real app writes it first thing.
-        if let Some(path) = std::env::var_os("PV_E2E_APP_STARTED") {
-            let _ = std::fs::write(path, std::process::id().to_string());
-        }
         if mode == "splash" {
             // Hold the splash until the driver closes stdin.
             let _ = std::io::stdin().lock().read_line(&mut String::new());
@@ -123,13 +140,26 @@ fn serve_refusing_driver() -> Result<(), String> {
         .position(|a| a == "--port")
         .and_then(|i| args.get(i + 1))
         .ok_or("--port is missing")?;
-    let slow = std::env::current_exe()
+    let own_name = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().contains(SLOW_DRIVER)))
-        .unwrap_or(false);
-    if slow {
+        .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    if own_name.contains(SLOW_DRIVER) {
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
+    let hang = own_name.contains(HANG_DRIVER);
+    // Held for the driver's whole life: the sidecar reads EOF when it ends.
+    let _sidecar = if own_name.contains(SIDECAR) {
+        let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+        let mut sidecar = std::process::Command::new(exe)
+            .env("PV_STANDIN_SIDECAR", "1")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("spawn the sidecar: {e}"))?;
+        Some((sidecar.stdin.take(), sidecar))
+    } else {
+        None
+    };
     let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}"))
         .map_err(|e| format!("bind {port}: {e}"))?;
     // Held, never waited on: the real driver keeps its app's handle the same way.
@@ -183,9 +213,11 @@ fn serve_refusing_driver() -> Result<(), String> {
         let path = path.split(' ').next().unwrap_or_default();
         let mut reply = (500, REFUSED_SESSION.to_owned());
         if let Some(app) = application(&body) {
-            hold = app.contains(HOLD);
-            let reap = app.contains(REAP);
-            let splash = hold || app.contains(SPLASH);
+            // The modes key on the real app the wrapper launches.
+            let name = std::env::var("PV_E2E_APP").unwrap_or_else(|_| app.clone());
+            hold = name.contains(HOLD);
+            let reap = name.contains(REAP) && !hang;
+            let splash = hang || hold || name.contains(SPLASH);
             let mut command = std::process::Command::new(&app);
             let mode = match (splash, reap) {
                 (true, _) => "splash",
@@ -197,6 +229,12 @@ fn serve_refusing_driver() -> Result<(), String> {
                 command.stdin(std::process::Stdio::piped());
             }
             let mut child = command.spawn().map_err(|e| format!("spawn the app: {e}"))?;
+            if hang {
+                // The app stays up; the reply is never sent.
+                let _held = (child.stdin.take(), child);
+                std::thread::sleep(std::time::Duration::from_secs(300));
+                return Ok(());
+            }
             if splash {
                 splash_stdin = child.stdin.take();
                 reply = (200, SPLASH_SESSION.to_owned());

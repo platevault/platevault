@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -270,33 +270,65 @@ pub struct BridgeRun {
     pub token: String,
     /// `PV_MCP_BRIDGE_HANDOFF` for this spawn.
     pub handoff: PathBuf,
-    /// `PV_E2E_APP_STARTED` for this spawn: the app writes this file first
-    /// thing, so it proves the app ran after the app is gone.
-    pub started: PathBuf,
+    /// `PV_E2E_APP` for this spawn: the real app the wrapper
+    /// (`src/bin/e2e_app_wrapper.rs`) launches.
+    pub app: PathBuf,
+    /// `PV_E2E_APP_STATUS` for this spawn: the wrapper writes the app's exit
+    /// status here when the app exits. The launcher's only evidence of an
+    /// exit before a session opens.
+    pub status: PathBuf,
 }
 
 impl BridgeRun {
     /// A new identity for the next spawn, in a directory of its own under the
     /// instance root (never the app's data directory), so no earlier spawn's
     /// file can sit at its path.
-    pub(super) fn new(env: &InstanceEnv) -> Result<Self> {
+    ///
+    /// The status path is checked before any driver starts: a directory the
+    /// wrapper cannot write its status into is a setup error, never an app
+    /// that runs forever.
+    pub(super) fn new(env: &InstanceEnv, app: &Path) -> Result<Self> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let dir = env._root.path().join("mcp-bridge").join(&id);
         std::fs::create_dir_all(&dir).context("failed to create a hand-off dir for this spawn")?;
+        let status = dir.join("app-status");
+        check_status_path(&status)?;
         Ok(Self {
             token: uuid::Uuid::new_v4().to_string(),
             handoff: dir.join("mcp-bridge.json"),
-            started: dir.join("app-started"),
+            app: app.to_path_buf(),
+            status,
         })
     }
 
-    pub(super) fn vars(&self) -> [(&'static str, String); 3] {
+    pub(super) fn vars(&self) -> [(&'static str, String); 4] {
         [
             ("PV_MCP_BRIDGE_TOKEN", self.token.clone()),
             ("PV_MCP_BRIDGE_HANDOFF", self.handoff.display().to_string()),
-            ("PV_E2E_APP_STARTED", self.started.display().to_string()),
+            ("PV_E2E_APP", self.app.display().to_string()),
+            ("PV_E2E_APP_STATUS", self.status.display().to_string()),
         ]
     }
+}
+
+/// Fail unless the wrapper can write `status` the way it does (a temporary
+/// file beside it, renamed into place), and no status is there yet.
+pub(super) fn check_status_path(status: &Path) -> Result<()> {
+    if status.exists() {
+        anyhow::bail!("test setup error: {} already exists before the launch", status.display());
+    }
+    let mut probe = status.as_os_str().to_owned();
+    probe.push(".probe");
+    let probe = PathBuf::from(probe);
+    std::fs::write(&probe, "probe")
+        .and_then(|()| std::fs::rename(&probe, status))
+        .and_then(|()| std::fs::remove_file(status))
+        .with_context(|| {
+            format!(
+                "test setup error: the app's exit status cannot be written to {}",
+                status.display()
+            )
+        })
 }
 
 /// The process-wide [`InstanceEnv`] singleton — see its docs for why this
