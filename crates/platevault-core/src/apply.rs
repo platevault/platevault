@@ -768,6 +768,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         probe: os.clones,
         volumes: BTreeMap::new(),
     };
+    let free = free_space(clones.folder, |folder| fs4::available_space(folder));
     let entries: Vec<ViewPlanEntry> = checked
         .plan
         .iter()
@@ -800,7 +801,8 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         entries,
         footprint,
         installed_footprint: inputs.installed.as_ref().map(manifest_footprint).unwrap_or_default(),
-        free_bytes: clones.folder.and_then(|folder| fs4::available_space(folder).ok()),
+        free_bytes: free.0,
+        free_unreadable: free.1,
         foreign,
         changed_copies,
         leftovers: inputs.leftovers.clone(),
@@ -1405,6 +1407,20 @@ impl Delivered {
             patched_copies: count(patched.len()),
             footprint: manifest_footprint(manifest),
         }
+    }
+}
+
+/// Free bytes at the processing location, and whether the read failed.
+/// No location chosen is `(None, false)`; a chosen location whose volume
+/// can't be read is `(None, true)`, so the sheet never treats it as room.
+fn free_space(
+    folder: Option<&Path>,
+    read: impl FnOnce(&Path) -> std::io::Result<u64>,
+) -> (Option<u64>, bool) {
+    match folder.map(read) {
+        None => (None, false),
+        Some(Ok(bytes)) => (Some(bytes), false),
+        Some(Err(_)) => (None, true),
     }
 }
 
@@ -2693,6 +2709,17 @@ mod tests {
         let mut unchosen = clones(same_volume, None);
         let unplaced = unchosen.placement(&entry(EntryPlacement::Copy), &sources);
         assert_eq!(unplaced, EntryPlacement::Copy);
+    }
+
+    /// A chosen location whose free space can't be read is an error, not
+    /// "no location".
+    #[test]
+    fn an_unreadable_free_space_is_reported_apart_from_no_location() {
+        let folder = Path::new("/processing");
+        let failing = |_: &Path| Err(std::io::Error::other("volume gone"));
+        assert_eq!(free_space(Some(folder), failing), (None, true));
+        assert_eq!(free_space(None, failing), (None, false));
+        assert_eq!(free_space(Some(folder), |_| Ok(7)), (Some(7), false));
     }
 
     #[test]

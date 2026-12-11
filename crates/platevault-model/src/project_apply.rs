@@ -282,6 +282,9 @@ pub struct ApplyPreview {
     /// Free bytes on the processing location's volume; `None` when no
     /// location is chosen or its volume can't be read.
     pub free_bytes: Option<u64>,
+    /// A processing location is chosen but its free space could not be read;
+    /// the shortfall check is unknown, not passing.
+    pub free_unreadable: bool,
     pub foreign: Vec<ForeignFile>,
     /// Copies in the current View that differ from what `PlateVault`
     /// placed; they stay in `View (previous)/` (VSEL-AC-28).

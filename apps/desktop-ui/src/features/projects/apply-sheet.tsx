@@ -476,9 +476,11 @@ function spaceItems(m: Messages, preview: ApplyPreview_Serialize) {
   const peak = preview.installedFootprint.bytes + preview.footprint.bytes
   const free = preview.freeBytes
   const short = free !== null && free < preview.footprint.bytes
+  // An unreadable volume leaves the shortfall unknown, never passing.
+  const freeText = preview.freeUnreadable ? m.status_unreadable() : free === null ? "–" : short ? `${formatBytes(free)} · ${m.apply_refused_space()}` : formatBytes(free)
   return [
     { label: m.apply_sheet_peak_space(), value: formatBytes(peak) },
-    { label: m.run_check_space(), value: free === null ? "–" : short ? `${formatBytes(free)} · ${m.apply_refused_space()}` : formatBytes(free) },
+    { label: m.run_check_space(), value: freeText },
   ]
 }
 

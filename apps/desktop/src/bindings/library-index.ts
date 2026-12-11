@@ -2721,6 +2721,11 @@ export type ApplyPreview_Deserialize = {
 	 *  location is chosen or its volume can't be read.
 	 */
 	freeBytes: number | null,
+	/**
+	 *  A processing location is chosen but its free space could not be read;
+	 *  the shortfall check is unknown, not passing.
+	 */
+	freeUnreadable: boolean,
 	foreign: ForeignFile_Deserialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`
@@ -2769,6 +2774,11 @@ export type ApplyPreview_Serialize = {
 	 *  location is chosen or its volume can't be read.
 	 */
 	freeBytes: number | null,
+	/**
+	 *  A processing location is chosen but its free space could not be read;
+	 *  the shortfall check is unknown, not passing.
+	 */
+	freeUnreadable: boolean,
 	foreign: ForeignFile_Serialize[],
 	/**
 	 *  Copies in the current View that differ from what `PlateVault`

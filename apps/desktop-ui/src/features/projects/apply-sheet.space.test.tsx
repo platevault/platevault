@@ -31,6 +31,7 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
     footprint: { frames: 218, bytes: 6 * GB, cloned: 0 },
     installedFootprint: { frames: 208, bytes: 5 * GB, cloned: 0 },
     freeBytes: 20 * GB,
+    freeUnreadable: false,
     foreign: [],
     changedCopies: [],
     leftovers: [],
@@ -71,6 +72,22 @@ describe("Apply sheet: space for two Views", () => {
   it("flags a shortfall when the new View does not fit in the free space", async () => {
     open(preview({ freeBytes: 4 * GB }))
     expect(await valueOf(m.run_check_space())).toBe(`${formatBytes(4 * GB)} · ${m.apply_refused_space()}`)
+  })
+
+  it("shows an error, not a dash, when the free space cannot be read", async () => {
+    open(preview({ freeBytes: null, freeUnreadable: true }))
+    expect(await valueOf(m.run_check_space())).toBe(m.status_unreadable())
+  })
+
+  it("keeps a dash for no processing location", async () => {
+    open(preview({ freeBytes: null }))
+    expect(await valueOf(m.run_check_space())).toBe("–")
+  })
+
+  it("leaves a Symlinks View without space lines when the read failed", async () => {
+    open(preview({ mode: "symlinks", freeBytes: null, freeUnreadable: true }))
+    await screen.findByText(m.view_footprint(), { selector: "dt" })
+    expect(screen.queryByText(m.run_check_space())).not.toBeInTheDocument()
   })
 
   it("shows no space lines for a Symlinks View", async () => {
