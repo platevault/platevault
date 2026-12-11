@@ -75,6 +75,9 @@ filter_patterns() { # print "<filter>\t<pattern>", or "!BAD\t<line>" for unread 
       if ($0 ~ /^ *[a-z_]+: *$/) { key = $1; sub(/:$/, "", key); next }
       if ($0 ~ /^ *- '\''[^'\'']*'\'' *$/) {
         p = $0; sub(/^ *- '\''/, "", p); sub(/'\'' *$/, "", p)
+        # A tab or edge space inside the quotes is kept by YAML but would be
+        # lost or misread here, so it fails instead of being compared.
+        if (p ~ /\t/ || p ~ /^ / || p ~ / $/) { print "!BAD\t" $0; next }
         print key "\t" p; next
       }
       print "!BAD\t" $0
@@ -122,5 +125,9 @@ if [ "$mode" != --against-main ]; then
   sed "/^              - '!Cargo.lock'$/d" "$ci" >"$scratch/missing.yml"
   cmp -s "$ci" "$scratch/missing.yml" && { echo "FAIL drift-missing: fixture not built"; fail=1; }
   check_drift drift-missing-exclusion-fails "$scratch/missing.yml" fail
+  # A trailing tab inside the quotes of a known pattern, its exclusion intact.
+  awk '$0 == "              - '\''justfile'\''" { sub(/justfile/, "justfile\t") } { print }' "$ci" >"$scratch/tab.yml"
+  grep -q "'justfile"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
+  check_drift drift-trailing-tab-fails "$scratch/tab.yml" fail
 fi
 exit $fail
