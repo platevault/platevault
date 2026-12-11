@@ -3,7 +3,7 @@
   "productName": "PlateVault Library",
   "identifier": "dev.astro-plan.astro-library-manager",
   "build": {
-    "frontendDist": "../../dist",
+    "frontendDist": "../../../desktop-ui/dist",
     "devUrl": "http://127.0.0.1:5180"
   },
   "app": {
