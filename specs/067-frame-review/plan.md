@@ -13,7 +13,17 @@ This plan re-baselines spec 067 against what is on `main`. Requirements that are
 | w1 | UI in `apps/desktop-ui` | `lane-w1`, `ui` |
 | w2 | `crates/`, IPC commands in `apps/desktop/src-tauri`, generated bindings | `lane-w2`, `backend` |
 
-Shared UI files (`features/review/review-workspace.tsx`, `columns.tsx`, `queries.ts`) have one writer at a time: tasks that touch them are chained.
+Shared UI files have one writer at a time: tasks that touch the same file are chained by a `blocks` edge, so no two ready beads edit the same file.
+
+| Shared file | Writers, in landing order |
+| --- | --- |
+| `features/review/queries.ts`, `features/review/__fixtures__/review-host.ts` | `astro_plan-3pz4n` (PR #2126) → `astro_plan-wmu9r` (PR #2131) → `astro_plan-nq6p1` → `astro_plan-j36tt` (T013) |
+| `features/review/review-workspace.tsx`, `columns.tsx` | `astro_plan-3pz4n` → `astro_plan-nq6p1` → `astro_plan-j36tt` |
+| `features/library/session-intake.tsx` | `astro_plan-serlt` (PR #2124) → `astro_plan-ve8y4` (T014) |
+| `crates/platevault-model/src/frame_review.rs`, `crates/platevault-core/src/frame_review/review_list.rs` | `astro_plan-e4fx1` (PR #2138) → `astro_plan-n2ikv` |
+| `apps/desktop/src-tauri/src/commands/frame_review.rs` | `astro_plan-z420o` (PR #2142) → `astro_plan-n2ikv` |
+
+The message catalogs (`apps/desktop-ui/messages/en-GB.json`, `pt-BR.json`) are split by key, not chained: about ten open PRs from other specs edit them too. Each bead adds only new keys under its own prefix (for example `review_plate_*`) and never edits or removes another bead's key; the later lander resolves an adjacent-line conflict at rebase.
 
 ## Status at the basis
 
@@ -21,7 +31,7 @@ Counts over the 18 FR ids (FR-17 is withdrawn) and 22 AC ids (AC-13 and AC-18 ar
 
 | | Built | Partly built | Not built | Withdrawn |
 | --- | --- | --- | --- | --- |
-| PIX-FR | 9 | 8 | 0 | 1 |
+| PIX-FR | 8 | 9 | 0 | 1 |
 | PIX-AC | 13 | 7 | 0 | 2 |
 
 "Partly built" means the backend and most of the surface exist, and a named gap remains below. No requirement is wholly unbuilt.
@@ -39,7 +49,7 @@ Counts over the 18 FR ids (FR-17 is withdrawn) and 22 AC ids (AC-13 and AC-18 ar
 | PIX-FR-07 | spec.md:70 | Built | SubframeSelector CSV parse and mapping review: `crates/platevault-core/tests/subframe_csv.rs`, `crates/platevault-core/tests/measurement_import.rs`; dialog `features/review/import-measurements.tsx`, test `import-measurements.test.tsx` | — |
 | PIX-FR-08 | spec.md:71 | Built | Threshold only selects: `features/review/threshold.ts:2`; imports change no quality: `crates/platevault-core/tests/measurement_import.rs` | — |
 | PIX-FR-09 | spec.md:72 | Partly | Invalid and masked samples, CFA plane kept: `crates/platevault-pixels/tests/decode.rs`, `display.rs`, `measure.rs` | Mask and invalid counts are not shown on the plate. `astro_plan-wmu9r` |
-| PIX-FR-10 | spec.md:73 | Built | Three heights with T and the toolbar, remembered drag height: `features/review/model.ts:15`, `features/review/prefs.ts:20`, `review-workspace.tsx:798`; tests `review-workspace.test.tsx:176`, `:191`, `:203`; table windowing `components/app/data-table.tsx:631` | — |
+| PIX-FR-10 | spec.md:73 | Partly | Three heights with T and the toolbar, remembered drag height: `features/review/model.ts:15`, `features/review/prefs.ts:20`, `review-workspace.tsx:798`; tests `review-workspace.test.tsx:176`, `:191`, `:203`; table windowing `components/app/data-table.tsx:631` | The preview shows no histogram (`features/review/frame-plate.tsx:72-79`). `astro_plan-wmu9r` (PR #2131) |
 | PIX-FR-11 | spec.md:74 | Built | One list in table, filmstrip and grid: `model.ts:1-7`; windowed strip and grid `components/domain/frame-thumbnails.tsx:213`; tests `review-workspace.test.tsx:252`, `:394`, `frame-thumbnails.test.tsx:39` | — |
 | PIX-FR-12 | spec.md:75 | Partly | Cached thumbnails bound to SHA-256: `crates/platevault-core/src/frame_review/thumbnails.rs`, `crates/persistence/library/src/frame_thumbnails.rs`, `crates/platevault-core/tests/frame_display.rs`; pending state `review-workspace.tsx:159-169` | Thumbnails render Auto only (`thumbnails.rs:224,231`); list errors read as pending. `astro_plan-z420o` (PR #2142), `astro_plan-nq6p1` |
 | PIX-FR-13 | spec.md:76-85 | Built | One key map for every view: `features/review/keys.ts:73`; tests `keys.test.ts`, `review-workspace.test.tsx:226-365`, `:887` (text fields keep their keys) | — |
@@ -47,7 +57,7 @@ Counts over the 18 FR ids (FR-17 is withdrawn) and 22 AC ids (AC-13 and AC-18 ar
 | PIX-FR-15 | spec.md:87 | Partly | Select by threshold dialog with Not measured named: `features/review/threshold-dialog.tsx`, `threshold.ts`; tests `threshold.test.ts`, `review-workspace.test.tsx:781` | A threshold cannot be started from a plot (`review-workspace.tsx:802-806` only moves the current frame). `astro_plan-3pz4n` (PR #2126) |
 | PIX-FR-16 | spec.md:88 | Partly | Backend resolves `NameTemplate::FileName` and `Tokens` with left-out tokens: `crates/platevault-model/src/frame_review.rs:1511`, `crates/platevault-core/src/frame_review/review_list.rs:81,179`, command `apps/desktop/src-tauri/src/commands/frame_review.rs:352`; hideable and sortable columns: `columns.tsx:206-220`; full path in the inspector: `frame-inspector.tsx:23` | No preset chooser: the list is always read with the default template (`features/review/queries.ts:100`). The Name cell shows no full path on hover (`columns.tsx:202-204`). **New task T013** |
 | PIX-FR-17 | spec.md:89 | Withdrawn | D-W78 | — |
-| PIX-FR-18 | spec.md:90 | Partly | Review is the intake's Review step: `features/library/session-intake.tsx:162-172`; Trashed frames never listed: `crates/persistence/library/src/review_lists.rs:284`, `crates/platevault-core/tests/frame_review_intake.rs`; reopen and finish commands: `frame_review.rs:450`, `:468` | Finish review returns to the same session; Import ends on unfiltered Sessions; no Needs review filter. `astro_plan-serlt` (PR #2124), needs `astro_plan-e4bby`. No UI calls `pix_reopen_review`. **New task T014** |
+| PIX-FR-18 | spec.md:90 | Partly | Review is the intake's Review step: `features/library/session-intake.tsx:162-172`; Trashed frames never listed: `crates/persistence/library/src/review_lists.rs:284`, `crates/platevault-core/tests/frame_review_intake.rs`; reopen and finish commands: `frame_review.rs:450`, `:468` | Finish review returns to the same session; Import ends on unfiltered Sessions; no Needs review filter. `astro_plan-serlt` (PR #2124), which blocks on `astro_plan-e4bby`. No UI calls `pix_reopen_review`. **New task T014** |
 
 ### Acceptance scenarios
 
@@ -74,7 +84,7 @@ Counts over the 18 FR ids (FR-17 is withdrawn) and 22 AC ids (AC-13 and AC-18 ar
 | PIX-AC-19 | Built | `crates/persistence/library/src/review_lists.rs:284`, `crates/platevault-core/tests/frame_review_intake.rs` |
 | PIX-AC-20 | Built | `review-workspace.test.tsx:709-765` |
 | PIX-AC-21 | Built | `review-workspace.test.tsx:346`, `:803`, `:862`, `:875` |
-| PIX-AC-22 | Partly | Table and thumbnail windowing built (`data-table.tsx:631`, `frame-thumbnails.test.tsx:39`); a long-list review proof is part of `astro-plan-70po3` |
+| PIX-AC-22 | Partly | Table and thumbnail windowing built (`data-table.tsx:631`, `frame-thumbnails.test.tsx:39`); the long-list check across table, filmstrip and grid is in the acceptance of `astro-plan-70po3` (T012) |
 
 Success criteria: PV-PIX-SC-03 is covered by `crates/persistence/library/tests/measurements.rs` and `crates/platevault-core/tests/measurement_import.rs`. PV-PIX-SC-04 and PV-PIX-SC-05 are covered by the key and mark tests above. PV-PIX-SC-01, 02 and 06 are certified only by `astro-plan-70po3` and the run's verify step.
 
@@ -86,16 +96,16 @@ These beads came from the T3 gap audit (`fleet/shared/beads-run/platevault/w1-ga
 
 | Bead | Lane | Covers | State |
 | --- | --- | --- | --- |
-| `astro_plan-wmu9r` T3-D | w1 | PIX-FR-03, 09; AC-08 — histogram, mask evidence, tile failures on the plate | in progress, PR #2131 |
-| `astro_plan-3pz4n` T3-E1 | w1 | PIX-FR-15, 01 — threshold from a plot, selected frames first | in progress, PR #2126 |
-| `astro_plan-nq6p1` T3-E2 | w1 | PIX-FR-12, 06, 01; AC-10, 16 — thumbnail stretch, earlier bases, ChangedContent filter | open, waits on 3pz4n, z420o, n2ikv |
-| `astro_plan-serlt` T3-F | w1 | PIX-FR-18 — Finish review and Import continue through Needs review | in progress, PR #2124 |
+| `astro_plan-wmu9r` T3-D | w1 | PIX-FR-03, 09, 10; AC-08 — histogram in the preview, mask evidence, tile failures on the plate | in progress, PR #2131; lands after 3pz4n |
+| `astro_plan-3pz4n` T3-E1 | w1 | PIX-FR-15, 01 — threshold from a plot, selected frames first | in progress, PR #2126; lands first |
+| `astro_plan-nq6p1` T3-E2 | w1 | PIX-FR-12, 06, 01; AC-10, 16 — thumbnail stretch, earlier bases, ChangedContent filter | open, waits on 3pz4n, wmu9r, z420o, n2ikv, e4fx1 |
+| `astro_plan-serlt` T3-F | w1 | PIX-FR-18 — Finish review and Import continue through Needs review | in progress, PR #2124; waits on e4bby |
 | `astro_plan-z420o` | w2 | PIX-FR-03, 12 — stretch-aware display thumbnails | in progress, PR #2142 |
-| `astro_plan-n2ikv` | w2 | PIX-FR-01, 06; AC-10 — keep built-in measurements by content identity | open |
+| `astro_plan-n2ikv` | w2 | PIX-FR-01, 06; AC-10 — keep built-in measurements by content identity | open, waits on e4fx1, z420o (shared files) |
 | `astro_plan-e4fx1` | w2 | PIX-FR-01 — ChangedContent as its own review filter | in progress, PR #2138 |
 | `astro_plan-e4bby` | w2 | PIX-FR-18 via LIB-FR-17 — Needs review queue in the browse contract | open, spec 064 |
 | `astro-plan-jztxh` T011 | w2 | PIX-AC-01, 06 — seam with a real 066 View | open |
-| `astro-plan-70po3` T012 | w1 | Final frontend acceptance, J22 | open, waits on every UI gap |
+| `astro-plan-70po3` T012 | w1 | Final frontend acceptance, J22, including the PIX-AC-22 long-list check in all three views; certifies no withdrawn behaviour (PIX-FR-17, AC-13, AC-18) | open, waits on every UI gap |
 
 ### T013 — Display-name presets and full path on hover (w1, ui)
 
@@ -120,13 +130,14 @@ Spec: "Reopening review on a Ready session is always allowed: the marks it chang
 ## Order
 
 ```
-astro_plan-z420o ─┐
-astro_plan-n2ikv ─┼─> astro_plan-nq6p1 ──> T013 ──┐
-astro_plan-3pz4n ─┘                                │
-astro_plan-wmu9r ──────────────────────────────────┤
-astro_plan-serlt ──> T014 ─────────────────────────┼─> astro-plan-70po3 (T012)
-astro-plan-jztxh (w2, independent)                 │
+w2:  astro_plan-e4fx1 ──┬──> astro_plan-n2ikv ──┐
+     astro_plan-z420o ──┘                      │  (e4fx1, z420o, n2ikv all feed nq6p1)
+w1:  astro_plan-3pz4n ──> astro_plan-wmu9r ────┴──> astro_plan-nq6p1 ──> T013 ──┐
+     astro_plan-e4bby (w2) ──> astro_plan-serlt ──> T014 ──────────────────────┼──> astro-plan-70po3 (T012)
+     astro-plan-jztxh (w2, independent)
 ```
+
+`astro_plan-nq6p1` waits on `3pz4n`, `wmu9r`, `z420o`, `n2ikv` and `e4fx1`. `astro_plan-n2ikv` waits on `e4fx1` and `z420o`.
 
 `astro-plan-70po3` waits on every UI gap bead. `astro-plan-jztxh` stays independent: it waits on 066's View draft, not on this UI work.
 
