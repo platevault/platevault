@@ -165,9 +165,49 @@ async fn close(world: &World) {
     assert_eq!(report.unwrap().lifecycle, ProjectLifecycle::Closed);
 }
 
+/// Close `world`'s Project with Archive to a new Captures location, moving
+/// its sessions there and repointing its kept View; the location's root.
+async fn archive(world: &World) -> PathBuf {
+    past_clean_up(world).await;
+    let trash = bin(world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let request =
+        TrashRequest { project_id: world.project, digest: review.digest, ticked: Vec::new() };
+    world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap();
+    let root = world.temp.path().join("Archive-T7");
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let location = world
+        .library
+        .register_location(
+            NativePath::from_path(&root),
+            "Archive-T7".into(),
+            LocationRole::Captures,
+        )
+        .await
+        .unwrap();
+    let review = world.library.wrap_up_archive_review(world.project, location.id).await.unwrap();
+    let sessions: Vec<Uuid> = review.sessions.iter().map(|offer| offer.session_id).collect();
+    assert!(!sessions.is_empty(), "{review:#?}");
+    let desired_revision =
+        world.library.wrap_up_status(world.project).await.unwrap().desired_revision;
+    let request = CloseRequest {
+        project_id: world.project,
+        desired_revision,
+        archive: Some(ArchiveSelection {
+            destination: location.id,
+            sessions,
+            digest: review.digest,
+        }),
+    };
+    let report = world.library.close_project(&request, trash.dyn_trash(), &Unattended).await;
+    assert_eq!(report.unwrap().lifecycle, ProjectLifecycle::Archived);
+    root
+}
+
 /// STO-AC-18, PRJ-FR-15: the rejected-frames row offers the Unusable frames
-/// a Closed Project's kept View holds, and lists those an open Project's
-/// View places as not selectable, naming that Project.
+/// a Closed or an Archived Project's kept View holds, and lists those an
+/// open Project's View places as not selectable, naming that Project.
 #[tokio::test]
 async fn rejected_frames_in_an_open_view_are_refused_and_a_closed_kept_view_is_offered() {
     let world = world(ViewMode::Symlinks).await;
@@ -175,9 +215,28 @@ async fn rejected_frames_in_an_open_view_are_refused_and_a_closed_kept_view_is_o
     let _open = other_project(&world, "Sadr region", HA[0]).await;
     let closed = other_project(&world, "Pelican", OIII[0]).await;
     close(&closed).await;
-    for light in [HA[0], OIII[0]] {
-        let session = world.session_of(&world.captures, light).await;
-        world.mark(&session, Quality::Unusable).await;
+    // Archive moves only sessions no open Project holds: this Project lets
+    // go of the OIII session while Veil archives it, then takes it back.
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    let archived = other_project(&world, "Veil", OIII[0]).await;
+    let ids = [world.project.to_string(), oiii.id.to_string()];
+    for sql in [
+        "DELETE FROM project_capture_copies WHERE project_id = ?1 AND capture_key IN \
+         (SELECT capture_key FROM project_captures WHERE project_id = ?1 AND session_id = ?2)",
+        "DELETE FROM project_captures WHERE project_id = ?1 AND session_id = ?2",
+        "DELETE FROM project_sessions WHERE project_id = ?1 AND session_id = ?2",
+    ] {
+        world.sql(sql, &[&ids[0], &ids[1]]).await;
+    }
+    world.bump().await;
+    world.apply().await;
+    let archive_root = archive(&archived).await;
+    let expected = world.catalog().project_desired(world.project).await.unwrap().revision;
+    let adds = [SessionToAdd { session_id: oiii.id, expected: None }];
+    world.library.add_project_sessions(world.project, expected, &adds, None).await.unwrap();
+    for session in [&ha, &oiii] {
+        world.mark(session, Quality::Unusable).await;
     }
     world.apply().await;
     past_clean_up(&world).await;
@@ -188,14 +247,17 @@ async fn rejected_frames_in_an_open_view_are_refused_and_a_closed_kept_view_is_o
     let mut offered: Vec<&NativePath> =
         rejected.items.iter().flat_map(|item| &item.files).collect();
     offered.sort_by_key(|path| path.display());
-    let oiii: Vec<NativePath> =
-        OIII.iter().map(|light| NativePath::from_path(&world.light(light))).collect();
-    assert_eq!(offered, oiii.iter().collect::<Vec<_>>(), "{rejected:#?}");
+    assert_eq!(offered.len(), OIII.len(), "{rejected:#?}");
+    for path in offered {
+        let path = path.to_path_buf().unwrap();
+        assert!(path.starts_with(&archive_root), "the archived copy is offered: {rejected:#?}");
+    }
     assert_eq!(rejected.refused.len(), 2, "{rejected:#?}");
     for refusal in &rejected.refused {
         assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:#?}");
         assert!(refusal.reason.detail.contains("Sadr region"), "{refusal:#?}");
         assert!(!refusal.reason.detail.contains("Pelican"), "{refusal:#?}");
+        assert!(!refusal.reason.detail.contains("Veil"), "{refusal:#?}");
     }
 }
 
@@ -212,9 +274,9 @@ fn rewrite_in_place(path: &Path) {
     file.sync_all().unwrap();
 }
 
-/// An OS Trash whose removal deletes `immediate` outright from the third
-/// time it is asked about it: the review and the execution's recomputed
-/// review see a Trash that keeps it, the move's own check does not.
+/// An OS Trash whose removal deletes `immediate` outright from the second
+/// time it is asked about it: the review sees a Trash that keeps it, and
+/// support changes before execution starts.
 struct LateImmediate {
     inner: Arc<ScopedTrash>,
     immediate: PathBuf,
@@ -231,7 +293,7 @@ impl OsTrash for LateImmediate {
             drop(asked);
             seen
         };
-        if entry == self.immediate && count > 2 {
+        if entry == self.immediate && count > 1 {
             return TrashSupport::Unsupported {
                 reason: TrashUnsupported::DeletesImmediately,
                 detail: format!("removing {} deletes it immediately", entry.display()),
@@ -247,8 +309,9 @@ impl OsTrash for LateImmediate {
 
 /// STO-AC-19, STO-FR-15: after the user approves the rejected frames, a
 /// frame whose bytes changed with size and mtime kept and a frame on a
-/// location whose removal deletes immediately are both refused, named and
-/// left in place; the others go to the OS Trash and read Trashed.
+/// location whose removal has deleted immediately since the review are both
+/// refused, named and left in place; the others go to the OS Trash and read
+/// Trashed. The support change doesn't stop the batch.
 #[tokio::test]
 async fn approved_rejected_frames_that_drift_or_would_be_deleted_are_refused_at_the_move() {
     let world = rejected_world().await;
@@ -388,6 +451,44 @@ fn duplicate_of<'r>(offer: &'r TrashGroupOffer, path: &Path) -> Option<&'r Trash
     offer.items.iter().find(|item| item.files == [native.clone()])
 }
 
+/// What a frame's record holds: its applicable quality, the sessions and
+/// Projects its copies belong to, and how many copies are online.
+#[derive(Debug)]
+struct FrameRecord {
+    quality: ApplicableQuality,
+    memberships: Vec<(Uuid, Uuid)>,
+    available: usize,
+}
+
+/// The record of the frame whose original is the Captures copy at `light`.
+async fn frame_record(world: &World, light: &str) -> FrameRecord {
+    let original = world.asset_at(&world.captures, light).await.id;
+    let basis = world.catalog().trash_basis(world.project).await.unwrap();
+    let frame = basis
+        .frames
+        .iter()
+        .find(|frame| frame.copies.iter().any(|copy| copy.id == original))
+        .unwrap_or_else(|| panic!("{light} has no frame: {:#?}", basis.frames));
+    let session = world.session_of(&world.captures, light).await.id;
+    let (_, held) = world.catalog().project_desired_and_held_frames(world.project).await.unwrap();
+    let mut memberships: Vec<(Uuid, Uuid)> = held
+        .iter()
+        .filter(|held| held.capture_key == frame.key)
+        .map(|held| (world.project, held.asset_id))
+        .collect();
+    memberships.push((session, original));
+    memberships.sort();
+    FrameRecord {
+        quality: frame.quality,
+        memberships,
+        available: frame
+            .copies
+            .iter()
+            .filter(|copy| copy.availability == Availability::Available)
+            .count(),
+    }
+}
+
 /// STO-AC-23, D-W74: each extra copy is offered naming the kept copy it
 /// relies on. A copy whose bytes changed with size and mtime kept, and one
 /// whose kept copy can no longer be read, are refused at the move and left;
@@ -417,24 +518,30 @@ async fn approved_duplicate_copies_refuse_drift_and_an_unreadable_kept_copy() {
     rewrite_in_place(&root.join(HA[0]));
     let kept = world.light(HA[1]);
     fs::set_permissions(&kept, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::File::open(&kept).is_ok() {
-        // Root reads a file whatever its mode: the kept copy is not
-        // unreadable here, so the scenario can't be set up.
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
-        eprintln!("skipped: {} stays readable to this user", kept.display());
-        return;
-    }
+    // Root reads a file whatever its mode: there the kept copy stays
+    // readable, so only the surviving frame's record is checked.
+    let unreadable = fs::File::open(&kept).is_err();
 
     let request = TrashRequest {
         project_id: world.project,
         digest: review.digest,
         ticked: vec![TrashGroup::DuplicateCopies],
     };
+    let before = frame_record(&world, OIII[0]).await;
     let report = world.library.wrap_up_trash(&request, trash.dyn_trash()).await;
     fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
     let report = report.unwrap();
 
-    assert_eq!(report.moved, [NativePath::from_path(&root.join(OIII[0]))], "{report:#?}");
+    let after = frame_record(&world, OIII[0]).await;
+    assert_eq!(after.quality, before.quality, "the frame keeps its quality");
+    assert_eq!(after.memberships, before.memberships, "the frame keeps its memberships");
+    assert_eq!(after.available, before.available - 1, "one copy fewer: {after:#?}");
+    let moved = NativePath::from_path(&root.join(OIII[0]));
+    if !unreadable {
+        assert!(report.moved.contains(&moved), "{report:#?}");
+        return;
+    }
+    assert_eq!(report.moved, [moved], "{report:#?}");
     assert_eq!(report.refused.len(), 2, "{report:#?}");
     let reason = |path: &Path| {
         let native = NativePath::from_path(path);
@@ -537,4 +644,65 @@ async fn a_processing_file_rewritten_since_review_stales_the_consent() {
     assert_eq!(result.unwrap_err().code(), LibraryErrorCode::Conflict);
     assert_eq!(fs::read(&file).unwrap(), b"second run, more bytes");
     assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+}
+
+/// STO-FR-04/15: the consent covers only the ticked rows. A `Processing/`
+/// file rewritten in place, size and mtime kept, after the review stales
+/// nothing when only the rejected frames were ticked: they all move.
+#[tokio::test]
+async fn a_change_to_an_unticked_row_does_not_stop_the_ticked_one() {
+    let world = rejected_world().await;
+    let log = write(&world, "Processing/WBPP/logs/run.log", b"first run");
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    assert_eq!(group(&review, TrashGroup::RejectedFrames).items.len(), 4, "{review:#?}");
+    rewrite_in_place(&log);
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest,
+        ticked: vec![TrashGroup::RejectedFrames],
+    };
+    let report = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap();
+
+    assert_eq!(report.moved.len(), 4, "{report:#?}");
+    assert!(report.refused.is_empty(), "{report:#?}");
+    assert!(log.exists(), "the unticked row moves nothing");
+}
+
+/// STO-FR-15/16: the consent binds the kept copy's identity, not only its
+/// path. A rescan that refreshes the kept copy's recorded file ID under an
+/// unchanged path is a new review: the duplicates row is stale.
+#[tokio::test]
+async fn a_kept_copy_whose_identity_changed_since_review_stales_the_consent() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    second_location(&world, &[OIII[0]]).await;
+    held_at_trash(&world).await;
+    let trash = bin(&world);
+    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    let duplicates = group(&review, TrashGroup::DuplicateCopies);
+    assert_eq!(duplicates.items.len(), 1, "{duplicates:#?}");
+    let keeper = world.asset_at(&world.captures, OIII[0]).await;
+    world
+        .sql(
+            "UPDATE assets SET fingerprint = json_set(fingerprint, '$.identity.fileId', \
+             'refreshed') WHERE id = ?1",
+            &[&keeper.id.to_string()],
+        )
+        .await;
+    let refreshed = world.asset_at(&world.captures, OIII[0]).await;
+    assert_eq!(refreshed.fingerprint.identity.file_id.as_deref(), Some("refreshed"));
+    assert_eq!(refreshed.relative_path, keeper.relative_path);
+
+    let request = TrashRequest {
+        project_id: world.project,
+        digest: review.digest.clone(),
+        ticked: vec![TrashGroup::DuplicateCopies],
+    };
+    let result = world.library.wrap_up_trash(&request, trash.dyn_trash()).await;
+
+    assert_eq!(result.unwrap_err().code(), LibraryErrorCode::Conflict);
+    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+    let again = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+    assert_ne!(again.digest, review.digest);
 }
