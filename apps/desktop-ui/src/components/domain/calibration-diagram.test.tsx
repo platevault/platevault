@@ -77,6 +77,9 @@ describe("CalibrationDiagram", () => {
       })),
     }))
     inRouter(<CalibrationDiagram groups={groups} />)
-    expect((await screen.findAllByText(say(m, NO_KIND_NAME.flat))).length).toBeGreaterThan(0)
+    const night = groups[0]!.nights[0]!
+    await screen.findByRole("heading", { level: 4, name: new RegExp(night.folder) })
+    const cell = document.querySelector(`[data-diagram-night="${night.folder}"] [data-diagram-kind="flat"]`) as HTMLElement
+    expect(within(cell).getByText(m.calibration_no_flats())).toBeInTheDocument()
   })
 })
