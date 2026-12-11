@@ -82,7 +82,8 @@ use crate::commands::lifecycle::{
 };
 use crate::commands::log::{log_export, log_recent};
 use crate::commands::manifests::{
-    manifest_get, manifest_list, manifest_reveal_in_os, note_get, note_update,
+    manifest_detect_existing, manifest_export_copy, manifest_get, manifest_list,
+    manifest_reveal_in_os, note_get, note_update,
 };
 use crate::commands::native::{native_directory_pick, native_file_pick, native_reveal};
 use crate::commands::onboarding::{
@@ -492,6 +493,8 @@ macro_rules! app_commands {
             note_get,
             note_update,
             manifest_reveal_in_os,
+            manifest_export_copy,
+            manifest_detect_existing,
             // prepared source views (spec 026)
             preparedview_list,
             preparedview_remove,

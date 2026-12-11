@@ -50,6 +50,8 @@ export interface SessionPlotsProps {
   selected: ReadonlySet<string>
   threshold?: PlotThreshold | null
   onSelect: (id: string) => void
+  /** Offers Select by threshold on each plot, for that plot's metric (PIX-FR-15); selecting only, never marking. */
+  onThreshold?: (seriesId: string) => void
 }
 
 // Tick labels end TICK_GAP before the plot area; the left pad fits the widest label plus EDGE.
@@ -67,7 +69,7 @@ function Dot({ className }: { className: string }) {
   )
 }
 
-function MetricPlot({ series, count, activeId, selected, threshold, onSelect }: Omit<SessionPlotsProps, "series" | "threshold"> & { series: PlotSeries; threshold: PlotThreshold | null }) {
+function MetricPlot({ series, count, activeId, selected, threshold, onSelect, onThreshold }: Omit<SessionPlotsProps, "series" | "threshold"> & { series: PlotSeries; threshold: PlotThreshold | null }) {
   const m = useMessages()
   const [ref, size] = useSize<HTMLDivElement>()
   const svgRef = useRef<SVGSVGElement>(null)
@@ -101,6 +103,11 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect }: 
       {/* The name wraps rather than truncates; the shared grid row keeps every plot the same height. */}
       <figcaption className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-1 text-xs text-muted-foreground">
         <span className="min-w-0 font-medium [overflow-wrap:anywhere] text-foreground">{series.label}</span>
+        {onThreshold && points.length > 0 ? (
+          <button type="button" className="rounded-sm text-link hover:underline focus-visible:outline-2" aria-label={m.review_plot_threshold_label({ metric: series.label })} onClick={() => onThreshold(series.id)}>
+            {m.review_plot_threshold_ellipsis()}
+          </button>
+        ) : null}
         <span className="ml-auto min-w-0 truncate tabular-nums" aria-live="polite">
           {hovered ? m.review_plot_point({ name: hovered.name, value: series.format(hovered.value) }) : points.length === 0 ? "–" : m.review_plot_coverage({ count: formatCount(points.length), total: formatCount(count) })}
         </span>

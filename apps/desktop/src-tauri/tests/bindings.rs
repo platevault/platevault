@@ -279,6 +279,8 @@ fn exports_typescript_bindings() {
         "note_get",
         "note_update",
         "manifest_reveal_in_os",
+        "manifest_export_copy",
+        "manifest_detect_existing",
         "preparedview_list",
         "preparedview_remove",
         "preparedview_regenerate",
