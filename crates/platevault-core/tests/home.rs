@@ -32,7 +32,7 @@ use home_support::{
 use persistence_library::{SessionFilter, SessionQuery};
 use platevault_core::apply::Unattended;
 use platevault_core::home::HomeDashboard;
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::*;
 use uuid::Uuid;
 
@@ -124,7 +124,7 @@ async fn six_sections_in_order() {
 async fn top_line_counts_match_session_filters() {
     let indexed = indexed().await;
     let catalog = indexed.library.catalog();
-    let counts = catalog.session_filter_counts().await.unwrap();
+    let counts = catalog.session_filter_counts(InventoryProbe::default()).await.unwrap();
     let query =
         SessionQuery { filter: Some(SessionFilter::NeedsCalibration), ..SessionQuery::default() };
     let needs_calibration = catalog.list_sessions(&query).await.unwrap().len() as u64;
