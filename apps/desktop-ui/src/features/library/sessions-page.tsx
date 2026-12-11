@@ -30,7 +30,7 @@ import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
-import { dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
+import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -87,12 +87,14 @@ export function SessionsPage() {
   const reportNotice = useArchiveReport(report, () => setReport(null))
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
   const byNight = search.group === "night"
-  const sessions = useQuery(sessionsQuery(filter === "all" ? null : FILTERS[filter]))
+  const sessionFilter = filter === "all" ? null : FILTERS[filter]
+  const pending = String(search.pending) === "1"
+  // Pending work counts every session, so its list reads every page, not the first 500.
+  const sessions = useQuery(pending ? allSessionsQuery(sessionFilter) : sessionsQuery(sessionFilter))
   const counts = useQuery(filterCountsQuery())
   // `?pending=1`: exactly the sessions Home's Pending work counts (same function).
-  const pending = String(search.pending) === "1"
   const dashboard = useQuery({ ...dashboardQuery(), enabled: pending })
-  const calibration = useQuery({ ...sessionsQuery("needs_calibration"), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
+  const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
   const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, calibration.data ?? []) : null
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
   const setParams = (patch: Partial<Search>) =>
@@ -141,7 +143,7 @@ export function SessionsPage() {
     <ListPage
       title={m.nav_sessions()}
       notice={reportNotice}
-      summary={sessions.data ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
+      summary={sessions.data ? (!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
         rows,

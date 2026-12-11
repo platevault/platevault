@@ -49,7 +49,7 @@ import { HomeCalendar, TonightGoals } from "./home-planning"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { readError, Unavailable } from "./parts"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
-import { dashboardQuery, homeWrite, locationsQuery, sessionsQuery } from "./queries"
+import { allSessionsQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
 import { sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 
@@ -77,7 +77,7 @@ export function HomePage() {
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
     dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
-  const calibration = useQuery({ ...sessionsQuery("needs_calibration"), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
+  const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
   const work = data ? pendingWork(data) : []
   const pendingRows = pendingWithCalibration(work, calibration.data ?? [])
   const jobs = data ? data.runningWork.filter((w) => w.kind !== "import") : []

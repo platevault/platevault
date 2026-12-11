@@ -159,6 +159,24 @@ describe("Home links open the list Home counted (review of 840110f7)", () => {
     await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => within(r).queryAllByRole("columnheader").length === 0)).toHaveLength(7))
   })
 
+  it("opens a pending session that sits beyond the first 500 sessions", async () => {
+    const needsTarget = ["a", "b", "c", "d", "e", "f"].map((id) => ({ session: summary(id), actions: [] }))
+    const deep = summary("deep")
+    const everySession = [...Array.from({ length: 600 }, (_, i) => summary(`other-${i}`)), ...needsTarget.map((n) => n.session), deep]
+    host((command, payload) => {
+      if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 7, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget: [...needsTarget, { session: deep, actions: [] }], notInProject: [], unreviewed: [], readyToAdd: [] } })
+      if (command === "library_list_sessions") {
+        const { offset, limit } = payload as { offset: number; limit: number }
+        return everySession.slice(offset, offset + limit)
+      }
+      return undefined
+    })
+    const { user } = renderHome()
+    await user.click(await screen.findByRole("button", { name: m.home_all({ count: "7" }) }))
+    const table = await screen.findByRole("table", { name: m.sessions_table_label({ filter: m.sessions_filter_all() }) })
+    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => within(r).queryAllByRole("columnheader").length === 0)).toHaveLength(7))
+  })
+
   it("sends All jobs to the running list, not to history", async () => {
     host((command) => (command === "home_dashboard" ? dashboard({ runningWork: [1, 2, 3, 4, 5, 6].map(scan) }) : undefined))
     const { router, user } = renderHome()
