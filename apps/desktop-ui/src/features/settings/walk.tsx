@@ -113,7 +113,7 @@ export function walkStops(m: Messages, routable: (to: string) => boolean, go: (t
   const row = (to: string, title: string): CoachStep => ({ id: to, title, body: body[to] ?? "", anchors: [`[data-frame-nav] [data-nav-item="${to}"]`, `[data-frame-utilities] [data-nav-item="${to}"]`], onEnter: () => go(to) })
   const steps: CoachStep[] = [
     ...library.map((item) => row(item.to, item.label)),
-    { id: "/import", title: m.shell_import(), body: body["/import"] ?? "", anchors: ['[data-frame="app"] [data-action="import"]'], onEnter: () => go("/") },
+    { id: "/import", title: m.shell_import(), body: body["/import"] ?? "", anchors: ['[data-frame="app"] [data-action="import"]'], onEnter: () => go("/import") },
     ...utilities.map((item) => row(item.to, item.label)),
     ...(home ? [row(home.to, home.label)] : []),
   ]

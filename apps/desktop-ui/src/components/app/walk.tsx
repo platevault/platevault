@@ -197,7 +197,8 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const titleId = `${uid}-title`
   const bodyId = `${uid}-body`
   return (
-    <div className="fixed inset-0 z-overlay" data-coach-walk={step.id} onKeyDown={onKeyDown}>
+    // shortcut: no z token above --z-overlay (50, the Import sheet and its backdrop); 51 keeps Next clickable over the sheet. Add a token if a third layer needs it.
+    <div className="fixed inset-0 z-[51]" data-coach-walk={step.id} onKeyDown={onKeyDown}>
       <svg aria-hidden="true" className="absolute inset-0 size-full" data-coach-scrim="">
         <defs>
           <mask id={`${uid}-mask`}>
