@@ -782,6 +782,31 @@ describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
     await waitFor(() => expect(commandsSent(host, "pix_finish_review")).toHaveLength(1))
   })
 
+  // The reviewer's probe: one drifted frame (label Unreviewed, previous decision Unusable) and one never-reviewed frame.
+  const drift = (h: ReviewHost) => {
+    h.frames[0] = { ...h.frames[0]!, label: "unreviewed", quality: { changed_content: { previous: "unusable" } } } as ReviewHost["frames"][number]
+  }
+
+  it("marks only the never-reviewed frame, never a Changed content one (PIX-FR-14)", async () => {
+    await renderReview({ count: 2, prepare: drift })
+    const user = userEvent.setup()
+    const said = { count: 1, n: 1, quality: m.status_usable() }
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-2", quality: "usable" }]))
+  })
+
+  it("Finish names Unreviewed and Changed content as separate counts (LIB-FR-09)", async () => {
+    await renderReview({ count: 2, prepare: drift })
+    const finish = screen.getByRole("button", { name: m.stepflow_finish_review() })
+    const description = finish.getAttribute("aria-describedby")
+    const text = (description ? document.getElementById(description)?.textContent : "") || finish.getAttribute("title") || ""
+    expect(text).toContain(m.flow_frames_unreviewed({ count: 1 }))
+    expect(text).toContain(m.flow_frames_changed_content({ count: 1 }))
+    expect(text).not.toContain(m.flow_frames_unreviewed({ count: 2 }))
+  })
+
   it("is unavailable when no frame is Unreviewed, in the status line and the palette", async () => {
     await renderReview({ marked: 6 })
     const label = m.review_mark_rest_usable()

@@ -20,7 +20,7 @@ import { useEffect, useMemo, useState } from "react"
 import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
-import { countsOf, labelAfterMark } from "./model"
+import { bucketOf, countsOf, labelAfterMark } from "./model"
 import { nameTemplate } from "./name-presets"
 import { useReviewPrefs } from "./prefs"
 import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, type TileRect, tiledImage, wireStretch } from "./pixels"
@@ -170,7 +170,10 @@ export function useReviewWrites(sessionId: string) {
         .flatMap(([, list]) => list?.frames.filter((f) => f.asset.id === frame.asset.id) ?? [])
         .sort((a, b) => b.asset.decisionRevision - a.asset.decisionRevision)[0]
     const latest = (frame: ReviewFrame_Serialize) => held(frame)?.asset ?? frame.asset
-    const stillUnreviewed = (frame: ReviewFrame_Serialize) => held(frame)?.label === "unreviewed"
+    const stillUnreviewed = (frame: ReviewFrame_Serialize) => {
+      const h = held(frame)
+      return h !== undefined && bucketOf(h) === "unreviewed"
+    }
     async function markNow(frames: readonly ReviewFrame_Serialize[], quality: Quality, onlyUnreviewed: boolean): Promise<MarkOutcome> {
       let marked = 0
       for (const frame of frames) {

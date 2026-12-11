@@ -53,7 +53,7 @@ import { FRAME_METRICS, formatMetric, frameColumns, metricLabel, metricOf, Quali
 import { FrameInspector } from "./frame-inspector"
 import { FramePlate } from "./frame-plate"
 import { REVIEW_KEYS, reviewKey } from "./keys"
-import { admitted, afterHeightKey, countOf, currentAfterMark, currentIn, FILTER_CHOICES, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
+import { admitted, afterHeightKey, bucketOf, countOf, currentAfterMark, currentIn, FILTER_CHOICES, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
 import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
@@ -227,7 +227,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const marksFor = (list: readonly Frame[]) => (["usable", "unusable", "unreviewed"] as const).map((quality) => markAction(quality, list))
 
   // Mark rest usable (PIX-FR-14, PIX-AC-20): every Unreviewed frame of the session, whatever the filter shows; it always asks and names the count.
-  const rest = frames.filter((f) => f.label === "unreviewed")
+  const rest = frames.filter((f) => bucketOf(f) === "unreviewed")
   const restLabel = m.review_mark_rest_usable()
   const restSaid = { count: rest.length, n: rest.length, quality: qualityName(m, "usable") }
   const restAction: Action = {
@@ -302,7 +302,17 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       : !review.data
         ? { action: finishLabel, reason: m.review_no_frame(), blockers: [] }
         : counts.unreviewed + counts.changedContent > 0
-          ? { action: finishLabel, reason: m.flow_frames_unreviewed({ count: counts.unreviewed + counts.changedContent }), blockers: [] }
+          ? {
+              action: finishLabel,
+              // Two buckets, two counts (LIB-FR-09): a drifted frame is Changed content, not Unreviewed.
+              reason: [
+                counts.unreviewed > 0 ? m.flow_frames_unreviewed({ count: counts.unreviewed }) : null,
+                counts.changedContent > 0 ? m.flow_frames_changed_content({ count: counts.changedContent }) : null,
+              ]
+                .filter((x) => x !== null)
+                .join(" · "),
+              blockers: [],
+            }
           : undefined,
     run: async () => {
       const result = await writes.finish(review.data!.groupingRevision)

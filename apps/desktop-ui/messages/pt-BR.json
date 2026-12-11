@@ -5618,6 +5618,23 @@
       }
     }
   ],
+  "flow_frames_changed_content": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} frames com conteúdo alterado",
+        "count=*, countPlural=one": "{count} frame com conteúdo alterado",
+        "count=*, countPlural=*": "{count} frames com conteúdo alterado"
+      }
+    }
+  ],
   "flow_reason_sessions_need_review": "Sessões correspondentes precisam de revisão",
   "flow_master_old": "Antigo · {n} d",
   "flow_match_new": "Novo",

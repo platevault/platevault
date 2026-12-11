@@ -5246,6 +5246,21 @@
       }
     }
   ],
+  "flow_frames_changed_content": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} frame with changed content",
+        "countPlural=*": "{count} frames with changed content"
+      }
+    }
+  ],
   "flow_reason_sessions_need_review": "Matching sessions need review",
   "flow_master_old": "Old · {n} d",
   "flow_match_new": "New",
