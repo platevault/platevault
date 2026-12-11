@@ -25,4 +25,17 @@ describe("HeldSessionStatusLines", () => {
     const { container } = render(<HeldSessionStatusLines status={base({ target: target([], { state: "suggested", confirmed: false }) })} />)
     expect(container.textContent).toContain("Suggested, not confirmed")
   })
+  it("falls back to the Target id when the replacement has no name", () => {
+    const { container } = render(<HeldSessionStatusLines status={base({ target: target([], { changed: true }) })} />)
+    expect(container.textContent).toContain("Target changed to t2")
+  })
+  it("shows the recorded decision for unresolved and needs-review", () => {
+    const a = render(<HeldSessionStatusLines status={base({ target: target([], { state: "unresolved", confirmed: false }) })} />)
+    expect(a.container.textContent).toContain("Not resolved to a Target")
+    expect(a.container.textContent).not.toContain("Suggested")
+    cleanup()
+    const b = render(<HeldSessionStatusLines status={base({ target: target([], { state: "needs_review", confirmed: false }) })} />)
+    expect(b.container.textContent).toContain("Needs review, not confirmed")
+    expect(b.container.textContent).not.toContain("Suggested")
+  })
 })

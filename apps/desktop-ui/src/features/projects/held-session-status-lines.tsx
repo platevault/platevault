@@ -33,8 +33,8 @@ export function HeldSessionStatusLines({ status, onRetry }: { status: HeldSessio
       ) : null}
       {status.target ? (
         <small>
-          {status.target.changed ? `${status.target.subjectName ? m.held_status_target_changed_to({ name: status.target.subjectName }) : m.held_status_target_changed()}. ` : ""}
-          {status.target.confirmed ? "" : `${m.held_status_target_suggested()}. `}
+          {status.target.changed ? `${status.target.subjectName ? m.held_status_target_changed_to({ name: status.target.subjectName }) : status.target.subjectId ? m.held_status_target_changed_to_id({ id: status.target.subjectId }) : m.held_status_target_changed()}. ` : ""}
+          {status.target.confirmed ? "" : `${(status.target.state === "unresolved" ? m.held_status_target_unresolved : status.target.state === "needs_review" ? m.held_status_target_needs_review : m.held_status_target_suggested)()}. `}
           {evidence}
         </small>
       ) : null}
