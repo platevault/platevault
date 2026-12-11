@@ -1,7 +1,7 @@
 ---
 id: J02
 title: Move newly-arrived frames from an inbox drop folder into the library
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
@@ -101,119 +101,20 @@ explicit, reviewed plan, and the action is visible in the audit history.
   implemented as of `38227ca3`** — see G2.
 
 ### S2 — Inspect an item's per-file detail {#S2}
-- **Do:** Select a queue item and open its detail.
-- **Expect:** Inbox uses the same shared adaptive dock as every other list
-  page (see J09/S3): the item list is the page's primary full-width
-  content, with a long item name truncated and its full name available via
-  a tooltip on hover/focus, and the detail (per-file metadata, inspector,
-  and the plan surface) docks to the SIDE (full-height, drag-resizable,
-  width persists across an app restart) when the window is ≥1400px wide,
-  and to the BOTTOM below that width. A per-page Auto/Bottom/Right override
-  (see J10/S11) pins the placement regardless of window width; Auto follows
-  the automatic width rule. The detail body (property tables, mixed-summary line, Files popover trigger,
-  needs-review controls) is its own scroll region within that full-height
-  right pane, so content taller than the pane scrolls into view rather than
-  being clipped by the pane's outer overflow. The detail shows the same
-  per-file metadata (frame type, filter, exposure, binning, gain,
-  temperature, target, date) that the needs-review gate (S3) computes over;
-  the file count shown on the list row and the file count shown in the
-  detail agree. Each field is distinguishable as real data (with a source
-  pill), an unresolved missing-but-applicable value (chip, no source pill),
-  or a not-applicable value (blank/"—", no chip) — never a bare `0`/blank
-  standing in for a missing value
-  (`apps/desktop/src/components/RenderValue.tsx`, `InboxDetail.tsx` field
-  wiring). There is no residual "mixed" parent-folder row to inspect: after
-  classification a folder is present only as its N item rows, so the advisory
-  banner explaining an already-performed split has nothing left to attach to
-  and is gone along with the row. Selecting a source-group row (a folder
-  scanned but not yet classified) opens a detail that describes the folder —
-  its path and file count — and offers classification, not confirmation. The
-  detail continues to track the item the user
-  selected even if the user changes the search text or an active filter
-  afterward.
-- **Expect (negative):** Changing search or filter text never silently
-  re-targets the open detail panel to a different item. If per-file
-  metadata fails to load, the detail shows an explicit error state rather
-  than an empty or stale one, and Confirm stays disabled. The source
-  folder is NOT revealable from this detail today — `nativeReveal` is
-  wired only into the Sessions feature, not Inbox; corrected from the
-  legacy doc's unconditional reveal claim. Below 1400px window width the
-  Inbox detail renders as a bottom dock, same as any other adopting page —
-  that is expected, not a defect. At any width, its per-file list is never
-  cut off below the window — this was a real, previously-observed defect
-  (the file list overflowed past the viewport and its bottom rows were
-  unreachable) that the detail body's own scroll region
-  (`.pv-inbox-detail__scroll`) fixes, independent of side/bottom placement.
-- **Trace:** `apps/desktop/src/components/RenderValue.tsx`,
-  `apps/desktop/src/features/inbox/InboxDetail.tsx` (renderer wiring,
-  `.pv-inbox-detail__scroll` sole scroll region per PR #939 fixes #553;
-  the mixed-folder banner copy fixed by PR #939 (#552, #569) is retired by
-  spec-058 along with the parent row that carried it);
-  `apps/desktop/src/features/sessions/revealInventory.ts` (reveal is
-  Sessions-only — no `nativeReveal` call anywhere under
-  `features/inbox/`); `apps/desktop/src/ui/useAdaptiveDock.ts`,
-  `apps/desktop/src/features/inbox/InboxPage.tsx` (passes no
-  `detailPlacement` to `ListPageLayout`, so it inherits the default
-  `'adaptive'` placement — same mechanism as every other list page);
-  spec-054/FR-001 (adaptive side/bottom placement), FR-005
-  (resizable/persistent side width). FR-014/FR-015 (a distinct, permanent
-  Inbox split) were never delivered and were withdrawn in #1068: the FILES
-  reachability they existed to fix was already solved by PR #939, which made
-  the detail body its own scroll region.
+- **Do:** Open Sessions → Import, proceed to Preview, and read the Files table.
+- **Expect:** The Files table lists each file with its filename, frame type, destination path, size and state (for example `a.fits · Light · Ready`). It shows the source filename, not the source path. Per-file detail is not an Inbox dock: there is no Inbox in the rebuild.
+- **Trace (current):** `specs/071-storage-custody/spec.md:118,120` (STO-IMP-FR-01: the app has no Inbox); `apps/desktop-ui/src/features/library/import-review.tsx:12-16, 201-224`. The Inbox dock is out of date (w1 J02 S2).
 
 ### S3 — Resolve missing metadata via bulk reclassify {#S3}
-- **Do:** For an item flagged as needing review (missing a mandatory
-  attribute for its frame type — most commonly filter for lights, or
-  target when there is no filter and no coordinates), select the affected
-  files and set the missing value (frame type, filter, exposure, or
-  binning) in one action.
-- **Expect:** The needs-review item shows a banner naming exactly what is
-  missing, placed inline in the detail's Files column right below the
-  per-file popover trigger it explains (not as a separate trailing
-  full-width alert column), and affected rows carry a "needs `<attribute>`"
-  badge; Confirm is disabled while unresolved. Applying a value to a selection of
-  affected (missing-value) files applies to the whole selection in one
-  call, reported as an applied count. Once every file in the item has the
-  missing value, the item re-partitions into a clean single-type item and
-  Confirm re-enables automatically. The override is visible with its
-  provenance (a source pill distinguishing it from a FITS-derived value)
-  and a reset path, and it survives a later rescan.
-- **Expect (negative):** Resolving a missing value never rewrites the
-  source file's bytes — only PlateVault's own index changes. Attempting to
-  confirm an unresolved item is rejected independently of the UI: a direct
-  confirm request against that item fails with a typed
-  `inbox.missing_path_attributes` error.
-- **Trace:** Removed the legacy claim "a selection spanning different
-  detected types warns before overwriting" — no corroborating warning UI
-  or backend check found (`InboxDetail.tsx` `handleBulkApply`/
-  `handleSelectAll`, `crates/app/inbox/src/reclassify.rs`, and the
-  `reclassify-field-agnostic` e2e scenario all apply uniformly with no
-  type-mismatch check); carried unverified from the legacy doc's
-  validation checklist into an unconditional Expect by the migration.
-  "Reset path" is UNVERIFIED (not corrected): a backend primitive exists
-  (`set_manual_override_reset_stale`,
-  `crates/persistence/db/src/repositories/q_inbox.rs`) but no UI control
-  invoking it was located — see report. Banner placement (Files-column,
-  inline) per PR #939 fixes #554.
+- **Do:** Read a held file and resolve it in the Import preview.
+- **Expect:** A file with no frame type is Unclassified: it is held in the preview until the user sets a type (`Type as` / `Leave out`). It is never imported untyped. A held file does not block other ready files in the same import.
+- **Expect:** An unclassified Target does not block Import. There is no bulk correction across an Inbox queue.
+- **Trace (current):** `specs/071-storage-custody/spec.md` STO-IMP-FR-02, STO-IMP-FR-03; `apps/desktop-ui/src/features/library/import-review.tsx:224-236`. The bulk-reclassify step is out of date (w1 J02 S3).
 
 ### S4 — Choose a destination library root, when more than one applies {#S4}
-- **Do:** If more than one registered library root can receive the item's
-  frame type, pick one from the item's destination-root control (default:
-  Auto).
-- **Expect:** With exactly one valid root, the picker is not shown and
-  that root is used automatically. With two or more valid roots, the
-  control lists each as `<folder name> · <category>` and defaults to
-  Auto. The choice arms only the selected item — selecting a different
-  item returns the control to Auto for that item, and the value shown
-  always equals the root a confirm would actually use.
-- **Expect (negative — corrected):** Two registered roots that share the
-  same last path segment (e.g. `D:\Astro\library` and `E:\Backup\library`)
-  are NOT told apart in the picker — the option label is
-  `basename(path) · category` only, with no path-disambiguation logic
-  (`apps/desktop/src/features/inbox/InboxDetail.tsx`, destination-root
-  `<select>` around the `applicableRoots.map` block). The legacy/migrated
-  claim that same-named roots "are still told apart" is corrected; treat
-  this as a candidate product gap (see report).
+- **Do:** If more than one Captures location is registered, choose the import's destination role location with Use location.
+- **Expect:** The choice applies to the whole import, not to one item. With one Captures location, no Use action is shown.
+- **Trace (current):** `specs/071-storage-custody/spec.md:119` (STO-IMP-FR-02: a role with several locations, one chosen per import); `apps/desktop-ui/src/features/library/import-review.tsx:116-143`. The per-item root picker is out of date (w1 J02 S4).
 
 ### S5 — Confirm a classified item into a plan {#S5}
 - **Do:** Confirm a fully-classified (not needs-review) item.
@@ -322,12 +223,9 @@ explicit, reviewed plan, and the action is visible in the audit history.
   already exists is an item failure, never an overwrite).
 
 ### S8 — Verify the applied outcome {#S8}
-- **Do:** Return to the inbox queue and to the audit history after an
-  apply.
-- **Expect:** The inbox badge, the "Confirm all (N)" counter, and the
-  status-bar breakdown all decrement consistently for the moved files. The
-  applied action, and any refused destination collision, appear in the
-  audit history with their outcome.
+- **Do:** After an import, check Activity and Sessions.
+- **Expect:** Import records per-item results and an exact summary in Activity (imported, skipped duplicates, held, blocked, failed verifications, Move sources trashed or kept). Lights appear in Sessions and calibration frames in the Calibration library. There is no Inbox badge or Confirm all counter.
+- **Trace (current):** `specs/071-storage-custody/spec.md:123,125` (STO-IMP-FR-06, STO-IMP-FR-08); `specs/064-library-inventory/spec.md:105`. The Inbox counters are out of date (w1 J02 S8).
 
 ## Success criteria
 
@@ -450,3 +348,11 @@ explicit, reviewed plan, and the action is visible in the audit history.
   segment no longer vanishes, and a Greek-letter target name such as
   `α Centauri` is accepted instead of being rejected as mixed-script.
   Evidence: PR #1724 (7b6867f04) · by: journey-scribe (intent-gated)
+
+- **Δ9** 2026-12-11 · S2, S3, S4, S5 · behavior-change
+  Import has no Inbox. The Files table shows each file's name, type,
+  destination path, size and state. A file with no type is held until the user
+  sets one. With several Captures locations the user picks one per import with
+  Use location.
+  Evidence: specs/071-storage-custody/spec.md STO-IMP-FR-01, STO-IMP-FR-02;
+  PR #2154 · by: agent (intent-gated)
