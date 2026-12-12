@@ -51,19 +51,20 @@ const DUPLICATE_COPIES: &str = concat!(
      ORDER BY content_sha256, location_created_at, location_id, path_key"
 );
 
-/// Per session of `?1` (a JSON array of ids): over its live hashed frames'
-/// distinct digests, the copies beyond one and their bytes, on the
-/// [`DUPLICATE_COPIES`] basis (LIB-FR-22). A session with none has no row.
+/// Per session of `?1` (a JSON array of ids): over the distinct digests of its
+/// own frames that are themselves eligible copies, the copies beyond one and
+/// their bytes, on the [`DUPLICATE_COPIES`] basis (LIB-FR-22). A Missing or
+/// Retired frame never takes a badge from another session's copies. A session
+/// with none has no row.
 const SESSION_DUPLICATES: &str = concat!(
     copies_cte!(),
     ", held AS ( \
          SELECT content_sha256, COUNT(*) - 1 AS extra, MAX(size_bytes) AS size_bytes \
          FROM copies GROUP BY content_sha256 HAVING COUNT(*) > 1 \
      ), frames AS ( \
-         SELECT DISTINCT m.session_id, a.content_sha256 FROM session_members m \
-         JOIN live_assets a ON a.id = m.asset_id \
+         SELECT DISTINCT m.session_id, c.content_sha256 FROM session_members m \
+         JOIN copies c ON c.id = m.asset_id \
          WHERE m.session_id IN (SELECT value FROM json_each(?1)) \
-           AND a.content_sha256 IS NOT NULL \
      ) \
      SELECT f.session_id, SUM(h.extra) AS copies, SUM(h.extra * h.size_bytes) AS bytes \
      FROM frames f JOIN held h ON h.content_sha256 = f.content_sha256 \
