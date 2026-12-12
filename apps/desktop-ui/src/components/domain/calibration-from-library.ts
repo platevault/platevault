@@ -99,7 +99,7 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
         ? msg("calibrate_master_dated", { date: formatDate(captured), revision: input.revision })
         : msg("calibrate_master_revision", { revision: input.revision })
       : words.session(input.sessionId)
-  return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
+  return { kind, choice, source: name, link: source.type === "master" ? null : calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
 }
 
 /** One dark version a mixed settings key pins, and the sessions that pin it. */
