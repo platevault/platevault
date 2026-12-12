@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use crate::{
     ClosedSnapshot, EntryPlacement, FileIdentity, ItemReason, LifecycleTransition, Location,
-    NativePath, PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision,
-    TrashSupport, VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
+    NativePath, PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision, TrashSupport,
+    VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
 };
 
 /// Why Wrap up doesn't open, or one of its steps can't run now.

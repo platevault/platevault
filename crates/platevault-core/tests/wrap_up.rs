@@ -690,6 +690,126 @@ async fn clean_up_refuses_a_review_whose_trash_support_changed() {
     assert_eq!(report.results[0].outcome, CleanUpOutcome::Trashed, "the matching review runs");
 }
 
+/// STO-FR-04/05: Clean up runs the review the user confirmed. A copy the
+/// review blocked because its Trash couldn't take it stays, named, even
+/// when the Trash comes back between the review and the move.
+#[tokio::test]
+async fn clean_up_keeps_a_blocked_copy_when_the_trash_returns_mid_run() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let probe = cleanup_support::TrashReturns::new(&world.temp.path().join("probe"), 1_000);
+    let review = world.library.clean_up_review(world.project, probe.dyn_trash()).await.unwrap();
+    let checks = 1_000 - probe.unsupported.load(Ordering::SeqCst);
+    assert!(review
+        .entries
+        .iter()
+        .all(|entry| matches!(entry.action, CleanUpAction::Blocked { .. })));
+    // The run's own review sees no Trash; every check after it does.
+    let trash = cleanup_support::TrashReturns::new(&world.temp.path().join("bin"), checks);
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
+    };
+    let report = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
+    assert_eq!(trash.bin.moved(), Vec::<std::path::PathBuf>::new(), "{report:#?}");
+    for (entry, result) in review.entries.iter().zip(&report.results) {
+        let CleanUpOutcome::Kept { reason } = &result.outcome else { panic!("{report:#?}") };
+        assert_eq!(reason.code, ReasonCode::TrashUnsupported, "{report:#?}");
+        assert!(world.folder().join(entry.path.to_path_buf().unwrap()).exists(), "it stays");
+    }
+}
+
+/// STO-FR-02/04: consent covers the other-Project warnings the user saw.
+/// Once another open Project starts referencing a ticked copy's original,
+/// the old review no longer matches and Clean up moves nothing.
+#[tokio::test]
+async fn clean_up_refuses_a_review_once_another_project_references_a_copy() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let trash = bin(&world);
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
+    let held = review
+        .entries
+        .iter()
+        .find(|entry| match &entry.retained_original {
+            RetainedOriginal::OnRecord { path, .. } => {
+                world.light(HA[0]).ends_with(path.to_path_buf().unwrap())
+            }
+            RetainedOriginal::PlacedFrom { .. } | RetainedOriginal::Missing => false,
+        })
+        .unwrap_or_else(|| panic!("{review:#?}"));
+    assert!(held.preselected && held.other_projects.is_empty(), "{held:#?}");
+
+    let ha = world.session_of(&world.captures, HA[0]).await.id;
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let other = catalog
+        .create_project(&ProjectInput {
+            name: "Sadr region".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let expected = catalog.project_desired(other.id).await.unwrap().revision;
+    let adds = [SessionToAdd { session_id: ha, expected: None }];
+    world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
+
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: vec![held.path.clone()],
+    };
+    let refused = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(trash.moved(), Vec::<std::path::PathBuf>::new(), "nothing moved");
+    assert!(world.folder().join(held.path.to_path_buf().unwrap()).exists());
+}
+
+/// STO-FR-04/05: a copy Clean up could never prove, here one with no
+/// identity recorded when it was written, is blocked at review, named,
+/// unticked and never counted as movable.
+#[tokio::test]
+async fn clean_up_review_blocks_a_copy_it_can_never_prove() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let project = world.project.to_string();
+    // A built View's entries are fixed; lift that guard to record the copy
+    // as one written without an identity.
+    world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
+    world
+        .sql(
+            "UPDATE view_manifest_entries SET entry = json_set(entry, '$.written', json('null')) \
+             WHERE project_id = ?1 AND seq = \
+             (SELECT MIN(seq) FROM view_manifest_entries WHERE project_id = ?1)",
+            &[&project],
+        )
+        .await;
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    let unproven: Vec<_> = review
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.action, CleanUpAction::Blocked { .. }))
+        .collect();
+    assert_eq!(unproven.len(), 1, "{review:#?}");
+    let CleanUpAction::Blocked { reason } = &unproven[0].action else { unreachable!() };
+    assert_eq!(reason.code, ReasonCode::KeptCopyUnproven, "{reason:#?}");
+    assert!(!unproven[0].preselected, "an unprovable copy is never ticked");
+    let view = &review.locations[0];
+    assert_eq!((view.movable, view.blocked), (review.entries.len() - 1, 1), "{view:#?}");
+}
+
 /// PRJ-FR-15, D-W43: the Trash step moves a row only when it is ticked.
 /// Rejected frames stay while only the `Processing/` row is ticked, and
 /// `Output/` is never offered.

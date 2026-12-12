@@ -145,8 +145,8 @@ impl Library {
         let mut previous_touched = false;
         for entry in review.entries.iter().filter(|entry| selected.contains(&entry.path)) {
             let absolute = project.join(entry.path.relative_path()?);
-            let outcome = if protection.protects(&absolute) {
-                kept(ReasonCode::Protected, format!("{} is protected Output", absolute.display()))
+            let outcome = if let Some(refused) = refusal(&protection, &absolute, &entry.action) {
+                refused
             } else {
                 match &entry.kind {
                     CleanUpEntryKind::Placed { seq, .. } => {
@@ -253,6 +253,26 @@ fn kept(code: ReasonCode, detail: String) -> CleanUpOutcome {
     CleanUpOutcome::Kept { reason: ItemReason::new(code, detail) }
 }
 
+/// Why a confirmed row stays without being touched: it is protected Output,
+/// or the review the user confirmed refused it. A Trash that returns since
+/// that review doesn't move a row it blocked.
+fn refusal(
+    protection: &crate::project_output::OutputProtection,
+    absolute: &Path,
+    action: &CleanUpAction,
+) -> Option<CleanUpOutcome> {
+    if protection.protects(absolute) {
+        return Some(kept(
+            ReasonCode::Protected,
+            format!("{} is protected Output", absolute.display()),
+        ));
+    }
+    match action {
+        CleanUpAction::Blocked { reason } => Some(CleanUpOutcome::Kept { reason: reason.clone() }),
+        CleanUpAction::Trash | CleanUpAction::Delete => None,
+    }
+}
+
 fn retirement(retired: Retirement) -> CleanUpOutcome {
     match retired {
         Retirement::Moved => CleanUpOutcome::Trashed,
@@ -283,9 +303,10 @@ fn placed_leftover<'a>(inputs: &'a ApplyInputs, item: &PreviousItem) -> Option<&
 /// file the user added has none on record. Each row's size is read now,
 /// without following a link. Each row records the evidence execution
 /// re-verifies and what it does with the row: a placed link is deleted, and
-/// anything else goes to the OS Trash only where `trash` can take it. An
-/// entry another Project still references, or one the Trash can't take, is
-/// never preselected.
+/// anything else goes to the OS Trash only where `trash` can take it. A copy
+/// with no original on record or no identity recorded when it was written
+/// is blocked, since execution could never prove it. An entry another
+/// Project still references, or one that is blocked, is never preselected.
 fn review(
     inputs: &ApplyInputs,
     removed: &BTreeSet<u32>,
@@ -317,7 +338,7 @@ fn review(
             let action = if link {
                 CleanUpAction::Delete
             } else {
-                trash_action(trash, &view.join(&relative), size_bytes)
+                copy_action(trash, entry, original.is_some(), &view.join(&relative), size_bytes)
             };
             entries.push(CleanUpEntry {
                 path: NativePath::from_path(&Path::new(VIEW_FOLDER).join(&relative)),
@@ -405,9 +426,10 @@ fn recorded(evidence: &EntryEvidence) -> CleanUpEvidence {
     }
 }
 
-/// What the user consents to: each row's identity, evidence and action.
-/// A size read now stays out: drift in one file stops that row at
-/// execution, not the whole Clean up (STO-FR-04).
+/// What the user consents to: each row's identity, evidence, the other
+/// Projects it warns about and its action. A size read now stays out: drift
+/// in one file stops that row at execution, not the whole Clean up
+/// (STO-FR-02/04).
 fn consent_digest(
     inputs: &ApplyInputs,
     generation: Option<crate::Revision>,
@@ -417,12 +439,41 @@ fn consent_digest(
     let rows: Vec<_> = entries
         .iter()
         .map(|entry| {
-            (&entry.path, &entry.kind, &entry.retained_original, &entry.evidence, &entry.action)
+            (
+                &entry.path,
+                &entry.kind,
+                &entry.retained_original,
+                &entry.evidence,
+                &entry.other_projects,
+                &entry.action,
+            )
         })
         .collect();
     let encoded = serde_json::to_vec(&(inputs.desired_revision, generation, locations, rows))
         .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
     Ok(hex::encode(Sha256::digest(encoded)))
+}
+
+/// A placed copy's action: blocked when Clean up could never prove it is
+/// still the copy `PlateVault` placed, or re-verify its original, so it is
+/// never ticked or counted as movable (STO-FR-04); else the Trash's answer.
+fn copy_action(
+    trash: &dyn OsTrash,
+    entry: &ManifestEntry,
+    original_on_record: bool,
+    path: &Path,
+    size_bytes: u64,
+) -> CleanUpAction {
+    let why = if !original_on_record {
+        format!("the original of {} is not on record", path.display())
+    } else if entry.written.is_none() {
+        format!("{} has no identity recorded from when PlateVault wrote it", path.display())
+    } else {
+        return trash_action(trash, path, size_bytes);
+    };
+    CleanUpAction::Blocked {
+        reason: ItemReason::new(ReasonCode::KeptCopyUnproven, format!("{why}; the copy stays")),
+    }
 }
 
 /// A row bound for the OS Trash: moved where its location's Trash keeps it

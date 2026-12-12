@@ -93,6 +93,41 @@ impl OsTrash for NoTrashBelow {
     }
 }
 
+/// An OS Trash that has no safe Trash for its first `unsupported` support
+/// checks, then takes everything into `bin`, as if the Trash came back.
+pub struct TrashReturns {
+    pub bin: Arc<ScopedTrash>,
+    pub unsupported: AtomicUsize,
+}
+
+impl TrashReturns {
+    pub fn new(bin: &Path, unsupported: usize) -> Arc<Self> {
+        Arc::new(Self { bin: ScopedTrash::new(bin), unsupported: AtomicUsize::new(unsupported) })
+    }
+
+    pub fn dyn_trash(self: &Arc<Self>) -> Arc<dyn OsTrash> {
+        Arc::clone(self) as Arc<dyn OsTrash>
+    }
+}
+
+impl OsTrash for TrashReturns {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        let left = self.unsupported.load(Ordering::SeqCst);
+        if left == 0 {
+            return TrashSupport::Supported;
+        }
+        self.unsupported.store(left - 1, Ordering::SeqCst);
+        TrashSupport::Unsupported {
+            reason: TrashUnsupported::DeletesImmediately,
+            detail: "Scratch has no Trash".into(),
+        }
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        self.bin.move_to_trash(entry)
+    }
+}
+
 impl OsTrash for ScopedTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
