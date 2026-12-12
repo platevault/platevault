@@ -291,15 +291,6 @@ fn integration(
     }
 }
 
-/// An `InvalidInput` refusal whose message names each of `needles`.
-fn refused(error: &LibraryError, needles: &[&str]) {
-    assert_eq!(kind(error), "invalid_input", "{error}");
-    let message = error.to_string();
-    for needle in needles {
-        assert!(message.contains(needle), "{needle:?} in {message}");
-    }
-}
-
 /// `(session, subject, rig)` of every candidate, in candidate order.
 fn reasons(candidates: &[ProjectCandidate]) -> Vec<(Uuid, Uuid, Uuid)> {
     candidates.iter().map(|c| (c.session_id, c.subject_id, c.rig_id)).collect()
@@ -854,12 +845,11 @@ async fn panel_groups_take_their_own_goals() {
     world.catalog.close().await.unwrap();
 }
 
-/// PRJ-AC-26, PRJ-FR-31 (the F4 form of D-W65): a subject a held session joined
-/// on, or a rig a group of the Project is on, is never removed; the refusal
-/// names it and writes nothing. Unused ones go, and so do these once the
-/// session leaves and its framing group with it.
+/// PRJ-FR-02, PRJ-AC-25 (D-W94, D-W96): removing a rig or a subject changes
+/// only the suggestions, also when the Project holds their sessions. The held
+/// session stays with its group and joined Target until the user removes it.
 #[tokio::test]
-async fn removing_subject_or_rig_the_project_holds_is_refused_naming_it() {
+async fn removing_a_held_subject_or_rig_changes_only_the_suggestions() {
     let world = world().await;
     let catalog = &world.catalog;
     let input = ProjectInput {
@@ -869,29 +859,82 @@ async fn removing_subject_or_rig_the_project_holds_is_refused_naming_it() {
     };
     let project = catalog.create_project(&input).await.unwrap();
     let ha = world.session(RC_HA_1).await.id;
-    let desired = hold(catalog, project.id, ha, world.redcat.id).await;
+    let held = hold(catalog, project.id, ha, world.redcat.id).await;
+    let membership = dump(&world.fx.db, &["project_sessions", "project_groups"]).await;
+    let on = |rig: Uuid, candidates: &[ProjectCandidate]| {
+        candidates.iter().filter(|c| c.rig_id == rig).count()
+    };
+    let before = catalog.project_candidates(project.id).await.unwrap();
+    assert!(on(world.redcat.id, &before) > 0 && on(world.esprit.id, &before) > 0, "{before:#?}");
+
+    // Esprit and M 81 hold no session of the Project; RedCat and NGC 7000 do.
     let project =
-        catalog.set_project_rigs(project.id, desired.revision, &[world.redcat.id]).await.unwrap();
+        catalog.set_project_rigs(project.id, held.revision, &[world.redcat.id]).await.unwrap();
     let only_ngc = vec![subject(&world.ngc7000)];
     let project =
         catalog.set_project_subjects(project.id, project.revision, &only_ngc).await.unwrap();
+    let project = catalog.set_project_rigs(project.id, project.revision, &[]).await.unwrap();
+    assert_eq!(project.rig_ids, Vec::<Uuid>::new());
+    assert_eq!(catalog.project_candidates(project.id).await.unwrap(), Vec::new(), "no rig left");
+    let project = catalog.set_project_subjects(project.id, project.revision, &[]).await.unwrap();
+    assert_eq!(project.subjects, Vec::new());
 
-    let error = catalog.set_project_rigs(project.id, project.revision, &[world.esprit.id]).await;
-    refused(&error.unwrap_err(), &["rig RedCat 51", "Rig 1"]);
-    let m81 = vec![subject(&world.m81)];
-    let error = catalog.set_project_subjects(project.id, project.revision, &m81).await;
-    refused(&error.unwrap_err(), &["subject NGC 7000", "holds 1 session"]);
-    assert_eq!(catalog.project(project.id).await.unwrap(), project, "refusals wrote nothing");
-
-    let desired = remove(catalog, project.id, ha).await;
-    assert!(desired.groups.is_empty(), "the emptied framing group is dropped");
-    let project = catalog.set_project_subjects(project.id, desired.revision, &m81).await.unwrap();
-    let project =
-        catalog.set_project_rigs(project.id, project.revision, &[world.esprit.id]).await.unwrap();
+    let desired = catalog.project_desired(project.id).await.unwrap();
+    assert_eq!(desired.sessions, held.sessions, "the held session stays");
+    assert_eq!(desired.groups, held.groups, "and so does its group on RedCat");
     assert_eq!(
-        (project.subjects[0].target_id, project.rig_ids.clone()),
-        (world.m81.candidate.id, vec![world.esprit.id])
+        dump(&world.fx.db, &["project_sessions", "project_groups"]).await,
+        membership,
+        "no session or group changed"
     );
+
+    // The user removes it; then nothing is left of it.
+    let desired = remove(catalog, project.id, ha).await;
+    assert!(desired.sessions.is_empty() && desired.groups.is_empty(), "{desired:#?}");
+    world.catalog.close().await.unwrap();
+}
+
+/// PRJ-FR-02, PRJ-AC-49 (D-W134): re-pointing a subject at a Target whose
+/// goals are hidden shows them again and hides the subject's own under its
+/// old Target, also when the Project holds a session on the old Target; that
+/// session stays.
+#[tokio::test]
+async fn re_pointing_a_held_subject_swaps_its_hidden_goals() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let ngc = &world.ngc7000;
+    let ic = catalog.save_target(&target("IC 5070", "ic 5070"), None).await.unwrap();
+    let input = ProjectInput { subjects: vec![subject(&ic)], ..hoo(&world) };
+    let project = catalog.create_project(&input).await.unwrap();
+    let ic_goals = [integration(&ic, None, "Ha", 8 * 3_600)];
+    let project = catalog.set_project_goals(project.id, 1, &ic_goals).await.unwrap();
+    let pelican = subject_goals(&project, &ic);
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert!(project.goals.is_empty(), "IC 5070's Ha 8h is hidden");
+    let ngc_goals =
+        [integration(ngc, None, "Ha", 10 * 3_600), integration(ngc, None, "OIII", 12 * 3_600)];
+    let project =
+        catalog.set_project_goals(project.id, project.revision, &ngc_goals).await.unwrap();
+    let north_america = subject_goals(&project, ngc);
+    let ha = world.session(RC_HA_1).await.id;
+    let held = hold(catalog, project.id, ha, world.redcat.id).await;
+
+    let project =
+        catalog.set_project_subjects(project.id, held.revision, &[subject(&ic)]).await.unwrap();
+    assert_eq!(
+        (project.subjects.len(), project.subjects[0].target_id),
+        (1, ic.candidate.id),
+        "NGC 7000's subject now points at IC 5070"
+    );
+    assert_eq!(subject_goals(&project, &ic), pelican, "Ha 8h is shown again");
+    assert_eq!(project.goals.len(), 1, "Ha 10h and OIII 12h are hidden: {:#?}", project.goals);
+    assert_eq!(catalog.project_desired(project.id).await.unwrap().sessions, held.sessions);
+
+    let project =
+        catalog.set_project_subjects(project.id, project.revision, &[subject(ngc)]).await.unwrap();
+    assert_eq!(subject_goals(&project, ngc), north_america, "hidden under NGC 7000");
+    assert_eq!(project.goals.len(), 2, "{:#?}", project.goals);
     world.catalog.close().await.unwrap();
 }
 

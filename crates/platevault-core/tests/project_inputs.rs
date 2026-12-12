@@ -918,6 +918,52 @@ async fn edits_never_touch_the_view_and_read_as_pending_changes_by_source() {
     assert!(refusal(&error).contains("takes no edit"), "{error}");
 }
 
+/// PRJ-FR-02, PRJ-AC-38 (D-W94): with a View and held sessions, changing the
+/// subject's Target from NGC 7000 to IC 5070 is allowed and changes only the
+/// suggestions. The sessions stay, no pending change appears and the View is
+/// untouched.
+#[tokio::test]
+async fn re_pointing_a_subject_with_a_view_keeps_the_sessions() {
+    let world = world().await;
+    let ha = world.admissible(HA[0]).await;
+    add(&world, &[ha.id]).await.unwrap();
+    world.admissible(OIII[0]).await;
+    world.apply().await;
+    let tree = World::tree(&world.view());
+    let before = desired(&world).await;
+    let suggested = world.catalog().project_suggestions(world.project).await.unwrap();
+    assert_ne!(suggested, Vec::new(), "the OIII session is suggested under NGC 7000");
+
+    let ngc = world.catalog().target(subject_target(&world, world.project).await).await.unwrap();
+    let mut ic = ngc.candidate.clone();
+    ic.id = Uuid::new_v4();
+    ic.designation = "IC 5070".into();
+    ic.aliases[0].text = "IC 5070".into();
+    ic.aliases[0].normalized = "ic 5070".into();
+    let ic = world.catalog().save_target(&ic, None).await.unwrap();
+    let subjects = [SubjectInput { target_id: ic.candidate.id, name: None }];
+    let project = world
+        .catalog()
+        .set_project_subjects(world.project, before.revision, &subjects)
+        .await
+        .unwrap();
+    assert_eq!(project.subjects[0].target_id, ic.candidate.id);
+
+    let after = desired(&world).await;
+    assert_eq!(after.sessions, before.sessions, "the Project's sessions stay");
+    assert_eq!(after.captures, before.captures);
+    assert_eq!(
+        world.catalog().project_suggestions(world.project).await.unwrap(),
+        Vec::<ProjectSuggestion>::new(),
+        "no session of IC 5070 to suggest"
+    );
+    assert_eq!(
+        world.catalog().project_pending_changes(world.project).await.unwrap(),
+        Vec::<PendingChange>::new()
+    );
+    assert_eq!(World::tree(&world.view()), tree, "the View is untouched");
+}
+
 // ── Discard ──────────────────────────────────────────────────────────────────
 
 /// One held session as a discard restores it.
