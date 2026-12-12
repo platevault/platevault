@@ -1618,6 +1618,15 @@ export const commands = {
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
 	/**
+	 *  Choose which of several cameras of one model the darks or bias `seqs`
+	 *  were taken with; once indexed, their sessions match by that camera.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item that asks no camera question or a camera it
+	 *  does not offer; `Conflict` for a stale revision.
+	 */
+	importChooseCamera: (id: string, expectedRevision: number, seqs: number[], cameraId: string) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_camera", { id, expectedRevision, seqs, cameraId })),
+	/**
 	 *  The connected removable devices, by name. A device whose layout no rule
 	 *  recognised has no `layout`: a generic device.
 	 */
@@ -5667,6 +5676,31 @@ export type ImportBlock =
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
 { kind: "duplicate_unproven"; assetId: string; detail: string };
 
+/**  A camera import review offers, named by its alias. */
+export type ImportCameraOption = {
+	cameraId: string,
+	/**  The camera's alias, else its model. */
+	name: string,
+};
+
+/**
+ *  Which of several cameras of one model a dark or bias was taken with
+ *  (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+ *  model, which several cameras of it leave ambiguous.
+ */
+export type ImportCameraQuestion = {
+	/**  The camera model the header names. */
+	model: string,
+	/**
+	 *  The cameras of that model, in id order. Empty when no camera of the
+	 *  rigs matches any more: the user adds a matching camera and rechecks,
+	 *  or excludes the file.
+	 */
+	choices: ImportCameraOption[],
+	/**  The camera the user chose, while it is still one of `choices`. */
+	chosen: string | null,
+};
+
 /**
  *  One cell of a mapped column: the raw text and the parsed number, or a
  *  parse reason.
@@ -5754,6 +5788,18 @@ export type ImportItem = {
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
 	 */
 	targetId?: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice?: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera?: ImportCameraQuestion | null,
 	excluded: boolean,
 	role: LocationRole | null,
 	destinationLocationId: string | null,
@@ -8811,7 +8857,14 @@ export type ReasonCode =
  *  A library frame, an original source, a file in `Output/` or a master
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
-"protected";
+"protected" | 
+/**
+ *  Import only: the raw set this calibration frame joins reads another
+ *  camera than the one Start saved for it. Found before the transfer,
+ *  nothing moved; found after indexing, the frame is in the library but
+ *  its set does not read that camera.
+ */
+"camera_mismatch";
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";

@@ -314,6 +314,7 @@ macro_rules! library_commands {
             crate::commands::import::import_split_preview,
             crate::commands::import::import_set_split_limits,
             crate::commands::import::import_choose_target,
+            crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)
             crate::commands::import_devices::import_devices_list,
             // planning

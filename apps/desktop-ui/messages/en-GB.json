@@ -7443,6 +7443,7 @@
   "reason_destination_changed": "The destination changed",
   "reason_interrupted": "Interrupted: what happened can't be proven",
   "reason_protected": "Protected",
+  "reason_camera_mismatch": "Its calibration set is held for another camera",
   "project_record_unavailable": "The Project's details can't be read yet",
   "projects_read_failed": "Couldn't read Projects",
   "wrapup_step_trash": "Trash",

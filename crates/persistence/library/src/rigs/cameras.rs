@@ -20,8 +20,8 @@ use uuid::Uuid;
 
 use super::versions::load_session_rig_version;
 use crate::{
-    check_expected_sessions, current_member_assets, db_revision, from_text, load_session_row,
-    next_revision, now, parse_uuid, revision, to_text, Catalog, Result,
+    check_expected_sessions, current_member_assets, db_revision, from_json, from_text,
+    load_session_row, next_revision, now, parse_uuid, revision, to_text, Catalog, Result,
 };
 
 impl Catalog {
@@ -41,6 +41,32 @@ impl Catalog {
     pub async fn camera(&self, id: Uuid) -> Result<Camera> {
         let mut conn = self.reader().await?;
         load_camera(&mut conn, id).await
+    }
+
+    /// The camera each current session of `capture_key` reads, as
+    /// [`load_effective_camera_link`] derives it, `None` for a session that
+    /// needs an answer: the sessions new frames of that key join, and the
+    /// camera they already hold. An import never writes that camera.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog.
+    pub async fn linked_cameras_of_key(&self, capture_key: &str) -> Result<Vec<Option<Uuid>>> {
+        let mut conn = self.reader().await?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT s.id FROM sessions s \
+             WHERE s.capture_key = ?1 AND s.superseded_by IS NULL \
+             AND EXISTS (SELECT 1 FROM assets a JOIN locations l ON l.id = a.location_id \
+                         WHERE a.session_id = s.id AND l.lifecycle = 'active')",
+        )
+        .bind(capture_key)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut cameras = Vec::with_capacity(rows.len());
+        for id in rows {
+            let link = load_effective_camera_link(&mut conn, parse_uuid(&id)?).await?;
+            cameras.push(link.map(|link| link.camera_id));
+        }
+        Ok(cameras)
     }
 
     /// [`Self::save_cameras_as`] with no submission.
@@ -133,12 +159,20 @@ impl Catalog {
     }
 
     /// The camera the user confirms for calibration sessions at import: the
-    /// explicit match, replacing any link by model. Each session's decision
-    /// revision advances; the fresh expectations come back in input order.
+    /// explicit match. A session linked by model to this camera becomes
+    /// confirmed on it; a session already confirmed on it is left as it is.
+    /// A session linked to another camera, by model or by confirmation, is
+    /// never changed: an import does not re-link. Each written session's
+    /// decision revision advances; the fresh expectations come back in
+    /// input order.
+    ///
+    /// A session already confirmed on this camera is success whatever
+    /// revision `expected` holds, and comes back with its current revisions.
     ///
     /// # Errors
     /// `NotFound` for an unknown camera or session; `Conflict` (with
-    /// successors for a superseded session) for stale expectations.
+    /// successors for a superseded session) for stale expectations, and
+    /// with none for a session linked to another camera.
     pub async fn confirm_session_camera(
         &self,
         expected: &[ExpectedSession],
@@ -146,10 +180,64 @@ impl Catalog {
     ) -> Result<Vec<ExpectedSession>> {
         let confirmed = write_txn!(self, |conn| {
             load_camera(conn, camera_id).await?;
-            let sessions = check_expected_sessions(conn, expected).await?;
+            let mut seen = BTreeSet::new();
+            if expected.is_empty() || !expected.iter().all(|item| seen.insert(item.session_id)) {
+                return Err(LibraryError::InvalidInput(
+                    "expected sessions must be unique and non-empty".into(),
+                ));
+            }
+            // A session already confirmed on this camera is idempotent
+            // success, whatever revision the caller holds: only a superseded
+            // session or another camera conflicts.
+            let mut held = Vec::with_capacity(expected.len());
+            let mut rest = Vec::new();
+            for item in expected {
+                let row = load_session_row(conn, item.session_id).await?;
+                let same = row.superseded_by.is_none()
+                    && matches!(
+                        load_session_camera_link(conn, item.session_id).await?,
+                        Some(CameraLink { camera_id: held, basis: CameraBasis::Confirmed })
+                            if held == camera_id
+                    );
+                held.push(same.then_some(ExpectedSession {
+                    session_id: row.session.id,
+                    grouping_revision: row.session.grouping_revision,
+                    decision_revision: row.session.decision_revision,
+                }));
+                if !same {
+                    rest.push(item.clone());
+                }
+            }
+            let sessions = if rest.is_empty() {
+                Vec::new()
+            } else {
+                check_expected_sessions(conn, &rest).await?
+            };
             let link = CameraLink { camera_id, basis: CameraBasis::Confirmed };
-            let mut confirmed = Vec::with_capacity(sessions.len());
+            let mut written = Vec::with_capacity(sessions.len());
             for session in sessions {
+                // An existing link is never moved to another camera, however
+                // it was made; the same confirmed camera changes nothing.
+                match load_session_camera_link(conn, session.id).await? {
+                    Some(CameraLink { camera_id: held, basis: CameraBasis::Confirmed })
+                        if held == camera_id =>
+                    {
+                        written.push(ExpectedSession {
+                            session_id: session.id,
+                            grouping_revision: session.grouping_revision,
+                            decision_revision: session.decision_revision,
+                        });
+                        continue;
+                    }
+                    Some(CameraLink { camera_id: held, .. }) if held != camera_id => {
+                        return Err(LibraryError::Conflict {
+                            id: session.id,
+                            current: session.decision_revision,
+                            successors: Vec::new(),
+                        });
+                    }
+                    _ => {}
+                }
                 write_session_camera(conn, session.id, link).await?;
                 let decision_revision = session.decision_revision + 1;
                 sqlx::query("UPDATE sessions SET decision_revision = ?1 WHERE id = ?2")
@@ -157,13 +245,14 @@ impl Catalog {
                     .bind(session.id.to_string())
                     .execute(&mut *conn)
                     .await?;
-                confirmed.push(ExpectedSession {
+                written.push(ExpectedSession {
                     session_id: session.id,
                     grouping_revision: session.grouping_revision,
                     decision_revision,
                 });
             }
-            confirmed
+            let mut written = written.into_iter();
+            held.into_iter().filter_map(|same| same.or_else(|| written.next())).collect()
         });
         Ok(confirmed)
     }
@@ -299,15 +388,142 @@ pub async fn load_session_camera_link(
     .transpose()
 }
 
-/// The camera a session was taken with: its calibration camera link, else
-/// the camera of the rig version it recorded.
+/// The camera a raw set reads, as [`load_derived_camera`] derives it;
+/// `None` both for a set that needs an answer and for one with no camera.
+pub async fn load_effective_camera_link(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<Option<CameraLink>> {
+    Ok(match load_derived_camera(conn, session_id).await? {
+        DerivedCamera::Link(link) => Some(link),
+        DerivedCamera::NeedsAnswer | DerivedCamera::Unset => None,
+    })
+}
+
+/// What a raw set's camera derives to when read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DerivedCamera {
+    /// A confirmed link, the import's answer, or a link by model.
+    Link(CameraLink),
+    /// Its import evidence is partial, pending or in conflict: only the
+    /// user's confirmation settles it, never a link by model or a header.
+    NeedsAnswer,
+    /// No link and no import evidence.
+    Unset,
+}
+
+/// The camera a raw set reads, derived when read (LIB-FR-26): a link the
+/// user confirmed; else what its members' imports chose
+/// ([`load_import_camera`]); else a link made by model; else unset. An
+/// import never writes a set's link, so a frame one import transferred never
+/// labels frames it did not. Import evidence that is partial, pending or in
+/// conflict makes the set need an answer: it never falls back to a link by
+/// model, a guess from the header that a camera edit after Start can point
+/// elsewhere.
+pub async fn load_derived_camera(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<DerivedCamera> {
+    let stored = load_session_camera_link(conn, session_id).await?;
+    if let Some(link @ CameraLink { basis: CameraBasis::Confirmed, .. }) = stored {
+        return Ok(DerivedCamera::Link(link));
+    }
+    Ok(match load_import_camera(conn, session_id).await? {
+        ImportCamera::One(camera_id) => {
+            DerivedCamera::Link(CameraLink { camera_id, basis: CameraBasis::Confirmed })
+        }
+        ImportCamera::NeedsAnswer => DerivedCamera::NeedsAnswer,
+        ImportCamera::None => stored.map_or(DerivedCamera::Unset, DerivedCamera::Link),
+    })
+}
+
+/// What the import items of a session's members say about its camera.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportCamera {
+    /// No member holds an import answer.
+    None,
+    /// Every member's import chose this camera.
+    One(Uuid),
+    /// Some members hold an answer and others none, members disagree, the
+    /// camera is gone, or a member's import has landed but is not indexed
+    /// yet, so its answer is not readable.
+    NeedsAnswer,
+}
+
+/// The camera the import items of every member asset of a session chose.
+/// A member holds an answer from an indexed import item that chose a
+/// camera for the asset it indexed, while the asset's current content
+/// digest equals the digest that import transferred: a changed or replaced
+/// file loses it. A member at the destination of a landed, unindexed item
+/// that chose a camera is pending. Every member counts, trashed or not, so a
+/// frame hidden for a while still holds its answer back.
+// shortcut: scans import item JSON per read; index `indexedAsset` if import
+// history grows large.
+pub async fn load_import_camera(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<ImportCamera> {
+    let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT m.asset_id, \
+         (SELECT json_group_array(DISTINCT json_extract(i.detail, '$.camera.chosen')) \
+          FROM import_items i \
+          WHERE json_extract(i.detail, '$.indexedAsset') = m.asset_id \
+          AND json_extract(i.detail, '$.indexed') = 1 \
+          AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
+          AND i.sha256 IS NOT NULL AND i.sha256 = a.content_sha256), \
+         EXISTS (SELECT 1 FROM import_items i \
+          WHERE i.destination_location_id = a.location_id AND i.destination_path = a.path_key \
+          AND json_extract(i.detail, '$.landed') = 1 \
+          AND json_extract(i.detail, '$.indexed') = 0 \
+          AND i.phase NOT IN ('failed', 'uncertain') \
+          AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL) \
+         FROM session_members m JOIN assets a ON a.id = m.asset_id \
+         WHERE m.session_id = ?1",
+    )
+    .bind(session_id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    if rows.iter().any(|(_, _, pending)| *pending != 0) {
+        return Ok(ImportCamera::NeedsAnswer);
+    }
+    let mut answered = 0;
+    let mut chosen = BTreeSet::new();
+    for (_, cameras, _) in &rows {
+        let cameras: Vec<String> =
+            cameras.as_deref().map(from_json).transpose()?.unwrap_or_default();
+        if !cameras.is_empty() {
+            answered += 1;
+        }
+        chosen.extend(cameras);
+    }
+    if answered == 0 {
+        return Ok(ImportCamera::None);
+    }
+    let [one] = chosen.iter().collect::<Vec<_>>()[..] else {
+        return Ok(ImportCamera::NeedsAnswer);
+    };
+    if answered < rows.len() {
+        return Ok(ImportCamera::NeedsAnswer);
+    }
+    let camera_id = parse_uuid(one)?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM cameras WHERE id = ?1")
+        .bind(camera_id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(exists.map_or(ImportCamera::NeedsAnswer, |_| ImportCamera::One(camera_id)))
+}
+
+/// The camera a session was taken with: the camera its raw set reads
+/// ([`load_derived_camera`]), else, for a set with no link and no import
+/// evidence, the camera of the rig version it recorded.
 pub async fn load_session_camera(
     conn: &mut SqliteConnection,
     session_id: Uuid,
 ) -> Result<Option<Camera>> {
-    let camera_id = match load_session_camera_link(conn, session_id).await? {
-        Some(link) => Some(link.camera_id),
-        None => load_session_rig_version(conn, session_id)
+    let camera_id = match load_derived_camera(conn, session_id).await? {
+        DerivedCamera::Link(link) => Some(link.camera_id),
+        DerivedCamera::NeedsAnswer => None,
+        DerivedCamera::Unset => load_session_rig_version(conn, session_id)
             .await?
             .and_then(|version| version.optics.camera_id),
     };

@@ -768,10 +768,12 @@ async fn register(
     master: &AdoptedMaster,
 ) -> Result<AdoptionOperation> {
     require_open(&load_review(conn, review.id).await?, expected)?;
+    let camera_id = import_camera_choice(conn, &review.source).await?;
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
          content_sha256, classification, observed, review_id, source_asset_id, provenance, \
-         adopted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         adopted_at, camera_id, camera_basis) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )
     .bind(master.id.to_string())
     .bind(db_revision(master.revision)?)
@@ -786,6 +788,8 @@ async fn register(
     .bind(review.source.asset_id.map(|id| id.to_string()))
     .bind(to_json(&master.provenance)?)
     .bind(&master.provenance.adopted_at)
+    .bind(camera_id.map(|id| id.to_string()))
+    .bind(camera_id.map(|_| "confirmed"))
     .execute(&mut *conn)
     .await?;
     sqlx::query(
@@ -810,6 +814,37 @@ async fn register(
     .rows_affected();
     require_running(id, updated)?;
     load_operation(conn, id).await
+}
+
+/// The camera import review chose for the master file under review, the
+/// same answer its raw frames' sessions are confirmed on (LIB-FR-26,
+/// LIB-AC-28): the indexed import items whose landed copy indexing found as
+/// the reviewed asset, when they name one camera that still exists. The
+/// asset ID is the key, so a verified remap or a case-only rename keeps the
+/// answer; the SHA-256 must agree too, as evidence only. Another scanned copy
+/// of these bytes is another asset and borrows no answer. `None` leaves the
+/// master matching by its header model.
+async fn import_camera_choice(
+    conn: &mut SqliteConnection,
+    source: &ReviewedSource,
+) -> Result<Option<Uuid>> {
+    let Some(asset_id) = source.asset_id else { return Ok(None) };
+    let chosen: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT json_extract(i.detail, '$.camera.chosen') FROM import_items i \
+         WHERE json_extract(i.detail, '$.indexedAsset') = ?1 AND i.sha256 = ?2 \
+         AND json_extract(i.detail, '$.indexed') = 1 \
+         AND json_extract(i.detail, '$.camera.chosen') IS NOT NULL \
+         AND EXISTS (SELECT 1 FROM cameras c \
+                     WHERE c.id = json_extract(i.detail, '$.camera.chosen'))",
+    )
+    .bind(asset_id.to_string())
+    .bind(&source.sha256)
+    .fetch_all(&mut *conn)
+    .await?;
+    match chosen.as_slice() {
+        [one] => Ok(Some(parse_uuid(one)?)),
+        _ => Ok(None),
+    }
 }
 
 /// Register the master a calibration process stored (J36 Register; D-W93):

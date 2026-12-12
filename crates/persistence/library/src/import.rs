@@ -12,11 +12,12 @@
 use std::collections::HashMap;
 
 use platevault_model::{
-    CaptureMetadata, EntryEvidence, ExpectedSession, FileIdentity, ImportBlock, ImportChoice,
-    ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode,
-    ImportRecord, ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError,
-    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode,
-    Revision, SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
+    camera_choice_state, camera_question, CameraChoiceState, CaptureMetadata, EntryEvidence,
+    ExpectedSession, FileIdentity, ImportBlock, ImportCameraQuestion, ImportChoice, ImportDraft,
+    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportMode, ImportRecord,
+    ImportRig, ImportState, ImportTargetChoice, IssueKind, ItemReason, LibraryError, LocationRole,
+    NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, ReasonCode, Revision,
+    SavedSource, SettleObservation, SplitLimits, StorageRef, UnknownFilter,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -42,6 +43,10 @@ struct StoredDetail {
     target_choice: Option<ImportTargetChoice>,
     #[serde(default)]
     target_id: Option<Uuid>,
+    #[serde(default)]
+    camera_choice: Option<Uuid>,
+    #[serde(default)]
+    camera: Option<ImportCameraQuestion>,
     role: Option<LocationRole>,
     fallbacks: Vec<NamingFallback>,
     #[serde(default)]
@@ -56,6 +61,8 @@ struct StoredDetail {
     evidence: Option<EntryEvidence>,
     metadata: Option<CaptureMetadata>,
     written: Option<FileIdentity>,
+    #[serde(default)]
+    indexed_asset: Option<Uuid>,
 }
 
 impl Catalog {
@@ -263,7 +270,8 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale `expected` revision; `InvalidInput` once started
-    /// or when no item is Ready.
+    /// or when no item is Ready; `InvalidField` on `cameraChoice`, naming the
+    /// files, when a Ready item still needs a camera answer.
     pub async fn start_import(
         &self,
         id: Uuid,
@@ -278,6 +286,7 @@ impl Catalog {
             if state != ImportState::Previewed {
                 return Err(LibraryError::InvalidInput("this import has already started".into()));
             }
+            settle_cameras(conn, id).await?;
             let approved = sqlx::query(
                 "UPDATE import_items SET phase = 'pending' WHERE op_id = ?1 AND phase = 'ready'",
             )
@@ -588,6 +597,53 @@ async fn operation_head(conn: &mut SqliteConnection, id: Uuid) -> Result<(Import
     Ok((from_text(&row.try_get::<String, _>("state")?)?, revision(row.try_get("revision")?)?))
 }
 
+/// Refuse Start, in its own transaction, while a Ready file still needs a
+/// camera answer against the cameras now (LIB-FR-26): several cameras of its
+/// model and none chosen, or a chosen camera since deleted or no longer of
+/// its model. The check is [`camera_choice_state`], the same one Recheck
+/// and the import view ask from, so nothing moves on an answer review would
+/// ask again. Answering or excluding the file clears the way.
+///
+/// Otherwise record on each Ready file the camera that check settled on (its
+/// answer, or the one camera of its model), in the same transaction: Copy,
+/// Move, adoption and the camera deletion guard read that, never a question
+/// an earlier Recheck saved.
+async fn settle_cameras(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
+    let cameras = crate::rigs::cameras::load_cameras(conn).await?;
+    let record = load_import(conn, id).await?;
+    let unanswered: Vec<String> = record
+        .items
+        .iter()
+        .filter(|record| record.item.phase == ImportItemPhase::Ready && !record.item.excluded)
+        .filter(|record| {
+            matches!(camera_choice_state(record, &cameras), CameraChoiceState::NeedsAnswer { .. })
+        })
+        .map(|record| record.item.relative_path.display())
+        .collect();
+    if unanswered.is_empty() {
+        for record in &record.items {
+            if record.item.phase != ImportItemPhase::Ready || record.item.excluded {
+                continue;
+            }
+            let camera = camera_question(record, &cameras, true);
+            if camera != record.item.camera {
+                let mut settled = record.clone();
+                settled.item.camera = camera;
+                update_item(conn, id, &settled).await?;
+            }
+        }
+        return Ok(());
+    }
+    Err(LibraryError::InvalidField {
+        field: platevault_model::FieldPath::new("cameraChoice"),
+        message: format!(
+            "choose the camera for {}; with no matching camera, add one and recheck, or \
+             exclude the file",
+            unanswered.join(", ")
+        ),
+    })
+}
+
 fn detail_of(record: &ImportItemRecord) -> StoredDetail {
     let item = &record.item;
     StoredDetail {
@@ -598,6 +654,8 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         framing_label: item.framing_label.clone(),
         target_choice: item.target_choice,
         target_id: item.target_id,
+        camera_choice: item.camera_choice,
+        camera: item.camera.clone(),
         role: item.role,
         fallbacks: item.fallbacks.clone(),
         omitted: item.omitted.clone(),
@@ -611,6 +669,7 @@ fn detail_of(record: &ImportItemRecord) -> StoredDetail {
         evidence: record.evidence.clone(),
         metadata: record.metadata.clone(),
         written: record.written.clone(),
+        indexed_asset: record.indexed_asset,
     }
 }
 
@@ -792,6 +851,8 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
             framing_label: detail.framing_label,
             target_choice: detail.target_choice,
             target_id: detail.target_id,
+            camera_choice: detail.camera_choice,
+            camera: detail.camera,
             role: detail.role,
             destination_location_id: row
                 .try_get::<Option<String>, _>("destination_location_id")?
@@ -819,6 +880,7 @@ fn item_from_row(row: &SqliteRow) -> Result<ImportItemRecord> {
         metadata: detail.metadata,
         storage,
         written: detail.written,
+        indexed_asset: detail.indexed_asset,
     })
 }
 

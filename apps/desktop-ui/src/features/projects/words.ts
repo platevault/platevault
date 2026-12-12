@@ -32,6 +32,7 @@ const REASON: Record<ReasonCode, (m: Messages) => string> = {
   write_failed: (m) => m.project_reason_write_failed(),
   interrupted: (m) => m.reason_interrupted(),
   protected: (m) => m.reason_protected(),
+  camera_mismatch: (m) => m.reason_camera_mismatch(),
 }
 
 /** Why one item stayed where it is, from its reason code. */

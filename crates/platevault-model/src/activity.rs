@@ -505,6 +505,7 @@ fn archive_reason(stop: ArchiveStop) -> String {
         (ReasonCode::SourceDrift, _) => "the original changed since its review",
         (ReasonCode::SourceUnavailable, _) => "the original could not be read",
         (ReasonCode::Interrupted, _) => "an interruption left the step unproven",
+        (ReasonCode::CameraMismatch, _) => "its calibration set is held for another camera",
         (ReasonCode::TrashUnsupported | ReasonCode::TrashFailed | ReasonCode::Protected, _) => {
             "the file could not be moved"
         }
