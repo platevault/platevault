@@ -16,7 +16,9 @@
 //! one night, filter and group takes its own `NIGHT_<date>-2/` with the
 //! lights it calibrates (provisional). Darks and bias sit in `Darks/` and
 //! `Bias/`, at the top with one camera and inside each group with several,
-//! under the gain and offset folder when those are mixed; when lights with
+//! under the gain and offset folder when those are mixed, which for darks
+//! then ends in the exposure, as in `Darks/GAIN_120_300s/` and
+//! `Bias/GAIN_120/`; when lights with
 //! the same settings use different versions, every one of those goes into
 //! the night folders of the lights that use it. In Copies mode a file
 //! placed twice is two copies of its original, never a hard link (D-W81).
@@ -237,9 +239,14 @@ impl Names {
         joined(&parts)
     }
 
-    /// `[GAIN_g][_OFFSET_o]` below `Darks/` or `Bias/`.
-    fn calibration_folder(&self, settings: &Settings) -> Option<String> {
-        joined(&self.gain_offset(settings))
+    /// `[GAIN_g][_OFFSET_o]` below `Bias/`, and the same then `_<exposure>s`
+    /// below `Darks/`; no folder when neither gain nor offset is mixed.
+    fn calibration_folder(&self, settings: &Settings, kind: InputKind) -> Option<String> {
+        let mut parts = self.gain_offset(settings);
+        if kind == InputKind::Dark && !parts.is_empty() {
+            parts.extend(settings.exposure.as_ref().map(|exposure| format!("{exposure}s")));
+        }
+        joined(&parts)
     }
 }
 
@@ -386,7 +393,7 @@ fn session_folders(
         let in_night = Placed { group_id: Some(group.id), night: session.night };
         let mut flats = night_dir.join("Flats");
         flats.extend(names.flat_folder(settings));
-        let calibration = |per_night: &BTreeSet<usize>, folder: &str| {
+        let calibration = |per_night: &BTreeSet<usize>, folder: &str, kind: InputKind| {
             let (mut target, placed) = if per_night.contains(&index) {
                 (night_dir.join(folder), in_night)
             } else if names.calibration_in_groups {
@@ -394,7 +401,7 @@ fn session_folders(
             } else {
                 (PathBuf::from(folder), Placed { group_id: None, night: None })
             };
-            target.extend(names.calibration_folder(settings));
+            target.extend(names.calibration_folder(settings, kind));
             (target, placed)
         };
         all.push(SessionFolders {
@@ -403,8 +410,8 @@ fn session_folders(
             filter: names.filter(settings),
             lights,
             flats,
-            darks: calibration(&dark_per_night, "Darks"),
-            bias: calibration(&bias_per_night, "Bias"),
+            darks: calibration(&dark_per_night, "Darks", InputKind::Dark),
+            bias: calibration(&bias_per_night, "Bias", InputKind::Bias),
         });
     }
     Ok(all)
@@ -728,6 +735,7 @@ mod tests {
         lights: Vec<u128>,
         flat: SettledPin,
         dark: SettledPin,
+        bias: SettledPin,
         meta: CaptureMetadata,
     }
 
@@ -757,6 +765,7 @@ mod tests {
             lights: lights.to_vec(),
             flat,
             dark,
+            bias: SettledPin::Declined,
             meta: meta("Ha", 300.0, "ASI2600MM"),
         }
     }
@@ -795,7 +804,7 @@ mod tests {
                         }
                     })
                     .collect();
-                for pin in [&session.flat, &session.dark] {
+                for pin in [&session.flat, &session.dark, &session.bias] {
                     for file in pin.target().into_iter().flat_map(|target| &target.files) {
                         let asset = file.asset_id.unwrap();
                         sources.insert(asset, source(&format!("cal-{}.fits", asset.as_u128())));
@@ -813,7 +822,7 @@ mod tests {
                     calibration: SettledCalibration {
                         dark: session.dark,
                         flat: session.flat,
-                        bias: SettledPin::Declined,
+                        bias: session.bias,
                     },
                 });
             }
@@ -912,6 +921,32 @@ mod tests {
         assert!(has_path(&paths, Path::new("GROUP_RedCat/Darks/cal-70.fits")));
         assert!(has_path(&paths, Path::new("GROUP_Esprit/Darks/cal-80.fits")));
         assert!(!paths.iter().any(|path| path.starts_with(Path::new("Darks"))));
+    }
+
+    /// PREP-FR-16, PREP-AC-38: a Project that mixes gain puts its darks in
+    /// a gain folder that ends in the exposure, and its bias in the gain
+    /// folder alone; offset, uniform here, names no folder.
+    #[test]
+    fn mixed_gain_puts_the_exposure_in_dark_folders_but_not_bias() {
+        let (first, second) = (date!(2026 - 10 - 12), date!(2026 - 10 - 13));
+        let mut high = session(1, first, &[10], raw(5, &[50], first), raw(7, &[70], first));
+        high.bias = raw(8, &[80], first);
+        let mut low = session(2, second, &[11], raw(6, &[60], second), raw(9, &[90], second));
+        low.bias = raw(4, &[40], second);
+        low.meta = CaptureMetadata { gain: Some(0.0), ..meta("Ha", 300.0, "ASI2600MM") };
+        let layout = layout(vec![("RedCat", vec![high, low])]);
+        let paths = plan_paths(&layout).unwrap();
+        for expected in [
+            "NIGHT_2026-10-12/Lights/Ha_GAIN_100_300s/light-10.fits",
+            "NIGHT_2026-10-13/Lights/Ha_GAIN_0_300s/light-11.fits",
+            "Darks/GAIN_100_300s/cal-70.fits",
+            "Darks/GAIN_0_300s/cal-90.fits",
+            "Bias/GAIN_100/cal-80.fits",
+            "Bias/GAIN_0/cal-40.fits",
+        ] {
+            assert!(has_path(&paths, Path::new(expected)), "{expected}: {paths:#?}");
+        }
+        assert!(!paths.iter().any(|path| path.to_string_lossy().contains("OFFSET_")));
     }
 
     #[test]

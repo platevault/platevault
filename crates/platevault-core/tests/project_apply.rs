@@ -104,8 +104,9 @@ async fn copies_place_every_entry_as_its_own_file_and_never_hard_link() {
     let second = names(&tree, "NIGHT_2026-10-14/Flats/Ha_GAIN_0/");
     assert_eq!(first.len(), 2, "{tree:#?}");
     assert_eq!(first, second);
-    assert_eq!(names(&tree, "Darks/GAIN_100/").len(), 2, "{tree:#?}");
-    assert_eq!(names(&tree, "Darks/GAIN_0/").len(), 2, "{tree:#?}");
+    // Darks add their exposure after the gain (PREP-AC-38).
+    assert_eq!(names(&tree, "Darks/GAIN_100_300s/").len(), 2, "{tree:#?}");
+    assert_eq!(names(&tree, "Darks/GAIN_0_300s/").len(), 2, "{tree:#?}");
 
     for entry in &tree {
         let path = world.view().join(entry);
