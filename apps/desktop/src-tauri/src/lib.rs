@@ -593,8 +593,19 @@ fn create_main_window(handle: &tauri::AppHandle) {
         return;
     };
 
-    let window =
-        WebviewWindowBuilder::from_config(handle, &config).and_then(WebviewWindowBuilder::build);
+    let builder = WebviewWindowBuilder::from_config(handle, &config);
+    // macOS WKWebView has no data-directory option and otherwise keeps
+    // `localStorage` in one per-user default store, so two instances with
+    // different `PV_DATA_DIR`s would share it. Key the store by that directory
+    // (a name-based UUID of its canonical path, stable across restarts). With
+    // no override (every real user) the default store is kept, so saved
+    // preferences stay where they are and need no migration.
+    #[cfg(target_os = "macos")]
+    let builder = builder.and_then(|builder| match crate::data_dir::resolve() {
+        Some(dir) => Ok(builder.data_store_identifier(library_shell::webview_store_id(&dir)?)),
+        None => Ok(builder),
+    });
+    let window = builder.and_then(WebviewWindowBuilder::build);
     match window {
         // Queued behind the window-state plugin's restore hook, which Tauri also
         // schedules with `run_on_main_thread` when it attaches the window.
