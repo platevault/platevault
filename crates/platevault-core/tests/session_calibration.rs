@@ -1191,6 +1191,7 @@ fn pinned_master(state: &PinState) -> Option<Uuid> {
 /// refused; Hide and Restore act on every version.
 #[cfg(unix)]
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
     const EARLY: &str = "2026-10-03/Ha_001.fits";
     const LATE: &str = "2026-10-06/Ha_001.fits";
@@ -1252,6 +1253,7 @@ async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
     let early_pin = early_flat().await;
 
     let versions = world.library.add_master_version(v1, v2).await.unwrap();
+    let v1_ref = InputRef::Master { master_id: v1, revision: versions[0].revision };
     let listed: Vec<_> = versions.iter().map(|version| (version.id, version.version_of)).collect();
     assert_eq!(listed, [(v1, None), (v2, Some(v1))], "both dated versions, in capture order");
     assert_eq!(
@@ -1286,6 +1288,12 @@ async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
         );
     }
 
+    let preview = world.catalog().calibration_input_use(&v1_ref).await.unwrap();
+    assert_eq!(
+        preview.sessions.iter().copied().collect::<std::collections::BTreeSet<_>>(),
+        [early.id, late.id].into_iter().collect(),
+        "the confirmation for v1 lists the pin on v2 that Hide releases"
+    );
     let released = world.library.hide_master(v2).await.unwrap();
     assert_eq!(
         released.iter().copied().collect::<std::collections::BTreeSet<_>>(),
@@ -1300,4 +1308,118 @@ async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
         world.library.master_versions(v1).await.unwrap().iter().map(|v| v.hidden).collect();
     assert_eq!(hidden, [false, false], "Restore brings every version back");
     assert_eq!(pinned_master(&early_flat().await), Some(v1), "3 Oct matches v1 again");
+
+    assert_eq!(pinned_master(&world.flat_of(late.id).await), Some(v2), "6 Oct takes v2 again");
+    hide_names_a_project_on_another_version(&world, &v1_ref, v2).await;
+}
+
+/// A Project whose recorded snapshot names only `other`, a version of
+/// `record`'s master: the confirmation for `record` names it and Hide refuses.
+#[cfg(unix)]
+async fn hide_names_a_project_on_another_version(world: &World, record: &InputRef, other: Uuid) {
+    use sqlx::Connection as _;
+    // A Project whose recorded snapshot names only `other`.
+    let project = Uuid::new_v4();
+    let snapshot = serde_json::json!({
+        "projectId": project,
+        "appliedGeneration": null,
+        "sessions": [{ "flat": { "masterId": other } }],
+    });
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, name, revision, created_at, updated_at) \
+         VALUES (?1, 'Late Ha', 1, '2026-10-20', '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+         VALUES (?1, NULL, ?2, '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .bind(snapshot.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let preview = world.catalog().calibration_input_use(record).await.unwrap();
+    let names: Vec<_> = preview.projects.iter().map(|used| used.name.as_str()).collect();
+    assert_eq!(names, ["Late Ha"], "the confirmation names the Project on another version");
+    let refused = world.library.hide_master(record.id()).await.unwrap_err();
+    assert!(
+        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("Late Ha")),
+        "{refused:?}"
+    );
+}
+
+/// CAL-FR-14, LIB-FR-26 (astro-plan-1dhpb review): Add version refuses
+/// settings neither master records (gain on darks, the optical train on
+/// flats) and two masters whose camera model names several cameras.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_version_needs_known_settings_and_one_camera() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    let stacked = |kind: &str, filter: Option<&str>, exposure: f64, night: &str| {
+        let mut master = meta(kind, filter, exposure, night);
+        master.stack_count = Some(30);
+        master
+    };
+    let no_gain =
+        |night: &str| CaptureMetadata { gain: None, ..stacked("DARK", None, 300.0, night) };
+    let no_train = |night: &str| CaptureMetadata {
+        telescope: None,
+        focal_length_mm: None,
+        ..stacked("FLAT", Some("Ha"), 2.0, night)
+    };
+    let ids = Box::pin(adopt_masters(
+        &world,
+        &[
+            ("stacks/g1/MasterDark.fits", "masters/g1/MasterDark.fits", no_gain("2026-09-20")),
+            ("stacks/g2/MasterDark.fits", "masters/g2/MasterDark.fits", no_gain("2026-10-05")),
+            ("stacks/t1/MasterFlat.fits", "masters/t1/MasterFlat.fits", no_train("2026-09-20")),
+            ("stacks/t2/MasterFlat.fits", "masters/t2/MasterFlat.fits", no_train("2026-10-05")),
+            (
+                "stacks/c1/MasterDark.fits",
+                "masters/c1/MasterDark.fits",
+                stacked("DARK", None, 300.0, "2026-09-20"),
+            ),
+            (
+                "stacks/c2/MasterDark.fits",
+                "masters/c2/MasterDark.fits",
+                stacked("DARK", None, 300.0, "2026-10-05"),
+            ),
+        ],
+    ))
+    .await;
+    for (master, version, reason) in [(ids[0], ids[1], "gain"), (ids[2], ids[3], "optical train")] {
+        let refused = world.library.add_master_version(master, version).await.unwrap_err();
+        assert!(
+            matches!(&refused, LibraryError::InvalidInput(message) if message.contains(reason)),
+            "a missing {reason} is unknown, not a match: {refused:?}"
+        );
+    }
+
+    // A second rig camera of the same model: neither master names its camera.
+    let twin = Camera {
+        id: Uuid::new_v4(),
+        model: "ASI2600MM".into(),
+        alias: Some("Second rig".into()),
+        no_darks: false,
+        no_bias: false,
+        revision: 0,
+    };
+    let mut first = world.catalog().cameras().await.unwrap().remove(0);
+    first.alias = Some("First rig".into());
+    world.catalog().save_cameras(&[first, twin]).await.unwrap();
+    let refused = world.library.add_master_version(ids[4], ids[5]).await.unwrap_err();
+    assert!(
+        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("several cameras")),
+        "two cameras of one model are not one master: {refused:?}"
+    );
 }

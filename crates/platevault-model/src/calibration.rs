@@ -818,21 +818,31 @@ pub fn master_version_mismatch(
         if !known(r.filter.as_ref(), c.filter.as_ref()) {
             return Some("filter");
         }
-        if r.telescope != c.telescope || r.focal_length_mm != c.focal_length_mm {
+        if !known(r.telescope.as_ref(), c.telescope.as_ref())
+            || !known(r.focal_length_mm.as_ref(), c.focal_length_mm.as_ref())
+        {
             return Some("optical train");
         }
         return None;
     }
-    if r.gain != c.gain {
+    if !known(r.gain.as_ref(), c.gain.as_ref()) {
         return Some("gain");
     }
-    if r.offset != c.offset {
+    if !known(r.offset.as_ref(), c.offset.as_ref()) {
         return Some("offset");
     }
+    // Readout mode is compared only when recorded (CAL-FR-21).
     if r.readout_mode != c.readout_mode {
         return Some("readout mode");
     }
-    if r.set_temperature_c != c.set_temperature_c {
+    // Darks match on set temperature; bias does not, so a bias needs only
+    // the same record.
+    let temperature = if record.kind == InputKind::Dark {
+        !known(r.set_temperature_c.as_ref(), c.set_temperature_c.as_ref())
+    } else {
+        r.set_temperature_c != c.set_temperature_c
+    };
+    if temperature {
         return Some("temperature");
     }
     if record.kind == InputKind::Dark

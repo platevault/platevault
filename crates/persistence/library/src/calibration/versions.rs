@@ -7,14 +7,15 @@
 //! moves no session; matching takes whichever version is closest to the
 //! lights (CAL-FR-21). Hide and Restore act on the whole record (CAL-FR-16).
 
-use platevault_model::{master_version_mismatch, AdoptedMaster, LibraryError};
+use platevault_model::{master_version_mismatch, AdoptedMaster, LibraryError, MatchCamera};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 use time::Date;
 use uuid::Uuid;
 
-use super::sessions::header_date;
+use super::sessions::{header_date, master_camera};
 use super::{load_master, master_from_row};
+use crate::rigs::cameras::load_cameras;
 use crate::{now, Catalog, Result};
 
 impl Catalog {
@@ -80,12 +81,27 @@ impl Catalog {
                     )));
                 }
             }
-            let cameras = (camera_of(conn, master_id).await?, camera_of(conn, version_id).await?);
-            if matches!(&cameras, (Some(a), Some(b)) if a != b) {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {version_id} differs from {master_id} in camera; \
-                     import it as a new master"
-                )));
+            let cameras = load_cameras(conn).await?;
+            let cameras = (
+                master_camera(conn, master_id, &cameras).await?,
+                master_camera(conn, version_id, &cameras).await?,
+            );
+            match cameras {
+                (MatchCamera::Known { camera_id: a }, MatchCamera::Known { camera_id: b })
+                    if a == b => {}
+                (MatchCamera::Unlinked, MatchCamera::Unlinked) => {}
+                (MatchCamera::Ambiguous, _) | (_, MatchCamera::Ambiguous) => {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "the rigs hold several cameras of this model; name the camera of \
+                         {master_id} and {version_id} before adding a version"
+                    )));
+                }
+                _ => {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "master {version_id} differs from {master_id} in camera; \
+                         import it as a new master"
+                    )));
+                }
             }
             sqlx::query(
                 "INSERT INTO adopted_master_versions (version_id, master_id, added_at) \
@@ -154,12 +170,4 @@ async fn has_versions(conn: &mut SqliteConnection, master_id: Uuid) -> Result<bo
             .fetch_optional(&mut *conn)
             .await?;
     Ok(found.is_some())
-}
-
-/// The physical camera recorded on a master (LIB-FR-26), when resolved.
-async fn camera_of(conn: &mut SqliteConnection, master_id: Uuid) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar("SELECT camera_id FROM adopted_masters WHERE id = ?1")
-        .bind(master_id.to_string())
-        .fetch_one(&mut *conn)
-        .await?)
 }

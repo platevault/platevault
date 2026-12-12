@@ -406,14 +406,16 @@ impl Catalog {
 
     /// Who uses a master or raw set (CAL-FR-16/17, provisional): the Projects
     /// of any lifecycle that hold a session pinned to it or recorded it in
-    /// their Closed snapshot, and the sessions pinned to it. Read-only.
+    /// their Closed snapshot, and the sessions pinned to it. For a master,
+    /// every version of its library master counts: the set Hide refuses on
+    /// and releases. Read-only.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn calibration_input_use(&self, input: &InputRef) -> Result<CalibrationInputUse> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let used = input_use(&mut snapshot, input).await?;
+        let used = record_input_use(&mut snapshot, input).await?;
         snapshot.rollback().await?;
         Ok(used)
     }
@@ -567,19 +569,17 @@ impl Catalog {
                 )));
             }
             let record = record_of(conn, master_id).await?;
-            let versions = record_versions(conn, record).await?;
-            let mut projects = BTreeSet::new();
-            for version in &versions {
-                let input = InputRef::Master { master_id: version.id, revision: version.revision };
-                let used = input_use(conn, &input).await?;
-                projects.extend(used.projects.into_iter().map(|project| project.name));
-            }
-            if !projects.is_empty() {
+            let input = InputRef::Master { master_id, revision: master.revision };
+            let used = record_input_use(conn, &input).await?;
+            if !used.projects.is_empty() {
+                let names: Vec<&str> =
+                    used.projects.iter().map(|project| project.name.as_str()).collect();
                 return Err(LibraryError::InvalidInput(format!(
                     "master {master_id} is used by the Project(s) {}",
-                    projects.into_iter().collect::<Vec<_>>().join(", ")
+                    names.join(", ")
                 )));
             }
+            let versions = record_versions(conn, record).await?;
             let at = now()?;
             let mut released = BTreeSet::new();
             for version in versions {
@@ -1478,29 +1478,18 @@ async fn master_side(
     cameras: &[Camera],
 ) -> Result<InputSide> {
     let master = load_master(conn, master_id).await?;
-    let row = sqlx::query(
-        "SELECT content_sha256, camera_id, camera_basis FROM adopted_masters WHERE id = ?1",
-    )
-    .bind(master_id.to_string())
-    .fetch_one(&mut *conn)
-    .await?;
-    let sha256: String = row.try_get("content_sha256")?;
-    let link = match (
-        row.try_get::<Option<String>, _>("camera_id")?,
-        row.try_get::<Option<String>, _>("camera_basis")?,
-    ) {
-        (Some(camera_id), Some(basis)) => {
-            Some(CameraLink { camera_id: parse_uuid(&camera_id)?, basis: from_text(&basis)? })
-        }
-        _ => None,
-    };
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
     let observed = &master.observed;
     let mut fingerprint = master.fingerprint.clone();
     fingerprint.content_sha256 = Some(sha256.clone());
     Ok(InputSide {
         captured: header_date(observed.date_obs.as_deref())
             .or_else(|| header_date(observed.date_local.as_deref())),
-        camera: match_camera(cameras, link, observed.camera.as_deref()),
+        camera: master_camera(conn, master_id, cameras).await?,
         rig_version_id: None,
         rotator_deg: vec![observed.mechanical_rotation_deg],
         files: vec![PinnedFile { asset_id: None, sha256, fingerprint }],
@@ -1822,6 +1811,64 @@ async fn input_use(conn: &mut SqliteConnection, input: &InputRef) -> Result<Cali
         projects,
         sessions: sessions.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?,
     })
+}
+
+/// Who uses `input`; for a master, every version of its library master
+/// (CAL-FR-16), so Hide's confirmation lists each Project it refuses on and
+/// each pin it releases. An unknown master reads as unused.
+async fn record_input_use(
+    conn: &mut SqliteConnection,
+    input: &InputRef,
+) -> Result<CalibrationInputUse> {
+    let InputRef::Master { master_id, .. } = input else {
+        return input_use(conn, input).await;
+    };
+    let record: Option<String> =
+        sqlx::query_scalar("SELECT master_id FROM adopted_master_versions WHERE version_id = ?1")
+            .bind(master_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    let record = record.map(|id| parse_uuid(&id)).transpose()?.unwrap_or(*master_id);
+    let versions = record_versions(conn, record).await?;
+    if versions.is_empty() {
+        return input_use(conn, input).await;
+    }
+    let mut projects = BTreeMap::new();
+    let mut sessions = BTreeSet::new();
+    for version in versions {
+        let input = InputRef::Master { master_id: version.id, revision: version.revision };
+        let used = input_use(conn, &input).await?;
+        for project in used.projects {
+            projects.entry(project.project_id).or_insert(project);
+        }
+        sessions.extend(used.sessions);
+    }
+    let mut projects: Vec<_> = projects.into_values().collect();
+    projects.sort_by(|a, b| (&a.name, a.project_id).cmp(&(&b.name, b.project_id)));
+    Ok(CalibrationInputUse { projects, sessions: sessions.into_iter().collect() })
+}
+
+/// The camera a master names (LIB-FR-26), resolved as matching resolves it.
+pub(super) async fn master_camera(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    cameras: &[Camera],
+) -> Result<MatchCamera> {
+    let master = load_master(conn, master_id).await?;
+    let row = sqlx::query("SELECT camera_id, camera_basis FROM adopted_masters WHERE id = ?1")
+        .bind(master_id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    let link = match (
+        row.try_get::<Option<String>, _>("camera_id")?,
+        row.try_get::<Option<String>, _>("camera_basis")?,
+    ) {
+        (Some(camera_id), Some(basis)) => {
+            Some(CameraLink { camera_id: parse_uuid(&camera_id)?, basis: from_text(&basis)? })
+        }
+        _ => None,
+    };
+    Ok(match_camera(cameras, link, master.observed.camera.as_deref()))
 }
 
 async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<Vec<Uuid>> {
