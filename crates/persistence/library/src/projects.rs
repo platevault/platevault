@@ -14,13 +14,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use platevault_model::{
     builtin_goal_templates, validate_goals, validate_project_name, validate_rigs,
     validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
-    CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity, GoalInput,
-    GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
+    CaptureMetadata, DeadlineRule, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity,
+    GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
     LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
     MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal,
     ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
     ProjectViewSettings, QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision,
-    SubjectInput, Units,
+    SubjectDeadline, SubjectInput, Units,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -151,11 +151,40 @@ impl Catalog {
         Ok(project)
     }
 
+    /// Set or clear the deadline of `target_id`'s subject (PRJ-FR-23).
+    ///
+    /// # Errors
+    /// `Conflict` for a stale revision; `NotFound` for an unknown Project or a
+    /// Target that is no subject; `InvalidInput` for a season that ends before
+    /// it starts, or a Project that is not open.
+    pub async fn set_subject_deadline(
+        &self,
+        id: Uuid,
+        expected: Revision,
+        target_id: Uuid,
+        deadline: Option<SubjectDeadline>,
+    ) -> Result<Project> {
+        deadline.as_ref().map(SubjectDeadline::validate).transpose()?;
+        let project = write_txn!(self, |conn| {
+            let next = next_project_revision(conn, id, expected).await?;
+            let Some(subject) = subject_ids(conn, id).await?.get(&target_id).copied() else {
+                return Err(not_a_subject(id, target_id));
+            };
+            write_deadline(conn, subject, deadline).await?;
+            commit_revision(conn, id, next).await?;
+            load_project(conn, id).await?
+        });
+        Ok(project)
+    }
+
     /// Copy a built-in or user template's values into the goals of one
     /// subject: of the mosaic panel group `group_id`, or the subject's own
     /// goals when `None`. A copied value replaces the same goal's value and
     /// adds the others; the Project keeps no link to the template. Templates
-    /// are never filtered by rig.
+    /// are never filtered by rig. A template's deadline rule sets the
+    /// subject's deadline (PRJ-FR-23): its "Finish by" night, or for a season
+    /// rule `season`, the Target's season window the caller read; `None` there
+    /// (visible all year) clears it. A template without a rule leaves it.
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `NotFound` for an unknown Project,
@@ -168,12 +197,21 @@ impl Catalog {
         template_id: Uuid,
         target_id: Uuid,
         group_id: Option<Uuid>,
+        season: Option<SubjectDeadline>,
     ) -> Result<Project> {
         let project = write_txn!(self, |conn| {
             let next = next_project_revision(conn, id, expected).await?;
             let template = load_template(conn, template_id).await?;
-            if !subject_ids(conn, id).await?.contains_key(&target_id) {
+            let Some(subject) = subject_ids(conn, id).await?.get(&target_id).copied() else {
                 return Err(not_a_subject(id, target_id));
+            };
+            match template.deadline {
+                None => {}
+                Some(DeadlineRule::FinishBy { night }) => {
+                    write_deadline(conn, subject, Some(SubjectDeadline::FinishBy { night }))
+                        .await?;
+                }
+                Some(DeadlineRule::Season) => write_deadline(conn, subject, season).await?,
             }
             let mut goals = goal_inputs(conn, id).await?;
             for goal in &template.goals {
@@ -304,10 +342,11 @@ impl Catalog {
     /// `PersistenceFailure` when the catalog cannot be read.
     pub async fn goal_templates(&self) -> Result<Vec<GoalTemplate>> {
         let mut conn = self.reader().await?;
-        let rows =
-            sqlx::query("SELECT id, name, goals, revision FROM goal_templates ORDER BY name, id")
-                .fetch_all(&mut *conn)
-                .await?;
+        let rows = sqlx::query(
+            "SELECT id, name, goals, revision, deadline FROM goal_templates ORDER BY name, id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
         let mut templates = builtin_goal_templates();
         for row in &rows {
             templates.push(template_from_row(row)?);
@@ -341,16 +380,17 @@ impl Catalog {
                 (Some(_), current) => next_revision(id, current, expected, "goal template")?,
             };
             sqlx::query(
-                "INSERT INTO goal_templates (id, name, goals, revision, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
-                 goals = excluded.goals, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
+                "INSERT INTO goal_templates (id, name, goals, revision, updated_at, deadline) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET \
+                 name = excluded.name, goals = excluded.goals, revision = excluded.revision, \
+                 updated_at = excluded.updated_at, deadline = excluded.deadline",
             )
             .bind(id.to_string())
             .bind(input.name.trim())
             .bind(to_json(&goals)?)
             .bind(db_revision(next)?)
             .bind(now()?)
+            .bind(input.deadline.as_ref().map(to_json).transpose()?)
             .execute(&mut *conn)
             .await?;
             load_template(conn, id).await?
@@ -747,11 +787,12 @@ async fn load_template(conn: &mut SqliteConnection, id: Uuid) -> Result<GoalTemp
     if let Some(builtin) = builtin_goal_templates().into_iter().find(|template| template.id == id) {
         return Ok(builtin);
     }
-    let row = sqlx::query("SELECT id, name, goals, revision FROM goal_templates WHERE id = ?1")
-        .bind(id.to_string())
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
+    let row =
+        sqlx::query("SELECT id, name, goals, revision, deadline FROM goal_templates WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| LibraryError::NotFound(format!("goal template {id}")))?;
     template_from_row(&row)
 }
 
@@ -762,7 +803,52 @@ fn template_from_row(row: &SqliteRow) -> Result<GoalTemplate> {
         builtin: false,
         revision: revision(row.try_get("revision")?)?,
         goals: from_json(&row.try_get::<String, _>("goals")?)?,
+        deadline: optional_json(row)?,
     })
+}
+
+/// The row's `deadline` JSON, absent when NULL.
+fn optional_json<T: serde::de::DeserializeOwned>(row: &SqliteRow) -> Result<Option<T>> {
+    row.try_get::<Option<String>, _>("deadline")?.as_deref().map(from_json).transpose()
+}
+
+/// Store `subject`'s deadline; `None` clears it.
+async fn write_deadline(
+    conn: &mut SqliteConnection,
+    subject: Uuid,
+    deadline: Option<SubjectDeadline>,
+) -> Result<()> {
+    sqlx::query("UPDATE project_subjects SET deadline = ?2 WHERE id = ?1")
+        .bind(subject.to_string())
+        .bind(deadline.as_ref().map(to_json).transpose()?)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Give `project`, a duplicate of `source`, the subjects of `source` with
+/// their deadlines.
+async fn copy_subjects(conn: &mut SqliteConnection, project: Uuid, source: &Project) -> Result<()> {
+    write_subjects(conn, project, &subject_inputs(source)).await?;
+    let copies = subject_ids(conn, project).await?;
+    for subject in &source.subjects {
+        if let Some(&copy) = copies.get(&subject.target_id) {
+            write_deadline(conn, copy, subject.deadline).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Version 35 to 36: add the subject deadline and the goal template's
+/// deadline rule (PRJ-FR-23), both unset.
+pub async fn upgrade_from_35(conn: &mut SqliteConnection) -> Result<()> {
+    for statement in [
+        "ALTER TABLE project_subjects ADD COLUMN deadline TEXT",
+        "ALTER TABLE goal_templates ADD COLUMN deadline TEXT",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
+    Ok(())
 }
 
 /// [`Catalog::list_projects`] in the caller's transaction.
@@ -912,7 +998,7 @@ pub async fn load_project(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
 
 async fn load_subjects(conn: &mut SqliteConnection, project: Uuid) -> Result<Vec<ProjectSubject>> {
     let rows = sqlx::query(
-        "SELECT s.id, s.target_id, t.designation, s.name FROM project_subjects s \
+        "SELECT s.id, s.target_id, t.designation, s.name, s.deadline FROM project_subjects s \
          JOIN targets t ON t.id = s.target_id WHERE s.project_id = ?1 ORDER BY s.position",
     )
     .bind(project.to_string())
@@ -925,6 +1011,7 @@ async fn load_subjects(conn: &mut SqliteConnection, project: Uuid) -> Result<Vec
                 target_id: parse_uuid(&row.try_get::<String, _>("target_id")?)?,
                 designation: row.try_get("designation")?,
                 name: row.try_get("name")?,
+                deadline: optional_json(row)?,
             })
         })
         .collect()
@@ -1434,7 +1521,7 @@ impl Catalog {
             if request.settings {
                 copy_view_settings(conn, id, &desired.settings).await?;
             }
-            write_subjects(conn, id, &subject_inputs(&source)).await?;
+            copy_subjects(conn, id, &source).await?;
             write_rigs(conn, id, &source.rig_ids).await?;
             let goal_groups: BTreeSet<Uuid> = if request.goals {
                 source.goals.iter().filter_map(|goal| goal.group_id).collect()

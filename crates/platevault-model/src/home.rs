@@ -102,6 +102,9 @@ pub struct HomeProject {
     /// How many changes wait for the next Apply.
     pub pending_changes: u64,
     pub next: NextAction,
+    /// The fewest nights left of a subject's open deadline (PRJ-FR-23);
+    /// absent when no subject has one open.
+    pub nights_left: Option<u32>,
 }
 
 /// One row of the Projects list (PRJ-FR-32): the Project's summary and, for

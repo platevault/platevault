@@ -375,7 +375,7 @@ export const commands = {
 	 *  confirmed Target or rig; `Conflict` for a session changed since it was
 	 *  read; `NotFound` for an unknown session, Target or rig.
 	 */
-	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput, targetId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input, targetId })),
+	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput, targetId: string) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input, targetId })),
 	/**
 	 *  What Add to Project would add for the session, with the note naming a rig
 	 *  it adds. Nothing is saved.
@@ -396,7 +396,7 @@ export const commands = {
 	 *  blocker, such as the calibration kinds to choose first, or for a session
 	 *  with no confirmed Target or rig or one the Project already holds.
 	 */
-	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number, targetId: string, addsSubject: boolean) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision, targetId, addsSubject })),
+	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number, targetId: string, addsSubject: boolean) => typedError<ProjectAdded_Serialize, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision, targetId, addsSubject })),
 	/**
 	 *  Create an open Project at revision 1 with its subjects (the Target it was
 	 *  opened from first), rigs and goals. Writes only Project rows.
@@ -405,14 +405,14 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or goal scope; `NotFound` for an unsaved
 	 *  Target, unknown equipment or a goal naming a Target or panel not listed.
 	 */
-	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
+	projectCreate: (name: string, notes: string | null, subjects: SubjectInput[], rigIds: string[], goals: GoalInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_create", { name, notes, subjects, rigIds, goals })),
 	/**
 	 *  Read a Project, including its subjects, rigs, goals and current lifecycle.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unknown Project; catalog errors.
 	 */
-	projectGet: (projectId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_get", { projectId })),
+	projectGet: (projectId: string) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_get", { projectId })),
 	/**
 	 *  Replace the Project's name and notes.
 	 * 
@@ -420,7 +420,7 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project;
 	 *  `InvalidInput` for a blank name.
 	 */
-	projectUpdate: (projectId: string, expectedRevision: number, name: string, notes: string | null) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_update", { projectId, expectedRevision, name, notes })),
+	projectUpdate: (projectId: string, expectedRevision: number, name: string, notes: string | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_update", { projectId, expectedRevision, name, notes })),
 	/**
 	 *  Replace the subject list; a listed Target keeps its subject and an omitted
 	 *  subject is removed with its goals kept hidden, which return when its Target
@@ -431,7 +431,7 @@ export const commands = {
 	 *  unsaved Target; `InvalidInput` for an invalid subject list or for removing a
 	 *  subject a held session joined on.
 	 */
-	projectSetSubjects: (projectId: string, expectedRevision: number, subjects: SubjectInput[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_subjects", { projectId, expectedRevision, subjects })),
+	projectSetSubjects: (projectId: string, expectedRevision: number, subjects: SubjectInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_subjects", { projectId, expectedRevision, subjects })),
 	/**
 	 *  Replace the rig list. Suggestions follow; no held session changes.
 	 * 
@@ -440,7 +440,7 @@ export const commands = {
 	 *  equipment; `InvalidInput` for a repeated rig, or for removing a rig a group
 	 *  of the Project is on. An empty list is accepted while the Project is edited.
 	 */
-	projectSetRigs: (projectId: string, expectedRevision: number, rigIds: string[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_rigs", { projectId, expectedRevision, rigIds })),
+	projectSetRigs: (projectId: string, expectedRevision: number, rigIds: string[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_rigs", { projectId, expectedRevision, rigIds })),
 	/**
 	 *  Replace the goal list; a goal names its subject Target and, for a mosaic
 	 *  panel, its panel group.
@@ -450,10 +450,12 @@ export const commands = {
 	 *  that is no subject or an unknown group; `InvalidInput` for an invalid or
 	 *  repeated goal or a group that is not a mosaic panel.
 	 */
-	projectSetGoals: (projectId: string, expectedRevision: number, goals: GoalInput[]) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_set_goals", { projectId, expectedRevision, goals })),
+	projectSetGoals: (projectId: string, expectedRevision: number, goals: GoalInput[]) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_goals", { projectId, expectedRevision, goals })),
 	/**
 	 *  Copy a template's values into one subject's goals: of the mosaic panel group
-	 *  `group_id`, or the subject's own goals when it is absent. The template list
+	 *  `group_id`, or the subject's own goals when it is absent, and its deadline
+	 *  rule into the subject's deadline, a "Season" rule as the Target's season
+	 *  window from tonight at the default site (PRJ-FR-23). The template list
 	 *  never depends on a rig.
 	 * 
 	 *  # Errors
@@ -461,7 +463,34 @@ export const commands = {
 	 *  or group, or a Target that is no subject; `InvalidInput` for a group that is
 	 *  not a mosaic panel.
 	 */
-	projectApplyGoalTemplate: (projectId: string, expectedRevision: number, templateId: string, targetId: string, groupId: string | null) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_apply_goal_template", { projectId, expectedRevision, templateId, targetId, groupId })),
+	projectApplyGoalTemplate: (projectId: string, expectedRevision: number, templateId: string, targetId: string, groupId: string | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_apply_goal_template", { projectId, expectedRevision, templateId, targetId, groupId })),
+	/**
+	 *  Set or clear one subject's "Finish by" night or season window (PRJ-FR-23).
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; `NotFound` for an unknown Project or a
+	 *  Target that is no subject; `InvalidInput` for a season that ends before it
+	 *  starts.
+	 */
+	projectSetSubjectDeadline: (projectId: string, expectedRevision: number, targetId: string, deadline: 
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never } | null) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_subject_deadline", { projectId, expectedRevision, targetId, deadline })),
+	/**
+	 *  The Target's season window from tonight at the default site, which the
+	 *  subject editor pre-fills; `None` for a Target never visible or visible all
+	 *  year (PRJ-FR-23).
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` without a default site or for a Target without a usable
+	 *  position; `NotFound` for an unknown Target.
+	 */
+	targetSeasonWindow: (targetId: string) => typedError<
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never } | null, ErrorResponse>(__TAURI_INVOKE("target_season_window", { targetId })),
 	/**
 	 *  Project summaries by name, optionally only those with `target_id` as a
 	 *  subject. Projects Wrap up closed (Closing, Closed, Archived) are listed only
@@ -497,7 +526,7 @@ export const commands = {
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	goalTemplateList: () => typedError<GoalTemplate[], ErrorResponse>(__TAURI_INVOKE("goal_template_list")),
+	goalTemplateList: () => typedError<GoalTemplate_Serialize[], ErrorResponse>(__TAURI_INVOKE("goal_template_list")),
 	/**
 	 *  Create (`id` absent) or update a user template by CAS. No Project changes.
 	 * 
@@ -505,7 +534,7 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or a built-in id; `NotFound` for an
 	 *  unknown id; `Conflict` for a stale revision.
 	 */
-	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], expectedRevision: number | null) => typedError<GoalTemplate, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, expectedRevision })),
+	goalTemplateSave: (id: string | null, name: string, goals: GoalSpec[], deadline: { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never } | null, expectedRevision: number | null) => typedError<GoalTemplate_Serialize, ErrorResponse>(__TAURI_INVOKE("goal_template_save", { id, name, goals, deadline, expectedRevision })),
 	/**
 	 *  Delete a user template; Projects keep the values copied from it.
 	 * 
@@ -521,7 +550,7 @@ export const commands = {
 	 *  `NotFound` for an unknown Project; `PersistenceFailure` when the catalog
 	 *  cannot be read.
 	 */
-	projectProgress: (projectId: string) => typedError<ProjectProgress, ErrorResponse>(__TAURI_INVOKE("project_progress", { projectId })),
+	projectProgress: (projectId: string) => typedError<ProjectProgress_Serialize, ErrorResponse>(__TAURI_INVOKE("project_progress", { projectId })),
 	/**
 	 *  The Sessions step: what the Project holds, the keywords in effect, each
 	 *  group's folder and panel-map outline, the pending changes and the
@@ -829,7 +858,7 @@ export const commands = {
 	 *  the admission rule refuses now, naming its blockers; `Conflict` for a
 	 *  session regrouped since; `NotFound` for an unknown Project.
 	 */
-	projectDuplicate: (request: DuplicateRequest) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_duplicate", { request })),
+	projectDuplicate: (request: DuplicateRequest) => typedError<Project_Serialize, ErrorResponse>(__TAURI_INVOKE("project_duplicate", { request })),
 	/**
 	 *  Reopen `step` from the step strip: it and the later steps are no longer
 	 *  recorded, until the Project is closed. Returns where Wrap up stands then.
@@ -4583,6 +4612,63 @@ export type DarknessWindow_Serialize = {
 	endLocal: string,
 };
 
+/**  A subject's deadline seen from tonight. */
+export type DeadlineProgress = DeadlineProgress_Serialize | DeadlineProgress_Deserialize;
+
+/**  A subject's deadline seen from tonight. */
+export type DeadlineProgress_Deserialize = {
+	deadline: SubjectDeadline_Deserialize,
+	state: DeadlineState,
+	/**
+	 *  Nights left to image in it, tonight and the last night included; an
+	 *  upcoming season counts all its nights; 0 once passed.
+	 */
+	nightsLeft: number,
+	/**  Nights until an upcoming season opens; 0 otherwise. */
+	opensIn: number,
+};
+
+/**  A subject's deadline seen from tonight. */
+export type DeadlineProgress_Serialize = {
+	deadline: SubjectDeadline_Serialize,
+	state: DeadlineState,
+	/**
+	 *  Nights left to image in it, tonight and the last night included; an
+	 *  upcoming season counts all its nights; 0 once passed.
+	 */
+	nightsLeft: number,
+	/**  Nights until an upcoming season opens; 0 otherwise. */
+	opensIn: number,
+};
+
+/**
+ *  How a goal template sets a subject's deadline when applied: a fixed
+ *  "Finish by" night, or the season, pre-filled from the subject Target's
+ *  visibility then. A Target visible all year gets no season window.
+ */
+export type DeadlineRule = DeadlineRule_Serialize | DeadlineRule_Deserialize;
+
+/**
+ *  How a goal template sets a subject's deadline when applied: a fixed
+ *  "Finish by" night, or the season, pre-filled from the subject Target's
+ *  visibility then. A Target visible all year gets no season window.
+ */
+export type DeadlineRule_Deserialize = { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never };
+
+/**
+ *  How a goal template sets a subject's deadline when applied: a fixed
+ *  "Finish by" night, or the season, pre-filled from the subject Target's
+ *  visibility then. A Target visible all year gets no season window.
+ */
+export type DeadlineRule_Serialize = { kind: "finish_by"; night: string } | ({ kind: "season" }) & { night?: never };
+
+/**  Where tonight stands in a subject's deadline. */
+export type DeadlineState = 
+/**  A season that opens after tonight. */
+"upcoming" | "open" | 
+/**  Its last night is before tonight. */
+"passed";
+
 /**  Who set a kind to No. The No choice needs no reason. */
 export type DeclineOrigin = "user" | 
 /**  The camera's "Don't use darks" or "Don't use bias" default. */
@@ -5384,6 +5470,8 @@ export type GoalGrade_Deserialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Deserialize | null,
+	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
+	deadline: DeadlineProgress_Deserialize | null,
 };
 
 /**  One unfinished goal graded for one night. */
@@ -5408,6 +5496,8 @@ export type GoalGrade_Serialize = {
 	 *  absent when the goal is not good or marginal.
 	 */
 	window: ObservingWindow_Serialize | null,
+	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
+	deadline: DeadlineProgress_Serialize | null,
 };
 
 /**
@@ -5483,12 +5573,34 @@ export type GoalTally = {
 };
 
 /**  A built-in or user goal template. Applying it copies its values. */
-export type GoalTemplate = {
+export type GoalTemplate = GoalTemplate_Serialize | GoalTemplate_Deserialize;
+
+/**  A built-in or user goal template. Applying it copies its values. */
+export type GoalTemplate_Deserialize = {
 	id: string,
 	name: string,
 	builtin: boolean,
 	revision: number,
 	goals: GoalSpec[],
+	/**
+	 *  The deadline applying it sets on the subject; `None` leaves the
+	 *  subject's own (PRJ-FR-23).
+	 */
+	deadline: DeadlineRule_Deserialize | null,
+};
+
+/**  A built-in or user goal template. Applying it copies its values. */
+export type GoalTemplate_Serialize = {
+	id: string,
+	name: string,
+	builtin: boolean,
+	revision: number,
+	goals: GoalSpec[],
+	/**
+	 *  The deadline applying it sets on the subject; `None` leaves the
+	 *  subject's own (PRJ-FR-23).
+	 */
+	deadline: DeadlineRule_Serialize | null,
 };
 
 /**
@@ -5590,7 +5702,10 @@ export type HomeDashboard_Deserialize = {
 	topLine: SessionFilterCounts,
 	/**  1. Import, New Project and Plan tonight. */
 	actions: HomeAction[],
-	/**  2. The open Projects by name (PRJ-FR-32). */
+	/**
+	 *  2. Open work: the open Projects, those with a subject's deadline open
+	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
+	 */
 	projects: HomeProject[],
 	/**  3. New sessions needing work. */
 	newSessions: NewSessions,
@@ -5615,7 +5730,10 @@ export type HomeDashboard_Serialize = {
 	topLine: SessionFilterCounts,
 	/**  1. Import, New Project and Plan tonight. */
 	actions: HomeAction[],
-	/**  2. The open Projects by name (PRJ-FR-32). */
+	/**
+	 *  2. Open work: the open Projects, those with a subject's deadline open
+	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
+	 */
 	projects: HomeProject[],
 	/**  3. New sessions needing work. */
 	newSessions: NewSessions,
@@ -5649,6 +5767,11 @@ export type HomeProject = {
 	/**  How many changes wait for the next Apply. */
 	pendingChanges: number,
 	next: NextAction,
+	/**
+	 *  The fewest nights left of a subject's open deadline (PRJ-FR-23);
+	 *  absent when no subject has one open.
+	 */
+	nightsLeft: number | null,
 };
 
 /**  A Sessions row with its one-click actions. */
@@ -8255,31 +8378,29 @@ export type ProfileKind =
  *  A Project as committed. It has no capture-site field; its sessions keep their
  *  own sites.
  */
-export type Project = {
-	id: string,
-	name: string,
-	notes: string | null,
-	/**  Open until Wrap up closes it (PRJ-FR-32); there is no Reopen. */
-	lifecycle: ProjectLifecycle,
-	/**  When Close project… confirmed; set exactly when not open. */
-	closedAt: string | null,
-	revision: number,
-	createdAt: string,
-	updatedAt: string,
-	/**  In order; each Target once. */
-	subjects: ProjectSubject[],
-	/**  The rigs (saved equipment) taking part, in order. */
-	rigIds: string[],
-	/**  In order. */
-	goals: ProjectGoal[],
+export type Project = Project_Serialize | Project_Deserialize;
+
+/**
+ *  The committed Project holding the session a row's Add to Project added,
+ *  and the subject and rig it added with it.
+ */
+export type ProjectAdded = ProjectAdded_Serialize | ProjectAdded_Deserialize;
+
+/**
+ *  The committed Project holding the session a row's Add to Project added,
+ *  and the subject and rig it added with it.
+ */
+export type ProjectAdded_Deserialize = {
+	project: Project_Deserialize,
+	addition: ProjectAddition,
 };
 
 /**
  *  The committed Project holding the session a row's Add to Project added,
  *  and the subject and rig it added with it.
  */
-export type ProjectAdded = {
-	project: Project,
+export type ProjectAdded_Serialize = {
+	project: Project_Serialize,
 	addition: ProjectAddition,
 };
 
@@ -8625,11 +8746,32 @@ export type ProjectPlanning_Serialize = {
 };
 
 /**  A Project's goal progress, in goal order, and its warnings at its revision. */
-export type ProjectProgress = {
+export type ProjectProgress = ProjectProgress_Serialize | ProjectProgress_Deserialize;
+
+/**  A Project's goal progress, in goal order, and its warnings at its revision. */
+export type ProjectProgress_Deserialize = {
 	projectId: string,
 	revision: number,
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
+	/**
+	 *  Each subject with a deadline, in subject order, seen from tonight at
+	 *  the default site (PRJ-FR-23).
+	 */
+	deadlines: SubjectDeadlineProgress_Deserialize[],
+};
+
+/**  A Project's goal progress, in goal order, and its warnings at its revision. */
+export type ProjectProgress_Serialize = {
+	projectId: string,
+	revision: number,
+	goals: GoalProgress[],
+	warnings: ProjectWarning[],
+	/**
+	 *  Each subject with a deadline, in subject order, seen from tonight at
+	 *  the default site (PRJ-FR-23).
+	 */
+	deadlines: SubjectDeadlineProgress_Serialize[],
 };
 
 /**
@@ -8665,11 +8807,26 @@ export type ProjectSessionMember = {
 export type ProjectStep = "sessions" | "view";
 
 /**  A stored subject; `designation` is its Target's current designation. */
-export type ProjectSubject = {
+export type ProjectSubject = ProjectSubject_Serialize | ProjectSubject_Deserialize;
+
+/**  A stored subject; `designation` is its Target's current designation. */
+export type ProjectSubject_Deserialize = {
 	id: string,
 	targetId: string,
 	designation: string,
 	name: string | null,
+	/**  Its optional "Finish by" night or season window (PRJ-FR-23). */
+	deadline: SubjectDeadline_Deserialize | null,
+};
+
+/**  A stored subject; `designation` is its Target's current designation. */
+export type ProjectSubject_Serialize = {
+	id: string,
+	targetId: string,
+	designation: string,
+	name: string | null,
+	/**  Its optional "Finish by" night or season window (PRJ-FR-23). */
+	deadline: SubjectDeadline_Serialize | null,
 };
 
 /**
@@ -8768,6 +8925,52 @@ export type ProjectWork = {
 	/**  How many changes wait for the next Apply. */
 	pendingChanges: number,
 	next: NextAction,
+};
+
+/**
+ *  A Project as committed. It has no capture-site field; its sessions keep their
+ *  own sites.
+ */
+export type Project_Deserialize = {
+	id: string,
+	name: string,
+	notes: string | null,
+	/**  Open until Wrap up closes it (PRJ-FR-32); there is no Reopen. */
+	lifecycle: ProjectLifecycle,
+	/**  When Close project… confirmed; set exactly when not open. */
+	closedAt: string | null,
+	revision: number,
+	createdAt: string,
+	updatedAt: string,
+	/**  In order; each Target once. */
+	subjects: ProjectSubject_Deserialize[],
+	/**  The rigs (saved equipment) taking part, in order. */
+	rigIds: string[],
+	/**  In order. */
+	goals: ProjectGoal[],
+};
+
+/**
+ *  A Project as committed. It has no capture-site field; its sessions keep their
+ *  own sites.
+ */
+export type Project_Serialize = {
+	id: string,
+	name: string,
+	notes: string | null,
+	/**  Open until Wrap up closes it (PRJ-FR-32); there is no Reopen. */
+	lifecycle: ProjectLifecycle,
+	/**  When Close project… confirmed; set exactly when not open. */
+	closedAt: string | null,
+	revision: number,
+	createdAt: string,
+	updatedAt: string,
+	/**  In order; each Target once. */
+	subjects: ProjectSubject_Serialize[],
+	/**  The rigs (saved equipment) taking part, in order. */
+	rigIds: string[],
+	/**  In order. */
+	goals: ProjectGoal[],
 };
 
 export type Provenance = { source: "seed"; dataset: string } | { source: "user" } | { source: "provider"; name: string; id: string | null } | { source: "observed"; fields: string[] } | { source: "inferred"; rule: string };
@@ -10308,6 +10511,36 @@ export type Stretch = { kind: "linear"; black: number | null; white: number | nu
 
 /**  Which stretch was requested. */
 export type StretchKind = "linear" | "mtf" | "auto";
+
+/**  A subject's deadline. */
+export type SubjectDeadline = SubjectDeadline_Serialize | SubjectDeadline_Deserialize;
+
+/**  One subject's deadline seen from tonight. */
+export type SubjectDeadlineProgress = SubjectDeadlineProgress_Serialize | SubjectDeadlineProgress_Deserialize;
+
+/**  One subject's deadline seen from tonight. */
+export type SubjectDeadlineProgress_Deserialize = {
+	subjectId: string,
+} & DeadlineProgress_Deserialize;
+
+/**  One subject's deadline seen from tonight. */
+export type SubjectDeadlineProgress_Serialize = {
+	subjectId: string,
+} & DeadlineProgress_Serialize;
+
+/**  A subject's deadline. */
+export type SubjectDeadline_Deserialize = 
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never };
+
+/**  A subject's deadline. */
+export type SubjectDeadline_Serialize = 
+/**  Finish by this night. */
+({ kind: "finish_by"; night: string }) & { from?: never; to?: never } | 
+/**  The season the Target is visible in, from one night to another. */
+({ kind: "season"; from: string; to: string }) & { night?: never };
 
 /**
  *  One subject's gaps: the subject-level goals and, for a mosaic, every

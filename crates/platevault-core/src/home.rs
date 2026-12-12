@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::goal_grades::HomePlanningUnavailable;
 use crate::library::{InventoryProbe, Library};
 use crate::project_progress::progress_method;
+use crate::subject_deadline::deadline_night;
 use crate::tonight::{Tonight, TonightQuery};
 use crate::ObservingSite;
 use crate::{
@@ -44,7 +45,8 @@ pub struct HomeDashboard {
     pub top_line: SessionFilterCounts,
     /// 1. Import, New Project and Plan tonight.
     pub actions: Vec<HomeAction>,
-    /// 2. The open Projects by name (PRJ-FR-32).
+    /// 2. Open work: the open Projects, those with a subject's deadline open
+    ///    first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
     pub projects: Vec<HomeProject>,
     /// 3. New sessions needing work.
     pub new_sessions: NewSessions,
@@ -188,6 +190,7 @@ impl Library {
         } else {
             self.tonight(tonight).await?
         };
+        let night = deadline_night(catalog.default_site().await?.as_ref())?;
         let mut projects = Vec::new();
         let mut unreviewed = Vec::new();
         let mut ready_to_add = Vec::new();
@@ -199,13 +202,22 @@ impl Library {
                 status.entry(target).or_default().push(goal);
             }
             let next = next_action(&reads, |target| tonight.has_window(target));
+            let nights_left = reads
+                .project
+                .subjects
+                .iter()
+                .filter_map(|subject| subject.deadline?.progress(night).urgency())
+                .min();
             projects.push(HomeProject {
                 project: summary,
                 pending_changes: reads.pending_changes,
                 next,
                 goals: reads.goals,
+                nights_left,
             });
         }
+        // Stable, so Projects without an open deadline keep their name order.
+        projects.sort_by_key(|project| project.nights_left.unwrap_or(u32::MAX));
         let target_status = status
             .into_iter()
             .map(|((designation, target_id), goals)| TargetStatus { target_id, designation, goals })

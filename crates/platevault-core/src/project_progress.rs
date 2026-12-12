@@ -19,7 +19,10 @@ use uuid::Uuid;
 
 use crate::calibration::{exposure_mismatch, Rules};
 use crate::library::Library;
-use crate::{LibraryError, MeasurementMethod, ProjectProgress, ProjectWarning};
+use crate::subject_deadline::deadline_night;
+use crate::{
+    LibraryError, MeasurementMethod, ProjectProgress, ProjectWarning, SubjectDeadlineProgress,
+};
 
 impl Library {
     /// The goal progress of Project `id`, in goal order, and its warnings.
@@ -38,11 +41,24 @@ impl Library {
             Some(snapshot) => snapshot.goals,
             None => basis.goals,
         };
+        let project = self.catalog().project(id).await?;
+        let tonight = deadline_night(self.catalog().default_site().await?.as_ref())?;
+        let deadlines = project
+            .subjects
+            .iter()
+            .filter_map(|subject| {
+                subject.deadline.map(|deadline| SubjectDeadlineProgress {
+                    subject_id: subject.id,
+                    progress: deadline.progress(tonight),
+                })
+            })
+            .collect();
         Ok(ProjectProgress {
             project_id: basis.project_id,
             revision: basis.revision,
             goals,
             warnings: exposure_warnings(&darks),
+            deadlines,
         })
     }
 }

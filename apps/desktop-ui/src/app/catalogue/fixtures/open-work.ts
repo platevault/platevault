@@ -25,6 +25,7 @@ const project = (id: string, name: string, goals: GoalProgress[], next: NextActi
   goals,
   pendingChanges: 0,
   next,
+  nightsLeft: null,
 })
 
 /** One Project per stage, then the goal variants: frames, several goals, none. */
