@@ -96,19 +96,24 @@ async function refresh(projectId: string) {
 }
 
 /** Start the Apply the sheet reviewed: its revision, basis digest and ticked files, exactly as the sheet read them. */
-export function startApply(client: QueryClient, request: ApplyRequest): void {
+export function beginApply(client: QueryClient, request: ApplyRequest): Promise<ActionResult<unknown>> {
   const projectId = request.projectId
   const current = runs.get(projectId)?.phase
-  if (current === "starting" || current === "running") return
+  if (current === "starting" || current === "running") return Promise.resolve({ ok: true, data: null })
   set(projectId, { phase: "starting" })
   clients.set(projectId, client)
-  void projectWrite(client, () => library.projectApply(request)).then((result) => {
+  return projectWrite(client, () => library.projectApply(request)).then((result) => {
     if (result.ok) follow(projectId, result.data)
     else {
       clients.delete(projectId)
       set(projectId, { phase: "settled", result })
     }
+    return result
   })
+}
+
+export function startApply(client: QueryClient, request: ApplyRequest): void {
+  void beginApply(client, request)
 }
 
 /** A waiting event: the wait for a tool began or ended, so read the status again. */

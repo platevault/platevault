@@ -307,6 +307,8 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const before = sent("project_inputs").length
     act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "stale", ticked: [] }))
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(screen.getByText("Apply didn't start")).toBeInTheDocument()
+    expect(screen.queryByText(/Apply blocked/)).toBeNull()
     expect(screen.getAllByRole("button", { name: new RegExp(m.view_apply_review_again()) })).toHaveLength(1)
     expect(screen.queryByText(m.view_apply_applied())).toBeNull()
     await waitFor(() => expect(sent("project_inputs").length).toBeGreaterThan(before))
