@@ -212,6 +212,84 @@ async fn an_offline_original_refuses_apply_and_changes_nothing() {
     assert!(!world.previous().exists() && !world.building().exists());
 }
 
+/// PREP-FR-06, PREP-AC-02 (J24 S4): a folder already at a new Project's
+/// path is unrelated, even when it is empty or holds only Project folder
+/// names; Apply asks for another name or location and leaves it as it was.
+#[tokio::test]
+async fn a_folder_no_apply_made_is_never_adopted_even_empty_or_with_project_names() {
+    for names in [&[][..], &["Output"][..], &["Processing/Siril", "Output"][..]] {
+        let world = world(ViewMode::Symlinks).await;
+        fs::create_dir_all(world.folder()).unwrap();
+        for name in names {
+            fs::create_dir_all(world.folder().join(name)).unwrap();
+        }
+        let before = World::tree(&world.folder());
+        let preview = world.preview().await;
+        assert_eq!(preview.project_root, Some(ProjectRoot::Unrelated), "{names:?}");
+        assert!(
+            preview.blockers.contains(&ApplyBlocker::ProjectFolderOccupied {
+                path: NativePath::from_path(&world.folder()),
+            }),
+            "{names:?}: {:#?}",
+            preview.blockers
+        );
+        let refused =
+            world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
+        assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
+        assert_eq!(World::tree(&world.folder()), before, "{names:?}");
+        assert!(!world.view().exists() && !world.building().exists(), "{names:?}");
+    }
+}
+
+/// PREP-FR-06: the sheet's "new" binds the Apply: a folder that appears at
+/// the path after the sheet is never adopted.
+#[tokio::test]
+async fn a_folder_made_at_a_new_projects_path_after_the_sheet_is_never_adopted() {
+    let world = world(ViewMode::Symlinks).await;
+    let preview = world.preview().await;
+    assert_eq!(preview.project_root, Some(ProjectRoot::New));
+    fs::create_dir_all(world.folder().join("Output")).unwrap();
+    let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
+    assert_eq!(World::tree(&world.folder()), Vec::<String>::new());
+    assert!(!world.view().exists());
+}
+
+/// PREP-FR-06: the folder a canceled first Apply made stays the Project's
+/// own, so the next Apply uses it; so does the one an Apply installed into.
+#[tokio::test]
+async fn the_folder_an_earlier_apply_made_stays_the_projects_own() {
+    let world = world(ViewMode::Copies).await;
+    let control = Recorder::default();
+    control.cancel.store(true, Ordering::SeqCst);
+    let preview = world.preview().await;
+    let report = world.library.apply(&World::request(&preview), &control).await.unwrap();
+    assert_eq!(report.outcome, Some(ApplyOutcome::Canceled));
+    assert!(world.folder().is_dir());
+
+    let preview = world.preview().await;
+    assert_eq!(preview.project_root, Some(ProjectRoot::Owned), "{:#?}", preview.blockers);
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    assert_eq!(world.preview().await.project_root, Some(ProjectRoot::Owned));
+}
+
+/// PREP-FR-06: a folder put at the path after the Project's own was removed
+/// is unrelated, though it has the same name.
+#[tokio::test]
+async fn a_folder_replacing_the_projects_own_is_unrelated() {
+    let world = world(ViewMode::Copies).await;
+    let control = Recorder::default();
+    control.cancel.store(true, Ordering::SeqCst);
+    let preview = world.preview().await;
+    world.library.apply(&World::request(&preview), &control).await.unwrap();
+    // Made before the old one goes, so it can't reuse the old identity.
+    let away = world.folder().with_file_name("removed");
+    fs::rename(world.folder(), &away).unwrap();
+    fs::create_dir(world.folder()).unwrap();
+    fs::remove_dir_all(&away).unwrap();
+    assert_eq!(world.preview().await.project_root, Some(ProjectRoot::Unrelated));
+}
+
 /// D-W113, CAL-AC-29: changed and missing pinned files block Apply with the
 /// file name and session Reassign guidance; restoring the recorded bytes, or
 /// reassigning the pin, lets it proceed.

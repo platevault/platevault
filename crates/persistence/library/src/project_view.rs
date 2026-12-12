@@ -112,6 +112,9 @@ pub struct ApplyInputs {
     /// The identity of the `View/` folder the installed generation's Apply
     /// built and installed; `None` with no installed View.
     pub installed_view: Option<FileIdentity>,
+    /// The Project folder the Project's latest Apply recorded as its own,
+    /// with its identity (PREP-FR-06); `None` before any such Apply.
+    pub owned_root: Option<(NativePath, FileIdentity)>,
 }
 
 /// What reserving an Apply records before any file effect.
@@ -915,6 +918,27 @@ async fn failed_building(
         .and_then(|expected| expected.building))
 }
 
+/// The Project folder and identity the Project's latest Apply journal
+/// recorded as its own; a journal from before ownership was recorded owns
+/// nothing.
+async fn owned_root(
+    conn: &mut SqliteConnection,
+    project_id: Uuid,
+) -> Result<Option<(NativePath, FileIdentity)>> {
+    let expected: Option<String> = sqlx::query_scalar(
+        "SELECT expected FROM apply_operations WHERE project_id = ?1 \
+         ORDER BY updated_at DESC, generation DESC LIMIT 1",
+    )
+    .bind(project_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(expected
+        .map(|text| from_json::<ExpectedTree>(&text))
+        .transpose()?
+        .filter(|expected| expected.root_owned)
+        .map(|expected| (expected.root, expected.root_identity)))
+}
+
 pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ApplyInputs> {
     let project = read_project(conn, project_id).await?;
     let (subjects, rigs): (i64, i64) = sqlx::query_as(
@@ -978,6 +1002,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         running: project_operations::active_operation(conn, project_id).await?,
         failed_building: failed_building(conn, project_id).await?,
         installed_view,
+        owned_root: owned_root(conn, project_id).await?,
     })
 }
 
@@ -1668,6 +1693,7 @@ mod tests {
             view: None,
             building: None,
             previous: None,
+            root_owned: true,
         };
         let reserved = world
             .catalog
