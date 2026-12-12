@@ -1480,3 +1480,48 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })
+
+describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
+  const trashedFrame = (id: string, operation: string) => ({
+    asset: { id, relativePath: { encoding: "unix-bytes", payload: [], display: `Lights/${id}.fits` }, observed: { filter: "Ha", exposureSeconds: 300 }, lastObservedAt: "2026-09-12T22:00:00Z" },
+    sessionId: null,
+    episode: { assetId: id, storageOperationId: operation, sha256: "ab", trashedAt: "2026-10-01T10:00:00Z", putBackAt: null },
+  })
+
+  it("lists the trashed frames with their last-observed metadata and the operation that trashed them", async () => {
+    mockIPC((command) => {
+      if (command === "library_trashed_assets") return [trashedFrame("f1", "op-clean-1"), trashedFrame("f2", "op-clean-2")]
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return []
+    })
+    renderAt("/sessions?filter=trashed")
+    const table = await screen.findByRole("table")
+    expect(await within(table).findByText("Lights/f1.fits")).toBeInTheDocument()
+    expect(within(table).getByText("Lights/f2.fits")).toBeInTheDocument()
+    expect(within(table).getByText("op-clean-1")).toBeInTheDocument()
+    expect(within(table).getByRole("columnheader", { name: new RegExp(m.sessions_trashed_observed()) })).toBeInTheDocument()
+    expect(within(table).getAllByText("Ha")).toHaveLength(2)
+  })
+
+  it("pages past the first 500 frames, so frame 501 is counted and searchable", async () => {
+    const all = Array.from({ length: 501 }, (_, i) => trashedFrame(`f${i + 1}`, `op-${i + 1}`))
+    mockIPC((command, payload) => {
+      if (command === "library_trashed_assets") {
+        const { offset, limit } = payload as { offset: number; limit: number }
+        return all.slice(offset, offset + limit)
+      }
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return []
+    })
+    const { user } = renderAt("/sessions?filter=trashed")
+    expect(await screen.findByText(m.sessions_trashed_count({ count: 501 }))).toBeInTheDocument()
+    await user.type(await screen.findByLabelText(m.sessions_trashed_search()), "f501.fits")
+    expect(await screen.findByText("Lights/f501.fits")).toBeInTheDocument()
+  })
+
+  it("names only the searched field in the search hint", async () => {
+    mockIPC((command) => (command === "library_session_filter_counts" ? { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 } : []))
+    renderAt("/sessions?filter=trashed")
+    expect(await screen.findByPlaceholderText(m.sessions_trashed_search_placeholder())).toBeInTheDocument()
+  })
+})

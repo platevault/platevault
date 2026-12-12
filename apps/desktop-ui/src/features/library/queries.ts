@@ -11,8 +11,9 @@
  * never from the reply to the write, so a start or a Retry settles from the
  * durable status.
  */
-import type { QueryClient, QueryKey } from "@tanstack/react-query"
-import type { ActionResult, ImportListState, LibraryCommand } from "@/api/ipc"
+import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
+import type { ActionResult, ImportListState, LibraryCommand, TrashedAsset_Serialize } from "@/api/ipc"
+import { data, library } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
@@ -30,6 +31,19 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 /** One page of the Sessions read, `offset` sessions in. */
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
+/** Every trashed frame: the IPC pages by offset, so read pages until one comes back short. */
+export const trashedAssetsQuery = () =>
+  queryOptions({
+    queryKey: libraryKey("libraryTrashedAssets", null, 0, SESSION_PAGE),
+    queryFn: async () => {
+      const all: TrashedAsset_Serialize[] = []
+      for (;;) {
+        const page = await data(library.libraryTrashedAssets(null, all.length, SESSION_PAGE))
+        all.push(...page)
+        if (page.length < SESSION_PAGE) return all
+      }
+    },
+  })
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
