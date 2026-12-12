@@ -1,8 +1,9 @@
 // check-copy's W2 button checks over Action labels, with failing and passing
 // fixtures. Run: pnpm test:lint-rules.
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { describe, it } from "node:test"
-import { actionLabelKeys, copyFindings, headerKeys, SPEC_LONG_BUTTONS } from "../../scripts/check-copy.mjs"
+import { actionLabelKeys, copyFindings, headerKeys, SPEC_LONG_BUTTONS, sourceActionLabelKeys } from "../../scripts/check-copy.mjs"
 
 const SOURCE = `
 const m = useMessages()
@@ -48,15 +49,27 @@ const columns: Column<Row>[] = [
   { id: "size", header: sizeHeader, cell: (r) => r.size, align: "right" },
 ]
 const field = { id: "note", header: m.fixture_not_a_column() }
+function bandLabel(m: Messages, band: Band): string {
+  return band === "ha" ? m.fixture_col_ha() : m.fixture_col_oiii()
+}
+const bandColumn = (band: Band) => ({ id: band, header: bandLabel(m, band), cell: (r) => r[band] })
+const held = { blockers, columns: { item: m.fixture_col_session(), where: m.fixture_col_project() } }
 `
 
 describe("check-copy column headers", () => {
   it("finds the keys a column takes as its header, direct or through a const", () => {
-    assert.deepEqual([...headerKeys("fixture.tsx", COLUMNS)].sort(), ["fixture_col_kind", "fixture_col_size"])
+    assert.deepEqual([...headerKeys("fixture.tsx", COLUMNS)].sort(), ["fixture_col_ha", "fixture_col_kind", "fixture_col_oiii", "fixture_col_project", "fixture_col_session", "fixture_col_size"])
   })
   it("fails a column header that starts in lower case, and only a header", () => {
-    const catalog = { fixture_col_kind: "refused", fixture_col_size: "Size", fixture_not_a_column: "lower case is fine here" }
-    assert.deepEqual(copyFindings(catalog, new Set(), headerKeys("fixture.tsx", COLUMNS))["header-case"], ["fixture_col_kind"])
+    const catalog = { fixture_col_kind: "refused", fixture_col_size: "Size", fixture_not_a_column: "lower case is fine here", fixture_col_oiii: "oiii", fixture_col_project: "project" }
+    assert.deepEqual(copyFindings(catalog, new Set(), headerKeys("fixture.tsx", COLUMNS))["header-case"], ["fixture_col_kind", "fixture_col_oiii", "fixture_col_project"])
+  })
+  it("reaches the shipped Frame table's metric headers, worded by metricLabel", () => {
+    const { headers } = sourceActionLabelKeys()
+    const metrics = ["measure_metric_fwhm", "measure_metric_hfr", "review_ecc_short", "review_tab_stars", "measure_metric_background"]
+    assert.deepEqual(metrics.filter((key) => !headers.has(key)), [])
+    const catalog = JSON.parse(readFileSync(new URL("../../messages/en-GB.json", import.meta.url), "utf8"))
+    assert.deepEqual(copyFindings({ ...catalog, review_ecc_short: "eccentricity" }, new Set(), headers)["header-case"], ["review_ecc_short"])
   })
 })
 

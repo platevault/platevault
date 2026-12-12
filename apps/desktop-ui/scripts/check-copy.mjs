@@ -27,33 +27,63 @@ const BUTTON_KEY = /^verb_|_action$|_button$/
 const DIALOG_KEY = /_ellipsis$/
 const NOT_SCANNED = /\.(test|spec)\.tsx?$|(^|\/)__fixtures__\/|^paraglide\//
 
-function calledKeys(expression, consts, seen = new Set()) {
-  if (ts.isParenthesizedExpression(expression)) return calledKeys(expression.expression, consts, seen)
-  if (ts.isConditionalExpression(expression)) return [...calledKeys(expression.whenTrue, consts, seen), ...calledKeys(expression.whenFalse, consts, seen)]
+function calledKeys(expression, consts, seen = new Set(), helpers = null) {
+  if (ts.isParenthesizedExpression(expression)) return calledKeys(expression.expression, consts, seen, helpers)
+  if (ts.isConditionalExpression(expression)) return [...calledKeys(expression.whenTrue, consts, seen, helpers), ...calledKeys(expression.whenFalse, consts, seen, helpers)]
   if (ts.isIdentifier(expression) && !seen.has(expression.text)) {
     seen.add(expression.text)
-    return (consts.get(expression.text) ?? []).flatMap((init) => calledKeys(init, consts, seen))
+    return (consts.get(expression.text) ?? []).flatMap((init) => calledKeys(init, consts, seen, helpers))
   }
   if (ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression) && ts.isIdentifier(expression.expression.expression) && expression.expression.expression.text === "m") {
     return [expression.expression.name.text]
   }
+  // A helper that words the value, such as `metricLabel(m, metric)`: every message it calls.
+  if (helpers && ts.isCallExpression(expression) && ts.isIdentifier(expression.expression)) return [...(helpers.get(expression.expression.text) ?? [])]
   return []
+}
+
+/** Every `m.key()` a node calls, at any depth. */
+function messagesIn(node, keys = new Set()) {
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "m") keys.add(node.expression.name.text)
+  ts.forEachChild(node, (child) => {
+    messagesIn(child, keys)
+  })
+  return keys
+}
+
+/** The messages each named function of a file calls, by its name: `function f() {}` and `const f = () => {}`. */
+export function helperMessages(fileName, source, into = new Map()) {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  const add = (name, body) => into.set(name, new Set([...(into.get(name) ?? []), ...messagesIn(body)]))
+  const visit = (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) add(node.name.text, node.body)
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) add(node.name.text, node.initializer.body)
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return into
 }
 
 function property(object, name) {
   return object.properties.find((member) => member.name && ts.isIdentifier(member.name) && member.name.text === name)
 }
 
+function isColumnsValue(node) {
+  const parent = node.parent
+  if (ts.isPropertyAssignment(parent)) return ts.isIdentifier(parent.name) && parent.name.text === "columns"
+  return ts.isJsxExpression(parent) && ts.isJsxAttribute(parent.parent) && parent.parent.name.getText() === "columns"
+}
+
 export function actionLabelKeys(fileName, source) {
   return sourceKeys(fileName, source).labels
 }
 
-/** Message keys a production file passes as a table column's `header`. */
-export function headerKeys(fileName, source) {
-  return sourceKeys(fileName, source).headers
+/** Message keys a production file passes as a table column's `header`, directly, through a const or through a helper `helpers` names. */
+export function headerKeys(fileName, source, helpers = helperMessages(fileName, source)) {
+  return sourceKeys(fileName, source, helpers).headers
 }
 
-function sourceKeys(fileName, source) {
+function sourceKeys(fileName, source, helpers = new Map()) {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const consts = new Map()
   const labels = []
@@ -71,20 +101,40 @@ function sourceKeys(fileName, source) {
       const header = property(node, "header")
       if (header && ts.isPropertyAssignment(header)) headers.push(header.initializer)
     }
+    // A blocker table's headers (BlockerColumns): `columns: { item, where }`, as a property or a JSX attribute.
+    if (ts.isObjectLiteralExpression(node) && isColumnsValue(node)) {
+      for (const name of ["item", "where"]) {
+        const header = property(node, name)
+        if (header && ts.isPropertyAssignment(header)) headers.push(header.initializer)
+      }
+    }
     ts.forEachChild(node, visit)
   }
   visit(file)
-  return { labels: new Set(labels.flatMap((label) => calledKeys(label, consts))), headers: new Set(headers.flatMap((header) => calledKeys(header, consts))) }
+  return { labels: new Set(labels.flatMap((label) => calledKeys(label, consts))), headers: new Set(headers.flatMap((header) => calledKeys(header, consts, new Set(), helpers))) }
 }
 
-function sourceActionLabelKeys() {
+/** The production sources the lint reads, as relative path and text. */
+function productionSources() {
   const src = path.join(APP_ROOT, "src")
+  return readdirSync(src, { recursive: true, encoding: "utf8" })
+    .map((file) => [file, file.split(path.sep).join("/")])
+    .filter(([, relative]) => /\.tsx?$/.test(relative) && !relative.endsWith(".d.ts") && !NOT_SCANNED.test(relative))
+    .map(([file, relative]) => [relative, readFileSync(path.join(src, file), "utf8")])
+}
+
+/**
+ * Action label and column header keys over every production source. A header's helper is resolved by name across
+ * files, so a helper imported from another file counts too.
+ */
+export function sourceActionLabelKeys() {
+  const sources = productionSources()
+  const helpers = new Map()
+  for (const [relative, text] of sources) helperMessages(relative, text, helpers)
   const keys = new Set()
   const headers = new Set()
-  for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
-    const relative = file.split(path.sep).join("/")
-    if (!/\.tsx?$/.test(relative) || relative.endsWith(".d.ts") || NOT_SCANNED.test(relative)) continue
-    const found = sourceKeys(relative, readFileSync(path.join(src, file), "utf8"))
+  for (const [relative, text] of sources) {
+    const found = sourceKeys(relative, text, helpers)
     for (const key of found.labels) keys.add(key)
     for (const key of found.headers) headers.add(key)
   }
