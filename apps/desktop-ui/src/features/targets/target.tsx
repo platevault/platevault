@@ -3,8 +3,7 @@
  * area on a DetailPage, every planning value as the library computed it.
  *
  * - Header: the path back to Targets (keeping its view, night and site),
- *   the Favourite toggle beside the title, Add to Plan
- *   (a night's plan waits for astro-plan-wre19.14), Add to Project… (one of
+ *   the Favourite toggle beside the title, Add to Project… (one of
  *   the Target's sessions into an open Project, unavailable with none open)
  *   and New Project…, which opens New Project with this Target as its subject.
  *   The Target menu holds Export calendar…: a header takes three standard
@@ -32,7 +31,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
+import { CalendarArrowDown, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
 import { useState } from "react"
 import {
   failureOf,
@@ -69,7 +68,7 @@ import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { favouriteAction, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
@@ -154,8 +153,6 @@ function TargetBody({
     run: () => setDialog("export"),
     unavailable: keys.length === 0 ? { action: m.actions_blocked({ action: m.plan_export_calendar() }), reason: m.plan_nothing_upcoming(), blockers: [] } : undefined,
   }
-  // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-  const planAction: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",
@@ -224,7 +221,7 @@ function TargetBody({
         title={target.commonName ? `${target.designation} · ${target.commonName}` : target.designation}
         status={<ActionToggle label={m.targets_favourite()} pressed={row.favourite} action={fav} icon={Star} pressedIconClassName="fill-warning text-warning" runner={runner} />}
         statusFeedback={runner.feedback}
-        actions={[planAction, addToProjectAction, newProjectAction]}
+        actions={[addToProjectAction, newProjectAction]}
         menu={{ label: m.target_menu(), items: [exportAction] }}
         sections={sections}
         aside={aside}

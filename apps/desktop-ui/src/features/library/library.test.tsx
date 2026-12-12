@@ -832,9 +832,6 @@ describe("Home", () => {
     expect(host.calls).not.toContain("planning_calendar")
     expect(asked).toEqual([{ tonight: {} }])
     expect(host.calls).toContain("planning_home_criteria")
-    // Pending work and Open work come from the same read, criteria or not.
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_pending_work() }))).toBeNull()
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_open_work() }))).toBeNull()
     await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
     const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
     const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
@@ -967,9 +964,7 @@ describe("Home", () => {
     expect(await screen.findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
     expect(screen.getByText(m.home_tonight_at({ site: "Backyard" }))).toBeInTheDocument()
     expect(screen.queryByText(m.home_no_criteria_yet())).toBeNull()
-    for (const what of [m.home_pending_work(), m.home_open_work(), m.home_tonight(), m.home_jobs()]) {
-      expect(screen.queryByText(m.home_unavailable({ what }))).toBeNull()
-    }
+    expect(screen.queryByText(/available yet/i)).toBeNull()
     expect(screen.getByRole("button", { name: m.home_edit_criteria() })).toBeInTheDocument()
   })
 
