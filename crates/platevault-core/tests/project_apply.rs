@@ -290,6 +290,50 @@ async fn a_folder_replacing_the_projects_own_is_unrelated() {
     assert_eq!(world.preview().await.project_root, Some(ProjectRoot::Unrelated));
 }
 
+/// PREP-FR-06, PREP-AC-02: after a successful Apply, renaming the
+/// Project's folder away and putting another at its path leaves the
+/// installed View recorded, but the new folder is unrelated: Apply is
+/// refused and the folder, empty folders included, stays as it was.
+#[tokio::test]
+async fn a_folder_replacing_an_installed_projects_own_is_unrelated() {
+    let world = world(ViewMode::Copies).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let away = world.folder().with_file_name("renamed");
+    fs::rename(world.folder(), &away).unwrap();
+    let empty = world.folder().join("View (previous)/a");
+    fs::create_dir_all(&empty).unwrap();
+    fs::write(world.folder().join("notes.txt"), b"mine").unwrap();
+    let before = World::tree(&world.folder());
+
+    let preview = world.preview().await;
+    assert_eq!(preview.project_root, Some(ProjectRoot::Unrelated));
+    assert!(preview.blockers.contains(&ApplyBlocker::ProjectFolderOccupied {
+        path: NativePath::from_path(&world.folder()),
+    }));
+    let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
+    assert_eq!(World::tree(&world.folder()), before);
+    assert!(empty.is_dir() && !world.view().exists());
+}
+
+/// PREP-FR-06: replacing a folder above the Project's own, after a
+/// successful Apply, makes the folder now at the Project's path unrelated.
+#[tokio::test]
+async fn a_folder_under_a_replaced_parent_is_unrelated() {
+    let world = world(ViewMode::Copies).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let parent = world.folder().parent().unwrap().to_path_buf();
+    fs::rename(&parent, parent.with_file_name("old parent")).unwrap();
+    let empty = world.folder().join("Output");
+    fs::create_dir_all(&empty).unwrap();
+
+    let preview = world.preview().await;
+    assert_eq!(preview.project_root, Some(ProjectRoot::Unrelated), "{:#?}", preview.blockers);
+    let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
+    assert!(empty.is_dir() && !world.view().exists());
+}
+
 /// D-W113, CAL-AC-29: changed and missing pinned files block Apply with the
 /// file name and session Reassign guidance; restoring the recorded bytes, or
 /// reassigning the pin, lets it proceed.
