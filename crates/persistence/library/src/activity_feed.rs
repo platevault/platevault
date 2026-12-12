@@ -13,8 +13,9 @@
 use std::cmp::Reverse;
 
 use platevault_model::{
-    ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
-    ActivitySubject, ArchiveStop, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
+    ActivityItemOutcome, ActivityItemOutcomeKind, ActivityKind, ActivityOperation,
+    ActivityRecordInput, ActivityRecordKind, ActivityRetry, ActivitySubject, ArchiveStop,
+    CountedState, LandCounts, LibraryError, ManifestEntry, ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -22,7 +23,10 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
+use super::{
+    from_json, from_text, now, parse_uuid, path_from_key, scan_activity_rows, to_json, Catalog,
+    Result, MAX_PAGE,
+};
 
 /// The running-ids read. `state <> 'settled'` is redundant with `= 'running'`
 /// but lets SQLite use the partial index `storage_operations_open`, so the poll
@@ -35,7 +39,8 @@ pub const RUNNING_IDS_SQL: &str = "SELECT o.id FROM storage_operations o \
 
 impl Catalog {
     /// Durable Activity, newest first: scans, measurement runs, Imports,
-    /// transfers, master adoptions, refusals and failed saves, in one snapshot. A location filter
+    /// transfers, master adoptions, kept-View repoints, refusals and failed
+    /// saves, in one snapshot. A location filter
     /// lists that location's scans only: the other kinds have no one location.
     /// A reviewed transfer and a previewed Import are not operations yet and
     /// are not listed; a Project operation keeps no outcome once settled and is
@@ -143,6 +148,11 @@ enum Source {
     Transfer,
     Adoption,
     Record,
+    /// The kept-View links of `project` one archive repointed.
+    Repoint {
+        storage: Uuid,
+        project: Uuid,
+    },
 }
 
 async fn read_activity_feed(
@@ -168,6 +178,11 @@ async fn read_activity_feed(
     rows.extend(transfer_rows(&mut tx, &ids_of(Source::Transfer)).await?);
     rows.extend(adoption_rows(&mut tx, &ids_of(Source::Adoption)).await?);
     rows.extend(record_rows(&mut tx, &ids_of(Source::Record)).await?);
+    for (_, id, source) in &page {
+        if let Source::Repoint { storage, project } = *source {
+            rows.push(repoint_row(&mut tx, *id, storage, project).await?);
+        }
+    }
     tx.commit().await?;
     rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
     Ok(rows)
@@ -231,6 +246,20 @@ async fn page_keys(
                 .await?,
             Source::Record,
         )?;
+        // One row per archive and Project whose kept View it repointed, keyed
+        // by its first repoint: SQLite gives the bare `repointed_at` of the
+        // row `MIN` picked.
+        let repoints: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT storage_operation_id, project_id, repointed_at FROM (SELECT \
+             storage_operation_id, project_id, repointed_at, MIN(julianday(repointed_at)) \
+             FROM view_entry_repoints GROUP BY storage_operation_id, project_id)",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for (storage, project, stamp) in repoints {
+            let (storage, project) = (parse_uuid(&storage)?, parse_uuid(&project)?);
+            keys.push((stamp, repoint_id(storage, project), Source::Repoint { storage, project }));
+        }
     }
     Ok(keys)
 }
@@ -543,6 +572,72 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
             ))
         })
         .collect()
+}
+
+// A repoint row's id: stable for its archive and Project, and never the
+// archive's own transfer id.
+fn repoint_id(storage: Uuid, project: Uuid) -> Uuid {
+    Uuid::new_v5(&storage, project.as_bytes())
+}
+
+// The kept-View links of `project` the archive `storage` repointed (STO-FR-06),
+// each named by its path in the View, with the archive copy it now reads as its
+// path. It runs while the archive has a move to settle: a later link joins it.
+async fn repoint_row(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    storage: Uuid,
+    project: Uuid,
+) -> Result<ActivityOperation> {
+    let rows = sqlx::query(
+        "SELECT r.target_location_id, r.target_path, r.repointed_at, e.entry \
+         FROM view_entry_repoints r JOIN view_manifest_entries e ON e.project_id = r.project_id \
+         AND e.generation = r.generation AND e.seq = r.seq \
+         WHERE r.storage_operation_id = ?1 AND r.project_id = ?2 ORDER BY r.generation, r.seq",
+    )
+    .bind(storage.to_string())
+    .bind(project.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut links = Vec::with_capacity(rows.len());
+    let mut stamps = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let entry: ManifestEntry = from_json(&row.try_get::<String, _>("entry")?)?;
+        links.push(ActivityItemOutcome {
+            item: entry.path.display(),
+            path: path_from_key(&row.try_get::<Vec<u8>, _>("target_path")?)?,
+            location_id: parse_uuid(&row.try_get::<String, _>("target_location_id")?)?,
+            outcome: ActivityItemOutcomeKind::Succeeded,
+            reason: None,
+        });
+        stamps.push(row.try_get::<String, _>("repointed_at")?);
+    }
+    stamps.sort_by_cached_key(|stamp| instant(stamp));
+    let (Some(started_at), Some(settled_at)) = (stamps.first(), stamps.last()) else {
+        return Err(LibraryError::PersistenceFailure(format!(
+            "repoint {storage} of {project} has no link"
+        )));
+    };
+    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?1")
+        .bind(project.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    let running: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM archive_moves \
+         WHERE storage_operation_id = ?1 AND outcome IS NULL)",
+    )
+    .bind(storage.to_string())
+    .fetch_one(&mut *conn)
+    .await?;
+    let subject = ActivitySubject { kind: "project".into(), id: Some(project), label: name };
+    Ok(ActivityOperation::from_view_repoint(
+        id,
+        subject,
+        links,
+        running,
+        started_at.clone(),
+        settled_at.clone(),
+    ))
 }
 
 fn count(row: &SqliteRow, column: &str) -> Result<u64> {
