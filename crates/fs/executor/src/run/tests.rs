@@ -1145,6 +1145,8 @@ async fn a_skipped_queued_retry_is_not_run_and_flushes_no_skip_outcome() {
 struct QueuedInRecordCallbacks {
     record: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     started: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The record cannot be read (review 2119-8 #2).
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ExecutorCallbacks for QueuedInRecordCallbacks {
@@ -1174,10 +1176,17 @@ impl ExecutorCallbacks for QueuedInRecordCallbacks {
 
     fn queued_retries(
         &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(String, String)>> + Send + '_>>
-    {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<(String, String)>, String>> + Send + '_>,
+    > {
         let record = self.record.lock().unwrap().clone();
-        Box::pin(async move { record })
+        let unreadable = self.unreadable.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if unreadable {
+                return Err("database timed out".to_owned());
+            }
+            Ok(record)
+        })
     }
 
     fn on_item_progress(
@@ -1218,6 +1227,78 @@ async fn the_final_drain_requeues_a_retry_the_record_still_holds() {
     assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
     assert_eq!(*callbacks.started.lock().unwrap(), vec!["item-db".to_owned()]);
     assert!(!retry.push("item-db"), "the queue is closed");
+}
+
+fn failed_move_items(root: &Utf8Path, ids: &[&str]) -> Vec<ExecutorItem> {
+    ids.iter()
+        .map(|id| {
+            let src = root.join(format!("{id}.fits"));
+            std::fs::write(&src, b"x").unwrap();
+            ExecutorItem {
+                current_state: "failed".to_owned(),
+                ..make_move_item(id, &src, &root.join(format!("{id}_dst.fits")))
+            }
+        })
+        .collect()
+}
+
+/// Review 2119-8 #2: the record lists a live retry but cannot be read at the
+/// close. The run pauses for recovery; it never completes over the retry.
+#[tokio::test]
+async fn an_unreadable_record_at_the_close_pauses_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    *callbacks.record.lock().unwrap() = vec![("item-db".to_owned(), "ev-db".to_owned())];
+    callbacks.unreadable.store(true, std::sync::atomic::Ordering::SeqCst);
+    let retry = RetryQueue::new();
+
+    let outcome = execute_plan(
+        failed_move_items(&root, &["item-db"]),
+        &callbacks,
+        &CancellationToken::new(),
+        &SkipSet::new(),
+        &retry,
+    )
+    .await;
+
+    assert!(
+        matches!(&outcome, ApplyOutcome::Paused { reason, .. }
+            if reason == super::QUEUED_RETRIES_UNREADABLE),
+        "got {outcome:?}"
+    );
+    assert!(callbacks.started.lock().unwrap().is_empty());
+}
+
+/// Review 2119-8 #3: a Retry holding the close barrier (between its commit
+/// and its push) keeps the run from closing. Its push lands and runs.
+#[tokio::test]
+async fn the_close_waits_for_a_retry_between_commit_and_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    let retry = RetryQueue::new();
+    let open = retry.hold_open().await;
+
+    let run = {
+        let (items, callbacks, retry) =
+            (failed_move_items(&root, &["item-db"]), callbacks.clone(), retry.clone());
+        tokio::spawn(async move {
+            execute_plan(items, &callbacks, &CancellationToken::new(), &SkipSet::new(), &retry)
+                .await
+        })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!run.is_finished(), "the close waits for the barrier");
+    assert!(retry.push_queued("item-db", "ev-db"), "the queue is still open");
+    drop(open);
+
+    let outcome = run.await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
+    assert_eq!(*callbacks.started.lock().unwrap(), vec!["item-db".to_owned()]);
+    assert!(retry.is_closed());
 }
 
 #[test]

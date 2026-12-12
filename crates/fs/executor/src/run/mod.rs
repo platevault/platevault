@@ -159,6 +159,11 @@ pub enum ApplyOutcome {
 /// an item; the item was not run.
 pub const ITEM_START_UNSAVED: &str = "persist.item_start_failed";
 
+/// Pause reason when the final close could not read the run's queued
+/// retries: the run is left for recovery, never reported complete over a
+/// retry it could not see (review 2119-8 #2).
+pub const QUEUED_RETRIES_UNREADABLE: &str = "persist.queued_retries_unreadable";
+
 /// What [`ExecutorCallbacks::on_item_start`] journaled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemStart {
@@ -217,12 +222,15 @@ pub trait ExecutorCallbacks: Send + Sync {
     /// whose latest event is a `retry_queued` the drain has not claimed, with
     /// that event's id. The final drain re-queues these before it closes the
     /// queue, so a retry the database still holds is never closed over
-    /// (review 2119-7). Defaults to none.
+    /// (review 2119-7). An `Err` means the record could not be read: the run
+    /// pauses with [`QUEUED_RETRIES_UNREADABLE`]. Defaults to none.
+    #[allow(clippy::type_complexity)]
     fn queued_retries(
         &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(String, String)>> + Send + '_>>
-    {
-        Box::pin(async { Vec::new() })
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<(String, String)>, String>> + Send + '_>,
+    > {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Called when an item resolves (succeeded, failed, skipped, stale).
@@ -519,6 +527,12 @@ pub type QueuedRetry = (String, Option<String>);
 #[derive(Clone, Debug)]
 pub struct RetryQueue {
     inner: Arc<Mutex<RetryQueueInner>>,
+    /// The run's close barrier (review 2119-8). A Retry holds it shared
+    /// across its database commit and its push; the final close holds it
+    /// exclusively across its database read and the close. So no Retry
+    /// commits between that read and the close, and a Retry that starts after
+    /// the close sees it and refuses before writing anything.
+    barrier: Arc<tokio::sync::RwLock<()>>,
 }
 
 #[derive(Debug)]
@@ -539,7 +553,28 @@ impl RetryQueue {
                 queue: Some(HashSet::new()),
                 orphaned: Vec::new(),
             })),
+            barrier: Arc::new(tokio::sync::RwLock::new(())),
         }
+    }
+
+    /// Hold the close barrier shared, for a Retry's commit and push. Retries
+    /// do not wait on each other, only on a close.
+    pub async fn hold_open(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.barrier.clone().read_owned().await
+    }
+
+    /// Hold the close barrier exclusively, for the final read and close.
+    pub async fn hold_close(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        self.barrier.clone().write_owned().await
+    }
+
+    /// Whether the queue is closed and refuses every push.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().expect("retry-queue mutex poisoned").queue.is_none()
     }
 
     /// Enqueue an item for retry. Returns `false` when the queue is closed,

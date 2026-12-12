@@ -855,11 +855,13 @@ pub async fn retry_plan_item(
     // already reached a terminal state.
     // Boot recovery's entry is no executor: refuse while it holds the plan,
     // before the write below clears the item's failure reason (x21gg).
-    let owner = active_runs().get(plan_id).map(|run| (run.is_recovery(), run.run_id.clone()));
-    if matches!(owner, Some((true, _))) {
+    let owner = active_runs()
+        .get(plan_id)
+        .map(|run| (run.is_recovery(), run.run_id.clone(), run.retry_queue.clone()));
+    if matches!(owner, Some((true, _, _))) {
         return Err(recovery_holds_plan(plan_id));
     }
-    let Some((_, run_id)) = owner else {
+    let Some((_, run_id, run_queue)) = owner else {
         return Err(ContractError::new(
             ErrorCode::RunNotFound,
             format!(
@@ -873,6 +875,24 @@ pub async fn retry_plan_item(
 
     #[cfg(test)]
     super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::RetryRead).await;
+
+    // Hold the run's close barrier across the commit and the push below, so
+    // both land before the run's final close or neither does. A run that has
+    // already closed is refused here, before anything is written (review
+    // 2119-8 #3).
+    let _open = run_queue.hold_open().await;
+    if run_queue.is_closed() {
+        return Err(ContractError::new(
+            ErrorCode::RunNotFound,
+            format!(
+                "the run for plan {plan_id} has stopped accepting retries. The item was not \
+                 retried and is still failed; retry it again, or use plan.retry on the \
+                 terminal plan."
+            ),
+            ErrorSeverity::Blocking,
+            true,
+        ));
+    }
 
     // Record the Retry as a compare-and-set on the observed failure: only the
     // caller whose write lands may enqueue the attempt. The row stays
@@ -932,7 +952,10 @@ pub async fn retry_plan_item(
 
     if !enqueued {
         // Close the queued retry, so the item's failure can be retried again.
-        super::apply::restore_unexecuted_retry(
+        // If the record shows the event already taken (claimed and run, or
+        // skipped), the refused push proves nothing about it: the retry was
+        // accepted (review 2119-8 #1).
+        let closed = super::apply::restore_unexecuted_retry(
             pool,
             plan_id,
             &run_id,
@@ -940,6 +963,12 @@ pub async fn retry_plan_item(
             Some(&queued_event),
         )
         .await;
+        if closed == Some(false) {
+            return Ok(PlanItemRetryResponse {
+                item_id: item_id.to_owned(),
+                new_state: "applying".to_owned(),
+            });
+        }
         return Err(ContractError::new(
             ErrorCode::RunNotFound,
             format!(

@@ -5312,3 +5312,138 @@ async fn a_late_push_of_retry_a_never_replaces_retry_b() {
     assert!(queue.close_if_empty());
     active_runs().remove(plan_id);
 }
+
+// ── x21gg review 2119-8: one close barrier per run ──────────────────────────
+
+/// Review 2119-8 #1: Retry's push is refused (the run closed its queue), but
+/// the record shows its event already claimed. Retry reports acceptance, not
+/// `RunNotFound`.
+#[tokio::test]
+async fn a_refused_push_of_a_retry_already_claimed_is_accepted() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r8-b1";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryQueued);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let retry = tokio::spawn(async move { retry_plan_item(&pool, "p-r8-b1", &id).await });
+    hold.wait_held().await;
+
+    // The run claims the committed event from the record and stops.
+    let queued = apply_repo::list_queued_retries(db.pool(), plan_id).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    assert_eq!(
+        callbacks.on_retry_start(&queued[0].0, Some(&queued[0].1)).await,
+        Ok(fs_executor::ItemStart::Started)
+    );
+    callbacks.flush().await.unwrap();
+    run_retry_queue(plan_id).close();
+
+    hold.release();
+    let response = retry.await.unwrap().expect("the claimed retry was accepted");
+    assert_eq!(response.new_state, "applying");
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "applying");
+    active_runs().remove(plan_id);
+}
+
+/// Review 2119-8 #2: a queued-retry read that fails is an error, never an
+/// empty queue.
+#[tokio::test]
+async fn an_unreadable_queued_retry_record_is_an_error() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r8-b2";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("the Retry is queued");
+
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    assert_eq!(callbacks.queued_retries().await.unwrap().len(), 1);
+    active_runs().remove(plan_id);
+    db.pool().close().await;
+    assert!(callbacks.queued_retries().await.is_err(), "a failed read is not empty");
+}
+
+/// Review 2119-8 #3: the run closes while Retry waits before its commit.
+/// Retry then refuses before writing anything: the item keeps the failure
+/// it had.
+#[tokio::test]
+async fn a_retry_after_the_close_refuses_before_committing() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-r8-b3";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+    let before = apply_repo::latest_item_event(db.pool(), plan_id, &item).await.unwrap();
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryRead);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let retry = tokio::spawn(async move { retry_plan_item(&pool, "p-r8-b3", &id).await });
+    hold.wait_held().await;
+
+    let queue = run_retry_queue(plan_id);
+    let close = queue.hold_close().await;
+    assert!(queue.close_if_empty());
+    drop(close);
+
+    hold.release();
+    let err = retry.await.unwrap().expect_err("a closed run refuses the Retry");
+    assert_eq!(err.code, ErrorCode::RunNotFound);
+    assert_eq!(
+        apply_repo::latest_item_event(db.pool(), plan_id, &item).await.unwrap(),
+        before,
+        "nothing was committed"
+    );
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "failed");
+    active_runs().remove(plan_id);
+}
+
+/// Review 2119-8 #3: a Retry between its commit and its push holds the close
+/// barrier, so the close waits and then finds the pushed entry.
+#[tokio::test]
+async fn the_close_waits_for_a_retry_between_commit_and_push() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-r8-b3b";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryQueued);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let retry = tokio::spawn(async move { retry_plan_item(&pool, "p-r8-b3b", &id).await });
+    hold.wait_held().await;
+
+    let queue = run_retry_queue(plan_id);
+    let close = {
+        let queue = queue.clone();
+        tokio::spawn(async move {
+            let _barrier = queue.hold_close().await;
+            queue.close_if_empty()
+        })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!close.is_finished(), "the close waits for the Retry");
+
+    hold.release();
+    retry.await.unwrap().expect("the Retry is accepted");
+    assert!(!close.await.unwrap(), "the close finds the pushed entry");
+    assert_eq!(queue.drain_queued().len(), 1);
+    active_runs().remove(plan_id);
+}

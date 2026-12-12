@@ -138,10 +138,25 @@ async fn drive_plan<C: ExecutorCallbacks>(
     // (astro-plan-ts1z windows b and c). Before each close, a retry the
     // database still records as queued is re-queued from it, each
     // `(item, event)` pair at most once, so the loop ends (review 2119-7).
+    // The read and the close run under the run's close barrier, which every
+    // Retry holds across its commit and push: no Retry commits between them
+    // (review 2119-8 #3). A read that fails pauses the run for recovery
+    // rather than completing over a retry it could not see (#2).
     let mut requeued: std::collections::HashSet<(String, String)> =
         std::collections::HashSet::new();
     loop {
-        for (item_id, queued) in callbacks.queued_retries().await {
+        let barrier = retry_queue.hold_close().await;
+        let queued = match callbacks.queued_retries().await {
+            Ok(queued) => queued,
+            Err(error) => {
+                tracing::error!(%error, "queued retries unreadable; pausing for recovery");
+                return ApplyOutcome::Paused {
+                    reason: super::QUEUED_RETRIES_UNREADABLE.to_owned(),
+                    counts,
+                };
+            }
+        };
+        for (item_id, queued) in queued {
             if item_by_id.contains_key(item_id.as_str())
                 && requeued.insert((item_id.clone(), queued.clone()))
             {
@@ -151,6 +166,7 @@ async fn drive_plan<C: ExecutorCallbacks>(
         if retry_queue.close_if_empty() {
             break;
         }
+        drop(barrier);
         match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel, skip_set)
             .await
         {

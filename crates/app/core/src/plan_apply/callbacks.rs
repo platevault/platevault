@@ -549,13 +549,15 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
 
     fn queued_retries(
         &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(String, String)>> + Send + '_>>
-    {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<(String, String)>, String>> + Send + '_>,
+    > {
+        // An unreadable record is an error, never an empty queue: the run
+        // pauses for recovery (review 2119-8 #2).
         Box::pin(async move {
-            apply_repo::list_queued_retries(&self.pool, &self.plan_id).await.unwrap_or_else(|e| {
-                tracing::error!(plan_id = %self.plan_id, error = %e, "queued retries unreadable");
-                Vec::new()
-            })
+            apply_repo::list_queued_retries(&self.pool, &self.plan_id)
+                .await
+                .map_err(|e| e.to_string())
         })
     }
 

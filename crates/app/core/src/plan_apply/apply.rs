@@ -293,14 +293,18 @@ pub(super) async fn restore_unexecuted_retries(
 /// failure a later Retry observes (astro_plan-x21gg B4). The write is a
 /// compare-and-set on the queued event: a row a Skip or an attempt already
 /// took gets no event (review 2119-6 #2).
+///
+/// Returns `Some(true)` when it closed the retry, `Some(false)` when the
+/// record shows the retry already taken (its event is no longer the latest,
+/// or the row is no longer `failed`), and `None` when the write failed.
 pub(super) async fn restore_unexecuted_retry(
     pool: &SqlitePool,
     plan_id: &str,
     run_id: &str,
     item_id: &str,
     queued_event: Option<&str>,
-) {
-    if let Err(e) = apply_repo::close_queued_retry(
+) -> Option<bool> {
+    match apply_repo::close_queued_retry(
         pool,
         run_id,
         plan_id,
@@ -316,10 +320,14 @@ pub(super) async fn restore_unexecuted_retry(
     )
     .await
     {
-        tracing::error!(
-            error = %e, plan_id, item_id,
-            "could not close an unexecuted retry; Retry stays refused until a new failure"
-        );
+        Ok(closed) => Some(closed),
+        Err(e) => {
+            tracing::error!(
+                error = %e, plan_id, item_id,
+                "could not close an unexecuted retry; Retry stays refused until a new failure"
+            );
+            None
+        }
     }
 }
 
