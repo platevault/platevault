@@ -1,0 +1,134 @@
+/**
+ * The Planning box's criteria (J20 S7): each field of the plan criteria is
+ * editable as this Project's override, and an overridden field has a reset to
+ * the library default. A field that is not overridden shows the library
+ * default as its value. A save replaces the whole override: a field left at
+ * its inherited value goes as `null` (a Moon band as missing), so it keeps
+ * following the library.
+ */
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useState } from "react"
+import { type Darkness, failureOf, library, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
+import { libraryKey, libraryQuery } from "@/api/query"
+import { useMessages } from "@/app/preferences"
+import { ActionButton } from "@/components/app/actions"
+import type { Action } from "@/components/app/contracts"
+import { Box, BoxTable } from "@/components/app/box"
+import type { Column } from "@/components/app/contracts"
+import { ActionError } from "@/components/app/feedback"
+import { NumberField, SelectField } from "@/components/app/fields"
+import { failureMessage } from "@/components/app/run-result"
+import { curveInvalid, DISTANCE, MOON_BANDS, WIDTH } from "@/components/domain/moon-curve"
+import type { Messages } from "@/lib/i18n"
+
+const DARKNESS: readonly Darkness[] = ["civil", "nautical", "astronomical"]
+type Band = (typeof MOON_BANDS)[number]
+type Scalar = "minAltitudeDeg" | "darkness" | "minDurationMinutes"
+interface Row {
+  id: Scalar | Band
+}
+const isBand = (id: Row["id"]): id is Band => (MOON_BANDS as readonly string[]).includes(id)
+const nameOf = (m: Messages, id: Scalar): string => ({ minAltitudeDeg: m.criteria_min_altitude(), darkness: m.criteria_darkness(), minDurationMinutes: m.criteria_min_duration() })[id]
+
+/** The override a draft saves: only what departs from the library's value, or what is overridden already, stays an override. */
+export function overrideOf(read: ProjectPlanCriteria, draft: PlanCriteriaValues): PlanCriteriaOverride {
+  const { values, sources } = read.effective
+  const keep = <K extends Scalar>(key: K) => (sources[key] === "project" || draft[key] !== values[key] ? draft[key] : null)
+  const moon: PlanCriteriaOverride["moon"] = {}
+  for (const band of MOON_BANDS) {
+    const same = draft.moon[band].distanceDeg === values.moon[band].distanceDeg && draft.moon[band].widthDays === values.moon[band].widthDays
+    if (sources.moon[band] === "project" || !same) moon[band] = draft.moon[band]
+  }
+  return { minAltitudeDeg: keep("minAltitudeDeg"), darkness: keep("darkness"), moon, minDurationMinutes: keep("minDurationMinutes") }
+}
+
+function readFailure(m: Messages, error: unknown): string {
+  const failure = failureOf(error)
+  return failure ? failureMessage(m, failure) : m.action_failure_unreachable()
+}
+
+export function PlanCriteriaOverrides({ projectId }: { projectId: string }) {
+  const m = useMessages()
+  const read = useQuery(libraryQuery("projectPlanCriteria", projectId))
+  if (read.error) return <ActionError message={readFailure(m, read.error)} onRetry={() => void read.refetch()} />
+  if (!read.data) return null
+  // A save or a re-read at another revision starts the draft over from what the library now says.
+  return <CriteriaForm key={`${read.data.revision}:${read.data.effective.libraryRevision}`} read={read.data} />
+}
+
+function CriteriaForm({ read }: { read: ProjectPlanCriteria }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const { values, sources } = read.effective
+  const [draft, setDraft] = useState<PlanCriteriaValues>(values)
+  const save = (override: PlanCriteriaOverride) => async () => {
+    const result = await library.projectSavePlanCriteria(read.projectId, override, read.revision)
+    if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict"))
+      await Promise.all(["projectPlanCriteria", "planningProjectWindows", "planningTargetRows"].map((c) => client.invalidateQueries({ queryKey: libraryKey(c as "projectPlanCriteria") })))
+    return result
+  }
+  const invalid =
+    MOON_BANDS.some((band) => Object.values(curveInvalid(draft.moon[band])).some(Boolean)) || !Number.isFinite(draft.minAltitudeDeg) || !Number.isInteger(draft.minDurationMinutes) || draft.minDurationMinutes < 1
+  const dirty = JSON.stringify(draft) !== JSON.stringify(values)
+  const label = m.settings_save()
+  const saveAction: Action = {
+    id: "planning-criteria-save",
+    label,
+    kind: "primary",
+    unavailable: dirty && !invalid ? undefined : { action: label, reason: invalid ? m.criteria_error_choose() : m.status_not_set(), blockers: [] },
+    run: save(overrideOf(read, draft)),
+  }
+  /** Clears one field of the stored override, leaving every other stored override and any unsaved edit alone. */
+  const reset = (id: string, clear: (o: PlanCriteriaOverride) => PlanCriteriaOverride): Action => ({
+    id,
+    label: m.plan_criteria_reset(),
+    run: save(clear(read.override)),
+  })
+  const curve = (band: Band, patch: Partial<PlanMoonCurve>) => setDraft({ ...draft, moon: { ...draft.moon, [band]: { ...draft.moon[band], ...patch } } })
+  const darkness: Record<Darkness, string> = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }
+  const num = (value: number) => (Number.isNaN(value) ? null : value)
+  const rows: Row[] = [{ id: "minAltitudeDeg" }, { id: "darkness" }, { id: "minDurationMinutes" }, ...MOON_BANDS.map((band): Row => ({ id: band }))]
+  const columns: Column<Row>[] = [
+    { id: "criterion", static: true, header: m.plan_criteria(), cell: (r) => (isBand(r.id) ? r.id : nameOf(m, r.id)), rowHeader: true },
+    {
+      id: "value",
+      static: true,
+      header: m.ds_value_column(),
+      cell: (r) => {
+        if (r.id === "minAltitudeDeg") return <NumberField hideLabel label={nameOf(m, r.id)} min={0} max={89.9} step={1} value={num(draft.minAltitudeDeg)} onChange={(v) => setDraft({ ...draft, minAltitudeDeg: v ?? Number.NaN })} />
+        if (r.id === "darkness") return <SelectField hideLabel label={nameOf(m, r.id)} value={draft.darkness} options={DARKNESS.map((value) => ({ value, label: darkness[value] }))} onChange={(next) => setDraft({ ...draft, darkness: next })} />
+        if (r.id === "minDurationMinutes") return <NumberField hideLabel label={nameOf(m, r.id)} unit={m.criteria_unit_minutes()} min={1} max={1440} step={5} value={num(draft.minDurationMinutes)} onChange={(v) => setDraft({ ...draft, minDurationMinutes: v ?? Number.NaN })} />
+        const band = r.id
+        return <NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_separation() })} unit={m.criteria_unit_degrees()} min={DISTANCE.min} max={DISTANCE.max} step={1} value={num(draft.moon[band].distanceDeg)} onChange={(v) => curve(band, { distanceDeg: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).distanceDeg} />
+      },
+    },
+    {
+      id: "width",
+      static: true,
+      header: m.fields_label_unit({ label: m.tonight_curve_width(), unit: m.tonight_curve_days_unit() }),
+      cell: (r) => {
+        if (!isBand(r.id)) return null
+        const band = r.id
+        return <NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_width() })} min={WIDTH.min} max={WIDTH.max} step={0.5} value={num(draft.moon[band].widthDays)} onChange={(v) => curve(band, { widthDays: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).widthDays} />
+      },
+    },
+    {
+      id: "reset",
+      static: true,
+      header: m.settings_default(),
+      cell: (r) => {
+        if (isBand(r.id)) {
+          const band = r.id
+          return sources.moon[band] === "project" ? <ActionButton action={reset(`planning-reset-moon-${band}`, (o) => ({ ...o, moon: Object.fromEntries(Object.entries(o.moon).filter(([b]) => b !== band)) }))} size="xs" /> : null
+        }
+        const key = r.id
+        return sources[key] === "project" ? <ActionButton action={reset(`planning-reset-${key}`, (o) => ({ ...o, [key]: null }))} size="xs" /> : null
+      },
+    },
+  ]
+  return (
+    <Box id="planning-criteria" level={3} title={m.plan_criteria()} flush actions={<ActionButton action={saveAction} />}>
+      <BoxTable label={m.plan_criteria()} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.status_not_set()} />
+    </Box>
+  )
+}
