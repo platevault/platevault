@@ -94,6 +94,15 @@ export const commands = {
 	 */
 	librarySession: (sessionId: string) => typedError<LibrarySession_Serialize, ErrorResponse>(__TAURI_INVOKE("library_session", { sessionId })),
 	/**
+	 *  A session's Duplicates review (LIB-FR-22, J38 S11): one group per SHA-256
+	 *  its live frames share with another live copy in a registered location,
+	 *  each with every copy's location. Read-only: no kept copy, no removal.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session.
+	 */
+	librarySessionDuplicates: (sessionId: string) => typedError<DuplicateCandidate[], ErrorResponse>(__TAURI_INVOKE("library_session_duplicates", { sessionId })),
+	/**
 	 *  Durable correction plan setting `field` to `value` on every expected asset;
 	 *  proposed sessions/lineage are computed without changing the catalog.
 	 * 
@@ -4626,6 +4635,27 @@ export type DisplayName = {
 
 /**  Whether an imported value's asset still matches its import basis. */
 export type Drift = "matches" | "differs" | "unknown";
+
+/**
+ *  Live copies sharing one SHA-256 (D16). A candidate is shown only: it
+ *  carries no approval and no operation.
+ */
+export type DuplicateCandidate = {
+	sha256: string,
+	sizeBytes: number,
+	copies: DuplicateCopy[],
+};
+
+/**  One live physical copy that shares its SHA-256 with another live copy. */
+export type DuplicateCopy = {
+	sha256: string,
+	assetId: string,
+	locationId: string,
+	/**  The copy's path below its location's root. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	availability: Availability,
+};
 
 /**
  *  Duplicate…: the new Project's name and what the user kept ticked
