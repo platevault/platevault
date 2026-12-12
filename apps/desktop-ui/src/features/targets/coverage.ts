@@ -71,14 +71,13 @@ export interface CoverageCopy {
   lastObservedAt: string
 }
 
-/** One entry per session, location and channel the coverage names, so each contribution keeps its own status and time (LIB-FR-08, J20 S1). */
+/** One entry per session, location, availability and channel the coverage names, so each contribution keeps its own status and time (LIB-FR-08, J20 S1). */
 export function coverageCopies(coverage: TargetCoverage | null | undefined): CoverageCopy[] {
   const seen = new Map<string, CoverageCopy>()
   for (const c of coverage?.contributions ?? []) {
     const channel = c.channel ?? "–"
-    const key = JSON.stringify([c.sessionId, c.locationId, channel])
-    const entry = seen.get(key) ?? { sessionId: c.sessionId, locationId: c.locationId, channel, available: false, lastObservedAt: c.lastObservedAt }
-    entry.available ||= c.availability === "available"
+    const key = JSON.stringify([c.sessionId, c.locationId, c.availability, channel])
+    const entry = seen.get(key) ?? { sessionId: c.sessionId, locationId: c.locationId, channel, available: c.availability === "available", lastObservedAt: c.lastObservedAt }
     if (c.lastObservedAt > entry.lastObservedAt) entry.lastObservedAt = c.lastObservedAt
     seen.set(key, entry)
   }

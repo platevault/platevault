@@ -408,7 +408,7 @@ interface SessionRow {
 
 /** Each session, location and channel the coverage names, once. */
 function sessionRowsOf(coverage: Parameters<typeof coverageCopies>[0]): SessionRow[] {
-  return coverageCopies(coverage).map((c) => ({ ...c, rowId: JSON.stringify([c.sessionId, c.locationId, c.channel]) }))
+  return coverageCopies(coverage).map((c) => ({ ...c, rowId: JSON.stringify([c.sessionId, c.locationId, c.available, c.channel]) }))
 }
 
 /** The Target's sessions by night, filter, rig and frames; a session or rig not read yet shows a dash. */
