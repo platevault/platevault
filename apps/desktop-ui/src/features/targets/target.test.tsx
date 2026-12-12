@@ -720,6 +720,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       renderTarget()
       const dialog = await openAdd(user)
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      await user.click(sessionBoxes(dialog)[1]!)
       await waitFor(() => expect(lib.sent("project_preview_session_addition")).not.toHaveLength(0))
       const add = within(dialog).getByRole("button", { name: m.session_add_session() })
       await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_session_moved())))

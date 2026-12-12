@@ -86,6 +86,7 @@ const SCHEMA: &str = schema_modules![
     "project_output.sql",
     "project_wrap_up.sql",
     "issues.sql",
+    "calibration_trash.sql",
 ];
 /// The one version of the whole [`SCHEMA`] list, recorded by `schema.sql`'s
 /// `catalog_meta` row. There are no migrations: a catalog recording any other

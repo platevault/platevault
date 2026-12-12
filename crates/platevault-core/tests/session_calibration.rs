@@ -1633,6 +1633,63 @@ async fn a_version_needs_known_settings_and_one_camera() {
     );
 }
 
+/// A library master of two Ha flat versions, v1 and v2, each pinned on one
+/// project-less session (`early` on v1, `late` on v2), and a third master,
+/// `held`, of its own.
+#[cfg(unix)]
+struct Versioned {
+    v1: Uuid,
+    v2: Uuid,
+    held: Uuid,
+    early: Uuid,
+    late: Uuid,
+}
+
+#[cfg(unix)]
+async fn versioned_flat(world: &World) -> Versioned {
+    const EARLY: &str = "2026-10-03/Ha_001.fits";
+    const LATE: &str = "2026-10-06/Ha_001.fits";
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    let stacked = |night: &str| {
+        let mut master = meta("FLAT", Some("Ha"), 2.0, night);
+        master.stack_count = Some(30);
+        master
+    };
+    let mut oiii = meta("FLAT", Some("OIII"), 2.0, "2026-10-06");
+    oiii.stack_count = Some(30);
+    let ids = Box::pin(adopt_masters(
+        world,
+        &[
+            (
+                "stacks/v1/MasterFlat_Ha.fits",
+                "masters/v1/MasterFlat_Ha.fits",
+                stacked("2026-10-02"),
+            ),
+            (
+                "stacks/v2/MasterFlat_Ha.fits",
+                "masters/v2/MasterFlat_Ha.fits",
+                stacked("2026-10-06"),
+            ),
+            ("stacks/b/MasterFlat_OIII.fits", "masters/b/MasterFlat_OIII.fits", oiii),
+        ],
+    ))
+    .await;
+    let (v1, v2, held) = (ids[0], ids[1], ids[2]);
+    world.library.add_master_version(v1, v2).await.unwrap();
+    let mut nights = lights();
+    nights.push((EARLY.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-03")));
+    nights.push((LATE.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-06")));
+    world.ingest(false, &nights).await;
+    let early = confirmed_session(world, EARLY).await.id;
+    let late = confirmed_session(world, LATE).await.id;
+    world.library.match_pending_calibration().await.unwrap();
+    assert_eq!(pinned_master(&world.flat_of(early).await), Some(v1));
+    assert_eq!(pinned_master(&world.flat_of(late).await), Some(v2));
+    Versioned { v1, v2, held, early, late }
+}
+
 /// An OS Trash stand-in that moves each entry into `bin`, and refuses as a
 /// volume without OS Trash any entry whose path contains `no_trash`.
 #[cfg(unix)]
@@ -1675,48 +1732,9 @@ impl platevault_core::custody::trash::OsTrash for BinTrash {
 async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_uses() {
     use persistence_library::MasterTrashOutcome;
     use sha2::{Digest, Sha256};
-    const EARLY: &str = "2026-10-03/Ha_001.fits";
-    const LATE: &str = "2026-10-06/Ha_001.fits";
 
     let world = world(false).await;
-    world.ingest(true, &calibration()).await;
-    world.ingest(false, &lights()).await;
-    world.confirm_rig().await;
-    let stacked = |night: &str| {
-        let mut master = meta("FLAT", Some("Ha"), 2.0, night);
-        master.stack_count = Some(30);
-        master
-    };
-    let mut oiii = meta("FLAT", Some("OIII"), 2.0, "2026-10-06");
-    oiii.stack_count = Some(30);
-    let ids = Box::pin(adopt_masters(
-        &world,
-        &[
-            (
-                "stacks/v1/MasterFlat_Ha.fits",
-                "masters/v1/MasterFlat_Ha.fits",
-                stacked("2026-10-02"),
-            ),
-            (
-                "stacks/v2/MasterFlat_Ha.fits",
-                "masters/v2/MasterFlat_Ha.fits",
-                stacked("2026-10-06"),
-            ),
-            ("stacks/b/MasterFlat_OIII.fits", "masters/b/MasterFlat_OIII.fits", oiii),
-        ],
-    ))
-    .await;
-    let (v1, v2, held) = (ids[0], ids[1], ids[2]);
-    world.library.add_master_version(v1, v2).await.unwrap();
-    let mut nights = lights();
-    nights.push((EARLY.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-03")));
-    nights.push((LATE.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-06")));
-    world.ingest(false, &nights).await;
-    let early = confirmed_session(&world, EARLY).await;
-    let late = confirmed_session(&world, LATE).await;
-    world.library.match_pending_calibration().await.unwrap();
-    assert_eq!(pinned_master(&world.flat_of(early.id).await), Some(v1));
-    assert_eq!(pinned_master(&world.flat_of(late.id).await), Some(v2));
+    let Versioned { v1, v2, held, early, late } = versioned_flat(&world).await;
 
     let review = world.library.trash_master_review(v2).await.unwrap();
     assert_eq!(review.master_id, v1, "Move to Trash acts on the whole master");
@@ -1736,7 +1754,7 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
         assert_eq!(file.sha256, format!("{:x}", Sha256::digest(&bytes)), "its SHA-256");
         assert_eq!(file.fingerprint.size_bytes, bytes.len() as u64, "its identity");
     }
-    assert!(review.sessions.contains(&early.id) && review.sessions.contains(&late.id));
+    assert!(review.sessions.contains(&early) && review.sessions.contains(&late));
     let mut on_v1 = Vec::new();
     for session in &review.sessions {
         let pin = pinned_master(&world.flat_of(*session).await);
@@ -1766,7 +1784,7 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
     assert!(root.join("masters/v2/MasterFlat_Ha.fits").exists(), "it stays in place");
     assert!(!root.join("masters/v1/MasterFlat_Ha.fits").exists(), "v1 went to the Trash");
     assert!(bin.join("v1-MasterFlat_Ha.fits").exists());
-    assert_eq!(pinned_master(&world.flat_of(late.id).await), Some(v2), "v2's pin stays");
+    assert_eq!(pinned_master(&world.flat_of(late).await), Some(v2), "v2's pin stays");
     let left: Vec<_> = world.library.master_versions(v2).await.unwrap();
     let left: Vec<_> = left.iter().map(|version| (version.id, version.version_of)).collect();
     assert_eq!(left, [(v2, None)], "v2 holds the master");
@@ -1774,14 +1792,14 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
 
     let review = world.library.trash_master_review(v2).await.unwrap();
     assert_eq!(review.files.len(), 1);
-    assert!(review.sessions.contains(&late.id));
+    assert!(review.sessions.contains(&late));
     let trash = Arc::new(BinTrash { bin: bin.clone(), no_trash: None });
     let report = world.library.trash_master(&review, trash).await.unwrap();
     assert!(report.master_removed, "the master leaves the library");
-    assert!(report.released.contains(&late.id));
+    assert!(report.released.contains(&late));
     assert!(bin.join("v2-MasterFlat_Ha.fits").exists());
     assert!(matches!(world.library.master_versions(v2).await, Err(LibraryError::NotFound(_))));
-    for session in [early.id, late.id] {
+    for session in [early, late] {
         assert_ne!(pinned_master(&world.flat_of(session).await), Some(v2));
         assert_ne!(pinned_master(&world.flat_of(session).await), Some(v1));
     }
@@ -1834,4 +1852,271 @@ async fn trash_names_a_project_that_uses_the_master(world: &World, master: Uuid,
     );
     assert!(world.calibration.1.join("masters/b/MasterFlat_OIII.fits").exists());
     assert!(!bin.join("b-MasterFlat_OIII.fits").exists());
+}
+
+/// An OS Trash stand-in that runs `hook` before each move, moves the entry
+/// into `bin`, and then reports an OS error for an entry whose path contains
+/// `fail_after`, as a move that took the file and failed afterwards.
+#[cfg(unix)]
+struct HookTrash {
+    bin: PathBuf,
+    hook: Box<dyn Fn() + Send + Sync>,
+    fail_after: Option<&'static str>,
+}
+
+#[cfg(unix)]
+impl platevault_core::custody::trash::OsTrash for HookTrash {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        (self.hook)();
+        BinTrash { bin: self.bin.clone(), no_trash: None }.move_to_trash(entry)?;
+        match self.fail_after {
+            Some(marker) if entry.to_string_lossy().contains(marker) => {
+                Err("input/output error after the move".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn raw_catalog(world: &World) -> sqlx::sqlite::SqliteConnection {
+    use sqlx::Connection as _;
+    sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&world.db)
+            .busy_timeout(std::time::Duration::from_secs(10)),
+    )
+    .await
+    .unwrap()
+}
+
+#[cfg(unix)]
+async fn insert_project(conn: &mut sqlx::sqlite::SqliteConnection, name: &str) -> Uuid {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects (id, name, revision, created_at, updated_at) \
+         VALUES (?1, ?2, 1, '2026-10-20', '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .bind(name)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    project
+}
+
+/// Record a snapshot of `project` that names `master`: a Project now uses it.
+#[cfg(unix)]
+async fn snapshot_naming(
+    conn: &mut sqlx::sqlite::SqliteConnection,
+    project: Uuid,
+    master: Uuid,
+) -> Result<(), String> {
+    let snapshot = serde_json::json!({
+        "projectId": project,
+        "appliedGeneration": null,
+        "sessions": [{ "flat": { "masterId": master } }],
+    });
+    sqlx::query(
+        "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+         VALUES (?1, NULL, ?2, '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .bind(snapshot.to_string())
+    .execute(&mut *conn)
+    .await
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// CAL-FR-17 (astro_plan-it0ch review 1): a file changed after review
+/// refuses the whole move, even when another version comes first; nothing
+/// moves, no pin is released, and no reservation is left behind.
+#[cfg(unix)]
+#[tokio::test]
+async fn move_to_trash_refuses_the_whole_master_when_a_later_file_changed() {
+    let world = world(false).await;
+    let Versioned { v1, v2, early, late, .. } = versioned_flat(&world).await;
+    let review = world.library.trash_master_review(v1).await.unwrap();
+    let root = &world.calibration.1;
+    std::fs::write(root.join("masters/v2/MasterFlat_Ha.fits"), b"changed after review").unwrap();
+
+    let bin = world.captures.1.parent().unwrap().join("Bin");
+    let trash = Arc::new(BinTrash { bin: bin.clone(), no_trash: None });
+    let refused = world.library.trash_master(&review, trash).await.unwrap_err();
+    assert!(matches!(refused, LibraryError::Conflict { id, .. } if id == v2), "{refused:?}");
+    assert!(root.join("masters/v1/MasterFlat_Ha.fits").exists(), "nothing moved");
+    assert!(!bin.exists(), "nothing reached the Trash");
+    assert_eq!(pinned_master(&world.flat_of(early).await), Some(v1));
+    assert_eq!(pinned_master(&world.flat_of(late).await), Some(v2));
+    let mut conn = raw_catalog(&world).await;
+    let project = insert_project(&mut conn, "Ha Heart").await;
+    snapshot_naming(&mut conn, project, v1).await.expect("the refusal holds nothing reserved");
+}
+
+/// STO-FR-05 (astro_plan-it0ch review 2): a file the OS Trash took before
+/// reporting an error is uncertain, never kept, and the catalog keeps its
+/// version and pin; the version the OS Trash took cleanly leaves the library.
+#[cfg(unix)]
+#[tokio::test]
+async fn move_to_trash_reports_a_file_gone_after_an_os_error_as_uncertain() {
+    use persistence_library::MasterTrashOutcome;
+    let world = world(false).await;
+    let Versioned { v1, v2, early, late, .. } = versioned_flat(&world).await;
+    let review = world.library.trash_master_review(v1).await.unwrap();
+    let bin = world.captures.1.parent().unwrap().join("Bin");
+    let trash =
+        Arc::new(HookTrash { bin: bin.clone(), hook: Box::new(|| ()), fail_after: Some("/v1/") });
+    let report = world.library.trash_master(&review, trash).await.unwrap();
+    assert!(
+        matches!(&report.results[0].outcome, MasterTrashOutcome::Uncertain { reason }
+            if reason.code == ReasonCode::TrashFailed),
+        "{:?}",
+        report.results[0]
+    );
+    assert_eq!(report.results[1].outcome, MasterTrashOutcome::Trashed);
+    assert!(!report.master_removed, "an uncertain file keeps its version");
+    assert_eq!(report.released, [late]);
+    assert!(bin.join("v1-MasterFlat_Ha.fits").exists());
+    assert_eq!(pinned_master(&world.flat_of(early).await), Some(v1), "v1's pin stays");
+    let left: Vec<_> = world.library.master_versions(v1).await.unwrap();
+    assert_eq!(left.iter().map(|version| version.id).collect::<Vec<_>>(), [v1]);
+    assert!(left.iter().all(|version| version.id != v2));
+}
+
+/// CAL-FR-17 (astro_plan-it0ch review 3): while the files move, the master's
+/// versions are reserved, so no Project starts to use one; a reservation that
+/// lapsed during the move clears no pin and reports the moves uncertain.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn move_to_trash_reserves_the_master_against_new_project_use_while_it_moves() {
+    use persistence_library::MasterTrashOutcome;
+    use std::sync::Mutex;
+    let world = world(false).await;
+    let Versioned { v1, v2, early, late, held } = versioned_flat(&world).await;
+    let project = insert_project(&mut raw_catalog(&world).await, "Ha Heart").await;
+    let review = world.library.trash_master_review(v1).await.unwrap();
+    let bin = world.captures.1.parent().unwrap().join("Bin");
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let (seen, handle, db) =
+        (Arc::clone(&attempts), tokio::runtime::Handle::current(), world.db.clone());
+    let hook = move || {
+        let attempt = handle.block_on(async {
+            use sqlx::Connection as _;
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap();
+            snapshot_naming(&mut conn, project, v1).await
+        });
+        seen.lock().unwrap().push(attempt);
+    };
+    let trash = Arc::new(HookTrash { bin: bin.clone(), hook: Box::new(hook), fail_after: None });
+    let report = world.library.trash_master(&review, trash).await.unwrap();
+    let attempts = attempts.lock().unwrap().clone();
+    assert_eq!(attempts.len(), 2);
+    assert!(
+        attempts.iter().all(|attempt| attempt.as_ref().is_err_and(|error| error.contains("Trash"))),
+        "{attempts:?}"
+    );
+    assert!(report.master_removed);
+    let mut conn = raw_catalog(&world).await;
+    let named: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM project_snapshots WHERE project_id = ?1")
+            .bind(project.to_string())
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(named, 0, "no Project took the master while it moved");
+    for session in [early, late] {
+        assert_ne!(pinned_master(&world.flat_of(session).await), Some(v1));
+        assert_ne!(pinned_master(&world.flat_of(session).await), Some(v2));
+    }
+
+    // A reservation that lapsed mid-move (a restart clears them) clears no pin.
+    let review = world.library.trash_master_review(held).await.unwrap();
+    let db = world.db.clone();
+    let handle = tokio::runtime::Handle::current();
+    let lapse = move || {
+        handle.block_on(async {
+            use sqlx::Connection as _;
+            let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap();
+            sqlx::query("DELETE FROM master_trash_reservations").execute(&mut conn).await.unwrap();
+        });
+    };
+    let trash = Arc::new(HookTrash { bin: bin.clone(), hook: Box::new(lapse), fail_after: None });
+    let report = world.library.trash_master(&review, trash).await.unwrap();
+    assert!(
+        matches!(&report.results[0].outcome, MasterTrashOutcome::Uncertain { reason }
+            if reason.code == ReasonCode::Interrupted),
+        "{:?}",
+        report.results[0]
+    );
+    assert!(!report.master_removed && report.released.is_empty());
+    assert!(world.library.master_versions(held).await.is_ok(), "the catalog keeps the version");
+}
+
+/// CAL-AC-20 (astro_plan-it0ch review 4): a discarded View's entries are
+/// history, not use; a live View that places a master still refuses it.
+#[cfg(unix)]
+#[tokio::test]
+async fn move_to_trash_counts_a_live_view_not_a_discarded_one() {
+    let world = world(false).await;
+    let Versioned { v1, held, .. } = versioned_flat(&world).await;
+    let mut conn = raw_catalog(&world).await;
+    for sql in [
+        "PRAGMA foreign_keys = OFF",
+        "DROP TRIGGER view_manifests_built_by_apply",
+        "DROP TRIGGER view_manifest_entries_built_insert",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await.unwrap();
+    }
+    for (name, master, state, installed_at) in [
+        ("Discarded Veil", v1, "discarded", None),
+        ("Live Veil", held, "installed", Some("2026-10-20")),
+    ] {
+        let project = insert_project(&mut conn, name).await;
+        sqlx::query(
+            "INSERT INTO view_manifests (project_id, generation, state, operation_id, \
+             desired_revision, mode, basis, created_at, installed_at) \
+             VALUES (?1, 1, ?2, ?3, 1, 'symlinks', '{\"mode\":\"symlinks\"}', '2026-10-20', ?4)",
+        )
+        .bind(project.to_string())
+        .bind(state)
+        .bind(Uuid::new_v4().to_string())
+        .bind(installed_at)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let sha = "a".repeat(64);
+        let entry = serde_json::json!({ "seq": 0, "sourceSha256": sha, "placement": { "kind": "symlink" } });
+        sqlx::query(
+            "INSERT INTO view_manifest_entries (project_id, generation, seq, path_key, input, \
+             placement, master_id, source_sha256, entry) \
+             VALUES (?1, 1, 0, CAST('Flat/MasterFlat.fits' AS BLOB), 'flat', 'symlink', ?2, ?3, ?4)",
+        )
+        .bind(project.to_string())
+        .bind(master.to_string())
+        .bind(&sha)
+        .bind(entry.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let review = world.library.trash_master_review(v1).await;
+    assert!(review.is_ok(), "a discarded View places nothing: {review:?}");
+    let refused = world.library.trash_master_review(held).await.unwrap_err();
+    assert!(
+        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("Live Veil")),
+        "{refused:?}"
+    );
 }

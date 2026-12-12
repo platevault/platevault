@@ -16,11 +16,13 @@ use uuid::Uuid;
 
 use crate::calibration::Rules;
 use crate::custody::trash::{self, OsTrash, Retirement};
+use crate::custody::verify_source;
 use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
     AdoptionState, BetterMatch, CandidateRef, CustodyFact, EntryEvidence, EntryKind, InputKind,
-    InputRef, LibraryError, MatchCaution, MatchOffer, Revision, SessionCalibration,
+    InputRef, ItemReason, LibraryError, MatchCaution, MatchOffer, ReasonCode, Revision,
+    SessionCalibration,
 };
 
 impl Library {
@@ -158,47 +160,67 @@ impl Library {
     }
 
     /// Move to Trash on a library master (CAL-FR-17, STO-FR-04/05): the
-    /// review is taken again and must still be `reviewed`; then each version
-    /// file is re-verified immediately before its move (D19) and goes to the
-    /// OS Trash only. A file the OS Trash cannot take, or that changed, stays
-    /// with its version and pins, named. The versions whose file moved leave
-    /// the library, releasing their sessions, which are matched again.
+    /// review is taken again and must still be `reviewed`, and every version
+    /// is reserved against new Project use in that same transaction. Every
+    /// file is then re-verified before the first moves, and each again
+    /// immediately before its own move (D19); files go to the OS Trash only.
+    /// A file the OS Trash cannot take stays with its version and pins,
+    /// named; one whose move cannot be proven is uncertain and keeps them
+    /// too. The versions whose file moved leave the library, releasing their
+    /// sessions, which are matched again.
     ///
     /// # Errors
-    /// `Conflict` when the master changed since `reviewed`; as
-    /// [`Self::trash_master_review`]; catalog errors.
+    /// `Conflict` when the master or any of its files changed since
+    /// `reviewed`, moving nothing; as [`Self::trash_master_review`]; catalog
+    /// errors before any file moved.
     pub async fn trash_master(
         &self,
         reviewed: &MasterTrashReview,
         os_trash: Arc<dyn OsTrash>,
     ) -> Result<MasterTrashReport, LibraryError> {
-        let review = self.catalog().trash_master_review(reviewed.master_id).await?;
-        if review != *reviewed {
-            return Err(LibraryError::Conflict {
-                id: reviewed.master_id,
-                current: review.files.first().map_or(0, |file| file.revision),
-                successors: Vec::new(),
-            });
-        }
-        let files = review.files.clone();
-        let results = blocking(move || {
-            Ok(files.iter().map(|file| retire_file(file, os_trash.as_ref())).collect::<Vec<_>>())
-        })
-        .await?;
+        let catalog = self.catalog();
+        catalog.trash_master_reserve(reviewed).await?;
+        let master = reviewed.master_id;
+        let reserved: Vec<Uuid> = reviewed.files.iter().map(|file| file.master_id).collect();
+        let files = reviewed.files.clone();
+        let mut results = match blocking(move || retire_files(&files, os_trash.as_ref())).await {
+            Ok(results) => results,
+            Err(error) => {
+                catalog.trash_master_files(master, &reserved, &[]).await?;
+                return Err(error);
+            }
+        };
         let moved: Vec<Uuid> = results
             .iter()
             .filter(|result| result.outcome == MasterTrashOutcome::Trashed)
             .map(|result| result.master_id)
             .collect();
-        let released = if moved.is_empty() {
-            Vec::new()
-        } else {
-            self.catalog().trash_master_files(review.master_id, &moved).await?
+        let recorded = catalog.trash_master_files(master, &reserved, &moved).await;
+        let released = match recorded {
+            Ok(Some(released)) => released,
+            unrecorded => {
+                let detail = match &unrecorded {
+                    Err(error) => format!("the catalog could not record the move: {error}"),
+                    Ok(_) => "the reservation against Project use lapsed during the move".into(),
+                };
+                if unrecorded.is_err() {
+                    log_release(catalog.trash_master_files(master, &reserved, &[]).await);
+                }
+                for result in &mut results {
+                    if result.outcome == MasterTrashOutcome::Trashed {
+                        result.outcome = MasterTrashOutcome::Uncertain {
+                            reason: ItemReason::new(ReasonCode::Interrupted, detail.clone()),
+                        };
+                    }
+                }
+                Vec::new()
+            }
         };
         if !released.is_empty() {
             log_matching(self.match_pending_calibration().await);
         }
-        let master_removed = moved.len() == review.files.len();
+        let master_removed =
+            results.iter().all(|result| result.outcome == MasterTrashOutcome::Trashed);
         Ok(MasterTrashReport { results, released, master_removed })
     }
 
@@ -276,22 +298,52 @@ impl Library {
     }
 }
 
-/// Move one reviewed version file to the OS Trash, re-verified first.
-fn retire_file(file: &MasterTrashFile, os_trash: &dyn OsTrash) -> MasterTrashResult {
-    let evidence = EntryEvidence {
+/// The reviewed evidence of one version file.
+fn evidence(file: &MasterTrashFile) -> EntryEvidence {
+    EntryEvidence {
         path: file.path.clone(),
         root: Some(file.root.clone()),
         kind: EntryKind::File,
         fingerprint: file.fingerprint.clone(),
         sha256: Some(file.sha256.clone()),
-    };
-    let outcome = match trash::retire(os_trash, &evidence, &[], || Ok(())) {
+    }
+}
+
+/// Move every reviewed version file to the OS Trash: all are re-verified
+/// first, so a file changed since review refuses the whole move with
+/// `Conflict` before any moves (CAL-FR-17); each is verified again just
+/// before its own move.
+fn retire_files(
+    files: &[MasterTrashFile],
+    os_trash: &dyn OsTrash,
+) -> Result<Vec<MasterTrashResult>, LibraryError> {
+    if let Some(changed) = files.iter().find(|file| verify_source(&evidence(file)).is_err()) {
+        return Err(LibraryError::Conflict {
+            id: changed.master_id,
+            current: changed.revision,
+            successors: Vec::new(),
+        });
+    }
+    Ok(files.iter().map(|file| retire_file(file, os_trash)).collect())
+}
+
+/// Move one reviewed version file to the OS Trash, re-verified first.
+fn retire_file(file: &MasterTrashFile, os_trash: &dyn OsTrash) -> MasterTrashResult {
+    let outcome = match trash::retire(os_trash, &evidence(file), &[], || Ok(())) {
         Retirement::Moved => MasterTrashOutcome::Trashed,
-        Retirement::Unsupported(reason)
-        | Retirement::Blocked(reason)
-        | Retirement::Uncertain(reason) => MasterTrashOutcome::Kept { reason },
+        Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
+            MasterTrashOutcome::Kept { reason }
+        }
+        Retirement::Uncertain(reason) => MasterTrashOutcome::Uncertain { reason },
     };
     MasterTrashResult { master_id: file.master_id, path: file.path.clone(), outcome }
+}
+
+/// Releasing a reservation after a failed record never hides that failure.
+fn log_release(released: Result<Option<Vec<Uuid>>, LibraryError>) {
+    if let Err(error) = released {
+        tracing::warn!(%error, "the Move to Trash reservation stays until the next open");
+    }
 }
 
 /// Matching after a committed change never fails that change (LIB-FR-24).

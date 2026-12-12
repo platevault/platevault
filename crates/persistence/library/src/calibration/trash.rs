@@ -66,6 +66,9 @@ pub enum MasterTrashOutcome {
     Trashed,
     /// The file stays where it is, with its version and pins, naming why.
     Kept { reason: ItemReason },
+    /// The file left its path but the OS Trash move cannot be proven, or the
+    /// catalog could not record it: its version and pins stay, naming why.
+    Uncertain { reason: ItemReason },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,45 +108,112 @@ impl Catalog {
         review
     }
 
+    /// Reserve every version of the reviewed master against new Project use
+    /// (CAL-FR-17), in the transaction that checks use for the last time and
+    /// before any file moves: the review is taken again and must still be
+    /// `reviewed`. Release it with [`Self::trash_master_files`].
+    ///
+    /// # Errors
+    /// `Conflict` when the master changed since `reviewed` or a move of it is
+    /// already running; as [`Self::trash_master_review`].
+    pub async fn trash_master_reserve(&self, reviewed: &MasterTrashReview) -> Result<()> {
+        write_txn!(self, |conn| {
+            let review = trash_review(conn, reviewed.master_id).await?;
+            let conflict = || LibraryError::Conflict {
+                id: reviewed.master_id,
+                current: review.files.first().map_or(0, |file| file.revision),
+                successors: Vec::new(),
+            };
+            if review != *reviewed {
+                return Err(conflict());
+            }
+            let at = now()?;
+            for file in &review.files {
+                let inserted = sqlx::query(
+                    "INSERT INTO master_trash_reservations (version_id, reserved_at) \
+                     VALUES (?1, ?2) ON CONFLICT (version_id) DO NOTHING",
+                )
+                .bind(file.master_id.to_string())
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+                if inserted.rows_affected() == 0 {
+                    return Err(conflict());
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Remove the record of each version in `moved`, whose file the OS Trash
-    /// took (CAL-FR-17): its pins and suggestions are released, so those
-    /// sessions need calibration again and are matched again, its indexed
+    /// took (CAL-FR-17), and release the reservation of every version in
+    /// `reserved`: the moved versions' pins and suggestions are released, so
+    /// those sessions need calibration again and are matched again, its indexed
     /// copy is recorded Trashed and its rows go. A version not in `moved`
     /// keeps its record and every pin; a moved record master hands the
     /// record to its earliest remaining version. Returns the released
-    /// sessions.
+    /// sessions, or `None`, changing nothing, when a reservation no longer
+    /// holds: a Project may then use a moved version, so no pin is cleared.
     ///
     /// # Errors
     /// `NotFound` for an unknown master; `InvalidInput` for a `moved` id that
     /// is no version of `master_id`.
-    pub async fn trash_master_files(&self, master_id: Uuid, moved: &[Uuid]) -> Result<Vec<Uuid>> {
+    pub async fn trash_master_files(
+        &self,
+        master_id: Uuid,
+        reserved: &[Uuid],
+        moved: &[Uuid],
+    ) -> Result<Option<Vec<Uuid>>> {
         let released = write_txn!(self, |conn| {
-            let record = record_of(conn, master_id).await?;
-            let versions = record_versions(conn, record).await?;
-            let moved: BTreeSet<Uuid> = moved.iter().copied().collect();
-            if let Some(stray) = moved.iter().find(|id| versions.iter().all(|v| v.id != **id)) {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {stray} is no version of {record}"
-                )));
+            let mut held = 0;
+            for id in reserved {
+                held += sqlx::query("DELETE FROM master_trash_reservations WHERE version_id = ?1")
+                    .bind(id.to_string())
+                    .execute(&mut *conn)
+                    .await?
+                    .rows_affected();
             }
-            let remaining: Vec<Uuid> =
-                versions.iter().map(|v| v.id).filter(|id| !moved.contains(id)).collect();
-            if moved.contains(&record) {
-                if let Some((&successor, rest)) = remaining.split_first() {
-                    hand_over_record(conn, record, successor, rest).await?;
-                }
+            if held != reserved.len() as u64 {
+                None
+            } else {
+                Some(remove_moved(conn, master_id, moved).await?)
             }
-            let (at, operation) = (now()?, Uuid::new_v4());
-            let mut released = BTreeSet::new();
-            for version in versions.iter().filter(|v| moved.contains(&v.id)) {
-                let input = InputRef::Master { master_id: version.id, revision: version.revision };
-                released.extend(unpin_input(conn, &input).await?);
-                remove_version(conn, version, operation, &at).await?;
-            }
-            released.into_iter().collect::<Vec<_>>()
         });
         Ok(released)
     }
+}
+
+async fn remove_moved(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    moved: &[Uuid],
+) -> Result<Vec<Uuid>> {
+    if moved.is_empty() {
+        return Ok(Vec::new());
+    }
+    let record = record_of(conn, master_id).await?;
+    let versions = record_versions(conn, record).await?;
+    let moved: BTreeSet<Uuid> = moved.iter().copied().collect();
+    if let Some(stray) = moved.iter().find(|id| versions.iter().all(|v| v.id != **id)) {
+        return Err(LibraryError::InvalidInput(format!(
+            "master {stray} is no version of {record}"
+        )));
+    }
+    let remaining: Vec<Uuid> =
+        versions.iter().map(|v| v.id).filter(|id| !moved.contains(id)).collect();
+    if moved.contains(&record) {
+        if let Some((&successor, rest)) = remaining.split_first() {
+            hand_over_record(conn, record, successor, rest).await?;
+        }
+    }
+    let (at, operation) = (now()?, Uuid::new_v4());
+    let mut released = BTreeSet::new();
+    for version in versions.iter().filter(|v| moved.contains(&v.id)) {
+        let input = InputRef::Master { master_id: version.id, revision: version.revision };
+        released.extend(unpin_input(conn, &input).await?);
+        remove_version(conn, version, operation, &at).await?;
+    }
+    Ok(released.into_iter().collect())
 }
 
 async fn trash_review(conn: &mut SqliteConnection, master_id: Uuid) -> Result<MasterTrashReview> {
@@ -176,14 +246,18 @@ async fn trash_review(conn: &mut SqliteConnection, master_id: Uuid) -> Result<Ma
     Ok(MasterTrashReview { master_id: record, files, sessions: sessions.into_iter().collect() })
 }
 
-/// The Projects whose View places the master's file.
+/// The Projects whose live View places the master's file: one being built,
+/// installed, or still in `View (previous)/`. A discarded or retired View is
+/// history; its entries stay, as they name the master, but place nothing.
 async fn placing_projects(
     conn: &mut SqliteConnection,
     master_id: Uuid,
 ) -> Result<Vec<(String, Uuid)>> {
     let rows = sqlx::query(
         "SELECT DISTINCT p.id, p.name FROM projects p JOIN view_manifest_entries e \
-         ON e.project_id = p.id WHERE e.master_id = ?1",
+         ON e.project_id = p.id JOIN view_manifests m \
+         ON m.project_id = e.project_id AND m.generation = e.generation \
+         WHERE e.master_id = ?1 AND m.state IN ('building', 'installed', 'previous')",
     )
     .bind(master_id.to_string())
     .fetch_all(&mut *conn)
