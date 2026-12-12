@@ -96,6 +96,19 @@ afterEach(() => {
 
 describe("Activity and running work", () => {
   it(
+    "shows no 'isn't available yet' notice on Activity",
+    async () => {
+      serve({ feed: [operation({})] })
+      renderAt("/activity")
+      await screen.findByRole("contentinfo")
+      await screen.findAllByText(/./)
+      expect(screen.queryByText(/available yet/i)).toBeNull()
+      expect(screen.queryByText("Refusals isn't available yet.")).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "names a running archive in the status bar and lists archives with their item counts and reminders as sent, not delivered (J28 S5, S6)",
     async () => {
       const interrupted = operation({

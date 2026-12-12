@@ -143,6 +143,18 @@ describe("Target page", () => {
   )
 
   it(
+    "offers no Add to plan action while a night's plan cannot be written",
+    async () => {
+      host({ targets_get: detail })
+      renderTarget()
+      await screen.findByRole("button", { name: m.targets_favourite(), pressed: true })
+      expect(screen.queryByRole("button", { name: "Add to plan" })).toBeNull()
+      expect(screen.queryByText(/available yet/i)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "turns Favourite off from the toggle beside the title",
     async () => {
       const user = userEvent.setup()
