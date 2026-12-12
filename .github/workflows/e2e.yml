@@ -141,6 +141,9 @@ permissions:
 
 on:
   pull_request:
+    # ready_for_review starts the first run of a PR opened as a draft; a draft
+    # itself runs nothing (`changes` skips, so every job behind it skips).
+    types: [opened, synchronize, reopened, ready_for_review]
   # A push to main runs only the builders (build-frontend, build-app-ubuntu),
   # with no journey. PRs can restore caches saved under main but not under a
   # release candidate's tag, so this run keeps the smoke tier's build caches
@@ -187,7 +190,9 @@ concurrency:
   # A newer run on the same branch or tag replaces the older one, but never on
   # main (#1208): each push's builders must finish to save their caches, and
   # with merges seconds apart a cancelling group would let none finish.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
+  # Never cancel a merge-queue run either: each group has its own
+  # gh-readonly-queue ref, and the queue itself removes a run it no longer needs.
 
 env:
   CARGO_INCREMENTAL: 0
@@ -243,6 +248,7 @@ jobs:
   # (see the PR that introduced this comment: job 88177101061).
   changes:
     name: Detect changes (E2E)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.decide.outputs.run }}
@@ -995,10 +1001,22 @@ jobs:
         env:
           RESULT: ${{ needs.smoke-ubuntu.result }}
           RUN: ${{ needs.changes.outputs.run }}
+          CHANGES: ${{ needs.changes.result }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           echo "smoke-ubuntu result: $RESULT"
-          echo "e2e changes run: $RUN"
-          if [ "$RUN" != 'true' ]; then
+          echo "e2e changes: $CHANGES, run: $RUN"
+          if [ "$DRAFT" = true ]; then
+            echo "::error::draft: CI did not run. Mark the PR ready."
+            exit 1
+          fi
+          # Only an explicit run=false from a successful detector is idle; a
+          # failed, cancelled or skipped detector fails the gate.
+          if [ "$CHANGES" != success ]; then
+            echo "::error::Detect changes (E2E) concluded '$CHANGES'."
+            exit 1
+          fi
+          if [ "$RUN" = false ]; then
             echo "No E2E-relevant changes — smoke appropriately skipped."
             exit 0
           fi
