@@ -649,9 +649,11 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
     )
     .await;
     // Roll the catalog back to version 32, with its trigger and columns
-    // (and without version 35's camera columns).
+    // (and without version 34's session columns and version 35's camera columns).
     sqlx::raw_sql(
         "DROP TRIGGER project_sessions_admit_ready; \
+         ALTER TABLE sessions DROP COLUMN name; \
+         ALTER TABLE sessions DROP COLUMN notes; \
          ALTER TABLE targets DROP COLUMN size_major_arcmin; \
          ALTER TABLE targets DROP COLUMN size_minor_arcmin; \
          ALTER TABLE targets DROP COLUMN size_pa_deg; \
