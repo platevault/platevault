@@ -1045,16 +1045,13 @@ impl Catalog {
         Ok(operation)
     }
 
-    /// Record a new scan of a failed subtree; uncertain scopes never imply Missing.
+    /// Record a new scan of a failed scope; uncertain scopes never imply Missing.
+    /// The root is a valid scope: a full scan a restart stopped retries it whole
+    /// (spec 063 FR-039).
     ///
     /// # Errors
-    /// `InvalidInput` for the root scope or an escaping path.
+    /// As [`Self::begin_scan`]: `InvalidInput` for an escaping path or a running scan.
     pub async fn retry_scope(&self, location_id: Uuid, scope: NativePath) -> Result<ScanOperation> {
-        if components(&scope).is_empty() {
-            return Err(LibraryError::InvalidInput(
-                "retry needs a subtree; scan the whole location instead".into(),
-            ));
-        }
         self.begin_scan(location_id, Some(scope)).await
     }
 
@@ -4686,13 +4683,14 @@ async fn load_operation_issues(
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
-    let interrupted = rows.iter().any(|issue| {
-        issue
-            .try_get::<String, _>("kind")
-            .ok()
-            .and_then(|kind| from_text::<ScanIssueKind>(&kind).ok())
-            == Some(ScanIssueKind::Interrupted)
-    });
+    let mut interrupted_scope = None;
+    for issue in &rows {
+        let kind: ScanIssueKind = from_text(&issue.try_get::<String, _>("kind")?)?;
+        if kind == ScanIssueKind::Interrupted {
+            interrupted_scope = Some(path_from_key(&issue.try_get::<Vec<u8>, _>("path_key")?)?);
+            break;
+        }
+    }
     let issues = rows
         .iter()
         .map(|issue| {
@@ -4712,7 +4710,7 @@ async fn load_operation_issues(
         issues,
         complete_scopes: row.complete,
         incomplete_scopes: row.incomplete,
-        interrupted,
+        interrupted_scope,
         started_at: row.started_at,
         finished_at: row.finished_at,
     })

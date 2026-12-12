@@ -995,26 +995,57 @@ describe("Home", () => {
     expect(asked).toContainEqual({ states: ["running", "interrupted", "failed", "partial"] })
   })
 
-  it("reads an interrupted scan as Interrupted and Retry resumes its incomplete scope, not a fresh scan (FR-039)", async () => {
+  // A full scan a restart stopped: its interrupted scope is the location root, and it
+  // also left a failed subtree. Retry rescans the interrupted scope once, which
+  // covers the subtree; the catalog refuses a second scan while the first runs.
+  const root = encode("")
+  const failedSubtree = encode("night2")
+  const interruptedScan = { ...completedScan, state: "partial", interruptedScope: root, incompleteScopes: [failedSubtree, root] }
+  const BUSY = { ...PERSISTENCE, code: "invalid_input", retry: "none" }
+  function serveInterrupted(retry: (scope: unknown, running: boolean) => unknown) {
     const calls: { command: string; args: unknown }[] = []
-    const scope = encode("")
-    const interrupted = { ...completedScan, state: "partial", interrupted: true, incompleteScopes: [scope] }
+    let running = false
     mockIPC((command, args) => {
       calls.push({ command, args })
       if (command === "import_list") return []
       if (command === "library_list_locations") return [homeLocation("loc-1", "Captures")]
       if (command === "library_new_captures") return { locations: [{ locationId: "loc-1", newFiles: 0, live: true }] }
-      if (command === "library_list_operations") return [interrupted]
-      if (command === "library_retry_scope") return { ...interrupted, state: "running" }
+      if (command === "library_list_operations") return [running ? { ...interruptedScan, state: "running" } : interruptedScan]
+      if (command === "library_retry_scope") {
+        const reply = retry((args as { scope: unknown }).scope, running)
+        running = true
+        return reply
+      }
       return null
+    })
+    return calls
+  }
+
+  it("reads an interrupted scan as Interrupted and Retry rescans its interrupted root once, not each scope (FR-039)", async () => {
+    const calls = serveInterrupted((_scope, running) => {
+      if (running) throw BUSY
+      return { ...interruptedScan, state: "running" }
     })
     renderAt("/")
     const section = await screen.findByRole("table", { name: m.home_ingestions() })
     expect(await within(section).findByText(m.home_scan_interrupted())).toBeInTheDocument()
     expect(within(section).queryByText(m.home_scan_unfinished())).toBeNull()
     await userEvent.click(within(section).getByRole("button", { name: m.verb_retry() }))
-    await waitFor(() => expect(calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope }]))
+    await waitFor(() => expect(calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope: root }]))
+    await waitFor(() => expect(calls.filter((c) => c.command === "library_list_operations").length).toBeGreaterThan(1))
+    expect(calls.filter((c) => c.command === "library_retry_scope")).toHaveLength(1)
+    expect(screen.queryByText(m.action_failure_invalid_input())).toBeNull()
     expect(calls.some((c) => c.command === "library_start_scan")).toBe(false)
+  })
+
+  it("shows a refused Retry of the interrupted root instead of hiding it (FR-039)", async () => {
+    serveInterrupted(() => {
+      throw BUSY
+    })
+    renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    await userEvent.click(await within(section).findByRole("button", { name: m.verb_retry() }))
+    expect(await screen.findByText(m.action_failure_invalid_input())).toBeInTheDocument()
   })
 
   it("never says everything is imported while the import list can't be read", async () => {

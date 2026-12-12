@@ -12,7 +12,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type NativePathWire, retryScopes, type ScanOperation } from "@/api/ipc"
+import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, library, SCAN_PROGRESS_EVENT, type NativePathWire, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column } from "@/components/app/contracts"
@@ -36,8 +36,8 @@ interface Entry {
   detail?: string
   startedAt: string
   finishedAt: string | null
-  /** A scan a restart stopped: Retry resumes these recorded scopes (FR-039). */
-  retry?: { locationId: string; scopes: [NativePathWire, ...NativePathWire[]] }
+  /** A scan a restart stopped: Retry rescans its stopped scope, which holds every incomplete one (FR-039). */
+  retry?: { locationId: string; scope: NativePathWire }
 }
 
 const SCAN_OUTCOME: Record<ScanOperation["state"], Outcome> = { running: "running", completed: "succeeded", partial: "partial", failed: "failed", canceled: "canceled" }
@@ -90,8 +90,8 @@ export function activityEntries(
     ...reminderEntries(m, deliveries),
     ...scans.map((s): Entry => {
       const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
-      if (s.interrupted && s.incompleteScopes.length > 0) {
-        return { id: `scan:${s.id}`, what, outcome: "interrupted", detail: m.op_interrupted_summary(), startedAt: s.startedAt, finishedAt: s.finishedAt, retry: { locationId: s.locationId, scopes: s.incompleteScopes as [NativePathWire, ...NativePathWire[]] } }
+      if (s.interruptedScope) {
+        return { id: `scan:${s.id}`, what, outcome: "interrupted", detail: m.op_interrupted_summary(), startedAt: s.startedAt, finishedAt: s.finishedAt, retry: { locationId: s.locationId, scope: s.interruptedScope } }
       }
       return { id: `scan:${s.id}`, what, outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt }
     }),
@@ -131,12 +131,12 @@ export function ActivityPage() {
   const reminders = useQuery(reminderStatusQuery())
   const retry = (e: Entry): Action | null => {
     if (!e.retry) return null
-    const { locationId, scopes } = e.retry
+    const { locationId, scope } = e.retry
     return {
       id: "retry",
       label: m.verb_retry(),
       run: async () => {
-        const result = await retryScopes(locationId, scopes)
+        const result = await library.libraryRetryScope(locationId, scope)
         if (result.ok) await client.invalidateQueries({ queryKey: libraryKey("libraryListOperations") })
         return result
       },

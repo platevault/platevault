@@ -9606,10 +9606,11 @@ export type ScanOperation = {
 	completeScopes: NativePathWire[],
 	incompleteScopes: NativePathWire[],
 	/**
-	 *  True when a restart found this scan still running and recorded it as
-	 *  stopped (spec 063 FR-039); its Retry continues from the recorded progress.
+	 *  The scope a restart found this scan still running over and recorded as
+	 *  stopped (spec 063 FR-039), else none. It holds every incomplete scope of
+	 *  the scan, so one Retry of it resumes them all.
 	 */
-	interrupted?: boolean,
+	interruptedScope?: NativePathWire | null,
 	startedAt: string,
 	finishedAt: string | null,
 };

@@ -36,7 +36,7 @@ const status: ReminderStatus_Serialize = {
 }
 
 /** The settings host with the commands this page reads answered from `over`. */
-function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }; failFeedAfter?: number; scans?: ScanOperation[] }) {
+function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }; failFeedAfter?: number; scans?: ScanOperation[]; retry?: (call: number) => unknown }) {
   const host = settingsHost(catalog({ sites: over.sites ?? [], defaultSiteId: over.defaultSiteId ?? null, settingsRevision: 3, scans: over.scans ?? [] }))
   let running = 0
   mockIPC((command, args) => {
@@ -54,6 +54,7 @@ function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; f
         return (over.feed ?? []).filter((op) => op.status === "running")
       case "library_retry_scope":
         host.calls.push({ command, args: args as Record<string, unknown> })
+        if (over.retry) return over.retry(host.calls.filter((c) => c.command === "library_retry_scope").length)
         return { ...(over.scans ?? [])[0], state: "running" }
       case "planning_reminder_status":
         host.calls.push({ command, args: args as Record<string, unknown> })
@@ -98,18 +99,50 @@ afterEach(() => {
 })
 
 describe("Activity and running work", () => {
+  // A full scan a restart stopped: the interrupted scope is the location root,
+  // beside a subtree it had already failed. One Retry of the root covers both;
+  // the catalog refuses a second scan while the first runs.
+  const root = { encoding: "unix-bytes", payload: [], display: "" } as ScanOperation["incompleteScopes"][number]
+  const subtree = { encoding: "unix-bytes", payload: [110, 50], display: "n2" } as ScanOperation["incompleteScopes"][number]
+  const stoppedScan = { id: "scan-1", locationId: "loc-1", state: "partial", interruptedScope: root, progress: { discovered: 3, metadataRead: 1, unsupported: 0, unreadable: 0 }, issues: [], completeScopes: [], incompleteScopes: [subtree, root], startedAt: "2026-12-11T08:00:00Z", finishedAt: "2026-12-11T08:01:00Z" } as unknown as ScanOperation
+  const BUSY = { code: "invalid_input", identity: null, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null }
+
   it(
-    "shows a scan a restart stopped as Interrupted with its message and a Retry that resumes its incomplete scope (FR-039)",
+    "shows a scan a restart stopped as Interrupted with its message and a Retry that rescans its interrupted root once (FR-039)",
     async () => {
-      const scope = { encoding: "unix-bytes", payload: [], display: "" } as ScanOperation["incompleteScopes"][number]
-      const scan = { id: "scan-1", locationId: "loc-1", state: "partial", interrupted: true, progress: { discovered: 3, metadataRead: 1, unsupported: 0, unreadable: 0 }, issues: [], completeScopes: [], incompleteScopes: [scope], startedAt: "2026-12-11T08:00:00Z", finishedAt: "2026-12-11T08:01:00Z" } as unknown as ScanOperation
-      const host = serve({ scans: [scan] })
+      const host = serve({
+        scans: [stoppedScan],
+        retry: (call) => {
+          if (call > 1) throw BUSY
+          return { ...stoppedScan, state: "running" }
+        },
+      })
       const user = renderAt("/activity")
       const row = (await screen.findByText(m.op_index_title_one({ name: "–" }))).closest("tr") as HTMLElement
       expect(within(row).getByText(m.status_interrupted())).toBeInTheDocument()
       expect(within(row).getByText(m.op_interrupted_summary())).toBeInTheDocument()
       await user.click(within(row).getByRole("button", { name: m.verb_retry() }))
-      await waitFor(() => expect(host.calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope }]))
+      await waitFor(() => expect(host.calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope: root }]))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(host.calls.filter((c) => c.command === "library_retry_scope")).toHaveLength(1)
+      expect(screen.queryByText(m.action_failure_invalid_input())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows a refused Retry of the interrupted root instead of hiding it (FR-039)",
+    async () => {
+      serve({
+        scans: [stoppedScan],
+        retry: () => {
+          throw BUSY
+        },
+      })
+      const user = renderAt("/activity")
+      const row = (await screen.findByText(m.op_index_title_one({ name: "–" }))).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: m.verb_retry() }))
+      expect(await screen.findByText(m.action_failure_invalid_input())).toBeInTheDocument()
     },
     TEST_MS,
   )

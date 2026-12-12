@@ -487,7 +487,7 @@ mod tests {
             issues,
             complete_scopes: Vec::new(),
             incomplete_scopes: Vec::new(),
-            interrupted: false,
+            interrupted_scope: None,
             started_at: "t0".into(),
             finished_at: (state != ScanState::Running).then(|| "t1".into()),
         }
