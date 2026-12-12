@@ -152,5 +152,15 @@ describe("Reopen review on a Ready session", () => {
       await router.navigate({ to: "/sessions/$sessionId", params: { sessionId: SESSION_ID }, search: { step: "review" } })
     })
     expect(await screen.findByRole("button", { name: "Reopen review" }, { timeout: TEST_MS })).toBeTruthy()
+    // Revisited Ready session: U must stay read-only until Reopen review is pressed.
+    press("u")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    })
+    expect(commandsSent(review, "pix_session_review_mark")).toEqual([])
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen review" }))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen review" })).toBeNull(), { timeout: TEST_MS })
+    press("u")
+    await waitFor(() => expect(commandsSent(review, "pix_session_review_mark")).toHaveLength(1), { timeout: TEST_MS })
   }, 4 * TEST_MS)
 })
