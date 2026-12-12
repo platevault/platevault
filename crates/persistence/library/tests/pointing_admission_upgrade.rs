@@ -52,7 +52,7 @@ async fn a_version_32_catalog_upgrades_to_the_footprint_only_admission_trigger()
 
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
     let (version, upgraded) = version_and_trigger(&fx.db).await;
-    assert_eq!((version, SCHEMA_VERSION), (37, 37));
+    assert_eq!(version, SCHEMA_VERSION);
     assert!(!upgraded.contains("'alias'"), "no alias requirement survives: {upgraded}");
     assert!(old.contains("'coordinates'"), "version 32 took the centre in field: {old}");
     assert!(

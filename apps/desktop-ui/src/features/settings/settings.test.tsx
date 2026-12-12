@@ -2836,7 +2836,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
 })
 
 describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
-  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: null, goalSeconds: 36_000 }] }
+  const OSC: GoalTemplate = { id: "builtin:osc", name: "OSC broadband", builtin: true, revision: 1, goals: [{ kind: "integration", channel: null, goalSeconds: 36_000 }], deadline: null }
   const TWO_HA: GoalTemplate = {
     id: "tpl-ha",
     name: "Ha twice",
@@ -2846,6 +2846,7 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
       { kind: "integration", channel: "Ha", goalSeconds: 7200, qualityBars: [{ criterion: "usable_only" }] },
       { kind: "frame_count", channel: "Ha", goalFrames: 40 },
     ],
+    deadline: null,
   }
 
   async function duplicate(template: GoalTemplate) {

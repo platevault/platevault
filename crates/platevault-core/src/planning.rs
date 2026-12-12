@@ -518,6 +518,12 @@ impl NightContext {
         })
     }
 
+    /// The night, by its site-local evening date.
+    #[must_use]
+    pub const fn night(&self) -> Date {
+        self.night
+    }
+
     /// The night's midpoint, where the Moon's illumination and phase and
     /// every Target's lunar separation are taken.
     #[must_use]

@@ -358,6 +358,13 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
     for column in ["lifecycle", "closed_at", "view_mode", "group_keyword", "panel_keyword"] {
         assert!(columns.iter().any(|name| name == column), "projects.{column}");
     }
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('cameras')")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    for column in ["color_kind", "pixel_size_um", "sensor_width_px", "sensor_height_px"] {
+        assert!(columns.iter().any(|name| name == column), "cameras.{column}");
+    }
     // PRJ-FR-03, D-W90: each goal carries its own quality bars; the
     // per-subject quality-bar goal kind is gone.
     for (table, sql) in [
@@ -995,12 +1002,22 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
         &[&f4.session, &evidence],
     )
     .await;
-    // Roll the catalog back to version 32, with its trigger and columns.
+    // Roll the catalog back to version 32, with its trigger and columns
+    // (and without version 34's session columns, version 35's camera columns
+    // and version 36's deadline columns).
     sqlx::raw_sql(
         "DROP TRIGGER project_sessions_admit_ready; \
+         ALTER TABLE sessions DROP COLUMN name; \
+         ALTER TABLE sessions DROP COLUMN notes; \
          ALTER TABLE targets DROP COLUMN size_major_arcmin; \
          ALTER TABLE targets DROP COLUMN size_minor_arcmin; \
          ALTER TABLE targets DROP COLUMN size_pa_deg; \
+         ALTER TABLE cameras DROP COLUMN color_kind; \
+         ALTER TABLE cameras DROP COLUMN pixel_size_um; \
+         ALTER TABLE cameras DROP COLUMN sensor_width_px; \
+         ALTER TABLE cameras DROP COLUMN sensor_height_px; \
+         ALTER TABLE project_subjects DROP COLUMN deadline; \
+         ALTER TABLE goal_templates DROP COLUMN deadline; \
          UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
     )
     .execute(&mut f4.conn)

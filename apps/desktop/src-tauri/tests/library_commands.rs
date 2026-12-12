@@ -20,14 +20,16 @@ use desktop_shell::commands::library_dialogs::DataDirectory;
 use desktop_shell::commands::project_wrap_up::WrapUpTrash;
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::library::Library;
-use platevault_core::targets::TargetQuery;
+use platevault_core::targets::{user_target, ObjectType, TargetQuery, UserTargetInput, ICRS_FRAME};
 use platevault_core::{
     AssociationState, ColorKind, Equipment, LibraryErrorCode, LocationRole, MeasurementMethod,
-    NativePath, ProjectInput, ProjectLifecycle, Provenance, SubjectInput, TrashSupport,
-    TrashUnsupported, WrapUpOutcome, WrapUpStep,
+    NativePath, ProjectInput, ProjectLifecycle, Provenance, SiteInput, SkyCoordinates,
+    SubjectInput, TrashSupport, TrashUnsupported, WrapUpOutcome, WrapUpStep,
 };
 use serde_json::{json, Value};
 use support::{Ipc, NOT_FOUND};
+
+const CONFLICT: LibraryErrorCode = LibraryErrorCode::Conflict;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use uuid::Uuid;
@@ -81,6 +83,9 @@ impl Shell {
             .invoke_handler(tauri::generate_handler![
                 desktop_shell::commands::project_goals::project_get,
                 desktop_shell::commands::project_goals::project_rows,
+                desktop_shell::commands::project_goals::project_apply_goal_template,
+                desktop_shell::commands::project_goals::project_set_subject_deadline,
+                desktop_shell::commands::project_goals::target_season_window,
                 desktop_shell::commands::project_inputs::project_inputs,
                 desktop_shell::commands::project_inputs::project_add_sessions,
                 desktop_shell::commands::project_inputs::project_remove_sessions,
@@ -142,6 +147,7 @@ impl Shell {
                 desktop_shell::commands::lookup_provider::lookup_provider_save,
                 desktop_shell::commands::setup::library_setup_state,
                 desktop_shell::commands::setup::library_leave_setup,
+                desktop_shell::commands::rigs::library_list_cameras,
                 desktop_shell::commands::rigs::library_save_camera,
                 desktop_shell::commands::rigs::library_list_telescopes,
                 desktop_shell::commands::rigs::library_save_telescope,
@@ -288,6 +294,7 @@ fn project_inputs_family_takes_its_arguments() {
             "expectedRevision": 1,
             "sessions": [{
                 "sessionId": session,
+                "targetId": Uuid::new_v4(),
                 "expected": { "groupingRevision": 1, "calibrationGeneration": 1 },
             }],
             "groupId": null,
@@ -1145,6 +1152,67 @@ fn library_save_camera_uses_camera_revisions_and_validation() {
     assert_eq!(refusal["field"], json!("alias"), "{refusal}");
     assert_eq!(refusal["identity"], json!(aliased_request), "{refusal}");
 }
+
+/// An edit that leaves a camera's kind and sensor geometry out keeps them;
+/// an edit that sends one of them as `null` clears that one alone, and the
+/// two edits are different requests to a reused submission id.
+#[test]
+fn library_save_camera_keeps_omitted_geometry_and_clears_null() {
+    let shell = Shell::new();
+    let camera = Uuid::new_v4();
+    let created = shell.call(
+        "library_save_camera",
+        &json!({
+            "input": {
+                "id": camera, "model": "ASI2600MM", "alias": null,
+                "noDarks": false, "noBias": false,
+                "colorKind": "mono", "pixelSizeUm": 3.76,
+                "sensorWidthPx": 6248, "sensorHeightPx": 4176,
+            },
+            "expectedRevision": null,
+            "submissionId": Uuid::new_v4(),
+        }),
+    );
+    assert_eq!(created["colorKind"], json!("mono"), "{created}");
+
+    let alias_only = Uuid::new_v4();
+    let edit = |submission: Uuid| {
+        json!({
+            "input": {
+                "id": camera, "model": "ASI2600MM", "alias": "Main",
+                "noDarks": false, "noBias": false,
+            },
+            "expectedRevision": 1,
+            "submissionId": submission,
+        })
+    };
+    let renamed = shell.call("library_save_camera", &edit(alias_only));
+    assert_eq!(renamed["alias"], json!("Main"));
+    assert_eq!(renamed["colorKind"], json!("mono"), "{renamed}");
+    assert_eq!(renamed["pixelSizeUm"], json!(3.76), "{renamed}");
+    assert_eq!(renamed["sensorWidthPx"], json!(6248), "{renamed}");
+    assert_eq!(renamed["sensorHeightPx"], json!(4176), "{renamed}");
+
+    let mut cleared_args = edit(Uuid::new_v4());
+    cleared_args["expectedRevision"] = json!(2);
+    cleared_args["input"]["pixelSizeUm"] = Value::Null;
+    let cleared = shell.call("library_save_camera", &cleared_args);
+    assert_eq!(cleared["pixelSizeUm"], Value::Null, "{cleared}");
+    assert_eq!(cleared["colorKind"], json!("mono"), "{cleared}");
+    assert_eq!(cleared["sensorWidthPx"], json!(6248), "{cleared}");
+    assert_eq!(cleared["sensorHeightPx"], json!(4176), "{cleared}");
+    assert_eq!(cleared["revision"], json!(3));
+    let listed = shell.call("library_list_cameras", &json!({}));
+    assert_eq!(listed, json!([cleared]));
+
+    // The alias-only edit's submission id, reused with an explicit clear, is
+    // a different request, so it is not answered with the first receipt.
+    let mut reused = edit(alias_only);
+    reused["input"]["pixelSizeUm"] = Value::Null;
+    let error = shell.invoke("library_save_camera", &reused).expect_err("a changed request");
+    assert_eq!(error["code"], json!(LibraryErrorCode::InvalidInput), "{error}");
+}
+
 /// A standalone create sent with `id: null` mints its record id on each call,
 /// so only the submission id tells a retry from a new submit: the same
 /// submission sent again is one telescope and answers the recorded one, a
@@ -1354,5 +1422,78 @@ fn targets_get_reads_one_saved_target_and_presets_cross_as_ids() {
     for info in builtin {
         let keys: Vec<&String> = info.as_object().expect("an object").keys().collect();
         assert_eq!(keys, ["preset"], "ids only: {info}");
+    }
+}
+
+/// PRJ-FR-23 over IPC: a saved "Finish by" night reads back on its subject,
+/// a stale revision is refused scoped to the Project and writes nothing, and
+/// a Target visible all year gets no season window.
+#[test]
+fn subject_deadline_commands_take_their_wire_arguments() {
+    let shell = Shell::new();
+    let (project, target, _) = shell.open_project_details();
+    let deadline = json!({ "kind": "finish_by", "night": "2026-12-24" });
+    let saved = shell.call(
+        "project_set_subject_deadline",
+        &json!({
+            "projectId": project,
+            "expectedRevision": 1,
+            "targetId": target,
+            "deadline": deadline,
+        }),
+    );
+    assert_eq!(saved["revision"], json!(2));
+    assert_eq!(saved["subjects"][0]["deadline"], deadline, "{saved}");
+    let read = shell.call("project_get", &json!({ "projectId": project }));
+    assert_eq!(read["subjects"][0]["deadline"], deadline, "{read}");
+
+    let stale = json!({
+        "projectId": project,
+        "expectedRevision": 1,
+        "targetId": target,
+        "deadline": null,
+    });
+    let error = shell.refusal("project_set_subject_deadline", &stale, CONFLICT, project);
+    assert_eq!(error["currentRevision"], json!(2), "{error}");
+    let read = shell.call("project_get", &json!({ "projectId": project }));
+    assert_eq!(read["subjects"][0]["deadline"], deadline, "the stale write cleared nothing");
+
+    let polar = shell.all_year_target();
+    let window = shell.call("target_season_window", &json!({ "targetId": polar }));
+    assert_eq!(window, Value::Null, "visible all year: no season window");
+}
+
+impl Shell {
+    /// A default site with astronomical darkness on every night, and a saved
+    /// user Target near the pole, up on all of them.
+    fn all_year_target(&self) -> Uuid {
+        let library = self.library();
+        tauri::async_runtime::block_on(async move {
+            let input = SiteInput {
+                name: "South".into(),
+                latitude_deg: 40.0,
+                longitude_deg: 5.12,
+                elevation_m: None,
+                time_zone: "Europe/Amsterdam".into(),
+                obstruction_floor_deg: None,
+            };
+            let site = library.save_site(None, None, &input).await.expect("site").site;
+            let revision = library.catalog().list_sites().await.expect("sites").settings_revision;
+            library.set_default_site(Some(site.id), revision).await.expect("default site");
+            let candidate = user_target(&UserTargetInput {
+                designation: "Near the pole".into(),
+                aliases: Vec::new(),
+                common_name: None,
+                object_type: ObjectType::EmissionNebula,
+                coordinates: Some(SkyCoordinates {
+                    ra_deg: 37.95,
+                    dec_deg: 89.26,
+                    frame: ICRS_FRAME.into(),
+                }),
+            })
+            .expect("user Target");
+            library.catalog().save_target(&candidate, None).await.expect("save the Target");
+            candidate.id
+        })
     }
 }

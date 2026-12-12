@@ -48,6 +48,7 @@ mod scan_support;
 pub mod setup;
 pub mod storage;
 pub mod subframe_csv;
+pub mod subject_deadline;
 pub mod targets;
 pub mod targets_list;
 pub mod tonight;

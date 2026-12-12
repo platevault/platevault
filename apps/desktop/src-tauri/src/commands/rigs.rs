@@ -22,8 +22,8 @@ use persistence_library::Submission;
 use platevault_core::library::Library;
 use platevault_core::writer_match_values;
 use platevault_core::{
-    Band, Camera, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer, Revision,
-    Rig, RigFilter, RigFilterValues, RigHiddenFilter, RigVersion, Telescope,
+    Band, Camera, ColorKind, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
+    Revision, Rig, RigFilter, RigFilterValues, RigHiddenFilter, RigVersion, Telescope,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -68,12 +68,41 @@ pub struct RigFilterRemovalInput {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
+#[allow(clippy::option_option)] // absent keeps, `null` clears, a value sets
 pub struct CameraSaveInput {
     pub id: Option<Uuid>,
     pub model: String,
     pub alias: Option<String>,
     pub no_darks: bool,
     pub no_bias: bool,
+    /// Mono or OSC. Each geometry field is three-way: absent keeps what the
+    /// camera holds (a new camera holds none), `null` clears it, and a value
+    /// sets it. An absent field stays out of the request, so a save sent
+    /// before version 35 replays as the same one, and a clear is a different
+    /// request from a keep.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<ColorKind>)]
+    pub color_kind: Option<Option<ColorKind>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<f64>)]
+    pub pixel_size_um: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<u32>)]
+    pub sensor_width_px: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<u32>)]
+    pub sensor_height_px: Option<Option<u32>>,
+}
+
+/// A field that is in the request, `null` included: `Some(None)` for `null`.
+/// A field left out takes `#[serde(default)]`, `None`.
+#[allow(clippy::option_option)] // the three-way field of `CameraSaveInput`
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// Editable fields for one telescope create or update.
@@ -164,7 +193,7 @@ pub async fn library_list_cameras(library: State<'_, Arc<Library>>) -> Reply<Vec
     library.catalog().cameras().await.map_err(fail(None))
 }
 
-/// Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+/// Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged. Its kind and sensor geometry are saved on the camera, mounted or not, and are what every rig whose latest version mounts it reads.
 ///
 /// # Errors
 /// `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
@@ -189,12 +218,27 @@ pub async fn library_save_camera(
             )))
         }
     };
+    // An edit keeps each geometry field the request leaves out. A stale or
+    // unknown camera is still refused by the save below.
+    let held = match expected_revision {
+        Some(_) => library.catalog().camera(id).await.ok(),
+        None => None,
+    };
+    let held = held.as_ref();
     let camera = Camera {
         id,
         model: input.model,
         alias: input.alias,
         no_darks: input.no_darks,
         no_bias: input.no_bias,
+        color_kind: input.color_kind.unwrap_or_else(|| held.and_then(|c| c.color_kind)),
+        pixel_size_um: input.pixel_size_um.unwrap_or_else(|| held.and_then(|c| c.pixel_size_um)),
+        sensor_width_px: input
+            .sensor_width_px
+            .unwrap_or_else(|| held.and_then(|c| c.sensor_width_px)),
+        sensor_height_px: input
+            .sensor_height_px
+            .unwrap_or_else(|| held.and_then(|c| c.sensor_height_px)),
         revision: expected_revision.unwrap_or_default(),
     };
     let mut saved =
@@ -578,4 +622,30 @@ pub async fn rig_filter_set_hidden(
         .set_rig_filter_hidden(equipment_id, &value, hidden)
         .await
         .map_err(fail(Some(equipment_id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CameraSaveInput;
+
+    /// A save sent before version 35 names none of the camera geometry, and its
+    /// request reads back byte for byte, so its receipt still matches a retry.
+    #[test]
+    fn a_save_without_geometry_keeps_its_version_33_request() {
+        let sent = r#"{"id":null,"model":"ASI533MC","alias":null,"noDarks":false,"noBias":false}"#;
+        let input: CameraSaveInput = serde_json::from_str(sent).unwrap();
+        assert_eq!(serde_json::to_string(&input).unwrap(), sent);
+    }
+
+    /// A geometry field sent as `null` is a clear, read and written back as
+    /// `null`, so its request differs from one that leaves the field out.
+    #[test]
+    fn a_null_geometry_field_is_a_clear_not_a_keep() {
+        let sent = r#"{"id":null,"model":"ASI533MC","alias":null,"noDarks":false,"noBias":false,"pixelSizeUm":null,"sensorWidthPx":3008}"#;
+        let input: CameraSaveInput = serde_json::from_str(sent).unwrap();
+        assert_eq!(input.pixel_size_um, Some(None));
+        assert_eq!(input.sensor_width_px, Some(Some(3008)));
+        assert_eq!(input.sensor_height_px, None);
+        assert_eq!(serde_json::to_string(&input).unwrap(), sent);
+    }
 }

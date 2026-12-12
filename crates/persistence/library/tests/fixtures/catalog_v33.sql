@@ -1,9 +1,8 @@
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A version 33 catalog, as PR #2354 created it at 330d9a752: the schema modules
--- of crates/persistence/library/src/lib.rs at that commit, joined in SCHEMA
--- order. Its calibration history has no actor column.
--- Generated, never edited: tests/support upgrades from it.
+-- A version 33 catalog, as fix/tj8y9-pointing-association created it at 97a7787f7: the
+-- schema modules of crates/persistence/library/src/lib.rs at that commit,
+-- joined in SCHEMA order. Generated, never edited: tests/support upgrades from it.
 
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
@@ -696,19 +695,6 @@ CREATE TABLE IF NOT EXISTS adopted_masters (
 CREATE INDEX IF NOT EXISTS adopted_masters_source ON adopted_masters (source_asset_id)
     WHERE source_asset_id IS NOT NULL;
 
--- Dated versions of a library master (CAL-FR-14): each row makes an adopted
--- master a version of the record `master_id`, which is never itself a
--- version. A master in no row is a record of one version. Pins name the
--- version, so adding one moves no session.
-CREATE TABLE IF NOT EXISTS adopted_master_versions (
-    version_id TEXT PRIMARY KEY NOT NULL REFERENCES adopted_masters (id),
-    master_id TEXT NOT NULL REFERENCES adopted_masters (id),
-    added_at TEXT NOT NULL,
-    CHECK (version_id <> master_id)
-) STRICT;
-CREATE INDEX IF NOT EXISTS adopted_master_versions_master
-    ON adopted_master_versions (master_id);
-
 -- One confirmation of a review; each lifecycle phase commits before the next
 -- file effect. At most one operation of a review runs at a time.
 CREATE TABLE IF NOT EXISTS adoption_operations (
@@ -844,33 +830,6 @@ CREATE TRIGGER IF NOT EXISTS session_calibration_generation_forward
 BEFORE UPDATE OF generation ON session_calibration
 WHEN NEW.generation < OLD.generation
 BEGIN SELECT RAISE(ABORT, 'a calibration generation only advances'); END;
-
--- Every change of a session's calibration kind, the state before and after,
--- in order (J11 S6): a reassignment or a removal leaves the pin it replaced
--- here. Rows are never rewritten.
--- Additive and idempotent, so a catalog of this schema version gains it on open.
-CREATE TABLE IF NOT EXISTS session_calibration_history (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
-    before_pin TEXT NOT NULL,
-    after_pin TEXT NOT NULL,
-    recorded_at TEXT NOT NULL
-) STRICT;
-CREATE INDEX IF NOT EXISTS session_calibration_history_session
-    ON session_calibration_history (session_id, sequence);
-
-CREATE TRIGGER IF NOT EXISTS session_calibration_kinds_history
-AFTER UPDATE OF pin ON session_calibration_kinds
-WHEN NEW.pin IS NOT OLD.pin
-BEGIN
-    INSERT INTO session_calibration_history (session_id, kind, before_pin, after_pin, recorded_at)
-    VALUES (NEW.session_id, NEW.kind, OLD.pin, NEW.pin, NEW.decided_at);
-END;
-
-CREATE TRIGGER IF NOT EXISTS session_calibration_history_kept
-BEFORE UPDATE ON session_calibration_history
-BEGIN SELECT RAISE(ABORT, 'calibration history is never rewritten'); END;
 
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only

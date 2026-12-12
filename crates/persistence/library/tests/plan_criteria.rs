@@ -73,11 +73,14 @@ async fn a_fresh_catalog_reads_the_seed_at_revision_1() {
 /// that version created it: the schema modules of the commit that shipped it,
 /// joined in `SCHEMA` order (`fixtures/catalog_v<N>.sql`). A new version adds
 /// its predecessor here.
-const KNOWN_VERSIONS: [(i64, &str); 4] = [
+const KNOWN_VERSIONS: [(i64, &str); 7] = [
     (30, include_str!("fixtures/catalog_v30.sql")),
     (31, include_str!("fixtures/catalog_v31.sql")),
     (32, include_str!("fixtures/catalog_v32.sql")),
     (33, include_str!("fixtures/catalog_v33.sql")),
+    (34, include_str!("fixtures/catalog_v34.sql")),
+    (35, include_str!("fixtures/catalog_v35.sql")),
+    (36, include_str!("fixtures/catalog_v36.sql")),
 ];
 
 /// The site [`old_catalog`] saves.
@@ -192,8 +195,7 @@ async fn recorded_version(db: &Path) -> i64 {
 #[tokio::test]
 async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
     let known: Vec<i64> = KNOWN_VERSIONS.iter().map(|(version, _)| *version).collect();
-    // Versions 34 to 36 never existed here: version 33 steps to 37.
-    let expected: Vec<i64> = (UPGRADE_FROM..=33).collect();
+    let expected: Vec<i64> = (UPGRADE_FROM..SCHEMA_VERSION).collect();
     assert_eq!(known, expected, "every upgradable version needs a fixture");
     for (version, _) in KNOWN_VERSIONS {
         let fx = Fixture::new();

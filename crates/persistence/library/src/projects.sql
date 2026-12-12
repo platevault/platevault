@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS project_subjects (
     target_id TEXT NOT NULL REFERENCES targets (id),
     name TEXT CHECK (name IS NULL OR length(trim(name)) > 0),
     position INTEGER NOT NULL,
+    -- The optional "Finish by" night or season window as JSON (PRJ-FR-23);
+    -- last, as version 36 added it, so an upgraded table has the same columns.
+    deadline TEXT,
     UNIQUE (project_id, target_id),
     UNIQUE (project_id, id)
 ) STRICT;
@@ -81,12 +84,15 @@ CREATE INDEX IF NOT EXISTS project_goals_project ON project_goals (project_id, p
 
 -- User goal templates; the built-in ones live in code. Applying a template
 -- copies its values into a Project, so a later edit changes no Project.
+-- `deadline` is the deadline rule applying the template sets, as JSON
+-- (PRJ-FR-23); NULL sets none. Last, as version 36 added it.
 CREATE TABLE IF NOT EXISTS goal_templates (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     goals TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0),
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    deadline TEXT
 ) STRICT;
 
 -- The goals of a removed subject, kept hidden (D-W128, PRJ-FR-02): each

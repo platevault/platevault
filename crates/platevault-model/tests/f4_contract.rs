@@ -859,6 +859,10 @@ fn cameras_need_unique_aliases_once_two_share_a_model() {
         alias: alias.map(Into::into),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 1,
     };
     Camera::validate_all(&[camera(1, "ASI2600MM", None), camera(2, "ASI533MC", None)], &[])

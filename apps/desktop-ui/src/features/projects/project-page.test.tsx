@@ -539,7 +539,7 @@ describe("Edit…", { timeout: TEST_MS }, () => {
 describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
   const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: null, decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
   const RIGS = [rig("rig-redcat", "RedCat"), rig("rig-esprit", "Esprit")]
-  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null })
+  const subject = (id: string, targetId: string, designation: string) => ({ id, targetId, designation, name: null, deadline: null })
   const record: Project = {
     id: P,
     name: "Cygnus HOO",
@@ -656,7 +656,7 @@ describe("Goals…", { timeout: TEST_MS }, () => {
     revision: 4,
     createdAt: "2026-10-01T00:00:00Z",
     updatedAt: "2026-10-01T00:00:00Z",
-    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null }],
+    subjects: [{ id: "s1", targetId: "t-ngc7000", designation: "NGC 7000", name: null, deadline: null }],
     rigIds: ["rig-redcat"],
     goals: [{ id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }],
   }
