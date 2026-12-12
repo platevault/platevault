@@ -20,7 +20,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
-import { Fragment, useState } from "react"
+import { Fragment, type ReactNode, useState } from "react"
 import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -29,7 +29,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
@@ -41,6 +41,7 @@ import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
+import { defaultGroupName } from "./group-name"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
@@ -107,13 +108,24 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
       </>
     )
   }
+  const progressNotes = progress.error ? (
+    <ActionError message={m.project_goals_read_failed()} onRetry={() => void progress.refetch()} />
+  ) : (
+    (progress.data?.warnings ?? []).map((w) => (
+      <Notice
+        key={`${w.subjectId}/${w.rigId}/${w.channel ?? ""}`}
+        tone="warning"
+        title={m.project_warning_exposure_mismatch({ subject: subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
+      />
+    ))
+  )
   const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
     groupsSection(ctx, inputs),
     heldSection(ctx),
     suggestionsSection(ctx, inputs.suggestions, subjectName),
-    goalsSection(ctx, progress.data?.goals ?? [], subjectName),
+    goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes),
     subjectsSection(ctx),
   ]
   if (record.state === "ready" && record.project.notes?.trim()) sections.unshift({ id: "notes", title: m.newproject_notes(), content: record.project.notes })
@@ -456,7 +468,7 @@ function goalLine(m: Messages, progress: GoalProgress): { goal: string; inProjec
   return { goal: formatCount(goal.goalFrames) + limit, inProject: formatCount(progress.inProject.frames), captured: formatCount(progress.captured.frames) }
 }
 
-function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string): DetailSection {
+function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string, notes: ReactNode): DetailSection {
   const { m } = ctx
   const rows = goals.map((g, i) => ({ ...g, id: g.goal.id ?? String(i), line: goalLine(m, g) }))
   const columns: Column<(typeof rows)[number]>[] = [
@@ -486,7 +498,12 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (
       },
     ],
     flush: true,
-    content: <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />,
+    content: (
+      <>
+        {notes}
+        <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />
+      </>
+    ),
   }
 }
 
@@ -537,10 +554,13 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 
 function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" }>; onClose: () => void }) {
   const { m } = ctx
-  const initial = dialog.kind === "rename" ? dialog.group.name : ""
-  const [name, setName] = useState(initial)
   const rigsOfSelection = dialog.kind === "new-group" ? [...new Set(ctx.desired.sessions.filter((s) => dialog.sessions.includes(s.sessionId)).map((s) => ctx.desired.groups.find((g) => g.id === s.groupId)?.rigId ?? ""))] : []
   const [rigId, setRigId] = useState(rigsOfSelection[0] ?? "")
+  // Untouched until the user types: the offered name follows the chosen rig (PRJ-FR-27).
+  const [typed, setTyped] = useState<string | null>(null)
+  const offered = dialog.kind === "rename" ? dialog.group.name : defaultGroupName(dialog.kind, ctx.rigName(dialog.kind === "split" ? dialog.group.rigId : rigId), ctx.desired.groups.filter((g) => g.rigId === (dialog.kind === "split" ? dialog.group.rigId : rigId)).length)
+  const name = typed ?? offered
+  const setName = setTyped
   const blank = name.trim() === ""
   const title = dialog.kind === "rename" ? m.common_rename_title({ name: dialog.group.name }) : dialog.kind === "split" ? m.project_label_split_group({ name: dialog.group.name }) : m.project_group_new()
   const label = dialog.kind === "rename" ? m.project_group_rename() : dialog.kind === "split" ? m.project_split_confirm() : m.project_label_create_group({ name: name.trim() || m.project_group_new() })

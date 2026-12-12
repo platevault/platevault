@@ -1096,3 +1096,42 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
   })
 })
+
+describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: TEST_MS }, () => {
+  const rig = { project_inputs: () => INPUTS, rig_filters_get: () => ({ equipment: { name: "RedCat" }, filters: [] }) }
+
+  it("shows an exposure mismatch as a warning on the Project", async () => {
+    host({
+      ...rig,
+      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
+    })
+    renderAt(`/projects/${P}`)
+    expect(await screen.findByText("Exposure mismatch for NGC 7000 on RedCat, channel Ha: lights 300, darks 180, 600")).toBeInTheDocument()
+  })
+
+  it("says the progress could not be read, and retries", async () => {
+    let fail = true
+    const { sent } = host({
+      project_progress: () => {
+        if (fail) throw { kind: "unreachable" }
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      },
+    })
+    renderAt(`/projects/${P}`)
+    expect(await screen.findByText("The goal progress couldn't be read")).toBeInTheDocument()
+    fail = false
+    const before = sent("project_progress").length
+    fireEvent.click(screen.getAllByRole("button", { name: /retry/i })[0]!)
+    await waitFor(() => expect(sent("project_progress").length).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.queryByText("The goal progress couldn't be read")).toBeNull())
+  })
+
+  it("prefills a split with the rig's name and the next number", async () => {
+    host({ ...rig, project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: [{ captureKey: "c0", sessionId: S1, copies: [], inclusion: { state: "included", basis: "usable" }, qualityWhenAdded: "usable" }] } }), project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [] }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select all 1 shown" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Split group/ }))
+    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("RedCat · 2")
+  })
+})
