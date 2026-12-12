@@ -256,6 +256,21 @@ pub struct ForeignFile {
     pub evidence: EntryEvidence,
 }
 
+/// What the folder at the Project's path is to the Project (PREP-FR-06,
+/// PREP-AC-02). Only a folder an Apply of this Project made is its own: an
+/// empty folder, or one holding only Project folder names, is never adopted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ProjectRoot {
+    /// Nothing is there; Apply makes it.
+    New,
+    /// An Apply of this Project made it.
+    Owned,
+    /// Something else is there; Apply asks for another name or location.
+    Unrelated,
+}
+
 /// The Apply sheet's backend part, read-only.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -270,6 +285,10 @@ pub struct ApplyPreview {
     pub basis_digest: String,
     /// `<Processing location>/<Project>/`, once a location is chosen.
     pub project_folder: Option<NativePath>,
+    /// Whether that folder is new, the Project's own or unrelated
+    /// (PREP-FR-06); absent with no folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<ProjectRoot>,
     pub mode: ViewMode,
     /// The new View as a folder tree, in path order.
     pub entries: Vec<ViewPlanEntry>,

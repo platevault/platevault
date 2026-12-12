@@ -2866,6 +2866,11 @@ export type ApplyPreview_Deserialize = {
 	basisDigest: string,
 	/**  `<Processing location>/<Project>/`, once a location is chosen. */
 	projectFolder: NativePathWire | null,
+	/**
+	 *  Whether that folder is new, the Project's own or unrelated
+	 *  (PREP-FR-06); absent with no folder.
+	 */
+	projectRoot?: ProjectRoot | null,
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -2926,6 +2931,11 @@ export type ApplyPreview_Serialize = {
 	basisDigest: string,
 	/**  `<Processing location>/<Project>/`, once a location is chosen. */
 	projectFolder: NativePathWire | null,
+	/**
+	 *  Whether that folder is new, the Project's own or unrelated
+	 *  (PREP-FR-06); absent with no folder.
+	 */
+	projectRoot?: ProjectRoot | null,
 	mode: ViewMode,
 	/**  The new View as a folder tree, in path order. */
 	entries: ViewPlanEntry[],
@@ -8832,6 +8842,19 @@ export type ProjectProgress = {
 	goals: GoalProgress[],
 	warnings: ProjectWarning[],
 };
+
+/**
+ *  What the folder at the Project's path is to the Project (PREP-FR-06,
+ *  PREP-AC-02). Only a folder an Apply of this Project made is its own: an
+ *  empty folder, or one holding only Project folder names, is never adopted.
+ */
+export type ProjectRoot = 
+/**  Nothing is there; Apply makes it. */
+"new" | 
+/**  An Apply of this Project made it. */
+"owned" | 
+/**  Something else is there; Apply asks for another name or location. */
+"unrelated";
 
 /**
  *  One row of the Projects list (PRJ-FR-32): the Project's summary and, for
