@@ -183,6 +183,9 @@ pub(super) mod test_hook {
         CancelHeld,
         /// `resume_plan`: owner entry registered, plan not yet `applying`.
         ResumeRegistered,
+        /// `handle_paused`: the executor's owner entry dropped, `paused` not
+        /// yet written: the plan reads `applying` with no owner.
+        PauseReleased,
         /// `skip_plan_item`: reservation made, skip row not yet written.
         SkipReserved,
         /// `retry_plan_item`: item state checked `failed`, nothing else read.

@@ -391,6 +391,9 @@ pub(super) async fn handle_paused(
     // executor was left to observe. This handler performs no filesystem work,
     // so the claim has nothing left to protect.
     drop(run_guard);
+    #[cfg(test)]
+    super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::PauseReleased)
+        .await;
     let at = Timestamp::now_iso();
 
     // `pause_run` is a compare-and-set on `applying`: it reads the committed

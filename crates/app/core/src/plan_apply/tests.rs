@@ -4205,7 +4205,8 @@ async fn a_pause_after_a_skip_counts_the_rows_not_the_lagging_plan_counter() {
         .fetch_one(db.pool())
         .await
         .unwrap();
-    assert_eq!(counter, 3, "the plan counter still carries the skipped item");
+    assert_eq!(counter, 2, "the Skip takes the item off the plan counter at once");
+    assert_eq!(plan_counters(&db, "p-pause-skip").await, (0, 0, 1, 2), "counters follow the rows");
 
     terminal::handle_paused(
         db.pool(),
@@ -4224,6 +4225,7 @@ async fn a_pause_after_a_skip_counts_the_rows_not_the_lagging_plan_counter() {
         .await
         .unwrap();
     assert_eq!(pending, 2, "the skipped item is not part of the work still to run");
+    assert_eq!(plan_counters(&db, "p-pause-skip").await, (0, 0, 1, 2), "after the pause");
 
     active_runs().remove("p-pause-skip");
 }
@@ -6016,4 +6018,162 @@ fn recovery_counters_equal_item_counts() {
             );
         });
     });
+}
+
+// ── x21gg PR-C review round 1: every item ends in one state; counters follow ─
+
+/// The plan's `(applied, failed, skipped, pending)` counted from its item rows,
+/// `pending` counting `pending` and `applying`: what [`plan_counters`] must read.
+async fn row_counts(db: &Database, plan_id: &str) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+           COUNT(*) FILTER (WHERE item_state = 'succeeded'), \
+           COUNT(*) FILTER (WHERE item_state = 'failed'), \
+           COUNT(*) FILTER (WHERE item_state = 'skipped'), \
+           COUNT(*) FILTER (WHERE item_state IN ('pending', 'applying')) \
+         FROM plan_items WHERE plan_id = ?",
+    )
+    .bind(plan_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
+}
+
+/// Review C-1: an item a paused plan still reads `applying` has no owner. A
+/// resume marks it interrupted under its own owner before work starts; the
+/// resumed run never records it `cancelled`.
+#[tokio::test]
+async fn resume_marks_ownerless_applying_interrupted_not_cancelled() {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (run_id, claimed) = seed_paused_plan(&db, &plan_id, dir.path()).await;
+
+    resume_plan(db.pool(), &bus, &plan_id, &run_id).await.expect("resume");
+    wait_until_not_applying(&db, &plan_id).await;
+
+    let (state, reason) = item_state_and_reason(&db, &claimed).await;
+    assert_eq!(state, "failed", "an ownerless applying item is never cancelled");
+    assert!(
+        reason.as_deref().is_some_and(|r| r.starts_with("plan_apply.interrupted")),
+        "{reason:?}"
+    );
+    assert_eq!(
+        item_events(&db, &claimed).await,
+        vec![("applying".to_owned(), "failed".to_owned())],
+        "one interrupted event, no cancel"
+    );
+    assert_eq!(plan_counters(&db, &plan_id).await, row_counts(&db, &plan_id).await);
+}
+
+/// Review C-2: a paused cancel settles its `pending` and `applying` rows and
+/// the counters in one transaction. A failure between the two leaves the plan
+/// paused with every row and count as before; no commit ever reads zero
+/// pending while an item is still `applying`.
+#[tokio::test]
+async fn paused_cancel_failure_leaves_counters_on_the_rows() {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (_run_id, claimed) = seed_paused_plan(&db, &plan_id, dir.path()).await;
+    let pending = format!("{plan_id}-item-1");
+    test_fail::fail(&plan_id, test_fail::Point::PausedCancelInterrupt, 1);
+
+    cancel_plan(db.pool(), &bus, &plan_id).await.expect_err("the injected failure refuses");
+
+    assert_eq!(repo::get_plan(db.pool(), &plan_id, false).await.unwrap().state, "paused");
+    assert_eq!(item_state_and_reason(&db, &pending).await.0, "pending", "nothing cancelled");
+    assert_eq!(item_state_and_reason(&db, &claimed).await.0, "applying");
+    assert_eq!(plan_counters(&db, &plan_id).await, row_counts(&db, &plan_id).await);
+    assert_eq!(plan_counters(&db, &plan_id).await.3, 2);
+
+    cancel_plan(db.pool(), &bus, &plan_id).await.expect("cancel");
+    assert_eq!(item_state_and_reason(&db, &pending).await.0, "cancelled");
+    assert_eq!(item_state_and_reason(&db, &claimed).await.0, "failed");
+    assert_eq!(plan_counters(&db, &plan_id).await, row_counts(&db, &plan_id).await);
+}
+
+/// Review C-3: a Skip moves the counters with its row, and the executor's own
+/// `skipped` outcome for the same item, which lands on that row, adds nothing.
+#[tokio::test]
+async fn skip_counts_once_with_its_row() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-x21gg-skip-count";
+    let run_id = "run-x21gg-skip-count";
+    insert_approved_plan_with_items(&db, plan_id, 3).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 3, 3)
+        .await
+        .unwrap();
+    register_fake_active_run_as(plan_id, run_id);
+    let item = format!("{plan_id}-item-0");
+
+    skip_plan_item(db.pool(), plan_id, &item).await.expect("skip");
+    assert_eq!(plan_counters(&db, plan_id).await, (0, 0, 1, 2), "right after the Skip");
+
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        run_id.to_owned(),
+        None,
+    );
+    callbacks
+        .on_item_progress(ItemProgressEvent {
+            item_id: item.clone(),
+            prior_state: "pending".to_owned(),
+            new_state: "skipped".to_owned(),
+            at: Timestamp::now_iso(),
+            failure: None,
+            rollback_attempted: false,
+            rollback_outcome: RollbackOutcome::NotApplicable,
+            rollback_message: None,
+            audit_reason: None,
+        })
+        .await;
+    callbacks.flush().await.expect("the flush commits");
+
+    assert_eq!(plan_counters(&db, plan_id).await, (0, 0, 1, 2), "the flush counts nothing again");
+    assert_eq!(plan_counters(&db, plan_id).await, row_counts(&db, plan_id).await);
+    active_runs().remove(plan_id);
+}
+
+/// Review C-4: a pause drops its executor's owner entry before it commits
+/// `paused`. A cancel in that gap finds `applying` and no owner: it is refused
+/// with nothing written, never answered as a success the pause then undoes.
+#[tokio::test]
+async fn cancel_in_the_pause_gap_is_refused_then_cancels() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-x21gg-pause-gap";
+    let run_id = "run-x21gg-pause-gap";
+    insert_approved_plan_with_items(&db, plan_id, 2).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 2, 2)
+        .await
+        .unwrap();
+    let guard = check_overlap_and_register(plan_id, dummy_active_run()).unwrap();
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::PauseReleased);
+    let (pool, pause_bus) = (db.pool().clone(), bus.clone());
+    let pause = tokio::spawn(async move {
+        terminal::handle_paused(&pool, &pause_bus, plan_id, run_id, "disk.full", None, guard).await;
+    });
+    hold.wait_held().await;
+
+    let err = cancel_plan(db.pool(), &bus, plan_id)
+        .await
+        .expect_err("an ownerless applying plan is not cancelled");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState, "{err:?}");
+    assert!(err.retryable, "{err:?}");
+    assert_eq!(plan_counters(&db, plan_id).await, (0, 0, 0, 2), "nothing written");
+
+    hold.release();
+    pause.await.unwrap();
+    assert_eq!(repo::get_plan(db.pool(), plan_id, false).await.unwrap().state, "paused");
+
+    let response = cancel_plan(db.pool(), &bus, plan_id).await.expect("cancel");
+    assert_eq!(response.items_cancelled, 2);
+    assert_eq!(repo::get_plan(db.pool(), plan_id, false).await.unwrap().state, "cancelled");
+    for index in 0..2 {
+        let item = format!("{plan_id}-item-{index}");
+        assert_eq!(item_state_and_reason(&db, &item).await.0, "cancelled");
+    }
 }

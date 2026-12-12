@@ -401,11 +401,22 @@ pub async fn pause_run(
 
 /// Resume a paused run: transition plan → applying, clear pause state.
 ///
+/// A paused plan has no executor, so an item it still reads `applying` has no
+/// owner: its move may or may not have reached the disk. The same transaction
+/// marks each such item interrupted (`failed`), never leaves it for the resumed
+/// run to cancel, and sets the counters to the item rows (astro_plan-x21gg
+/// I5, I7). Returns the interrupted item ids.
+///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::CasFailed`] if plan is not in `paused` state.
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
-pub async fn resume_run(pool: &SqlitePool, plan_id: &str, run_id: &str) -> DbResult<()> {
+pub async fn resume_run(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
+    at: &str,
+) -> DbResult<Vec<String>> {
     let mut tx = pool.begin().await?;
 
     let rows = sqlx::query("UPDATE plans SET state = 'applying' WHERE id = ? AND state = 'paused'")
@@ -433,6 +444,11 @@ pub async fn resume_run(pool: &SqlitePool, plan_id: &str, run_id: &str) -> DbRes
     .execute(&mut *tx)
     .await?;
 
+    let interrupted = interrupt_applying_items(&mut tx, plan_id, run_id, at).await?;
+    if !interrupted.is_empty() {
+        recompute_counters(&mut tx, plan_id, run_id).await?;
+    }
+
     tx.commit().await?;
 
     // Tier-1: resume re-enters `applying` and the executor re-runs remaining
@@ -448,7 +464,7 @@ pub async fn resume_run(pool: &SqlitePool, plan_id: &str, run_id: &str) -> DbRes
         );
     }
 
-    Ok(())
+    Ok(interrupted)
 }
 
 // ── Per-item state transitions ────────────────────────────────────────────────
@@ -940,16 +956,11 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
 /// the executor's start journal ([`item_start_applying`]) finds the row
 /// `applying` and changes nothing.
 ///
-/// Plan counters are deliberately untouched, and they can lag this row. The
-/// live executor's skip branch emits the item's terminal progress event, and
-/// `batch_flush_item_states` applies the `items_skipped` / `items_pending` delta
-/// then, at most once, since that flush is not gated on the prior item state.
-/// A run that pauses or ends before reaching the item never emits that event,
-/// and `resume_plan` rebuilds its item set from `pending` and `failed` rows
-/// only, so the delta is never applied for such a skip: `plans.items_skipped`
-/// understates and `plans.items_pending` overstates by one item each time
-/// (astro-plan-ajy4v). A caller that needs the count of items still to run must
-/// derive it from the item rows, as `terminal::handle_paused` does.
+/// Plan counters move with the row in the same transaction: one item off
+/// `items_pending`, one onto `items_skipped` (astro_plan-x21gg I5). The live
+/// executor's skip branch later flushes a `skipped` outcome for the same item;
+/// `batch_flush_item_states` counts only rows it changes, so that flush adds
+/// nothing (astro-plan-ajy4v).
 ///
 /// # Errors
 ///
@@ -978,6 +989,13 @@ pub async fn skip_pending_item(
         tx.rollback().await?;
         return Ok(SkipWrite::NotEligible);
     }
+    sqlx::query(
+        "UPDATE plans SET items_pending = MAX(0, items_pending - 1), \
+         items_skipped = items_skipped + 1 WHERE id = ?",
+    )
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await?;
     // The UPDATE holds the write lock, so no other writer (a pause, a resume,
     // a new run's claim) can commit until this tx ends: the check below and
     // the commit see the same run.
@@ -1331,7 +1349,7 @@ pub async fn batch_flush_item_states(
     states: &[BatchItemState<'_>],
     mut delta_applied: i64,
     mut delta_failed: i64,
-    delta_skipped: i64,
+    mut delta_skipped: i64,
 ) -> DbResult<()> {
     if states.is_empty() {
         return Ok(());
@@ -1368,16 +1386,20 @@ pub async fn batch_flush_item_states(
         .await?
         .rows_affected();
         // The executor's own `skipped` outcome lands on the row the Skip
-        // command already wrote, which is expected. Anything else is a stale
-        // flush onto a terminal row.
-        if changed == 0 && db_state != "skipped" {
+        // command already wrote and counted, which is expected. Anything else
+        // is a stale flush onto a terminal row. Either way the row did not
+        // move, so its outcome is not counted: the counters follow the rows
+        // (astro_plan-x21gg I5).
+        if changed == 0 {
+            if db_state == "skipped" {
+                delta_skipped = (delta_skipped - 1).max(0);
+                continue;
+            }
             tracing::warn!(
                 item_id = item.item_id,
                 new_state = db_state,
                 "flush found the item already terminal; row left unchanged"
             );
-            // The row did not move, so its outcome is not counted: the
-            // counters follow the rows (astro_plan-x21gg I5).
             let delta =
                 if db_state == "succeeded" { &mut delta_applied } else { &mut delta_failed };
             *delta = (*delta - 1).max(0);
@@ -1570,27 +1592,49 @@ async fn checkpoint_after_recovery(pool: &SqlitePool, plan_id: &str) {
     }
 }
 
-/// Mark every item of a paused plan still `applying` interrupted, with one
-/// event each, and set the plan's and run's counters to its item rows, in one
-/// transaction. A paused plan has no executor, so such an item has no owner:
-/// its move may or may not have reached the disk, and it is never recorded
-/// `cancelled` (astro_plan-x21gg I7). Returns the interrupted item ids.
+/// Settle the item rows of a paused plan's cancel in one transaction: every
+/// `pending` item is `cancelled`, every item still `applying` is marked
+/// interrupted (`failed`) with one event each, and the plan's and run's
+/// counters are set to the item rows. A paused plan has no executor, so an
+/// `applying` item has no owner: its move may or may not have reached the
+/// disk, and it is never recorded `cancelled` (astro_plan-x21gg I7). No reader
+/// sees, and no failure leaves, a count the rows do not hold (I5).
+///
+/// Returns `(cancelled, interrupted)` item ids, in item order.
 ///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::Database`] on connection failure; the
 /// transaction is then rolled back whole.
-pub async fn interrupt_ownerless_applying_items(
+pub async fn cancel_paused_items(
     pool: &SqlitePool,
     plan_id: &str,
     run_id: &str,
     at: &str,
-) -> DbResult<Vec<String>> {
+) -> DbResult<(Vec<String>, Vec<String>)> {
     let mut tx = pool.begin().await?;
-    let ids = interrupt_applying_items(&mut tx, plan_id, run_id, at).await?;
+    let cancelled: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM plan_items WHERE plan_id = ? AND item_state = 'pending' \
+         ORDER BY item_index ASC",
+    )
+    .bind(plan_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE plan_items SET item_state = 'cancelled' \
+         WHERE plan_id = ? AND item_state = 'pending'",
+    )
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await?;
+    #[cfg(any(test, feature = "test-fixture"))]
+    if test_fail::take(plan_id, test_fail::Point::PausedCancelInterrupt) {
+        return Err(sqlx::Error::PoolTimedOut.into());
+    }
+    let interrupted = interrupt_applying_items(&mut tx, plan_id, run_id, at).await?;
     recompute_counters(&mut tx, plan_id, run_id).await?;
     tx.commit().await?;
-    Ok(ids)
+    Ok((cancelled, interrupted))
 }
 
 /// Mark every `applying` item of `plan_id` interrupted, with one event each.
@@ -1763,6 +1807,9 @@ pub mod test_fail {
         BatchFlush,
         /// [`super::cancel_queued_retries`], before its transaction.
         CancelQueuedRetries,
+        /// [`super::cancel_paused_items`], after its `pending` rows are
+        /// cancelled and before its `applying` rows are marked interrupted.
+        PausedCancelInterrupt,
     }
 
     static FAILS: Mutex<Option<HashMap<(String, Point), u32>>> = Mutex::new(None);

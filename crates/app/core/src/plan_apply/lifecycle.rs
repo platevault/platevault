@@ -148,12 +148,32 @@ pub async fn cancel_plan(
         found
     };
 
+    // A plan that reads `applying` with no owner entry is between owners: a
+    // pause has released its executor's entry and not yet committed `paused`
+    // (or a run is ending). Nothing would see a cancel signal, and a success
+    // here would let the pause land and a resume run work the caller was told
+    // was cancelled (astro_plan-x21gg review C-4). Read the plan again: a
+    // pause that committed meanwhile is cancelled below; otherwise refuse with
+    // nothing written, so the caller can try again once the state settles.
+    let mut plan_state = plan_row.state.clone();
+    if !has_active_run && plan_state == "applying" {
+        plan_state = plans_repo::get_plan(pool, plan_id, false).await.map_err(db_err)?.state;
+        if plan_state == "applying" {
+            return Err(ContractError::new(
+                ErrorCode::PlanInvalidState,
+                format!("plan {plan_id} is changing state; nothing was cancelled. Cancel again"),
+                ErrorSeverity::Blocking,
+                true,
+            ));
+        }
+    }
+
     // GF-5: A paused plan has no live ActiveRun (`terminal::handle_paused`
     // dropped the run's guard before writing the pause). Without a running
     // executor, nothing will ever observe the cancel token — transition DB
     // state directly and emit per-item audit rows matching the executor's
     // Cancelled path.
-    if !has_active_run && plan_row.state == "paused" {
+    if !has_active_run && plan_state == "paused" {
         // Own the plan for the whole cancel, as boot recovery does: a resume,
         // Skip or Retry that starts meanwhile is refused, and this cancel is
         // refused if one got the plan first (astro_plan-x21gg I1, §3.5).
@@ -191,34 +211,17 @@ pub async fn cancel_plan(
         for item_id in &settled {
             log_item_cancelled(bus, &run_id, plan_id, item_id, "retry_queued", &at).await;
         }
-        // Emit audit rows for pending items before batch-cancelling them so
-        // the per-item prior_state is "pending" (matches Cancelled executor
-        // path). Mirror apply.rs's Cancelled outcome: list → batch-cancel →
-        // per-item audit, with a single retry on list failure.
-        let pending_ids = match apply_repo::list_pending_items(pool, plan_id).await {
-            Ok(ids) => ids,
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    "paused-cancel: list_pending_items failed; retrying once"
-                );
-                apply_repo::list_pending_items(pool, plan_id).await.map_err(db_err)?
-            }
-        };
-        let cancelled_count =
-            apply_repo::batch_cancel_pending_items(pool, plan_id).await.map_err(db_err)?;
-        for item_id in &pending_ids {
+        // Every `pending` item is cancelled and every item still `applying`
+        // (no owner: its move may have reached the disk) is marked
+        // interrupted for review, never cancelled, with the counters set from
+        // the item rows, in one transaction (astro_plan-x21gg hazard 2, I5,
+        // I7, review C-2). The audit rows follow the commit, with prior state
+        // `pending` as on the executor's Cancelled path.
+        let (cancelled_ids, interrupted) =
+            apply_repo::cancel_paused_items(pool, plan_id, &run_id, &at).await.map_err(db_err)?;
+        for item_id in &cancelled_ids {
             audit_item_cancelled(pool, bus, &run_id, plan_id, item_id, "pending", &at).await;
         }
-
-        // An item still `applying` on a paused plan has no owner: its move may
-        // have reached the disk. It is marked interrupted for review, never
-        // cancelled, and the counters are set from the item rows
-        // (astro_plan-x21gg hazard 2, I5, I7).
-        let interrupted =
-            apply_repo::interrupt_ownerless_applying_items(pool, plan_id, &run_id, &at)
-                .await
-                .map_err(db_err)?;
         if !interrupted.is_empty() {
             tracing::warn!(
                 plan_id,
@@ -227,7 +230,7 @@ pub async fn cancel_plan(
             );
         }
 
-        let cancelled_total = cancelled_count;
+        let cancelled_total = i64::try_from(cancelled_ids.len()).unwrap_or(i64::MAX);
         let settled_total = i64::try_from(settled.len()).unwrap_or(i64::MAX);
 
         // Transition plan state to cancelled (TIER-1 durability write). Every
@@ -558,32 +561,6 @@ pub async fn resume_plan(
         }
     }
 
-    // `pending` items are the genuine remaining work; `failed` items are
-    // included too (not for re-execution — `execute_plan`'s forward loop
-    // treats "failed" as an already-terminal state and skips it as a no-op)
-    // so that `id -> ExecutorItem` lookup is complete for the resumed run.
-    // Without this, `retry_plan_item` can flip a pre-pause-failed item's DB
-    // row `failed -> applying` and queue it, but the executor's retry-drain
-    // (`item_by_id` in `fs_executor::run::execute_plan`) has no entry for
-    // it — the item is then permanently stuck `applying` with no terminal
-    // audit record (review fix, resume+retry item-set mismatch).
-    // succeeded/skipped/cancelled items are still excluded: they are truly
-    // terminal and never eligible for retry.
-    let plan_destination_root: Option<Utf8PathBuf> =
-        plan_row.destination_root.as_deref().map(Utf8PathBuf::from);
-    let executor_items: Vec<ExecutorItem> = item_rows
-        .iter()
-        .filter(|r| matches!(r.item_state.as_str(), "pending" | "failed"))
-        .map(|r| {
-            item_row_to_executor_item(
-                r,
-                &root_map,
-                &plan_row.destructive_destination,
-                plan_destination_root.as_deref(),
-            )
-        })
-        .collect();
-
     // Re-register the ActiveRun (R-Concur-1). A paused run has no registry
     // entry — `terminal::handle_paused` dropped the original run's
     // ActiveRunGuard on entry, before writing the pause — so resume must
@@ -627,9 +604,40 @@ pub async fn resume_plan(
     )
     .await;
 
-    apply_repo::resume_run(pool, plan_id, run_id).await.map_err(db_err)?;
-
     let resumed_at = Timestamp::now_iso();
+
+    // An item the paused plan still reads `applying` has no owner. Resolve it
+    // under this owner, before any work starts: `resume_run` marks it
+    // interrupted (`failed`) in the transaction that leaves `paused`, so the
+    // resumed run never records it `cancelled` (astro_plan-x21gg review C-1).
+    // The executor's item set is read after that commit, so an interrupted
+    // item can still be retried.
+    let item_rows = leave_pause(pool, plan_id, run_id, &resumed_at).await?;
+    // `pending` items are the genuine remaining work; `failed` items are
+    // included too (not for re-execution — `execute_plan`'s forward loop
+    // treats "failed" as an already-terminal state and skips it as a no-op)
+    // so that `id -> ExecutorItem` lookup is complete for the resumed run.
+    // Without this, `retry_plan_item` can flip a pre-pause-failed item's DB
+    // row `failed -> applying` and queue it, but the executor's retry-drain
+    // (`item_by_id` in `fs_executor::run::execute_plan`) has no entry for
+    // it — the item is then permanently stuck `applying` with no terminal
+    // audit record (review fix, resume+retry item-set mismatch).
+    // succeeded/skipped/cancelled items are still excluded: they are truly
+    // terminal and never eligible for retry.
+    let plan_destination_root: Option<Utf8PathBuf> =
+        plan_row.destination_root.as_deref().map(Utf8PathBuf::from);
+    let executor_items: Vec<ExecutorItem> = item_rows
+        .iter()
+        .filter(|r| matches!(r.item_state.as_str(), "pending" | "failed"))
+        .map(|r| {
+            item_row_to_executor_item(
+                r,
+                &root_map,
+                &plan_row.destructive_destination,
+                plan_destination_root.as_deref(),
+            )
+        })
+        .collect();
 
     bus.publish(
         TOPIC_PLAN_APPLYING_RESUMED,
@@ -665,6 +673,27 @@ pub async fn resume_plan(
     });
 
     Ok(PlanResumeResponse { plan_id: plan_id.to_owned(), run_id: run_id.to_owned(), resumed_at })
+}
+
+/// Move a resumed plan `paused -> applying` and read its item rows after that
+/// commit. The same transaction marks every item still `applying` interrupted
+/// (`resume_run`), so the resumed run starts from rows that each hold one
+/// known state.
+async fn leave_pause(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
+    at: &str,
+) -> Result<Vec<plans_repo::PlanItemRow>, ContractError> {
+    let interrupted = apply_repo::resume_run(pool, plan_id, run_id, at).await.map_err(db_err)?;
+    if !interrupted.is_empty() {
+        tracing::warn!(
+            plan_id,
+            count = interrupted.len(),
+            "resume: items with no recorded outcome marked interrupted"
+        );
+    }
+    plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)
 }
 
 // ── skip_plan_item ────────────────────────────────────────────────────────────
