@@ -764,6 +764,8 @@
   "sessions_filter_needs_calibration": "Needs calibration",
   "sessions_filter_not_in_project": "Not in any Project",
   "session_no_object": "No OBJECT",
+  "session_object_is": "OBJECT {object}",
+  "home_needs_object": "{group} · {object}",
   "session_target_confirmed": "Target confirmed: {name}",
   "session_frames_unreviewed": [
     {

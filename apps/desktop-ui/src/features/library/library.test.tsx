@@ -957,6 +957,33 @@ describe("Home", () => {
     expect(within(dialog).queryByText(m.form_field_refused())).toBeNull()
   })
 
+  it("names the OBJECT header on each Needs a Target row, or No OBJECT when no frame has one (PRJ-FR-19)", async () => {
+    const read = (id: string, object: string | null) => {
+      const base = librarySession()
+      const summary = { ...base.detail.summary, session: { ...base.detail.summary.session, id } }
+      const asset = { id: `a-${id}`, effective: { raw: {}, object } }
+      return { sessionId: id, read: { ...base, detail: { ...base.detail, summary, assets: [asset] } } }
+    }
+    const withObject = read("22222222-2222-2222-2222-222222222222", "Cygnus field")
+    const without = read("33333333-3333-3333-3333-333333333333", null)
+    const row = (r: typeof withObject) => ({ session: r.read.detail.summary, actions: [{ kind: "choose_target" }] })
+    eventHost((command, args) => {
+      if (command === "home_dashboard") {
+        const base = dashboard(tonight())
+        return { ...base, topLine: { ...base.topLine, needsTarget: 2 }, newSessions: { ...base.newSessions, needsTarget: [row(withObject), row(without)] } }
+      }
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "library_session") {
+        const asked = JSON.stringify(args)
+        return [withObject, without].find((r) => asked.includes(r.sessionId))?.read
+      }
+      return emptyHome(command)
+    })
+    renderAt("/")
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_object_is({ object: "Cygnus field" }) }))).toBeInTheDocument()
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_no_object() }))).toBeInTheDocument()
+  })
+
   it("renders the dashboard's sections once the criteria are set", async () => {
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())

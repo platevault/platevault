@@ -52,7 +52,7 @@ import { HomeCalendar, TonightGoals } from "./home-planning"
 import { useHomeArrangement } from "./home-order"
 import { readError, Unavailable } from "./parts"
 import { dashboardQuery, homeWrite, locationsQuery, sessionsQuery } from "./queries"
-import { sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
+import { sessionLabel, useSessionObjects, useSessionSummaries } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 
 type Follow = (link: StepLink) => void
@@ -199,6 +199,8 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
   // Unreviewed and ready rows name only their session: read each shown one for its label.
   const summaries = new Map(useSessionSummaries(shown.filter((w) => w.kind === "unreviewed" || w.kind === "ready-to-add").map((w) => w.sessionId)))
   for (const w of shown) if ("summary" in w) summaries.set(w.sessionId, w.summary)
+  // Needs a Target rows name the OBJECT header, a hint only (PRJ-FR-19, D-W129).
+  const objects = useSessionObjects(shown.filter((w) => w.kind === "needs-target").map((w) => w.sessionId))
   const projectName = (id: string) => dashboard.projects.find((p) => p.project.id === id)?.project.name ?? "–"
   const name = (w: WorkRow) => {
     const summary = summaries.get(w.sessionId)
@@ -217,6 +219,11 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
         return m.session_frames_unreviewed({ count: w.item.frames, frames: formatCount(w.item.frames) })
       case "ready-to-add":
         return m.home_ready_for({ name: projectName(w.item.projectId) })
+      case "needs-target": {
+        const object = objects.get(w.sessionId)
+        if (object === undefined) return pendingGroup(m, w.kind)
+        return m.home_needs_object({ group: pendingGroup(m, w.kind), object: object === null ? m.session_no_object() : m.session_object_is({ object }) })
+      }
       default:
         return pendingGroup(m, w.kind)
     }
