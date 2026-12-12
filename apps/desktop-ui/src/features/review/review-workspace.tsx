@@ -112,7 +112,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const writes = useReviewWrites(sessionId)
   const measurement = useMeasurement(sessionId)
 
-  const [filter, setFilter] = useState<ReviewFilter>("all")
+  // Chosen once the frames load: Unreviewed while any is, so ⌘A + P never re-marks decided frames (J37 S6, D-W35); kept as the user changes it.
+  const [chosenFilter, setFilter] = useState<ReviewFilter | null>(null)
   const [sort, setSort] = useState<TableSort | null>(null)
   const [selection, setSelection] = useState<Selection>(NO_SELECTION)
   const [storedCurrent, setStoredCurrent] = useState<string | null>(null)
@@ -143,6 +144,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const frameIds = useMemo(() => frames.map((f) => f.asset.id), [frames])
   const byId = useMemo(() => new Map(frames.map((f) => [f.asset.id, f])), [frames])
   const counts = review.data?.counts ?? { all: 0, picked: 0, rejected: 0, unreviewed: 0 }
+  if (chosenFilter === null && review.data) setFilter(counts.unreviewed > 0 ? "unreviewed" : "all")
+  const filter: ReviewFilter = chosenFilter ?? "all"
   const columns = useMemo(() => frameColumns(m), [m])
   const ordered = useMemo(() => sortRows(admitted(frames, filter), columns, sort), [frames, filter, columns, sort])
   const orderedIds = useMemo(() => ordered.map((f) => f.asset.id), [ordered])

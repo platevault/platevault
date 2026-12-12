@@ -75,11 +75,17 @@ async function renderReview({
   readOnly = null,
   prepare,
   client,
-}: { count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void; client?: QueryClient } = {}) {
+  opening = false,
+}: { opening?: boolean; count?: number; marked?: number; onFinished?: () => void; readOnly?: { reason: string } | null; prepare?: (host: ReviewHost) => void; client?: QueryClient } = {}) {
   host = installReviewHost({ count, marked })
   prepare?.(host)
   const view = mountReview({ onFinished, readOnly, client })
-  await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
+  await waitFor(() => expect(caption()).not.toBe(""))
+  // Review opens on Unreviewed while a frame is; the tests below read the whole session unless they ask for the opening view.
+  if (!opening) {
+    press("1", { alt: true, code: "Digit1" })
+    await waitFor(() => expect(caption()).toContain(`${nameOf(1)} · ${m.review_frame_position({ index: 1, total: count })}`))
+  }
   return { onFinished, view }
 }
 
@@ -258,6 +264,16 @@ describe("Review name presets (PIX-FR-16, PIX-AC-17)", () => {
 })
 
 describe("Review filters (D-W14)", () => {
+  it("opens on Unreviewed while frames are unreviewed, so a ⌘A mark never re-marks decided frames (J37 S6)", async () => {
+    await renderReview({ marked: 2, opening: true })
+    await waitFor(() => expect(listed()).toEqual([nameOf(3), nameOf(4), nameOf(5), nameOf(6)]))
+  })
+
+  it("opens on All when no frame is unreviewed", async () => {
+    await renderReview({ marked: 6, opening: true })
+    await waitFor(() => expect(listed()).toHaveLength(6))
+  })
+
   it("filters to All, Picked, Rejected and Unreviewed with ⌥1 to ⌥4, and the filter reads its choice", async () => {
     await renderReview({ marked: 2 })
     // Frame 3 reads Rejected.
@@ -476,6 +492,9 @@ describe("Review opened again (J22 S13)", () => {
     await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
     view.unmount()
     mountReview()
+    // It reopens on Unreviewed, which hides the rejected frame: show All to find it again.
+    await waitFor(() => expect(caption()).not.toBe(""))
+    press("1", { alt: true, code: "Digit1" })
     await waitFor(() => expect(caption()).toContain(nameOf(1)))
     await expectCurrent(1)
     press("p")
@@ -513,6 +532,9 @@ describe("Review marks survive a relaunch (J22 S16)", () => {
     // A relaunch: the query cache and every stored preference are gone; only the library keeps the mark.
     localStorage.clear()
     mountReview()
+    // It reopens on Unreviewed, which hides the rejected frame: show All to find it again.
+    await waitFor(() => expect(caption()).not.toBe(""))
+    press("1", { alt: true, code: "Digit1" })
     await waitFor(() => expect(caption()).toContain(nameOf(1)))
     await waitFor(() => expect(statusLine()).toContain(m.flow_frames_unreviewed({ count: 5 })))
     expect(host.frames[0]!.asset.quality).toBe("unusable")
