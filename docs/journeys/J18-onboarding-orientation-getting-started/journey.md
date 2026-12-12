@@ -220,7 +220,7 @@ steps above were checked against it.
   The Project is the processing unit: the first Project View is built with Apply, and Results live in Output/. Home now has six sections, no header buttons and no setup checklist, so nothing ticks: SC6 and SC8 are retired, G3 and G5 are dissolved, and S18 opens the first Project from Open work instead of testing the checklist. S9 finishes the Card-1 session's review and sets No darks, No flats and No bias in the import review, so it is Ready with settled calibration before S9b adds it. On Windows, S7a turns Developer Mode on, so S9b's Symlinks Apply isn't refused.
   Evidence: D-W78, D-W81, D-W89, D-W93 to D-W106, PRJ-FR-07, PRJ-FR-17, PRJ-FR-22, LIB-FR-23, LIB-FR-24, VSEL-FR-16, PREP-FR-06, PREP-FR-15, RES-FR-01 · by: SpecF4Writer2 (intent-gated)
 - **Δ7** 2026-10-16 · S1, S2, S3, S5, +SC10 · behavior-change
-  Setup hands over to Home, and every way out of setup, Set up later and Index later included, launches the walk once (S3 now takes those two exits). The walk has one stop per main navigation entry, with Home's stop last, and Settings › Help replays it. G4 is dissolved.
+  Setup hands over to Home, and its one exit, Open library (D-W173), launches the walk once. The walk has one stop per main navigation entry, with Home's stop last, and Settings › Help replays it. G4 is dissolved.
   Evidence: D-W117 (owner's second batch of 2026-10-16) in PR #1804, LIB-FR-21, LIB-FR-27, LIB-AC-35 · by: EncodeOwnerAnswers2 (intent-gated)
 - **Δ8** 2026-10-17 · S9 · behavior-change
   The finished import offers **Review sessions**, which opens the imported session's Review step, the first in the Sessions "Needs review" queue, so S9 reviews the session there.
