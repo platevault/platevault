@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use persistence_library::SessionQuery;
+use platevault_core::calibration;
 use platevault_core::library::Library;
 use platevault_core::*;
 use uuid::Uuid;
@@ -97,11 +98,18 @@ fn ngc7000() -> TargetCandidate {
     }
 }
 
-/// PRJ-FR-11, CAL-FR-12: held Ha lights at 300 s find only 120 s darks that
-/// match on every other criterion, so Ha warns on the rig; OIII at 120 s has a
-/// matching dark. The warning is not a goal and assigns nothing.
-#[tokio::test]
-async fn exposure_mismatch_warns_per_subject_and_channel() {
+/// A Library with held Ha lights at 300 s and OIII lights at 120 s on NGC
+/// 7000 and one rig, and only 120 s darks: Ha mismatches, OIII does not.
+struct HaWorld {
+    _temp: tempfile::TempDir,
+    library: Arc<Library>,
+    project: Project,
+    target: Uuid,
+    rig: Uuid,
+    sessions: Vec<Uuid>,
+}
+
+async fn ha_world() -> HaWorld {
     let temp = tempfile::tempdir().unwrap();
     let captures = temp.path().join("Captures");
     let calibration = temp.path().join("Calibration");
@@ -170,25 +178,105 @@ async fn exposure_mismatch_warns_per_subject_and_channel() {
     for summary in &sessions {
         membership_support::hold(&library, project.id, summary.session.id).await;
     }
+    HaWorld {
+        _temp: temp,
+        library,
+        project,
+        target: target.candidate.id,
+        rig: rig.id,
+        sessions: sessions.iter().map(|summary| summary.session.id).collect(),
+    }
+}
+
+/// The Ha warning on `subject_id`, joined on `target_id`, on `rig_id`.
+fn ha_warning(target_id: Uuid, subject_id: Option<Uuid>, rig_id: Uuid) -> ProjectWarning {
+    ProjectWarning::ExposureMismatch {
+        target_id,
+        subject_id,
+        rig_id,
+        channel: Some("Ha".into()),
+        light_exposures: vec!["300".into()],
+        dark_exposures: vec!["120".into()],
+    }
+}
+
+/// How many held lights the dark basis reads for `project`.
+async fn basis_lights(library: &Library, project: Uuid) -> usize {
+    let basis = library.catalog().project_dark_basis(project, &calibration::Rules).await.unwrap();
+    basis.lights.len()
+}
+
+/// PRJ-FR-11, CAL-FR-12: held Ha lights at 300 s find only 120 s darks that
+/// match on every other criterion, so Ha warns on the rig; OIII at 120 s has a
+/// matching dark. The warning is not a goal and assigns nothing.
+#[tokio::test]
+async fn exposure_mismatch_warns_per_subject_and_channel() {
+    let HaWorld { library, project, target, rig, .. } = ha_world().await;
     let progress = library.project_progress(project.id).await.unwrap();
 
     assert_eq!(progress.project_id, project.id);
     assert_eq!(progress.revision, library.catalog().project(project.id).await.unwrap().revision);
-    assert_eq!(
-        progress.warnings,
-        [ProjectWarning::ExposureMismatch {
-            subject_id: project.subjects[0].id,
-            rig_id: rig.id,
-            channel: Some("Ha".into()),
-            light_exposures: vec!["300".into()],
-            dark_exposures: vec!["120".into()],
-        }]
-    );
+    assert_eq!(progress.warnings, [ha_warning(target, Some(project.subjects[0].id), rig)]);
     let [ha] = progress.goals.as_slice() else { panic!("{:#?}", progress.goals) };
     assert_eq!((ha.captured.frames, ha.in_project.frames), (2, 2));
 
     let held_progress = library.project_progress(project.id).await.unwrap();
     assert_eq!(held_progress.warnings, progress.warnings, "warning uses held sessions");
+}
+
+/// PRJ-FR-02, PRJ-FR-11: removing the subject keeps its held lights in the
+/// warning, on the Target they joined on with no subject; the warning clears
+/// only when the sessions leave.
+#[tokio::test]
+async fn exposure_mismatch_survives_subject_removal() {
+    let HaWorld { library, project, target, rig, sessions, .. } = ha_world().await;
+    let catalog = library.catalog();
+    let revision = catalog.project(project.id).await.unwrap().revision;
+    catalog.set_project_subjects(project.id, revision, &[]).await.unwrap();
+
+    assert_eq!(basis_lights(&library, project.id).await, 2, "both held lights read");
+    let progress = library.project_progress(project.id).await.unwrap();
+    assert_eq!(progress.warnings, [ha_warning(target, None, rig)]);
+
+    let revision = catalog.project_desired(project.id).await.unwrap().revision;
+    catalog.remove_project_sessions(project.id, revision, &sessions).await.unwrap();
+    assert_eq!(basis_lights(&library, project.id).await, 0);
+    assert_eq!(library.project_progress(project.id).await.unwrap().warnings, []);
+}
+
+/// PRJ-FR-02, PRJ-AC-49: re-pointing the subject to another Target keeps the
+/// held lights on the Target they joined on; the new subject gets none.
+#[tokio::test]
+async fn exposure_mismatch_survives_re_pointing() {
+    let HaWorld { library, project, target, rig, .. } = ha_world().await;
+    let catalog = library.catalog();
+    let mut other = ngc7000();
+    other.designation = "IC 5070".into();
+    other.aliases[0].text = "IC 5070".into();
+    other.aliases[0].normalized = "ic 5070".into();
+    let other = catalog.save_target(&other, None).await.unwrap();
+    let revision = catalog.project(project.id).await.unwrap().revision;
+    let subjects = [SubjectInput { target_id: other.candidate.id, name: None }];
+    let repointed = catalog.set_project_subjects(project.id, revision, &subjects).await.unwrap();
+    assert_eq!(repointed.subjects.len(), 1);
+
+    assert_eq!(basis_lights(&library, project.id).await, 2, "both held lights read");
+    let progress = library.project_progress(project.id).await.unwrap();
+    assert_eq!(progress.warnings, [ha_warning(target, None, rig)]);
+}
+
+/// PRJ-FR-02: removing the rig keeps its group's held lights in the warning,
+/// on that rig.
+#[tokio::test]
+async fn exposure_mismatch_survives_rig_removal() {
+    let HaWorld { library, project, target, rig, .. } = ha_world().await;
+    let catalog = library.catalog();
+    let revision = catalog.project(project.id).await.unwrap().revision;
+    catalog.set_project_rigs(project.id, revision, &[]).await.unwrap();
+
+    assert_eq!(basis_lights(&library, project.id).await, 2, "both held lights read");
+    let progress = library.project_progress(project.id).await.unwrap();
+    assert_eq!(progress.warnings, [ha_warning(target, Some(project.subjects[0].id), rig)]);
 }
 
 /// PRJ-FR-11: each Project rig's candidate lights are matched as that rig's
@@ -270,12 +358,6 @@ async fn exposure_mismatch_names_the_mismatching_rig_only() {
     let progress = library.project_progress(project.id).await.unwrap();
     assert_eq!(
         progress.warnings,
-        [ProjectWarning::ExposureMismatch {
-            subject_id: project.subjects[0].id,
-            rig_id: esprit.id,
-            channel: Some("Ha".into()),
-            light_exposures: vec!["300".into()],
-            dark_exposures: vec!["120".into()],
-        }]
+        [ha_warning(target.candidate.id, Some(project.subjects[0].id), esprit.id)]
     );
 }

@@ -81,13 +81,14 @@ impl Catalog {
 
     /// Replace the subject list. A listed Target keeps its subject; an
     /// omitted subject is removed and its goals kept hidden, counted nowhere,
-    /// until its Target is a subject again (D-W128). Suggestions follow at
-    /// once; no held session changes.
+    /// until its Target is a subject again (D-W128). Re-pointing a subject is
+    /// the same write: its old Target goes, the new one comes with any goals
+    /// hidden under it (PRJ-AC-49). Suggestions follow at once; no held
+    /// session changes (PRJ-FR-02).
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `NotFound` for an unknown Project or an
-    /// unsaved Target; `InvalidInput` for an invalid subject list or for
-    /// removing a subject a held session joined on.
+    /// unsaved Target; `InvalidInput` for an invalid subject list.
     pub async fn set_project_subjects(
         &self,
         id: Uuid,
@@ -105,12 +106,13 @@ impl Catalog {
     }
 
     /// Replace the rig list. Adding a rig adds its confirmed sessions to the
-    /// suggestions and removing one takes them out; no held session changes.
+    /// suggestions and removing one takes them out; no held session or group
+    /// changes (PRJ-FR-02).
     ///
     /// # Errors
     /// `Conflict` for a stale revision; `NotFound` for an unknown Project or
-    /// equipment; `InvalidInput` for a repeated rig, or for removing a rig a
-    /// group of the Project is on. An empty list is accepted (J20 S9).
+    /// equipment; `InvalidInput` for a repeated rig. An empty list is accepted
+    /// (J20 S9).
     pub async fn set_project_rigs(
         &self,
         id: Uuid,
@@ -475,9 +477,8 @@ async fn subject_ids(conn: &mut SqliteConnection, project: Uuid) -> Result<HashM
 }
 
 /// Keep each listed Target's subject and remove the rest, keeping their goals
-/// hidden; a Target listed again gets its hidden goals back (D-W128). A
-/// subject a held session joined on is never removed: the session's joined
-/// Target is fixed and its goals keep counting it (PRJ-AC-26).
+/// hidden; a Target listed again gets its hidden goals back (D-W128). A held
+/// session whose subject goes stays, on the Target it joined on (PRJ-FR-02).
 async fn write_subjects(
     conn: &mut SqliteConnection,
     project: Uuid,
@@ -489,21 +490,6 @@ async fn write_subjects(
     let stored = subject_ids(conn, project).await?;
     let listed: BTreeSet<Uuid> = subjects.iter().map(|subject| subject.target_id).collect();
     for (target, removed) in stored.iter().filter(|(target, _)| !listed.contains(target)) {
-        let held: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM project_sessions WHERE project_id = ?1 AND target_id = ?2",
-        )
-        .bind(project.to_string())
-        .bind(target.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
-        if held > 0 {
-            let designation = load_target(conn, *target).await?.candidate.designation;
-            return Err(LibraryError::InvalidInput(format!(
-                "subject {designation} holds {held} session{} of this Project; remove them \
-                 from the Project first",
-                if held == 1 { "" } else { "s" }
-            )));
-        }
         hide_goals(conn, *removed, *target).await?;
         sqlx::query("DELETE FROM project_subjects WHERE id = ?1")
             .bind(removed.to_string())
@@ -589,9 +575,8 @@ pub async fn restore_hidden_goals(
     Ok(())
 }
 
-/// Replace the rig list in order. A rig a group of the Project is on is
-/// never removed: groups follow rigs (PRJ-FR-31), and a group is removed only
-/// once it holds nothing.
+/// Replace the rig list in order. A group on a removed rig stays with its
+/// sessions until the user removes them (PRJ-FR-02).
 async fn write_rigs(conn: &mut SqliteConnection, project: Uuid, rig_ids: &[Uuid]) -> Result<()> {
     for rig in rig_ids {
         load_equipment(conn, *rig).await?;
@@ -601,34 +586,11 @@ async fn write_rigs(conn: &mut SqliteConnection, project: Uuid, rig_ids: &[Uuid]
             .bind(project.to_string())
             .fetch_all(&mut *conn)
             .await?;
-    let listed: BTreeSet<Uuid> = rig_ids.iter().copied().collect();
-    let mut removed = Vec::new();
-    for rig in &stored {
-        let rig = parse_uuid(rig)?;
-        if listed.contains(&rig) {
-            continue;
-        }
-        let groups: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM project_groups WHERE project_id = ?1 AND rig_id = ?2 \
-             ORDER BY position",
-        )
-        .bind(project.to_string())
-        .bind(rig.to_string())
-        .fetch_all(&mut *conn)
-        .await?;
-        if !groups.is_empty() {
-            return Err(LibraryError::InvalidInput(format!(
-                "rig {} has groups in this Project ({}); remove them first",
-                load_equipment(conn, rig).await?.name,
-                groups.join(", ")
-            )));
-        }
-        removed.push(rig);
-    }
-    for rig in removed {
+    let listed: BTreeSet<String> = rig_ids.iter().map(Uuid::to_string).collect();
+    for rig in stored.iter().filter(|rig| !listed.contains(*rig)) {
         sqlx::query("DELETE FROM project_rigs WHERE project_id = ?1 AND equipment_id = ?2")
             .bind(project.to_string())
-            .bind(rig.to_string())
+            .bind(rig)
             .execute(&mut *conn)
             .await?;
     }

@@ -52,21 +52,24 @@ pub(crate) fn progress_method() -> MeasurementMethod {
     MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version)
 }
 
-/// One exposure-mismatch warning per subject, rig and channel whose light
-/// sessions find darks that differ from them only in exposure (PRJ-FR-11).
-/// In subject order, then channel with `None` last, then rig.
+/// One exposure-mismatch warning per joined Target, rig and channel whose
+/// light sessions find darks that differ from them only in exposure
+/// (PRJ-FR-11). Every held light counts, its subject or rig removed or not
+/// (PRJ-FR-02). In the basis's subject order, Targets no longer a subject
+/// last, then channel with `None` last, then rig.
 fn exposure_warnings(basis: &ProjectDarkBasis) -> Vec<ProjectWarning> {
     type Exposures = (BTreeSet<String>, BTreeSet<String>);
-    let mut found: Vec<((Uuid, Uuid, Option<String>), Exposures)> = Vec::new();
-    let mut subjects: Vec<Uuid> = Vec::new();
+    type Key = (Uuid, Option<Uuid>, Uuid, Option<String>);
+    let mut found: Vec<(Key, Exposures)> = Vec::new();
+    let mut targets: Vec<Uuid> = Vec::new();
     for held in &basis.lights {
-        if !subjects.contains(&held.subject_id) {
-            subjects.push(held.subject_id);
+        if !targets.contains(&held.target_id) {
+            targets.push(held.target_id);
         }
         let Some(mismatch) = exposure_mismatch(&held.light, &basis.darks, &basis.settings) else {
             continue;
         };
-        let key = (held.subject_id, held.rig_id, mismatch.channel);
+        let key = (held.target_id, held.subject_id, held.rig_id, mismatch.channel);
         let at = found.iter().position(|(other, _)| *other == key).unwrap_or_else(|| {
             found.push((key, Exposures::default()));
             found.len() - 1
@@ -74,18 +77,21 @@ fn exposure_warnings(basis: &ProjectDarkBasis) -> Vec<ProjectWarning> {
         found[at].1 .0.extend(mismatch.light_exposures);
         found[at].1 .1.extend(mismatch.dark_exposures);
     }
-    let position = |subject: Uuid| subjects.iter().position(|id| *id == subject);
-    found.sort_by_key(|((subject, _, channel), _)| {
-        (position(*subject), channel.is_none(), channel.clone())
+    let position = |target: Uuid| targets.iter().position(|id| *id == target);
+    found.sort_by_key(|((target, _, _, channel), _)| {
+        (position(*target), channel.is_none(), channel.clone())
     });
     found
         .into_iter()
-        .map(|((subject_id, rig_id, channel), (light, dark))| ProjectWarning::ExposureMismatch {
-            subject_id,
-            rig_id,
-            channel,
-            light_exposures: ascending(light),
-            dark_exposures: ascending(dark),
+        .map(|((target_id, subject_id, rig_id, channel), (light, dark))| {
+            ProjectWarning::ExposureMismatch {
+                target_id,
+                subject_id,
+                rig_id,
+                channel,
+                light_exposures: ascending(light),
+                dark_exposures: ascending(dark),
+            }
         })
         .collect()
 }

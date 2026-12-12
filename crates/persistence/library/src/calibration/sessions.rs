@@ -61,11 +61,14 @@ const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
 /// Digests hashed for matching, by asset, with the observation they hashed.
 type Digests = HashMap<Uuid, (String, ObservationFingerprint)>;
 
-/// One light session a Project holds, with the subject it joined on and its
-/// group's rig.
+/// One light session a Project holds, with the Target it joined on, that
+/// Target's subject while it is still one, and its group's rig. A held
+/// session keeps its Target and group when its subject or rig is removed or
+/// re-pointed (PRJ-FR-02).
 #[derive(Clone, Debug)]
 pub struct HeldLight {
-    pub subject_id: Uuid,
+    pub target_id: Uuid,
+    pub subject_id: Option<Uuid>,
     pub rig_id: Uuid,
     pub light: SessionLight,
 }
@@ -226,7 +229,9 @@ impl Catalog {
     }
 
     /// The light sessions Project `project_id` holds and every dark they may
-    /// use, for its exposure-mismatch warning (PRJ-FR-11). Nothing is hashed:
+    /// use, for its exposure-mismatch warning (PRJ-FR-11). Every held session
+    /// counts, whether or not its Target is still a subject and its rig still
+    /// listed; those without come after the rest. Nothing is hashed:
     /// a dark frame without a recorded digest reads an empty one. Read-only.
     ///
     /// # Errors
@@ -243,12 +248,15 @@ impl Catalog {
         let (settings, _) = read_workflow_settings(&mut snapshot).await?;
         let cameras = load_cameras(&mut snapshot).await?;
         let rows = sqlx::query(
-            "SELECT ps.session_id, s.id AS subject_id, g.rig_id FROM project_sessions ps \
-             JOIN project_subjects s ON s.project_id = ps.project_id AND s.target_id = ps.target_id \
+            "SELECT ps.session_id, ps.target_id, s.id AS subject_id, g.rig_id \
+             FROM project_sessions ps \
              JOIN project_groups g ON g.project_id = ps.project_id AND g.id = ps.group_id \
+             LEFT JOIN project_subjects s \
+               ON s.project_id = ps.project_id AND s.target_id = ps.target_id \
              LEFT JOIN project_rigs r ON r.project_id = ps.project_id AND r.equipment_id = g.rig_id \
              WHERE ps.project_id = ?1 \
-             ORDER BY s.position, r.position, ps.added_at, ps.session_id",
+             ORDER BY s.position IS NULL, s.position, r.position IS NULL, r.position, \
+               ps.added_at, ps.session_id",
         )
         .bind(project_id.to_string())
         .fetch_all(&mut *snapshot)
@@ -259,8 +267,10 @@ impl Catalog {
             let Some(light) = session_light(&mut snapshot, session_id, &cameras).await? else {
                 continue;
             };
+            let subject_id: Option<String> = row.try_get("subject_id")?;
             lights.push(HeldLight {
-                subject_id: parse_uuid(&row.try_get::<String, _>("subject_id")?)?,
+                target_id: parse_uuid(&row.try_get::<String, _>("target_id")?)?,
+                subject_id: subject_id.as_deref().map(parse_uuid).transpose()?,
                 rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
                 light,
             });

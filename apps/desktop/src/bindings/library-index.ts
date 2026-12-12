@@ -8695,12 +8695,15 @@ export type ProjectWait =
  */
 export type ProjectWarning = 
 /**
- *  The Project's light sessions on the subject on `rig_id` in `channel`
- *  find darks that differ from them only in exposure: every dark not
- *  incompatible on another criterion has another exposure. Exposures are
- *  canonical decimal seconds, ascending.
+ *  The Project's light sessions joined on `target_id` on `rig_id` in
+ *  `channel` find darks that differ from them only in exposure: every
+ *  dark not incompatible on another criterion has another exposure.
+ *  `subject_id` is that Target's subject, `None` once it is no longer a
+ *  subject: a held session keeps counting after its subject or rig is
+ *  removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
+ *  seconds, ascending.
  */
-{ kind: "exposure_mismatch"; subjectId: string; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
+{ kind: "exposure_mismatch"; targetId: string; subjectId: string | null; rigId: string; channel: string | null; lightExposures: string[]; darkExposures: string[] };
 
 /**  An open Project's pending changes and Next action. */
 export type ProjectWork = {
