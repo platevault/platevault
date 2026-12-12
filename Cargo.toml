@@ -27,6 +27,7 @@ members = [
   "crates/domain/core",
   "crates/fs/executor",
   "crates/fs/file-handle-linux",
+  "crates/fs/holders-windows",
   "crates/fs/inventory",
   "crates/fs/noreplace-windows",
   "crates/fs/pathsafe",

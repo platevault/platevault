@@ -3114,12 +3114,15 @@ export type ApplyStop =
 
 /**
  *  Apply's wait for a tool (PREP-FR-18): "Waiting for a tool to release a
- *  file in View", with the folder a tool holds a file in and when the wait
- *  began (RFC 3339, UTC). Recorded by the journal while it is
- *  `BuildVerified`, and cleared in the write that moves it on.
+ *  file in View", with the folder a tool holds a file in, the application
+ *  holding it when Windows Restart Manager names one (`None` elsewhere or
+ *  when it names none), and when the wait began (RFC 3339, UTC). Recorded by
+ *  the journal while it is `BuildVerified`, and cleared in the write that
+ *  moves it on.
  */
 export type ApplyWait = {
 	held: NativePathWire,
+	holder: string | null,
 	since: string,
 };
 

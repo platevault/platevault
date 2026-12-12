@@ -26,7 +26,7 @@ use platevault_model::{
     Profile, ProjectBasis, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
     SessionPlacement, SessionReadiness, SettledPin, ViewManifest, ViewMode, WorkflowSettings,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -497,7 +497,8 @@ impl Catalog {
     }
 
     /// Record that the `BuildVerified` Apply `operation_id` waits for a tool
-    /// holding a file in `held` (PREP-FR-18), from now; the wait it records.
+    /// holding a file in `held` (PREP-FR-18), named `holder` when Windows
+    /// Restart Manager names it, from now; the wait it records.
     ///
     /// # Errors
     /// `NotFound` unless `operation_id` is an Apply at `BuildVerified`.
@@ -505,15 +506,18 @@ impl Catalog {
         &self,
         operation_id: Uuid,
         held: &NativePath,
+        holder: Option<&str>,
     ) -> Result<ApplyWait> {
-        let wait = ApplyWait { held: held.clone(), since: now()? };
+        let wait =
+            ApplyWait { held: held.clone(), holder: holder.map(str::to_owned), since: now()? };
+        let stored = StoredHeld::Named { held: wait.held.clone(), holder: wait.holder.clone() };
         let updated = write_txn!(self, |conn| {
             sqlx::query(
                 "UPDATE apply_operations SET waiting_held = ?2, waiting_since = ?3, \
                  updated_at = ?3 WHERE operation_id = ?1 AND phase = 'build_verified'",
             )
             .bind(operation_id.to_string())
-            .bind(to_json(&wait.held)?)
+            .bind(to_json(&stored)?)
             .bind(&wait.since)
             .execute(&mut *conn)
             .await?
@@ -548,7 +552,13 @@ impl Catalog {
         let held: Option<String> = row.try_get("waiting_held")?;
         let since: Option<String> = row.try_get("waiting_since")?;
         let waiting = match held.zip(since) {
-            Some((held, since)) => Some(ApplyWait { held: from_json(&held)?, since }),
+            Some((held, since)) => {
+                let (held, holder) = match from_json(&held)? {
+                    StoredHeld::Named { held, holder } => (held, holder),
+                    StoredHeld::Bare(held) => (held, None),
+                };
+                Some(ApplyWait { held, holder, since })
+            }
             None => None,
         };
         Ok(ApplyRecord::Unsettled(ApplyProgress {
@@ -1377,6 +1387,17 @@ async fn read_journal(conn: &mut SqliteConnection, operation_id: Uuid) -> Result
         expected: from_json(&row.try_get::<String, _>("expected")?)?,
         stop: row.try_get::<Option<String>, _>("stop")?.map(|text| from_json(&text)).transpose()?,
     })
+}
+
+/// `apply_operations.waiting_held` as stored: the folder a tool holds a file
+/// in and the application holding it (astro_plan-b5497). A row written
+/// before the holder was recorded holds the bare `NativePath`, read as
+/// naming no application.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredHeld {
+    Named { held: NativePath, holder: Option<String> },
+    Bare(NativePath),
 }
 
 #[derive(Serialize)]

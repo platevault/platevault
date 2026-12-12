@@ -1183,6 +1183,56 @@ pub fn held_by_a_tool(error: &io::Error) -> bool {
     windows || error.kind() == io::ErrorKind::ResourceBusy
 }
 
+/// The application holding a file open in the folder `held` (PREP-FR-18,
+/// provisional), as Windows Restart Manager names it: the first named
+/// holder of `held` or a file below it. `None` when it names none, when
+/// asking fails, and on every other target.
+#[cfg(windows)]
+pub fn holder_of(held: &Path) -> Option<String> {
+    let files = folder_and_files(held);
+    match fs_holders_windows::holders(&files) {
+        Ok(holders) => holders.into_iter().map(|holder| holder.name).find(|name| !name.is_empty()),
+        Err(error) => {
+            tracing::debug!(held = %held.display(), %error, "Restart Manager named no holder");
+            None
+        }
+    }
+}
+
+/// See the Windows [`holder_of`]: only Windows names a holder.
+#[cfg(not(windows))]
+pub fn holder_of(_held: &Path) -> Option<String> {
+    None
+}
+
+/// How many paths [`holder_of`] asks Restart Manager about.
+// shortcut: a View with more entries is asked about only its first ones;
+// raise it if a holder past them goes unnamed.
+#[cfg(windows)]
+const HOLDER_PATHS: usize = 4096;
+
+/// `root` and the entries below it, not following links, up to
+/// [`HOLDER_PATHS`].
+#[cfg(windows)]
+fn folder_and_files(root: &Path) -> Vec<PathBuf> {
+    let mut found = vec![root.to_path_buf()];
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            if found.len() >= HOLDER_PATHS {
+                return found;
+            }
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    found
+}
+
 /// How moving the old View aside ended.
 #[derive(Debug)]
 pub enum Aside {

@@ -27,11 +27,11 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, InputQuery, SessionFilter, SessionQuery};
+use persistence_library::{ApplyRecord, Catalog, InputQuery, SessionFilter, SessionQuery};
 use platevault_model::{
     counts_as_confirmed, AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState,
-    EvidenceItem, ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
-    ProjectOperationKind, Quality, SessionReadiness,
+    EvidenceItem, ExpectedAsset, InputKind, LocationRole, NativePath, PinHealth, PinState,
+    ProjectLifecycle, ProjectOperationKind, Quality, SessionReadiness,
 };
 use project_state_support::{ha_frames, world, World};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -1287,6 +1287,45 @@ async fn an_apply_journal_stops_with_a_known_code_that_agrees_with_its_outcome()
     )
     .await;
     ok(&mut f4.conn, settle, &[&apply, "failed", r#"{"code":"view_unreadable","count":2}"#]).await;
+}
+
+/// PREP-FR-18 (astro_plan-b5497): the wait names the application Windows
+/// Restart Manager found holding the View, and a wait recorded before the
+/// holder was stored, a bare `NativePath`, reads as naming none.
+#[tokio::test]
+async fn the_recorded_wait_names_its_holder_and_an_older_wait_names_none() {
+    let mut f4 = F4::new().await;
+    let apply = f4.reserve("apply").await.unwrap();
+    f4.building(&apply, "1", "copies").await.unwrap();
+    ok(
+        &mut f4.conn,
+        "INSERT INTO apply_operations (operation_id, project_id, generation, phase, expected, \
+         updated_at) VALUES (?1, ?2, 1, 'build_verified', '{}', ?3)",
+        &[&apply, &f4.project, AT],
+    )
+    .await;
+    let operation: Uuid = apply.parse().unwrap();
+    let held = NativePath::from_path(Path::new("/p/NGC 7000/View"));
+    let catalog = &f4.world.catalog;
+    let wait = catalog.record_apply_wait(operation, &held, Some("PixInsight")).await.unwrap();
+    assert_eq!(wait.holder.as_deref(), Some("PixInsight"));
+    let ApplyRecord::Unsettled(progress) = catalog.apply_record(operation).await.unwrap() else {
+        panic!("unsettled")
+    };
+    assert_eq!(progress.waiting, Some(wait), "the status read names the holder");
+
+    let bare = serde_json::to_string(&held).unwrap();
+    ok(
+        &mut f4.conn,
+        "UPDATE apply_operations SET waiting_held = ?2 WHERE operation_id = ?1",
+        &[&apply, &bare],
+    )
+    .await;
+    let ApplyRecord::Unsettled(progress) = catalog.apply_record(operation).await.unwrap() else {
+        panic!("unsettled")
+    };
+    let waiting = progress.waiting.unwrap();
+    assert_eq!((waiting.held, waiting.holder), (held, None));
 }
 
 /// PREP-FR-03/04: a Symlinks View places links and, for a corrected frame,

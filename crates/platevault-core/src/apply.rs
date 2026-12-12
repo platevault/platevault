@@ -2016,7 +2016,12 @@ impl Run<'_> {
             return Ok((aside, false));
         }
         let held = NativePath::from_path(view);
-        self.library.catalog().record_apply_wait(self.journal.operation_id, &held).await?;
+        let folder = view.to_path_buf();
+        let holder = blocking(move || Ok(files::holder_of(&folder))).await?;
+        self.library
+            .catalog()
+            .record_apply_wait(self.journal.operation_id, &held, holder.as_deref())
+            .await?;
         self.control.waiting(Some(view));
         let aside =
             files::wait_aside(self.os.rename, self.os.poll, view, previous, self.control).await;
