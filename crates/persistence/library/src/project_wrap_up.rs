@@ -1470,8 +1470,7 @@ pub struct ArchiveMoveRecord {
 impl ArchiveMoveRecord {
     /// Settled blocked or with its source retained, so the journal holds work
     /// a retry resumes; an uncertain or archived file has none.
-    #[must_use]
-    pub fn retryable(&self) -> bool {
+    fn settled_with_work(&self) -> bool {
         matches!(
             self.outcome,
             Some(ArchiveMoveOutcome::Blocked | ArchiveMoveOutcome::SourceRetained)
@@ -1500,7 +1499,22 @@ impl ArchiveRun {
             })
     }
 
-    /// The model's view of the run.
+    /// Whether a retry of move `seq` is accepted (STO-FR-08): the one rule
+    /// both the progress's `retryable` and the retry itself apply. The file
+    /// settled with journal work to resume, every file before it has an
+    /// outcome, so the journal's next open item is this one and no other
+    /// file moves, and the archive did not close its Project without an
+    /// archive (a Closed Project can't become Archived).
+    #[must_use]
+    pub fn retryable(&self, seq: u32) -> bool {
+        let closed = self.project_id.is_some()
+            && self.settled()
+            && !self.moves.iter().any(|step| step.repointed);
+        let mut before = self.moves.iter().take_while(|step| step.seq != seq);
+        !closed
+            && before.all(|step| step.outcome.is_some())
+            && self.moves.iter().any(|step| step.seq == seq && step.settled_with_work())
+    }
     #[must_use]
     pub fn progress(&self, locations: &BTreeMap<Uuid, Location>) -> ArchiveProgress {
         let absolute = |location: Uuid, path: &NativePath| {
@@ -1534,12 +1548,15 @@ impl ArchiveRun {
             project_id: self.project_id,
             settled: self.settled(),
             expected_reclaim_bytes: self.moves.iter().map(|step| step.size_bytes).sum(),
-            observed_reclaim_bytes: self
+            // A source in the OS Trash still holds its bytes until the Trash
+            // is emptied, which PlateVault doesn't measure.
+            trashed_bytes: self
                 .moves
                 .iter()
                 .filter(|step| step.item_outcome == Some(ItemOutcome::Moved))
                 .map(|step| step.size_bytes)
                 .sum(),
+            observed_reclaim_bytes: None,
             moves: self
                 .moves
                 .iter()
@@ -1559,7 +1576,7 @@ impl ArchiveRun {
                     item_revision: step.item_revision,
                     destination_verified: step.destination_verified,
                     references: step.links.iter().map(|link| reference(step, link)).collect(),
-                    retryable: step.retryable(),
+                    retryable: self.retryable(step.seq),
                 })
                 .collect(),
             repointed_links: self.repointed_links.clone(),
@@ -2063,11 +2080,16 @@ impl Catalog {
         written: Option<&WrittenCopy>,
     ) -> Result<()> {
         write_txn!(self, |conn| {
-            let step = read_move(conn, storage_operation_id, seq).await?;
+            let run = read_archive(conn, storage_operation_id).await?;
+            let step = run
+                .moves
+                .iter()
+                .find(|step| step.seq == seq)
+                .ok_or_else(|| LibraryError::NotFound(format!("archive move {seq}")))?;
             if step.item_revision != expected {
                 return Err(super::conflict(storage_operation_id, step.item_revision));
             }
-            if !step.retryable() {
+            if !run.retryable(seq) {
                 return Err(invalid(format!("archive file {seq} has no recorded work to retry")));
             }
             let backed = match resume {

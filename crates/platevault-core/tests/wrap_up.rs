@@ -1941,7 +1941,7 @@ async fn a_blocked_archive_file_retries_alone_from_its_recorded_phase() {
     let progress = report.archive.unwrap();
     let expected: u64 = progress.moves.iter().map(|step| step.file.size_bytes).sum();
     assert_eq!(progress.expected_reclaim_bytes, expected, "{progress:#?}");
-    assert_eq!(progress.observed_reclaim_bytes, 0, "nothing retired yet");
+    assert_eq!(progress.trashed_bytes, 0, "nothing retired yet");
     let first = progress.moves[0].clone();
     assert_eq!(first.phase, ItemPhase::Installed, "{first:#?}");
     assert!(!first.destination_verified && !first.retryable, "{first:#?}");
@@ -1984,7 +1984,7 @@ async fn a_blocked_archive_file_retries_alone_from_its_recorded_phase() {
         .iter()
         .all(|reference| { reference.state == ArchiveReferenceState::Completed })));
     let retired: u64 = others.iter().map(|step| step.file.size_bytes).sum();
-    assert_eq!(progress.observed_reclaim_bytes, retired, "{progress:#?}");
+    assert_eq!(progress.trashed_bytes, retired, "{progress:#?}");
 
     let retry = ArchiveRetryRequest {
         storage_operation_id: progress.storage_operation_id,
@@ -2010,7 +2010,7 @@ async fn a_blocked_archive_file_retries_alone_from_its_recorded_phase() {
         done.moves.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)),
         "{done:#?}"
     );
-    assert_eq!(done.observed_reclaim_bytes, done.expected_reclaim_bytes);
+    assert_eq!(done.trashed_bytes, done.expected_reclaim_bytes);
     assert!(!first.file.from.to_path_buf().unwrap().exists(), "the original retired");
     let archived = done.moves.iter().find(|step| step.seq == blocked.seq).unwrap();
     assert!(!archived.retryable);
@@ -2028,6 +2028,176 @@ async fn a_blocked_archive_file_retries_alone_from_its_recorded_phase() {
             trash.dyn_trash(),
             &Unattended,
         )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused}");
+}
+
+fn retry_of(progress: &ArchiveProgress, step: &ArchiveMove) -> ArchiveRetryRequest {
+    ArchiveRetryRequest {
+        storage_operation_id: progress.storage_operation_id,
+        seq: step.seq,
+        item_revision: step.item_revision,
+    }
+}
+
+/// STO-FR-07 (J28 S9a): a retry checks every kept-View link of its file
+/// first, a link an earlier run repointed too. One changed since to read
+/// the original again refuses the retry, and the original stays.
+#[tokio::test]
+#[cfg(unix)] // The test retargets with std::os::unix::fs::symlink.
+async fn a_retry_refuses_while_a_repointed_link_reads_the_original_again() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    // Stops with the first file's record and links repointed, its original
+    // not yet retired.
+    let linked = StopAfter(AtomicUsize::new(5));
+    let report = world.library.close_project(&request, trash.dyn_trash(), &linked).await.unwrap();
+    let first = report.archive.unwrap().moves[0].clone();
+    assert!(first.repointed && first.outcome.is_none(), "{first:#?}");
+    replace_folder(&archive_root);
+
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let retained = progress.moves.iter().find(|step| step.seq == first.seq).unwrap();
+    assert_eq!(retained.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{retained:#?}");
+    assert!(retained.retryable, "{retained:#?}");
+    fs::remove_dir(&archive_root).unwrap();
+    fs::rename(archive_root.with_file_name("Archive-T7 (old)"), &archive_root).unwrap();
+    let original = first.file.from.to_path_buf().unwrap();
+    let link = review.links.iter().find(|link| link.asset_id == first.file.asset_id).unwrap();
+    let link = link.link.to_path_buf().unwrap();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&original, &link).unwrap();
+
+    let refused = world
+        .library
+        .retry_archive_move(&retry_of(progress, retained), trash.dyn_trash(), &Unattended)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused}");
+    assert!(original.exists(), "the original stays");
+    assert!(!trash.moved().contains(&original), "{:?}", trash.moved());
+}
+
+/// Corrupts every copy under the archive root just before the step that
+/// verifies the first file (the 4th check), then stops at the 5th, before
+/// the next file starts.
+struct BlockFirstThenStop {
+    calls: AtomicUsize,
+    root: std::path::PathBuf,
+}
+
+impl ArchiveControl for BlockFirstThenStop {
+    fn interrupted(&self) -> bool {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call == 4 {
+            for file in World::tree(&self.root) {
+                let path = self.root.join(file);
+                let mut bytes = fs::read(&path).unwrap();
+                bytes[0] ^= 0xFF;
+                fs::write(&path, bytes).unwrap();
+            }
+        }
+        call == 5
+    }
+}
+
+/// STO-FR-08 (D06): a retry moves only the file it names. A file not yet
+/// started when the archive stopped keeps its phase, revision and source.
+#[tokio::test]
+async fn a_retry_leaves_a_file_not_yet_started_untouched() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let control = BlockFirstThenStop { calls: AtomicUsize::new(0), root: archive_root };
+    let report = world.library.close_project(&request, trash.dyn_trash(), &control).await.unwrap();
+    let progress = report.archive.unwrap();
+    let blocked = progress.moves[0].clone();
+    assert_eq!(blocked.outcome, Some(ArchiveMoveOutcome::Blocked), "{progress:#?}");
+    assert!(blocked.retryable, "{blocked:#?}");
+    let sibling = progress.moves[1].clone();
+    assert_eq!(sibling.outcome, None, "{sibling:#?}");
+
+    let after = world
+        .library
+        .retry_archive_move(&retry_of(&progress, &blocked), trash.dyn_trash(), &Unattended)
+        .await
+        .unwrap();
+    let still = after.moves.iter().find(|step| step.seq == sibling.seq).unwrap();
+    assert_eq!(
+        (still.outcome, still.phase, still.item_revision, still.repointed),
+        (None, sibling.phase, sibling.item_revision, false),
+        "{still:#?}"
+    );
+    assert!(!after.settled, "{after:#?}");
+    assert!(sibling.file.from.to_path_buf().unwrap().exists(), "its original stays");
+    assert!(catalogued_at_source(&world, sibling.file.asset_id).await);
+}
+
+/// STO-FR-07 (J28 S5): an original moved to the OS Trash still takes its
+/// space, so it counts as trashed, never as observed reclaim.
+#[tokio::test]
+async fn originals_moved_to_the_trash_are_not_counted_as_reclaimed() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let progress = report.archive.unwrap();
+    assert!(
+        progress.moves.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)),
+        "{progress:#?}"
+    );
+    assert_ne!(trash.moved(), Vec::<std::path::PathBuf>::new());
+    let wire = serde_json::to_value(&progress).unwrap();
+    assert_eq!(wire["observedReclaimBytes"], serde_json::Value::Null, "{wire}");
+    assert_eq!(wire["trashedBytes"], serde_json::json!(progress.expected_reclaim_bytes), "{wire}");
+}
+
+/// STO-FR-08, J28 S6-S7: an archive that verified no copy before its
+/// destination went away closes its Project, which can't become Archived.
+/// Its blocked files offer no retry, and a retry of one is refused.
+#[tokio::test]
+async fn a_project_closed_with_every_file_blocked_offers_no_retry() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let stop = StopAfter(AtomicUsize::new(1));
+    world.library.close_project(&request, trash.dyn_trash(), &stop).await.unwrap();
+    replace_folder(&archive_root);
+
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(status.lifecycle, ProjectLifecycle::Closed);
+    assert!(
+        progress.moves.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Blocked)),
+        "{progress:#?}"
+    );
+    assert!(progress.moves.iter().all(|step| !step.retryable), "{progress:#?}");
+    let refused = world
+        .library
+        .retry_archive_move(&retry_of(progress, &progress.moves[0]), trash.dyn_trash(), &Unattended)
         .await
         .unwrap_err();
     assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused}");

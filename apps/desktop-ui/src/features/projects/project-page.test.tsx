@@ -342,7 +342,8 @@ const archiveProgress: ArchiveProgress = {
   ],
   repointedLinks: [],
   expectedReclaimBytes: 2,
-  observedReclaimBytes: 1,
+  trashedBytes: 1,
+  observedReclaimBytes: null,
 }
 
 describe("Wrap up", { timeout: TEST_MS }, () => {

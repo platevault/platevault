@@ -532,8 +532,8 @@ pub struct ArchiveMove {
     pub destination_verified: bool,
     /// Each kept-View link that read this file when the archive was confirmed.
     pub references: Vec<ArchiveReference>,
-    /// Retry is offered: the file settled blocked or with its source
-    /// retained, and the journal holds the work to resume.
+    /// Retry is offered: [`ArchiveRetryRequest`] for this file would be
+    /// accepted (the backend's own rule, `ArchiveRun::retryable`).
     pub retryable: bool,
 }
 
@@ -562,8 +562,12 @@ pub struct ArchiveProgress {
     pub repointed_links: Vec<KeptViewLink>,
     /// The bytes retiring every file's source would free.
     pub expected_reclaim_bytes: u64,
-    /// The bytes of the sources the journal recorded retired to the OS Trash.
-    pub observed_reclaim_bytes: u64,
+    /// The bytes of the sources the journal recorded moved to the OS Trash.
+    /// They still take space on their volume until the Trash is emptied.
+    pub trashed_bytes: u64,
+    /// The bytes the archive measurably freed; `None` while unmeasured,
+    /// since a source in the OS Trash frees nothing yet.
+    pub observed_reclaim_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

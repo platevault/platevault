@@ -464,15 +464,17 @@ impl Library {
 
     /// Retry one archive file that settled blocked or with its source
     /// retained (STO-FR-08, D06): it resumes from the work its journal
-    /// recorded and every other file keeps its outcome. A copy the journal
-    /// verified resumes there, checked again with the destination root
-    /// before its record, links and source move; an installed copy never
-    /// verified is read again; with neither, the copy starts over.
+    /// recorded, and no other file moves. A copy the journal verified
+    /// resumes there, checked again with the destination root before its
+    /// record, links and source move; an installed copy never verified is
+    /// read again; with neither, the copy starts over. Every kept-View link
+    /// of the file is checked first (STO-FR-07).
     ///
     /// # Errors
-    /// `InvalidInput` while the archive runs or for a file with no recorded
-    /// work to retry; `Conflict` when the file moved since the user saw it;
-    /// journal and catalog failures.
+    /// `InvalidInput` while the archive runs, for a file
+    /// `ArchiveRun::retryable` refuses, or while one of its kept-View links
+    /// changed since it was recorded; `Conflict` when the file moved since the
+    /// user saw it; journal and catalog failures.
     pub async fn retry_archive_move(
         &self,
         request: &ArchiveRetryRequest,
@@ -493,22 +495,11 @@ impl Library {
                 successors: Vec::new(),
             });
         }
-        if !step.retryable() {
+        if !run.retryable(step.seq) {
             return Err(LibraryError::InvalidInput(format!(
                 "archive file {} has no recorded work to retry",
                 request.seq
             )));
-        }
-        // A Closed Project archived nothing and can't become Archived
-        // (`ClosePolicy::CURRENT`): its sessions archive from Sessions >
-        // Archive instead.
-        if let Some(project) = run.project_id {
-            if self.wrap_up_status(project).await?.lifecycle == crate::ProjectLifecycle::Closed {
-                return Err(LibraryError::InvalidInput(format!(
-                    "project {project} closed without an archive; archive its sessions from \
-                     Sessions > Archive"
-                )));
-            }
         }
         let item = self.journal_item(storage, step.seq).await?;
         let locations: BTreeMap<Uuid, Location> = catalog
@@ -517,14 +508,31 @@ impl Library {
             .into_iter()
             .map(|location| (location.id, location))
             .collect();
-        let installed =
-            match (&item.written, absolute(&locations, step.to_location_id, &step.to_path)) {
-                (Some(written), Some(to)) if !step.destination_verified => {
-                    let identity = written.identity.clone();
-                    blocking(move || Ok(transfer::holds(&to, &identity))).await?
-                }
-                _ => false,
-            };
+        let (Some(from), Some(to)) = (
+            absolute(&locations, step.from_location_id, &step.from_path),
+            absolute(&locations, step.to_location_id, &step.to_path),
+        ) else {
+            return Err(LibraryError::PersistenceFailure(format!(
+                "archive move {} has no source or destination",
+                step.seq
+            )));
+        };
+        let records =
+            catalog.kept_view_links(run.project_id, &BTreeSet::from([step.asset_id])).await?;
+        let done = run.repointed_links.iter().map(key).collect();
+        if let Err(reason) = links_hold(records, done, locations.clone(), from, to.clone()).await? {
+            return Err(LibraryError::InvalidInput(format!(
+                "archive file {} can't retry: {}",
+                request.seq, reason.detail
+            )));
+        }
+        let installed = match &item.written {
+            Some(written) if !step.destination_verified => {
+                let identity = written.identity.clone();
+                blocking(move || Ok(transfer::holds(&to, &identity))).await?
+            }
+            _ => false,
+        };
         let (resume, written) = if step.destination_verified {
             (ItemPhase::DestinationVerified, item.written.as_ref())
         } else if installed {
@@ -535,7 +543,7 @@ impl Library {
         catalog
             .reopen_archive_move(storage, step.seq, request.item_revision, resume, written)
             .await?;
-        self.drive_archive(claim, storage, &trash, control).await
+        self.drive_archive(claim, storage, &trash, control, Some(step.seq)).await
     }
 
     /// Run or resume a journaled archive until every file has an outcome,
@@ -548,15 +556,18 @@ impl Library {
         control: &dyn ArchiveControl,
     ) -> Result<ArchiveProgress, LibraryError> {
         let claim = Claim::take(storage)?;
-        self.drive_archive(claim, storage, trash, control).await
+        self.drive_archive(claim, storage, trash, control, None).await
     }
 
+    /// Drive each file without an outcome, or only file `only` for a retry,
+    /// then settle the archive once every file has one.
     async fn drive_archive(
         &self,
         _claim: Claim,
         storage: Uuid,
         trash: &Arc<dyn OsTrash>,
         control: &dyn ArchiveControl,
+        only: Option<u32>,
     ) -> Result<ArchiveProgress, LibraryError> {
         let catalog = self.catalog();
         let locations: BTreeMap<Uuid, Location> = catalog
@@ -567,7 +578,9 @@ impl Library {
             .collect();
         let mut run = catalog.archive_run(storage).await?;
         for index in 0..run.moves.len() {
-            if run.moves[index].outcome.is_some() {
+            if run.moves[index].outcome.is_some()
+                || only.is_some_and(|seq| seq != run.moves[index].seq)
+            {
                 continue;
             }
             if control.interrupted() {
@@ -586,6 +599,9 @@ impl Library {
             if step.repointed {
                 self.recorded_paths_changed(step.from_location_id);
             }
+        }
+        if run.moves.iter().any(|step| step.outcome.is_none()) {
+            return Ok(run.progress(&locations));
         }
         let operation = catalog.storage_operation(storage).await?;
         if operation.state != StorageOperationState::Settled {
@@ -744,6 +760,12 @@ impl Library {
             );
             catalog.record_kept_link_repoint(storage, step.seq, &link, &identity).await?;
         }
+        // Immediately before the source retires, every link of the file is
+        // checked again, those an earlier run repointed too: one changed
+        // since keeps the source (STO-FR-07).
+        if let Err(reason) = links_hold(records, done, locations.clone(), from, to).await? {
+            return settled(ArchiveMoveOutcome::SourceRetained, reason).await;
+        }
         if control.interrupted() {
             return Ok(ControlFlow::Break(()));
         }
@@ -826,35 +848,93 @@ impl Library {
         to: &Path,
     ) -> Result<Result<FileIdentity, ItemReason>, LibraryError> {
         let Some(link) = absolute_link(record).and_then(|link| link.to_path_buf().ok()) else {
-            return Ok(Err(ItemReason::new(
-                ReasonCode::SourceUnavailable,
-                format!("{}'s kept View has no folder on record", record.project_name),
-            )));
+            return Ok(Err(no_folder(record)));
         };
-        let (identity, reads) = match &record.repointed {
-            Some((location, path, identity)) => {
-                let Some(reads) = absolute(locations, *location, path) else {
-                    return Ok(Err(ItemReason::new(
-                        ReasonCode::SourceUnavailable,
-                        format!("{} reads a location no longer on record", link.display()),
-                    )));
-                };
-                (identity.clone(), reads)
-            }
-            None => match &record.entry.written {
-                Some(identity) => (identity.clone(), from.to_path_buf()),
-                None => {
-                    return Ok(Err(ItemReason::new(
-                        ReasonCode::DestinationChanged,
-                        format!("{} has no recorded identity to check", link.display()),
-                    )))
-                }
-            },
+        let (identity, reads) = match recorded_target(record, &link, locations, from) {
+            Ok(recorded) => recorded,
+            Err(reason) => return Ok(Err(reason)),
         };
         let staged = link.with_file_name(format!(".pv-repoint-{storage}-{}", record.link.seq));
         let to = to.to_path_buf();
         blocking(move || Ok(repoint_link(&link, &identity, &reads, &to, &staged))).await
     }
+}
+
+fn no_folder(record: &KeptLinkRecord) -> ItemReason {
+    ItemReason::new(
+        ReasonCode::SourceUnavailable,
+        format!("{}'s kept View has no folder on record", record.project_name),
+    )
+}
+
+/// The identity `record`'s link at `link` was recorded with and the file it
+/// reads: its latest repoint, else the source `from` Apply linked.
+fn recorded_target(
+    record: &KeptLinkRecord,
+    link: &Path,
+    locations: &BTreeMap<Uuid, Location>,
+    from: &Path,
+) -> Result<(FileIdentity, PathBuf), ItemReason> {
+    match &record.repointed {
+        Some((location, path, identity)) => {
+            let reads = absolute(locations, *location, path).ok_or_else(|| {
+                ItemReason::new(
+                    ReasonCode::SourceUnavailable,
+                    format!("{} reads a location no longer on record", link.display()),
+                )
+            })?;
+            Ok((identity.clone(), reads))
+        }
+        None => match &record.entry.written {
+            Some(identity) => Ok((identity.clone(), from.to_path_buf())),
+            None => Err(ItemReason::new(
+                ReasonCode::DestinationChanged,
+                format!("{} has no recorded identity to check", link.display()),
+            )),
+        },
+    }
+}
+
+/// Whether every one of a file's kept-View links is still as recorded
+/// (STO-FR-07): each reads what its record names with the recorded
+/// identity, by a no-follow check. A link not in `done` may also already
+/// read the archive copy `to`, as a stop between its swap and its record
+/// leaves it. The first link that is not names why.
+async fn links_hold(
+    records: Vec<KeptLinkRecord>,
+    done: BTreeSet<EntryKey>,
+    locations: BTreeMap<Uuid, Location>,
+    from: PathBuf,
+    to: PathBuf,
+) -> Result<Result<(), ItemReason>, LibraryError> {
+    blocking(move || {
+        for record in &records {
+            let Some(link) = absolute_link(record).and_then(|link| link.to_path_buf().ok()) else {
+                return Ok(Err(no_folder(record)));
+            };
+            let (identity, reads) = match recorded_target(record, &link, &locations, &from) {
+                Ok(recorded) => recorded,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            let recorded = observe_entry(&link).is_ok_and(|evidence| {
+                link_reads(&evidence, &reads)
+                    && same_identity(&evidence.fingerprint.identity, &identity)
+            });
+            let swapped = !done.contains(&key(&record.link))
+                && fs::read_link(&link).is_ok_and(|target| fs_pathsafe::link_reads(&target, &to));
+            if !recorded && !swapped {
+                return Ok(Err(ItemReason::new(
+                    ReasonCode::DestinationChanged,
+                    format!(
+                        "{} changed outside PlateVault; it and its original stay",
+                        link.display()
+                    ),
+                )));
+            }
+        }
+        Ok(Ok(()))
+    })
+    .await
 }
 
 /// `path` below `location`'s root.

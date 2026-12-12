@@ -3225,8 +3225,8 @@ export type ArchiveMove = {
 	/**  Each kept-View link that read this file when the archive was confirmed. */
 	references: ArchiveReference[],
 	/**
-	 *  Retry is offered: the file settled blocked or with its source
-	 *  retained, and the journal holds the work to resume.
+	 *  Retry is offered: [`ArchiveRetryRequest`] for this file would be
+	 *  accepted (the backend's own rule, `ArchiveRun::retryable`).
 	 */
 	retryable: boolean,
 };
@@ -3255,8 +3255,16 @@ export type ArchiveProgress = {
 	repointedLinks: KeptViewLink[],
 	/**  The bytes retiring every file's source would free. */
 	expectedReclaimBytes: number,
-	/**  The bytes of the sources the journal recorded retired to the OS Trash. */
-	observedReclaimBytes: number,
+	/**
+	 *  The bytes of the sources the journal recorded moved to the OS Trash.
+	 *  They still take space on their volume until the Trash is emptied.
+	 */
+	trashedBytes: number,
+	/**
+	 *  The bytes the archive measurably freed; `None` while unmeasured,
+	 *  since a source in the OS Trash frees nothing yet.
+	 */
+	observedReclaimBytes: number | null,
 };
 
 /**  One kept-View link of an archived file and where it stands. */
