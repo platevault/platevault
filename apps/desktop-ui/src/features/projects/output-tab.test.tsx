@@ -323,6 +323,34 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "G" })
   })
 
+  it("shows the chosen Kind and Channel at once and keeps them until the save settles", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_final_image())
+    release()
+    await waitFor(() => expect(within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toBeEnabled())
+    expect(within(await row("b.fit")).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_final_image())
+  })
+
+  it("restores the saved Kind when the save fails, with the error", async () => {
+    const user = userEvent.setup()
+    host({ project_output_set_details: () => Promise.reject(refusal("not_found")) })
+    renderOutput()
+    const r = await row("b.fit")
+    const kind = () => within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })
+    const before = kind().textContent
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(kind()).toBeEnabled())
+    expect(kind().textContent).toBe(before)
+    expect(await screen.findByText(m.action_failure_not_found())).toBeInTheDocument()
+  })
+
   it("a dialog opened during a row save submits the row's current Kind, and waits for the save", async () => {
     const user = userEvent.setup()
     let release: () => void = () => undefined
