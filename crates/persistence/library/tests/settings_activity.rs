@@ -357,3 +357,55 @@ async fn old_settings_edits_become_activity_records_rows_once() {
             .unwrap();
     assert_eq!(side_table, 0);
 }
+
+/// The old schema kept ids unique per table, not across them, so a refusal
+/// and an edit could share one. Opening keeps both: the edit takes a fresh id
+/// and keeps its action, time and values.
+#[tokio::test]
+async fn an_old_edit_sharing_a_refusals_id_is_kept_under_a_new_id() {
+    use sqlx::{Connection, Executor};
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    let shared = "6f1c2d3e-0000-4000-8000-000000000001";
+    raw.execute(
+        "DROP TABLE activity_records; \
+         CREATE TABLE activity_records (sequence INTEGER PRIMARY KEY AUTOINCREMENT, \
+          id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save')), \
+          action TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_id TEXT, \
+          subject_label TEXT NOT NULL, reason TEXT NOT NULL, retry_command TEXT, \
+          retry_payload TEXT, recorded_at TEXT NOT NULL) STRICT; \
+         CREATE TABLE settings_edits (sequence INTEGER PRIMARY KEY AUTOINCREMENT, \
+          id TEXT NOT NULL UNIQUE, action TEXT NOT NULL, subject_id TEXT, \
+          subject_label TEXT NOT NULL, before_value TEXT NOT NULL, \
+          after_value TEXT NOT NULL, recorded_at TEXT NOT NULL) STRICT; \
+         INSERT INTO activity_records (id, kind, action, subject_kind, subject_label, reason, \
+          recorded_at) VALUES ('6f1c2d3e-0000-4000-8000-000000000001', 'refusal', 'naming_save', 'settings', 'Naming', \
+          'conflict', '2026-01-01T00:00:00Z'); \
+         INSERT INTO settings_edits (id, action, subject_id, subject_label, before_value, \
+          after_value, recorded_at) VALUES ('6f1c2d3e-0000-4000-8000-000000000001', 'lookup_provider_save', \
+          '7a3c51e0-0064-5000-8000-000000000013', 'Target lookup', '{\"online\":false}', \
+          '{\"online\":true}', '2026-01-02T00:00:00Z');"
+    )
+    .await
+    .unwrap();
+    drop(raw);
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let feed = catalog.activity_operations(None, 0, 10).await.unwrap();
+    assert_eq!(feed.len(), 2, "{feed:?}");
+    let refusal = feed.iter().find(|row| row.kind == ActivityKind::Refusal).expect("refusal");
+    assert_eq!(refusal.id.to_string(), shared);
+    let edit = feed.iter().find(|row| row.kind != ActivityKind::Refusal).expect("edit");
+    assert_ne!(edit.id.to_string(), shared);
+    let expected = platevault_model::ActivityOperation::from_settings_edit(
+        edit.id,
+        "lookup_provider_save".into(),
+        subject(),
+        ActivityChange { before: r#"{"online":false}"#.into(), after: r#"{"online":true}"#.into() },
+        "2026-01-02T00:00:00Z".into(),
+    );
+    assert_eq!(edit, &expected);
+}

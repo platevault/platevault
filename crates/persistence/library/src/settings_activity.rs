@@ -244,7 +244,9 @@ async fn rebuild_activity_records(conn: &mut SqliteConnection) -> Result<()> {
 
 // Committed edits once lived in their own `settings_edits` table; each
 // becomes one row of the one Activity record, as `insert_settings_edit`
-// writes it. An id already carried is not repeated.
+// writes it. The old tables kept ids unique each, not across both, so an
+// edit whose id a refusal already holds takes a fresh one. The side table is
+// dropped only once every one of its rows is carried.
 async fn carry_settings_edits(conn: &mut SqliteConnection) -> Result<()> {
     let side_table: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings_edits'",
@@ -255,16 +257,37 @@ async fn carry_settings_edits(conn: &mut SqliteConnection) -> Result<()> {
         return Ok(());
     }
     sqlx::raw_sql(include_str!("activity.sql")).execute(&mut *conn).await?;
-    sqlx::query(
+    let source: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM settings_edits").fetch_one(&mut *conn).await?;
+    let taken: Vec<i64> = sqlx::query_scalar(
+        "SELECT sequence FROM settings_edits \
+         WHERE id IN (SELECT id FROM activity_records) ORDER BY sequence",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for sequence in taken {
+        let fresh = Uuid::new_v4().to_string();
+        sqlx::query("UPDATE settings_edits SET id = ?1 WHERE sequence = ?2")
+            .bind(fresh)
+            .bind(sequence)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let carried = sqlx::query(
         "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
          subject_label, reason, recorded_at, before_value, after_value) \
          SELECT id, 'settings_edit', action, ?1, subject_id, subject_label, 'edited', \
-         recorded_at, before_value, after_value FROM settings_edits \
-         WHERE id NOT IN (SELECT id FROM activity_records) ORDER BY sequence",
+         recorded_at, before_value, after_value FROM settings_edits ORDER BY sequence",
     )
     .bind(SETTINGS_SUBJECT)
     .execute(&mut *conn)
-    .await?;
+    .await?
+    .rows_affected();
+    if i64::try_from(carried).ok() != Some(source) {
+        return Err(LibraryError::PersistenceFailure(format!(
+            "settings_edits upgrade carried {carried} of {source} rows; table kept"
+        )));
+    }
     sqlx::query("DROP TABLE settings_edits").execute(&mut *conn).await?;
     Ok(())
 }
