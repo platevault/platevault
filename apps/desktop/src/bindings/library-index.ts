@@ -2373,6 +2373,9 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
+/**  Who performed a recorded action: the user, or the app on its own. */
+export type ActivityActor = "user" | "system";
+
 /**  A committed settings edit's value before and after, each as JSON text. */
 export type ActivityChange = {
 	before: string,
@@ -2412,6 +2415,7 @@ export type ActivityOperation = {
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
 	change: ActivityChange | null,
+	actor: ActivityActor | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */

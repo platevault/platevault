@@ -92,6 +92,7 @@ export const CATALOGUE: CatalogueEntry[] = [
       "TextAreaField",
       "FieldGroup",
       "NumberField",
+      "DateField",
       "SliderField",
       "Slider",
       "SelectField",

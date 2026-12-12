@@ -225,6 +225,18 @@ export function TextField({ value, onChange, placeholder, inputMode, mono, autoF
   )
 }
 
+export interface DateFieldProps extends FieldChrome {
+  /** A calendar date, `YYYY-MM-DD`; empty for none. */
+  value: string
+  onChange: (value: string) => void
+  disabled?: boolean
+}
+
+/** One calendar date (Activity's date range): the TextField chrome around the platform date input. */
+export function DateField({ value, onChange, disabled, ...chrome }: DateFieldProps) {
+  return <Field {...chrome}>{(control) => <Input {...control} type="date" value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} className="tabular-nums" />}</Field>
+}
+
 export interface TextAreaFieldProps extends FieldChrome {
   value: string
   onChange: (value: string) => void

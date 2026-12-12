@@ -13,25 +13,32 @@ import type { ActivityOperation } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { createAppRouter } from "@/routes"
-import { catalog, settingsHost } from "./__fixtures__/settings-host"
+import { catalog, location, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
 
 const TEST_MS = 30_000
 
 function row(over: Partial<ActivityOperation> & Pick<ActivityOperation, "id" | "kind">): ActivityOperation {
-  return { status: "succeeded", startedAt: "2026-12-11T08:00:00Z", settledAt: "2026-12-11T08:00:00Z", itemOutcomes: [], progress: null, reasons: [], action: null, subject: null, retry: null, change: null, ...over }
+  return { status: "succeeded", startedAt: "2026-12-11T08:00:00Z", settledAt: "2026-12-11T08:00:00Z", itemOutcomes: [], progress: null, reasons: [], action: null, subject: null, retry: null, change: null, actor: "user", ...over }
 }
 
 const feed: ActivityOperation[] = [
-  row({ id: "e1", kind: "settings_edit", action: "naming_save", subject: { kind: "setting", id: "naming", label: "Naming" }, change: { before: '"old"', after: '"new"' }, startedAt: "2026-12-11T09:00:00Z" }),
-  row({ id: "r1", kind: "refusal", status: "failed", action: "project_close", subject: { kind: "project", id: "p1", label: "NGC 7000" }, reasons: ["The Project has open work"], startedAt: "2026-12-11T08:30:00Z" }),
-  row({ id: "f1", kind: "failed_save", status: "failed", action: "lookup_save", subject: { kind: "setting", id: "lookup", label: "Lookup" }, reasons: ["Could not save"], startedAt: "2026-12-11T08:00:00Z" }),
+  row({ id: "e1", kind: "settings_edit", action: "naming_save", subject: { kind: "settings", id: "7a3c51e0-0064-5000-8000-000000000011", label: "Naming" }, change: { before: '"old"', after: '"new"' }, startedAt: "2026-12-11T09:00:00Z" }),
+  row({ id: "r1", kind: "refusal", status: "failed", action: "project_close", subject: { kind: "project", id: "p1", label: "NGC 7000" }, reasons: ["conflict"], startedAt: "2026-12-11T08:30:00Z" }),
+  row({ id: "f1", kind: "failed_save", status: "failed", action: "lookup_provider_save", subject: { kind: "setting", id: "lookup", label: "Lookup" }, reasons: ["persistence_failure"], startedAt: "2026-12-11T08:00:00Z" }),
 ]
 
-function serve(rows: ActivityOperation[]) {
-  const host = settingsHost(catalog({ sites: [], defaultSiteId: null, settingsRevision: 3 }))
-  mockIPC((command, args) => {
+interface Serve {
+  /** Answer `activity_list_operations` only once this settles; a rejection is the library's failure. */
+  feed?: () => Promise<void>
+}
+
+function serve(rows: ActivityOperation[], { feed }: Serve = {}) {
+  const host = settingsHost(catalog({ sites: [], defaultSiteId: null, settingsRevision: 3, locations: [location("loc-1", "Archive", "captures")], scans: [scan("s1", "loc-1")] }))
+  mockIPC(async (command, args) => {
     switch (command) {
       case "activity_list_operations": {
+        host.calls.push({ command, args: args as Record<string, unknown> })
+        if (feed) await feed()
         const { offset, limit } = args as { offset: number; limit: number }
         return rows.slice(offset, offset + limit)
       }
@@ -76,14 +83,15 @@ describe("Activity audit records", () => {
     async () => {
       serve(feed)
       renderAt("/activity")
-      expect(await screen.findByText("naming_save · Naming")).toBeInTheDocument()
+      expect(await screen.findByText("Naming saved · Naming")).toBeInTheDocument()
       expect(screen.getByText('"old" → "new"')).toBeInTheDocument()
       expect(screen.getByText("Applied")).toBeInTheDocument()
-      expect(screen.getByText("project_close · NGC 7000")).toBeInTheDocument()
+      expect(screen.getByText("Close project · NGC 7000")).toBeInTheDocument()
       expect(screen.getByText("Refused")).toBeInTheDocument()
-      expect(screen.getByText("The Project has open work")).toBeInTheDocument()
-      expect(screen.getByText("lookup_save · Lookup")).toBeInTheDocument()
-      expect(screen.getByText("Could not save")).toBeInTheDocument()
+      expect(screen.getByText("The record changed elsewhere. Review the current version.")).toBeInTheDocument()
+      expect(screen.queryByText("conflict")).toBeNull()
+      expect(screen.getByText("Online lookup saved · Lookup")).toBeInTheDocument()
+      expect(screen.getByText(/^PlateVault couldn't save/)).toBeInTheDocument()
       expect(screen.queryByText("Refusals isn't available yet.")).toBeNull()
     },
     TEST_MS,
@@ -94,25 +102,26 @@ describe("Activity audit records", () => {
     async () => {
       serve(feed)
       const user = renderAt("/activity")
-      await screen.findByText("naming_save · Naming")
+      await screen.findByText("Naming saved · Naming")
       await user.type(screen.getByRole("searchbox", { name: "Search activity" }), "ngc")
-      await waitFor(() => expect(screen.queryByText("naming_save · Naming")).toBeNull())
-      expect(screen.getByText("project_close · NGC 7000")).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText("Naming saved · Naming")).toBeNull())
+      expect(screen.getByText("Close project · NGC 7000")).toBeInTheDocument()
     },
     TEST_MS,
   )
 
   it(
-    "exports the listed rows as CSV",
+    "exports the listed rows as CSV with their entity and actor",
     async () => {
       const host = serve(feed)
       const user = renderAt("/activity")
-      await screen.findByText("naming_save · Naming")
+      await screen.findByText("Naming saved · Naming")
       await user.click(screen.getByRole("button", { name: "Export" }))
       await waitFor(() => expect(host.calls.some((c) => c.command === "activity_export")).toBe(true))
       const call = host.calls.find((c) => c.command === "activity_export")
       expect(call?.args.fileName).toBe("activity.csv")
-      expect(call?.args.csv).toContain('"naming_save · Naming","Applied","""old"" → ""new""","2026-12-11T09:00:00Z"')
+      expect(call?.args.csv).toContain('"Naming saved · Naming","Applied","""old"" → ""new""","Settings · 7a3c51e0-0064-5000-8000-000000000011","User","2026-12-11T09:00:00Z"')
+      expect(call?.args.csv).toContain('"Close project · NGC 7000","Refused","The record changed elsewhere. Review the current version.","Project · p1","User"')
     },
     TEST_MS,
   )
@@ -128,6 +137,82 @@ describe("Activity audit records", () => {
       await user.click(screen.getByRole("button", { name: "Next" }))
       expect(await screen.findByText("save_59 · S")).toBeInTheDocument()
       expect(screen.queryByText("save_00 · S")).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "finds, counts and exports a sole match the library lists after its first 200 rows (finding 1)",
+    async () => {
+      const many = Array.from({ length: 450 }, (_, i) => row({ id: `e${i}`, kind: "settings_edit", action: "naming_save", subject: { kind: "settings", id: null, label: `S${i}` }, change: { before: "1", after: "2" }, startedAt: new Date(Date.UTC(2026, 11, 11, 12) - i * 60_000).toISOString() }))
+      many[420] = row({ id: "deep", kind: "refusal", status: "failed", action: "project_close", subject: { kind: "project", id: "p-deep", label: "Deep sky" }, reasons: ["conflict"], startedAt: many[420]!.startedAt })
+      const host = serve(many)
+      const user = renderAt("/activity")
+      await screen.findByText("Naming saved · S0")
+      await user.type(screen.getByRole("searchbox", { name: "Search activity" }), "deep sky")
+      expect(await screen.findByText("Close project · Deep sky")).toBeInTheDocument()
+      expect(screen.getByText("1 entry")).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Export" }))
+      await waitFor(() => expect(host.calls.some((c) => c.command === "activity_export")).toBe(true))
+      const csv = host.calls.find((c) => c.command === "activity_export")?.args.csv as string
+      expect(csv.trim().split("\r\n")).toHaveLength(2)
+      expect(csv).toContain('"Close project · Deep sky","Refused"')
+      const offsets = host.calls.filter((c) => c.command === "activity_list_operations").map((c) => c.args.offset)
+      expect(offsets).toEqual([0, 200, 400])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "narrows to the dates picked, and shows the empty state when none match (J13 S10)",
+    async () => {
+      const dated = [
+        row({ id: "d1", kind: "settings_edit", action: "naming_save", subject: { kind: "settings", id: null, label: "December" }, change: { before: "1", after: "2" }, startedAt: "2026-12-10T12:00:00" }),
+        row({ id: "d2", kind: "settings_edit", action: "naming_save", subject: { kind: "settings", id: null, label: "November" }, change: { before: "1", after: "2" }, startedAt: "2026-11-10T12:00:00" }),
+      ]
+      serve(dated)
+      const user = renderAt("/activity")
+      await screen.findByText("Naming saved · November")
+      await user.type(screen.getByLabelText("From"), "2026-12-01")
+      await waitFor(() => expect(screen.queryByText("Naming saved · November")).toBeNull())
+      expect(screen.getByText("Naming saved · December")).toBeInTheDocument()
+      await user.type(screen.getByLabelText("To"), "2026-12-05")
+      await waitFor(() => expect(screen.queryByText("Naming saved · December")).toBeNull())
+      expect(screen.getByText("No operations")).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps Export unavailable while the feed is still reading, with one scan listed (finding 2)",
+    async () => {
+      let answer = () => {}
+      const gate = new Promise<void>((resolve) => (answer = resolve))
+      const host = serve(feed, { feed: () => gate })
+      const user = renderAt("/activity")
+      expect(await screen.findByText("Scanning Archive")).toBeInTheDocument()
+      const exporting = screen.getByRole("button", { name: "Export" })
+      expect(exporting).toHaveAttribute("aria-disabled", "true")
+      await user.click(exporting)
+      expect(host.calls.some((c) => c.command === "activity_export")).toBe(false)
+      answer()
+      await screen.findByText("Naming saved · Naming")
+      await waitFor(() => expect(screen.getByRole("button", { name: "Export" })).not.toHaveAttribute("aria-disabled", "true"))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps Export unavailable when the feed read fails beside a scan that read (finding 2)",
+    async () => {
+      const host = serve(feed, { feed: () => Promise.reject(refusal("persistence_failure")) })
+      const user = renderAt("/activity")
+      expect(await screen.findByText("PlateVault couldn't save the change.")).toBeInTheDocument()
+      expect(host.calls.some((c) => c.command === "activity_list_operations")).toBe(true)
+      const exporting = screen.getByRole("button", { name: "Export" })
+      expect(exporting).toHaveAttribute("aria-disabled", "true")
+      await user.click(exporting)
+      expect(host.calls.some((c) => c.command === "activity_export")).toBe(false)
     },
     TEST_MS,
   )
