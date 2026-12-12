@@ -230,6 +230,24 @@ describe("Targets list", () => {
   )
 
   it(
+    "shows a bundled catalogue match for a search My targets lacks, without Search online",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: (args: Record<string, unknown>) => ((args.query as { text?: string | null }).text ? targetsPage([]) : targetsPage([row(M31)])),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: false, matchedAlias: null }], simbad: { state: "off" } }),
+      })
+      renderAt("/targets")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "M33")
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "M33" }) })
+      expect(await within(table).findByText("M 33")).toBeInTheDocument()
+      expect(screen.queryByText(m.targets_none_suitable())).toBeNull()
+      expect(lib.sent("targets_search")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
     "adds a catalogue result as a favourite with the search still open, and opens a result already in My targets",
     async () => {
       const user = userEvent.setup()
@@ -1059,7 +1077,8 @@ describe("Targets filter bar", () => {
       host({ planning_target_rows: library((q) => (q.text ? targetsPage([]) : three())) })
       renderAt("/targets")
       await listed()
-      await user.type(within(await bar()).getByRole("searchbox"), "zz")
+      await user.type(within(await bar()).getByRole("searchbox"), "z")
+      // One character is below the catalogue search's minimum, so the list itself says nothing matched.
       expect(await screen.findByText(m.targets_none_suitable())).toBeInTheDocument()
       expect(within(await bar()).getByText(count(0))).toBeInTheDocument()
       const clears = screen.getAllByRole("button", { name: m.filters_clear() })

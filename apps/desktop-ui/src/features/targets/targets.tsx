@@ -115,7 +115,7 @@ export function TargetsPage() {
   const state = { ...readState(search), siteId: search.site ?? shared }
   const query = (search.q ?? "").trim()
   // The bar's search narrows the list; "Search catalogues and online" (`?lookup=1`) asks the library instead.
-  const searching = query.length >= MIN_QUERY && String(search.lookup ?? "") === "1"
+  const asked = query.length >= MIN_QUERY && String(search.lookup ?? "") === "1"
 
   const sites = useQuery(sitesQuery())
   const planned = state.view === "planned"
@@ -128,7 +128,9 @@ export function TargetsPage() {
   // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
   const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null } : {}) }
   // The previous page stays while a filter change reads the next one.
-  const page = useQuery({ ...libraryQueryWhen("planningTargetRows", searching ? null : [listQuery]), placeholderData: keepPreviousData })
+  const page = useQuery({ ...libraryQueryWhen("planningTargetRows", asked ? null : [listQuery]), placeholderData: keepPreviousData })
+  // A search that finds nothing in My targets reads the bundled catalogues too, without waiting for "Search online" (J09 S1).
+  const searching = asked || (query.length >= MIN_QUERY && !planned && !page.isFetching && !page.isPlaceholderData && page.data?.rows.length === 0)
   const pageBasis = page.data?.basis ?? null
   const planQuery: PlanCalendarQuery_Deserialize | null =
     planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
