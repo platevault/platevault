@@ -214,6 +214,7 @@ function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined
 
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
   const m = useMessages()
+  const [selected, setSelected] = useState<string[]>([])
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
@@ -239,6 +240,40 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
     ]
   }
   return (
-<DataTable label={m.import_column_files()} rows={op.items} columns={columns} getRowId={(i) => String(i.seq)} rowLabel={(i) => fileName(i.relativePath.display)} rowActions={rowActions} scroll="frame" empty={m.import_nothing_to_import()} />
+<DataTable
+      label={m.import_column_files()}
+      rows={op.items}
+      columns={columns}
+      getRowId={(i) => String(i.seq)}
+      rowLabel={(i) => fileName(i.relativePath.display)}
+      rowActions={rowActions}
+      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
+      batchActions={(ids) => [
+        {
+          submenu: m.import_type_as(),
+          items: TYPES.map((t) => ({
+            id: `batch-type-${t}`,
+            label: frameTypeText(m, t),
+            // Each write moves the revision on, so the next one names the revision the last one returned (063 FR-026).
+            run: async () => {
+              const result = await write(async () => {
+                let revision = op.revision
+                let last: Awaited<ReturnType<typeof library.importSetType>> | null = null
+                for (const id of ids) {
+                  last = await library.importSetType(op.id, revision, Number(id), t)
+                  if (!last.ok) return last
+                  revision = last.data.revision
+                }
+                return last ?? (await library.importRecheck(op.id, op.revision))
+              })
+              if (result.ok) setSelected([])
+              return result
+            },
+          })),
+        },
+      ]}
+      scroll="frame"
+      empty={m.import_nothing_to_import()}
+    />
   )
 }
