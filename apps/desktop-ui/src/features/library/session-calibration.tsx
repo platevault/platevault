@@ -141,11 +141,13 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
     const result = await homeWrite(client, () => library.calibrationDecline([[pick.sessionId, expected]], pick.kind))
     return result.ok ? { ok: true, data: result.data[0]! } : result
   }
-  const reassign = (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string }): Promise<ActionResult<unknown>> => {
+  const reassign = (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string; cautions: MessageRef[] }): Promise<ActionResult<unknown>> => {
     // The exact offer the user chose, raw-set revision included: a refreshed list never swaps in a newer one.
     const offer = (offers.candidates[pick.kind] ?? []).find((o) => inputKey(o.target.input) === pick.offerKey)
     if (!offer) return Promise.resolve(goneOffer(pick.sessionId, admission.calibration.generation))
-    return homeWrite(client, () => library.calibrationReassign(pick.sessionId, pick.kind, offer.target.input, pick.expectRevision))
+    // With the cautions the user was shown: other cautions now are refused here, and by the library when they change before it writes.
+    if (JSON.stringify(cautionRefs(pick.kind, offer.cautions)) !== JSON.stringify(pick.cautions)) return Promise.resolve(goneOffer(pick.sessionId, admission.calibration.generation))
+    return homeWrite(client, () => library.calibrationReassign(pick.sessionId, pick.kind, offer.target.input, pick.expectRevision, offer.cautions))
   }
   return (
     <>

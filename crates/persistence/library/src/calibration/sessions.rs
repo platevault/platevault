@@ -28,11 +28,10 @@ use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputForm, InputKind, InputRef,
-    LibraryError, LibraryErrorCode, LightRig, MatchCamera, MatchOffer, ObservationFingerprint,
-    PendingChange,
-    PinHealth, PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
-    ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
-    SessionLight, SessionNeeds, WorkflowSettings,
+    LibraryError, LibraryErrorCode, LightRig, MatchCamera, MatchCaution, MatchOffer,
+    ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget, PinnedFile,
+    ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision, SessionCalibration,
+    SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -528,12 +527,17 @@ impl Catalog {
     /// check refuses, or a master whose library copy is missing or drifted
     /// (rehashed first); `SourceUnavailable` when a frame to hash can't be
     /// read.
+    /// With `reviewed`, the cautions the user reviewed for this input: when
+    /// the input's cautions now differ, the write is refused as `Conflict`
+    /// and the old pin stays.
+    #[allow(clippy::too_many_arguments)]
     pub async fn reassign_calibration<R, P>(
         &self,
         session_id: Uuid,
         kind: InputKind,
         input: InputRef,
         expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
         rules: &R,
         probe: P,
     ) -> Result<SessionCalibration>
@@ -558,7 +562,8 @@ impl Catalog {
                 &Digests::new(),
                 &checked,
             )
-            .await?;
+            .await?
+            .target;
             let work = frames_to_hash(&mut snapshot, &target).await?;
             snapshot.rollback().await?;
             work
@@ -574,8 +579,15 @@ impl Catalog {
         let reassigned = write_txn!(self, |conn| {
             require_generation(conn, session_id, expected).await?;
             self.require_current_master(conn, &input, revision).await?;
-            let target =
-                reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
+            let offer = reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
+            if reviewed.is_some_and(|reviewed| !same_cautions(reviewed, &offer.cautions)) {
+                return Err(LibraryError::Conflict {
+                    id: input.id(),
+                    current: input.revision(),
+                    successors: Vec::new(),
+                });
+            }
+            let target = offer.target;
             if !hashed(&target) {
                 return Err(LibraryError::Conflict {
                     id: input.id(),
@@ -1669,7 +1681,15 @@ async fn require_usable_master(
     Err(LibraryError::InvalidInput(format!("the library copy of {} {problem}", input_label(input))))
 }
 
-/// The pin a reassignment writes: `input` evaluated against the session,
+/// Whether the cautions the user reviewed are the input's cautions now. A
+/// ranking tie belongs to the list, not the input: one input matched alone
+/// never ties, so it is left out on both sides.
+fn same_cautions(reviewed: &[MatchCaution], now: &[MatchCaution]) -> bool {
+    let own = |c: &&MatchCaution| !matches!(c, MatchCaution::RankingTie);
+    reviewed.iter().filter(own).eq(now.iter().filter(own))
+}
+
+/// The offer a reassignment writes: `input` evaluated against the session,
 /// refused when a hard check fails or its master's copy is missing or
 /// drifted.
 async fn reassigned<R: CalibrationRules + ?Sized>(
@@ -1680,7 +1700,7 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     input: InputRef,
     digests: &Digests,
     checked: &MasterChecks,
-) -> Result<PinTarget> {
+) -> Result<MatchOffer> {
     load_session_row(conn, session_id).await?;
     require_usable_master(conn, &input, checked).await?;
     let facts = Facts::read(conn, rules, digests, checked).await?;
@@ -1709,7 +1729,7 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     })?;
     let offered =
         rules.match_session(kind, &light, std::slice::from_ref(candidate), &facts.settings);
-    offered.offers.into_iter().next().map(|offer| offer.target).ok_or_else(|| {
+    offered.offers.into_iter().next().ok_or_else(|| {
         LibraryError::InvalidInput(format!(
             "{} fails a hard {} check for session {session_id}",
             input_label(&input),

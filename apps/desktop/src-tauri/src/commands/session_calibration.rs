@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
-    AdoptedMaster, BetterMatch, InputKind, InputRef, MatchOffer, Revision, SessionCalibration,
+    AdoptedMaster, BetterMatch, InputKind, InputRef, MatchCaution, MatchOffer, Revision,
+    SessionCalibration,
     SessionNeeds,
 };
 use tauri::State;
@@ -46,7 +47,9 @@ pub async fn calibration_needs(library: State<'_, Arc<Library>>) -> Reply<Vec<Se
 /// `NotFound` for an unknown session; `Conflict` (with successors for a
 /// superseded session) for another generation than `expected_generation`;
 /// `InvalidInput` for an input of another kind or one a hard check refuses;
-/// `SourceUnavailable` when a frame to hash can't be read.
+/// `SourceUnavailable` when a frame to hash can't be read; `Conflict` when
+/// the input's cautions are no longer `cautions`, the ones the user reviewed,
+/// so the old pin stays.
 #[tauri::command]
 #[specta::specta]
 pub async fn calibration_reassign(
@@ -55,9 +58,10 @@ pub async fn calibration_reassign(
     kind: InputKind,
     input: InputRef,
     expected_generation: Revision,
+    cautions: Vec<MatchCaution>,
 ) -> Reply<SessionCalibration> {
     library
-        .reassign_calibration(session_id, kind, input, expected_generation)
+        .reassign_calibration(session_id, kind, input, expected_generation, Some(&cautions))
         .await
         .map_err(fail(Some(session_id)))
 }

@@ -1,11 +1,11 @@
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { ReactNode } from "react"
+import { type ReactNode, useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { CHOICE_ROWS, CHOICE_SESSIONS, ONE_SESSION_ROWS, READ_ONLY_ROWS } from "@/app/catalogue/fixtures/calibration"
 import { libraryFailure, SUCCEEDED } from "@/app/catalogue/fixtures/results"
-import { m, say } from "@/lib/i18n"
+import { m, say, verbatim } from "@/lib/i18n"
 import { CalibrationChoices, type CalibrationChoiceRow } from "./calibration-choices"
 import { CHOICE_STATE_NAME, KIND_NAME, NO_KIND_NAME } from "./calibration-model"
 
@@ -25,6 +25,24 @@ const pinnedRows = CHOICE_ROWS.filter((r) => r.sessionId === PINNED)
 async function tabTo(user: ReturnType<typeof userEvent.setup>, element: HTMLElement) {
   for (let i = 0; i < 20 && document.activeElement !== element; i++) await user.tab()
   expect(element).toHaveFocus()
+}
+
+/** Choose ▸ on the row named `rowName`, then the item `label`: the review it opens. */
+async function chooseFromMenu(user: ReturnType<typeof userEvent.setup>, rowName: string, label: string) {
+  rowOf(rowName).focus()
+  await user.keyboard("{Shift>}{F10}{/Shift}")
+  const menu = await screen.findByRole("menu", { name: rowName })
+  const item = within(menu).getByRole("menuitem", { name: m.verb_choose() })
+  await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement))
+  for (let i = 0; i < 10 && document.activeElement !== item; i++) await user.keyboard("{ArrowDown}")
+  await waitFor(() => expect(item).toHaveFocus())
+  await user.keyboard("{ArrowRight}")
+  const pick = await screen.findByRole("menuitem", { name: label })
+  await waitFor(() => expect(pick.closest("[role=menu]")).toContainElement(document.activeElement as HTMLElement))
+  for (let i = 0; i < 10 && document.activeElement !== pick; i++) await user.keyboard("{ArrowDown}")
+  await waitFor(() => expect(pick).toHaveFocus())
+  await user.keyboard("{Enter}")
+  return screen.findByRole("alertdialog")
 }
 
 function renderChoices(rows: CalibrationChoiceRow[], extra: Partial<Parameters<typeof CalibrationChoices>[0]> = {}) {
@@ -120,7 +138,7 @@ describe("CalibrationChoices", () => {
     for (let i = 0; i < 10 && document.activeElement !== item; i++) await user.keyboard("{ArrowDown}")
     await waitFor(() => expect(item).toHaveFocus())
     await user.keyboard("{Enter}")
-    await waitFor(() => expect(calls.onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key }))
+    await waitFor(() => expect(calls.onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautions: [] }))
   })
 
   it("a cautioned pick shows Why this match and pins only on Confirm; Cancel leaves the pin unchanged", async () => {
@@ -133,22 +151,7 @@ describe("CalibrationChoices", () => {
     const offer = flat.offers.find((o) => o.verdict === "suggest")!
     // It opens a review, so it reads with an ellipsis.
     const label = `${m.calibration_choices_offer_suggested({ source: say(m, offer.label) })}…`
-    const choose = async () => {
-      rowOf(flatName).focus()
-      await user.keyboard("{Shift>}{F10}{/Shift}")
-      const menu = await screen.findByRole("menu", { name: flatName })
-      const item = within(menu).getByRole("menuitem", { name: m.verb_choose() })
-      await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement))
-      for (let i = 0; i < 10 && document.activeElement !== item; i++) await user.keyboard("{ArrowDown}")
-      await waitFor(() => expect(item).toHaveFocus())
-      await user.keyboard("{ArrowRight}")
-      const pick = await screen.findByRole("menuitem", { name: label })
-      await waitFor(() => expect(pick.closest("[role=menu]")).toContainElement(document.activeElement as HTMLElement))
-      for (let i = 0; i < 10 && document.activeElement !== pick; i++) await user.keyboard("{ArrowDown}")
-      await waitFor(() => expect(pick).toHaveFocus())
-      await user.keyboard("{Enter}")
-      return screen.findByRole("alertdialog")
-    }
+    const choose = () => chooseFromMenu(user, flatName, label)
 
     // Choosing opens the review: the source's evidence, every check, and no write yet.
     let dialog = await choose()
@@ -173,9 +176,43 @@ describe("CalibrationChoices", () => {
     dialog = await choose()
     await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(calls.onPick).toHaveBeenCalledTimes(2))
-    expect(calls.onPick).toHaveBeenLastCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key })
+    expect(calls.onPick).toHaveBeenLastCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautions: offer.evidence.cautions ?? [] })
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     await waitFor(() => expect(rowOf(flatName)).toHaveFocus())
+  })
+
+  it("refuses Confirm when the offer's cautions changed while the review was open, shows them, and pins only on a fresh Confirm", async () => {
+    const user = userEvent.setup()
+    const flatName = say(m, KIND_NAME.flat)
+    const flat = row(ONE_SESSION_ROWS, SUGGESTED, "flat")
+    const offer = flat.offers.find((o) => o.verdict === "suggest")!
+    const added = verbatim("12 nights apart, limit 1")
+    const cautions = [...(offer.evidence.cautions ?? []), added]
+    // The same input, at the same row revision: only its cautions changed.
+    const refreshed = ONE_SESSION_ROWS.map((r) => (r === flat ? { ...r, offers: r.offers.map((o) => (o.key === offer.key ? { ...o, evidence: { ...o.evidence, cautions } } : o)) } : r))
+    let setRows: (rows: CalibrationChoiceRow[]) => void = () => {}
+    const onPick = vi.fn(() => SUCCEEDED)
+    function Host() {
+      const [rows, set] = useState(ONE_SESSION_ROWS)
+      setRows = set
+      return <CalibrationChoices label="Calibration" rows={rows} onConfirm={vi.fn()} onPick={onPick} onNo={vi.fn()} />
+    }
+    inRouter(<Host />)
+    await screen.findByRole("table", { name: "Calibration" })
+    let dialog = await chooseFromMenu(user, flatName, `${m.calibration_choices_offer_suggested({ source: say(m, offer.label) })}…`)
+    expect(within(dialog).queryByText(say(m, added), { exact: false })).toBeNull()
+
+    act(() => setRows(refreshed))
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
+    // No write, so the old pin stays: the new caution and why are shown instead.
+    dialog = screen.getByRole("alertdialog")
+    expect(onPick).not.toHaveBeenCalled()
+    expect(within(dialog).getByText(m.calibration_choices_review_changed())).toBeInTheDocument()
+    expect(within(dialog).getByText(say(m, added), { exact: false })).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1))
+    expect(onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautions })
   })
 
   it("returns focus to the row in the table the pick came from, when two tables share a row", async () => {
