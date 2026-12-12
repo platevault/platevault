@@ -12,7 +12,7 @@
  * concurrent edit surfaces as a Conflict and reloads the stored value.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { commands } from '@/bindings/library-index';
 import type {
   Darkness,
@@ -45,7 +45,7 @@ const DARKNESS_LABEL: Record<Darkness, () => string> = {
 
 type NumKey = 'minAltitudeDeg' | 'minDurationMinutes';
 const NUM_BOUNDS: Record<NumKey, { lo: number; hi: number; int: boolean }> = {
-  minAltitudeDeg: { lo: 0, hi: 89, int: false },
+  minAltitudeDeg: { lo: 0, hi: 89.99, int: false },
   minDurationMinutes: { lo: 1, hi: 1440, int: true },
 };
 
@@ -55,14 +55,29 @@ export function LibraryCriteria() {
   // Per-field text drafts, keyed `minAltitudeDeg`, `moon:L:distanceDeg`, ...
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
-  const load = useCallback(async () => {
+  // Latest stored value + a queue so edits apply one after another, each
+  // against the revision the previous one returned.
+  const storedRef = useRef<LibraryPlanCriteria | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const applyStored = (v: LibraryPlanCriteria) => {
+    storedRef.current = v;
+    setStored(v);
+  };
+
+  const load = useCallback(async (keepError = false) => {
     try {
-      setStored(unwrap(await commands.planningLibraryCriteria()));
-      setError(null);
+      applyStored(unwrap(await commands.planningLibraryCriteria()));
+      if (!keepError) setError(null);
     } catch (e) {
       setError(errMessage(e));
     }
   }, []);
+
+  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
+    const run = queue.current.then(job, job);
+    queue.current = run.catch(() => undefined);
+    return run;
+  };
 
   useEffect(() => {
     void load();
@@ -75,20 +90,49 @@ export function LibraryCriteria() {
       return next;
     });
 
-  async function save(next: PlanCriteriaValues, draftKey?: string) {
-    if (stored === null) return;
-    try {
-      setStored(
-        unwrap(
-          await commands.planningSaveLibraryCriteria(next, stored.revision),
-        ),
-      );
-      setError(null);
-    } catch (e) {
-      setError(errMessage(e));
-      await load();
-    }
-    if (draftKey) clearDraft(draftKey);
+  function save(
+    mutate: (c: PlanCriteriaValues) => PlanCriteriaValues,
+    draftKey?: string,
+  ) {
+    return enqueue(async () => {
+      const cur = storedRef.current;
+      if (cur === null) return;
+      const next = mutate(cur.criteria);
+      if (JSON.stringify(next) === JSON.stringify(cur.criteria)) {
+        if (draftKey) clearDraft(draftKey);
+        return;
+      }
+      try {
+        applyStored(
+          unwrap(
+            await commands.planningSaveLibraryCriteria(next, cur.revision),
+          ),
+        );
+        setError(null);
+      } catch (e) {
+        setError(errMessage(e));
+        await load(true);
+      }
+      if (draftKey) clearDraft(draftKey);
+    });
+  }
+
+  function restore() {
+    return enqueue(async () => {
+      const cur = storedRef.current;
+      if (cur === null) return;
+      try {
+        applyStored(
+          unwrap(await commands.planningResetLibraryCriteria(cur.revision)),
+        );
+        setError(null);
+      } catch (e) {
+        setError(errMessage(e));
+        await load(true);
+        throw e;
+      }
+      setDrafts({});
+    });
   }
 
   if (stored === null) {
@@ -112,7 +156,7 @@ export function LibraryCriteria() {
         return;
       }
       const clamped = Math.max(lo, Math.min(hi, int ? Math.round(n) : n));
-      void save({ ...c, [key]: clamped }, key);
+      void save((cur) => ({ ...cur, [key]: clamped }), key);
     };
     return (
       <input
@@ -148,10 +192,13 @@ export function LibraryCriteria() {
       }
       const clamped = Math.max(lo, Math.min(hi, n));
       void save(
-        {
-          ...c,
-          moon: { ...c.moon, [band]: { ...c.moon[band], [field]: clamped } },
-        },
+        (cur) => ({
+          ...cur,
+          moon: {
+            ...cur.moon,
+            [band]: { ...cur.moon[band], [field]: clamped },
+          },
+        }),
         key,
       );
     };
@@ -184,22 +231,7 @@ export function LibraryCriteria() {
         title={m.settings_criteria_title()}
         action={
           <RestoreDefaultsBtn
-            onRestore={async () => {
-              try {
-                setStored(
-                  unwrap(
-                    await commands.planningResetLibraryCriteria(
-                      stored.revision,
-                    ),
-                  ),
-                );
-                setError(null);
-              } catch (e) {
-                setError(errMessage(e));
-                await load();
-              }
-              setDrafts({});
-            }}
+            onRestore={restore}
             scopeLabel={m.settings_criteria_restore_scope()}
           />
         }
@@ -214,9 +246,10 @@ export function LibraryCriteria() {
             value={c.darkness}
             aria-label={m.settings_criteria_darkness_label()}
             data-testid="criteria-darkness"
-            onChange={(e) =>
-              void save({ ...c, darkness: e.target.value as Darkness })
-            }
+            onChange={(e) => {
+              const darkness = e.target.value as Darkness;
+              void save((cur) => ({ ...cur, darkness }));
+            }}
           >
             {DARKNESS.map((d) => (
               <option key={d} value={d}>

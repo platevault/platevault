@@ -97,4 +97,60 @@ describe('LibraryCriteria', () => {
     fireEvent.blur(input);
     await waitFor(() => expect(input).toHaveValue(35));
   });
+
+  it('keeps the error and drafts after a refused reset', async () => {
+    reset.mockRejectedValue({ code: 'Conflict', message: 'stale revision' });
+    load.mockResolvedValueOnce(stored(3)).mockResolvedValueOnce(stored(5));
+    render(<LibraryCriteria />);
+    const input = await screen.findByTestId('criteria-minDurationMinutes');
+    fireEvent.change(input, { target: { value: '75' } });
+    fireEvent.click(screen.getByTestId('restore-defaults-btn'));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(input).toHaveValue(75);
+    expect(screen.getByTestId('restore-defaults-btn')).not.toHaveTextContent(
+      /restored/i,
+    );
+  });
+
+  it('applies a successful reset with the returned seed and clears drafts', async () => {
+    reset.mockResolvedValue(stored(6, 20));
+    render(<LibraryCriteria />);
+    const input = await screen.findByTestId('criteria-minAltitudeDeg');
+    fireEvent.change(input, { target: { value: '55' } });
+    fireEvent.click(screen.getByTestId('restore-defaults-btn'));
+    await waitFor(() => expect(input).toHaveValue(20));
+    expect(reset).toHaveBeenCalledWith(3);
+  });
+
+  it('serializes two quick edits against the returned revision', async () => {
+    let release: (v: unknown) => void = () => {};
+    save
+      .mockImplementationOnce(() => new Promise((r) => (release = r)))
+      .mockResolvedValueOnce(stored(5, 40));
+    render(<LibraryCriteria />);
+    const alt = await screen.findByTestId('criteria-minAltitudeDeg');
+    fireEvent.change(alt, { target: { value: '40' } });
+    fireEvent.blur(alt);
+    fireEvent.change(screen.getByTestId('criteria-darkness'), {
+      target: { value: 'nautical' },
+    });
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledTimes(1);
+    release(stored(4, 40));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1][1]).toBe(4);
+    expect(save.mock.calls[1][0].minAltitudeDeg).toBe(40);
+    expect(save.mock.calls[1][0].darkness).toBe('nautical');
+  });
+
+  it('does not save on blur without a change and keeps 89.5', async () => {
+    load.mockResolvedValue(stored(3, 89.5));
+    render(<LibraryCriteria />);
+    const input = await screen.findByTestId('criteria-minAltitudeDeg');
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(save).not.toHaveBeenCalled();
+    expect(input).toHaveValue(89.5);
+  });
 });
