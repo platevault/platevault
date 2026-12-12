@@ -393,6 +393,24 @@ async fn a_destination_with_every_token_missing_is_held_naming_them() {
     check(&reopened.import_operation(preview.id).await.unwrap());
 }
 
+/// A frame whose value the template refuses is held on its own row with the
+/// engine's detail; the other frames of the preview still render.
+#[tokio::test]
+async fn one_refused_frame_is_held_and_the_rest_of_the_preview_renders() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    light(&card.join("good.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    light(&card.join("bad.fits"), Some("NGC7000"), "CON", "2026-04-12T22:05:00");
+
+    let preview = fixture.preview().await;
+
+    assert_eq!(item(&preview, "good.fits").phase, ImportItemPhase::Ready);
+    let bad = item(&preview, "bad.fits");
+    assert_eq!(bad.phase, ImportItemPhase::Blocked, "{bad:?}");
+    assert_eq!(bad.destination_path, None);
+    assert!(matches!(bad.block, Some(ImportBlock::Naming { .. })), "{bad:?}");
+}
+
 #[tokio::test]
 async fn unclassified_held_until_typed() {
     let fixture = Fixture::new().await;
