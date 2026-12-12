@@ -31,6 +31,8 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
+/** The adopted masters the Calibration page lists, every kind (`?master=` opens one); hidden masters stay out. */
+export const mastersQuery = () => libraryQuery("calibrationListInputs", null, "master", null, false, 0, SESSION_PAGE)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
 export const devicesQuery = () => libraryQuery("importDevicesList")
@@ -60,6 +62,7 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryNewCaptures",
   "libraryListOperations",
   "calibrationNeeds",
+  "calibrationListInputs",
   "projectList",
   // The Projects list's rows carry each open Project's Next action, which a session write moves as it moves Home's.
   "projectRows",

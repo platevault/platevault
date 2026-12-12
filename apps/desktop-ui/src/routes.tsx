@@ -35,6 +35,7 @@ import { DesignSystemPage } from "@/app/catalogue/design-system-page"
 import { AppShell, NotFoundPage, RootLayout, RouteErrorPage, ShellErrorPage } from "@/app/shell"
 import { HomePage } from "@/features/library/home-page"
 import { ImportSheet, importSheetRedirect } from "@/features/library/import-sheet"
+import { CalibrationPage } from "@/features/library/calibration-page"
 import { SessionPage } from "@/features/library/session-page"
 import { SessionsPage } from "@/features/library/sessions-page"
 import { SessionReview } from "@/features/review/review-workspace"
@@ -159,6 +160,7 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: () => <ProjectPage developerMode={DeveloperModeCheck} />, validateSearch: routeSearch("/projects/$projectId") }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage, validateSearch: routeSearch("/targets") }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage, validateSearch: routeSearch("/targets/$targetId") }),
+    createRoute({ getParentRoute: () => appWindow, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch("/calibration") }),
     createRoute({ getParentRoute: () => appWindow, path: "/activity", component: ActivityPage, validateSearch: routeSearch("/activity") }),
     settingsPages(appWindow),
   ]
