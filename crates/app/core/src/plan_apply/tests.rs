@@ -6177,3 +6177,92 @@ async fn cancel_in_the_pause_gap_is_refused_then_cancels() {
         assert_eq!(item_state_and_reason(&db, &item).await.0, "cancelled");
     }
 }
+
+// ── x21gg PR-C review round 2: resume and cancel leave one known state ──────
+
+/// Review r2 C-1: a read that fails inside the resume rolls the whole
+/// transaction back. The plan stays `paused` with no owner entry, and a later
+/// resume succeeds.
+#[tokio::test]
+async fn resume_read_failure_leaves_plan_paused_and_resumable() {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (run_id, _) = seed_paused_plan(&db, &plan_id, dir.path()).await;
+    // Leaving `paused` writes text the item read cannot decode.
+    sqlx::query(
+        "CREATE TRIGGER break_resume_read AFTER UPDATE OF state ON plans \
+         WHEN NEW.state = 'applying' BEGIN \
+           UPDATE plan_items SET failure_reason = CAST(X'80' AS TEXT) \
+           WHERE plan_id = NEW.id AND item_state = 'pending'; END",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    resume_plan(db.pool(), &bus, &plan_id, &run_id).await.expect_err("the read fails");
+    assert!(!active_runs().contains_key(&plan_id), "no owner entry is left");
+    assert_eq!(repo::get_plan(db.pool(), &plan_id, false).await.unwrap().state, "paused");
+
+    sqlx::query("DROP TRIGGER break_resume_read").execute(db.pool()).await.unwrap();
+    resume_plan(db.pool(), &bus, &plan_id, &run_id).await.expect("resume after the fault");
+}
+
+/// Review r2 C-3: an older build counted a skipped row as pending. A resume
+/// with no interrupted item still sets the counters from the rows.
+#[tokio::test]
+async fn resume_recounts_stale_skip_counters() {
+    let (db, _) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (run_id, claimed) = seed_paused_plan(&db, &plan_id, dir.path()).await;
+    sqlx::query("UPDATE plan_items SET item_state = 'skipped' WHERE id = ?")
+        .bind(&claimed)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(plan_counters(&db, &plan_id).await, (0, 0, 0, 2), "stale counters");
+
+    let outcome =
+        apply_repo::resume_run(db.pool(), &plan_id, &run_id, &Timestamp::now_iso()).await.unwrap();
+    assert_eq!(outcome.interrupted, Vec::<String>::new());
+    assert_eq!(plan_counters(&db, &plan_id).await, (0, 0, 1, 1));
+    assert_eq!(plan_counters(&db, &plan_id).await, row_counts(&db, &plan_id).await);
+}
+
+/// Review r2 C-4: the run completes between Cancel's two reads. Cancel returns
+/// `plan.not_in_apply` and writes nothing.
+#[tokio::test]
+async fn cancel_after_completion_refuses_already_finished() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r2-cancel-after-completion";
+    let run_id = "r-r2-cancel-after-completion";
+    insert_approved_plan_with_items(&db, plan_id, 1).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 1, 1)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plan_items SET item_state = 'succeeded' WHERE plan_id = ?")
+        .bind(plan_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plans SET items_applied = 1, items_pending = 0 WHERE id = ?")
+        .bind(plan_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::CancelReread);
+    let (pool, cancel_bus) = (db.pool().clone(), bus.clone());
+    let cancel = tokio::spawn(async move { cancel_plan(&pool, &cancel_bus, plan_id).await });
+    hold.wait_held().await;
+    apply_repo::complete_run_committed(db.pool(), plan_id, run_id, "applied").await.unwrap();
+    hold.release();
+
+    let err = cancel.await.unwrap().expect_err("a finished run is not cancelled");
+    assert_eq!(err.code, ErrorCode::PlanNotInApply, "{err:?}");
+    assert!(!err.retryable, "{err:?}");
+    let plan = repo::get_plan(db.pool(), plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "applied");
+    assert_eq!((plan.items_applied, plan.items_cancelled), (1, 0));
+}

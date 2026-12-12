@@ -1,5 +1,5 @@
 use super::{
-    active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
+    active_runs, append_plan_transition, apply_repo, audit_item_cancelled,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
     log_item_cancelled, plans_repo, resolve_root_path, spawn_executor_run, ActiveRun,
     CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
@@ -157,6 +157,12 @@ pub async fn cancel_plan(
     // nothing written, so the caller can try again once the state settles.
     let mut plan_state = plan_row.state.clone();
     if !has_active_run && plan_state == "applying" {
+        #[cfg(test)]
+        super::reconcile::test_hook::hold(
+            plan_id,
+            super::reconcile::test_hook::Stage::CancelReread,
+        )
+        .await;
         plan_state = plans_repo::get_plan(pool, plan_id, false).await.map_err(db_err)?.state;
         if plan_state == "applying" {
             return Err(ContractError::new(
@@ -164,6 +170,15 @@ pub async fn cancel_plan(
                 format!("plan {plan_id} is changing state; nothing was cancelled. Cancel again"),
                 ErrorSeverity::Blocking,
                 true,
+            ));
+        }
+        // The run finished meanwhile: nothing is left to cancel (review C-4).
+        if plan_state != "paused" {
+            return Err(ContractError::new(
+                ErrorCode::PlanNotInApply,
+                format!("plan {plan_id} already finished; current state is '{plan_state}'"),
+                ErrorSeverity::Blocking,
+                false,
             ));
         }
     }
@@ -639,17 +654,9 @@ pub async fn resume_plan(
         })
         .collect();
 
-    bus.publish(
-        TOPIC_PLAN_APPLYING_RESUMED,
-        Source::User,
-        PlanApplyingResumed {
-            plan_id: plan_id.to_owned(),
-            run_id: run_id.to_owned(),
-            at: resumed_at.clone(),
-        },
-    )
-    .await
-    .map_err(bus_err)?;
+    // The plan reads `applying` now: a notification failure must not leave it
+    // there with no executor (astro_plan-x21gg review C-1).
+    publish_resumed(bus, plan_id, run_id, &resumed_at).await;
 
     append_plan_transition(pool, plan_id, run_id, "paused", "applying", &resumed_at).await;
 
@@ -675,10 +682,22 @@ pub async fn resume_plan(
     Ok(PlanResumeResponse { plan_id: plan_id.to_owned(), run_id: run_id.to_owned(), resumed_at })
 }
 
-/// Move a resumed plan `paused -> applying` and read its item rows after that
-/// commit. The same transaction marks every item still `applying` interrupted
-/// (`resume_run`), so the resumed run starts from rows that each hold one
-/// known state.
+/// Publish that a plan resumed. Best-effort: the plan already reads `applying`.
+async fn publish_resumed(bus: &EventBus, plan_id: &str, run_id: &str, at: &str) {
+    let event = PlanApplyingResumed {
+        plan_id: plan_id.to_owned(),
+        run_id: run_id.to_owned(),
+        at: at.to_owned(),
+    };
+    if let Err(error) = bus.publish(TOPIC_PLAN_APPLYING_RESUMED, Source::User, event).await {
+        tracing::warn!(plan_id, %error, "resume: resumed event not published");
+    }
+}
+
+/// Move a resumed plan `paused -> applying` and return its item rows as that
+/// transaction left them. The same transaction marks every item still
+/// `applying` interrupted and recounts from the rows (`resume_run`); a failure
+/// anywhere in it leaves the plan `paused` (astro_plan-x21gg review C-1).
 async fn leave_pause(
     pool: &SqlitePool,
     plan_id: &str,
@@ -686,14 +705,14 @@ async fn leave_pause(
     at: &str,
 ) -> Result<Vec<plans_repo::PlanItemRow>, ContractError> {
     let interrupted = apply_repo::resume_run(pool, plan_id, run_id, at).await.map_err(db_err)?;
-    if !interrupted.is_empty() {
+    if !interrupted.interrupted.is_empty() {
         tracing::warn!(
             plan_id,
-            count = interrupted.len(),
+            count = interrupted.interrupted.len(),
             "resume: items with no recorded outcome marked interrupted"
         );
     }
-    plans_repo::list_plan_items(pool, plan_id).await.map_err(db_err)
+    Ok(interrupted.items)
 }
 
 // ── skip_plan_item ────────────────────────────────────────────────────────────

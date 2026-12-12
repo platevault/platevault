@@ -404,8 +404,11 @@ pub async fn pause_run(
 /// A paused plan has no executor, so an item it still reads `applying` has no
 /// owner: its move may or may not have reached the disk. The same transaction
 /// marks each such item interrupted (`failed`), never leaves it for the resumed
-/// run to cancel, and sets the counters to the item rows (astro_plan-x21gg
-/// I5, I7). Returns the interrupted item ids.
+/// run to cancel, sets the counters to the item rows (astro_plan-x21gg I5, I7;
+/// unconditionally, so counts an older build left stale are corrected, review
+/// C-3) and reads the item rows the resumed run starts from. Any failure rolls
+/// the whole transaction back, so the plan stays `paused` (review C-1). The
+/// intent checkpoint after the commit is best-effort and never fails the call.
 ///
 /// # Errors
 ///
@@ -416,7 +419,7 @@ pub async fn resume_run(
     plan_id: &str,
     run_id: &str,
     at: &str,
-) -> DbResult<Vec<String>> {
+) -> DbResult<ResumeOutcome> {
     let mut tx = pool.begin().await?;
 
     let rows = sqlx::query("UPDATE plans SET state = 'applying' WHERE id = ? AND state = 'paused'")
@@ -445,17 +448,30 @@ pub async fn resume_run(
     .await?;
 
     let interrupted = interrupt_applying_items(&mut tx, plan_id, run_id, at).await?;
-    if !interrupted.is_empty() {
-        recompute_counters(&mut tx, plan_id, run_id).await?;
-    }
+    recompute_counters(&mut tx, plan_id, run_id).await?;
+    let items: Vec<crate::repositories::plans::PlanItemRow> =
+        sqlx::query_as("SELECT * FROM plan_items WHERE plan_id = ? ORDER BY item_index ASC")
+            .bind(plan_id)
+            .fetch_all(&mut *tx)
+            .await?;
 
     tx.commit().await?;
 
     // Tier-1: resume re-enters `applying` and the executor re-runs remaining
     // items, so the same intent-durability guarantee as apply-start applies.
-    // Best-effort (see `cas_approved_to_applying`).
-    let mut conn = pool.acquire().await?;
-    if let Err(error) = checkpoint_intent(&mut conn).await {
+    // Best-effort (see `cas_approved_to_applying`): the plan already reads
+    // `applying`, so an error here must not stop the executor starting.
+    checkpoint_after_resume(pool, plan_id, run_id).await;
+
+    Ok(ResumeOutcome { interrupted, items })
+}
+
+async fn checkpoint_after_resume(pool: &SqlitePool, plan_id: &str, run_id: &str) {
+    let checkpoint = match pool.acquire().await {
+        Ok(mut conn) => checkpoint_intent(&mut conn).await,
+        Err(error) => Err(DbError::from(error)),
+    };
+    if let Err(error) = checkpoint {
         tracing::warn!(
             plan_id,
             run_id,
@@ -463,8 +479,15 @@ pub async fn resume_run(
             "resume intent checkpoint failed; intent remains durable in the WAL"
         );
     }
+}
 
-    Ok(interrupted)
+/// What [`resume_run`] committed.
+#[derive(Debug)]
+pub struct ResumeOutcome {
+    /// Items that read `applying` with no owner, now marked interrupted.
+    pub interrupted: Vec<String>,
+    /// The plan's item rows as the resume transaction left them.
+    pub items: Vec<crate::repositories::plans::PlanItemRow>,
 }
 
 // ── Per-item state transitions ────────────────────────────────────────────────
