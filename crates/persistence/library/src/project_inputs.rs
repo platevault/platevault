@@ -1376,7 +1376,70 @@ pub async fn pending_changes(conn: &mut SqliteConnection, id: Uuid) -> Result<Ve
         return Ok(Vec::new());
     }
     let Some(applied) = installed_basis(conn, id).await? else { return Ok(Vec::new()) };
-    changes_against(conn, &desired, &applied).await
+    let mut changes = changes_against(conn, &desired, &applied).await?;
+    changes.extend(corrected_since_build(conn, &desired).await?);
+    Ok(changes)
+}
+
+/// Each correction recorded on a held copy after the installed View's
+/// build read the catalog, the latest per held session and field
+/// (PREP-FR-03): the Library's change, which the View carries only after
+/// the next Apply. The build reads the catalog in the transaction that
+/// records its manifest, so a correction recorded after `created_at` is one
+/// the View doesn't carry.
+/// shortcut: compares RFC 3339 wall-clock stamps; a clock set back between
+/// the build and a correction hides that correction until the next Apply.
+async fn corrected_since_build(
+    conn: &mut SqliteConnection,
+    desired: &ProjectDesired,
+) -> Result<Vec<PendingChange>> {
+    let built: Option<String> = sqlx::query_scalar(
+        "SELECT created_at FROM view_manifests WHERE project_id = ?1 AND state = 'installed'",
+    )
+    .bind(desired.project_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(built) = built else { return Ok(Vec::new()) };
+    let built = stamp(&built)?;
+    let session_of: BTreeMap<Uuid, Uuid> = desired
+        .captures
+        .iter()
+        .flat_map(|capture| capture.copies.iter().map(|copy| (copy.asset_id, capture.session_id)))
+        .collect();
+    let ids: Vec<String> = session_of.keys().map(Uuid::to_string).collect();
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT asset_id, field, value, created_at FROM corrections \
+         WHERE asset_id IN (SELECT value FROM json_each(?1)) ORDER BY id",
+    )
+    .bind(to_json(&ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut latest: BTreeMap<(Uuid, String), Option<String>> = BTreeMap::new();
+    for (asset, field, value, created_at) in rows {
+        if stamp(&created_at)? <= built {
+            continue;
+        }
+        let Some(session) = session_of.get(&parse_uuid(&asset)?) else { continue };
+        let value = match from_json::<serde_json::Value>(&value)? {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(text) => Some(text),
+            other => Some(other.to_string()),
+        };
+        latest.insert((*session, field), value);
+    }
+    Ok(latest
+        .into_iter()
+        .map(|((session_id, field), value)| PendingChange::ValueCorrected {
+            session_id,
+            field,
+            value,
+        })
+        .collect())
+}
+
+fn stamp(text: &str) -> Result<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+        .map_err(|error| LibraryError::PersistenceFailure(format!("stamp {text}: {error}")))
 }
 
 /// The basis of the Project's installed View; `None` before its first Apply.
@@ -1991,7 +2054,8 @@ async fn discard_one(
         | PendingChange::LibraryRestored { .. }
         | PendingChange::CalibrationChanged { .. }
         | PendingChange::SessionNotReady { .. }
-        | PendingChange::SessionRegrouped { .. } => Err(LibraryError::InvalidInput(
+        | PendingChange::SessionRegrouped { .. }
+        | PendingChange::ValueCorrected { .. } => Err(LibraryError::InvalidInput(
             "a Library or calibration change is fixed at its source, not discarded on the Project"
                 .into(),
         )),

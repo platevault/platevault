@@ -119,6 +119,7 @@ export function changeSource(change: PendingChange_Serialize): ChangeSource {
     case "library_restored":
     case "session_not_ready":
     case "session_regrouped":
+    case "value_corrected":
       return "library"
     case "calibration_changed":
       return "calibration"
@@ -203,7 +204,29 @@ export function changeText(m: Messages, change: PendingChange_Serialize, session
       return m.view_blocker_not_ready({ name: sessionName(change.sessionId) })
     case "session_regrouped":
       return m.pending_session_regrouped({ session: sessionName(change.sessionId), count: change.successors.length })
+    case "value_corrected":
+      return m.pending_value_corrected({ session: sessionName(change.sessionId), field: fieldText(m, change.field), value: change.value ?? "–" })
   }
+}
+
+/** A corrected capture field by its library name; an unknown one shows as the library names it. */
+export function fieldText(m: Messages, field: string): string {
+  const label: Record<string, () => string> = {
+    object: m.run_field_target,
+    telescope: m.session_telescope,
+    camera: m.session_camera,
+    focalLengthMm: m.run_field_focal_length,
+    filter: m.run_field_filter,
+    exposureSeconds: m.run_field_exposure,
+    gain: m.session_field_gain,
+    offset: m.session_field_offset,
+    setTemperatureC: m.domain_token_set_temp,
+    equipment: m.run_field_equipment,
+    imageType: m.session_frame_type,
+    binningX: m.apply_field_binning_x,
+    binningY: m.apply_field_binning_y,
+  }
+  return label[field]?.() ?? field
 }
 
 function framesText(m: Messages, count: number): string {

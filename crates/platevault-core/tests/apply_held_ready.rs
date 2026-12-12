@@ -387,6 +387,13 @@ async fn a_resplit_held_session_stays_whole_and_apply_waits_for_every_successor(
         session_id,
         readiness: SessionReadiness::NeedsReview,
     };
+    // The correction itself, on the successor now holding the frame
+    // (PREP-FR-03).
+    let gain = PendingChange::ValueCorrected {
+        session_id: first,
+        field: "gain".into(),
+        value: Some("120.0".into()),
+    };
     for successor in &successors {
         assert_eq!(readiness(&world, *successor).await, SessionReadiness::NeedsReview);
     }
@@ -401,10 +408,11 @@ async fn a_resplit_held_session_stays_whole_and_apply_waits_for_every_successor(
         assert_eq!(&captures, keys, "{project}: no frame left the Project");
         let changes = library_changes(&world, *project, &[first, second]).await;
         assert!(changes.contains(&regrouped), "{project}: labelled: {changes:#?}");
+        assert!(changes.contains(&gain), "{project}: the corrected value: {changes:#?}");
         for successor in &successors {
             assert!(changes.contains(&needs_review(*successor)), "{project}: {changes:#?}");
         }
-        assert_eq!(changes.len(), 3, "{project}: nothing else is pending: {changes:#?}");
+        assert_eq!(changes.len(), 4, "{project}: nothing else is pending: {changes:#?}");
     }
     for ((project, lifecycle, view), (was, held)) in locked.iter().zip(&before) {
         assert_eq!(
@@ -440,7 +448,7 @@ async fn a_resplit_held_session_stays_whole_and_apply_waits_for_every_successor(
     world.catalog().discard_project_edits(other, revision).await.unwrap();
     assert_eq!(
         library_changes(&world, other, &[first, second]).await.len(),
-        3,
+        4,
         "the Library's stay"
     );
     assert_eq!(holds(&world, other).await.0, carried(&frames[1].0), "discarding keeps them");
@@ -461,7 +469,7 @@ async fn a_resplit_held_session_stays_whole_and_apply_waits_for_every_successor(
     assert_eq!(readiness(&world, second).await, SessionReadiness::NeedsReview);
     for (project, view) in &open {
         let changes = library_changes(&world, *project, &[second]).await;
-        assert_eq!(changes, [regrouped.clone(), needs_review(second)], "{project}");
+        assert_eq!(changes, [regrouped.clone(), needs_review(second), gain.clone()], "{project}");
         let was = untouched(&world, *project, view).await;
         let blockers = preview(&world, *project).await.blockers;
         assert!(blockers.contains(&not_ready(second)), "{blockers:#?}");
@@ -476,7 +484,7 @@ async fn a_resplit_held_session_stays_whole_and_apply_waits_for_every_successor(
     for ((project, _), (held, keys, lights)) in open.iter().zip(&frames) {
         assert_eq!(
             library_changes(&world, *project, &[]).await,
-            std::slice::from_ref(&regrouped),
+            [regrouped.clone(), gain.clone()],
             "{project}"
         );
         assert_eq!(apply(&world, *project).await.unwrap().outcome, Some(ApplyOutcome::Applied));
@@ -490,4 +498,40 @@ async fn a_resplit_held_session_stays_whole_and_apply_waits_for_every_successor(
         assert_eq!(&captures, keys, "{project}: no frame left the Project");
         assert_eq!(&placed_lights(&world, *project).await, lights, "{project}: none left its View");
     }
+}
+
+/// PREP-FR-03 (provisional, from VSEL-FR-12): a correction recorded on a
+/// held session after the last Apply reaches the open Project as a pending
+/// change labelled with its session and field, and the installed View keeps
+/// the earlier value until Apply.
+#[tokio::test]
+async fn a_correction_after_the_last_apply_is_a_pending_change_until_apply() {
+    let world = catalogued(ViewMode::Copies).await;
+    world.add_lights(&[sep24_frame()]).await;
+    world.hold(HA[0]).await;
+    world.hold(OIII[0]).await;
+    let ha = world.session_of(&world.captures, SEP24).await.id;
+    world.apply().await;
+    let pending =
+        || async { world.catalog().project_pending_changes(world.project).await.unwrap() };
+    assert_eq!(pending().await, Vec::<PendingChange>::new(), "applied, nothing is pending");
+    let view = world.view();
+    let was = untouched(&world, world.project, &view).await;
+
+    world.correct(SEP24, &[("offset", serde_json::json!(30.0))]).await;
+    assert_eq!(world.session_of(&world.captures, SEP24).await.id, ha, "the session stays whole");
+    let corrected = PendingChange::ValueCorrected {
+        session_id: ha,
+        field: "offset".into(),
+        value: Some("30.0".into()),
+    };
+    let changes = pending().await;
+    assert_eq!(changes, [corrected.clone()], "{changes:#?}");
+    assert_eq!(corrected.source(), ChangeSource::Library);
+    assert!(!corrected.discardable(), "a Library change is fixed at its source");
+    assert_eq!(untouched(&world, world.project, &view).await, was, "the View keeps the old value");
+
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert_eq!(pending().await, Vec::<PendingChange>::new(), "Apply carried it");
 }

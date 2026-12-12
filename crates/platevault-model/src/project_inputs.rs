@@ -812,6 +812,15 @@ pub enum PendingChange {
         session_id: Uuid,
         successors: Vec<Uuid>,
     },
+    /// A correction recorded on a held session's frames after the View was
+    /// built (PREP-FR-03): the View keeps the earlier value until Apply.
+    /// `field` is the capture field as the catalog names it, such as
+    /// `filter`; `value` is `None` when the correction clears it.
+    ValueCorrected {
+        session_id: Uuid,
+        field: String,
+        value: Option<String>,
+    },
 }
 
 impl PendingChange {
@@ -822,7 +831,8 @@ impl PendingChange {
             | Self::LibraryRestored { .. }
             | Self::CalibrationChanged { .. }
             | Self::SessionNotReady { .. }
-            | Self::SessionRegrouped { .. } => ChangeSource::Library,
+            | Self::SessionRegrouped { .. }
+            | Self::ValueCorrected { .. } => ChangeSource::Library,
             _ => ChangeSource::Project,
         }
     }

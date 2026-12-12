@@ -7554,6 +7554,7 @@
   "pending_group_panel": "Marked {name} as a mosaic panel",
   "pending_group_not_panel": "{name} is no longer a mosaic panel",
   "pending_calibration_unsettled": "{kind} of {session} needs choosing again",
+  "pending_value_corrected": "{field} of {session} corrected to {value}",
   "pending_session_regrouped": [
     {
       "declarations": [

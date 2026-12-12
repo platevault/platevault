@@ -8072,6 +8072,7 @@
   "pending_group_panel": "Marcou {name} como painel de mosaico",
   "pending_group_not_panel": "{name} não é mais um painel de mosaico",
   "pending_calibration_unsettled": "{kind} de {session} precisa ser escolhido de novo",
+  "pending_value_corrected": "{field} de {session} corrigido para {value}",
   "pending_session_regrouped": [
     {
       "declarations": [
