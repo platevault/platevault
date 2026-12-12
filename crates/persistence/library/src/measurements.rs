@@ -425,9 +425,10 @@ pub async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-/// Valid when the record measured the asset's current observation, or its
-/// digest equals the asset's recorded one with no rehash pending: the same
-/// bytes at another mtime (PIX-FR-01).
+/// Valid only when a completed hash of the asset's current bytes equals the
+/// record's digest: equal size and mtime are no proof of equal bytes, and a
+/// digest whose rehash is pending may be of earlier bytes (PIX-FR-01). Any
+/// other record stays readable as history, as Stale.
 pub fn validity(
     asset: &Asset,
     record: Option<&MeasurementRecord>,
@@ -438,9 +439,7 @@ pub fn validity(
         Some(record)
             if asset.availability != Availability::Retired
                 && record.method == *method
-                && (fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
-                    || proven_digest(asset)
-                        .is_some_and(|sha| Some(sha) == record.basis.sha256())) =>
+                && proven_digest(asset).is_some_and(|sha| Some(sha) == record.basis.sha256()) =>
         {
             RecordValidity::Valid
         }
@@ -833,16 +832,23 @@ impl Catalog {
             }
             let root = locations[&asset.location_id].path.to_path_buf()?;
             let path = root.join(asset.relative_path.relative_path()?);
-            let sha256 = asset.fingerprint.content_sha256.clone().or_else(|| {
-                recorded.get(id).and_then(|digests| {
-                    digests
-                        .iter()
-                        .find(|(fingerprint, _)| {
-                            fingerprint_matches(&asset.fingerprint, fingerprint)
-                        })
-                        .map(|(_, sha256)| sha256.clone())
+            // No digest while a rehash is pending: the stored one, and any
+            // measurement digest, may be of earlier bytes; the row is held
+            // for review instead.
+            let sha256 = if asset.verification_pending {
+                None
+            } else {
+                asset.fingerprint.content_sha256.clone().or_else(|| {
+                    recorded.get(id).and_then(|digests| {
+                        digests
+                            .iter()
+                            .find(|(fingerprint, _)| {
+                                fingerprint_matches(&asset.fingerprint, fingerprint)
+                            })
+                            .map(|(_, sha256)| sha256.clone())
+                    })
                 })
-            });
+            };
             candidates.push(ImportCandidate {
                 asset_id: *id,
                 path: NativePath::from_path(&path),

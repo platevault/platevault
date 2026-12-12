@@ -396,12 +396,23 @@ async fn frame_record_validity_follows_fingerprints_digests_methods_and_availabi
     );
     assert_eq!(records.iter().map(|basis| basis.asset.id).collect::<Vec<_>>(), ids);
     for basis in &records {
+        assert_eq!(basis.validity, RecordValidity::Stale, "valid only once the bytes rehash");
+        assert!(basis.record.is_some(), "the record stays visible");
+        assert!(!basis.queued);
+    }
+
+    // Rehashed bytes that match the record's digest read it valid.
+    for index in [0, 2] {
+        ix.catalog.verify_digest(ix.assets[index].id, DiskProbe).await.unwrap();
+    }
+    let records = ix.catalog.frame_records(&ids, &method()).await.unwrap();
+    for index in [0, 2] {
+        let basis = &records[index];
         assert_eq!(basis.validity, RecordValidity::Valid);
         let state = state(basis);
         assert_eq!(state.state, FrameStateKind::Cached);
         assert_eq!(state.verification, Some(Verification::Current));
         assert_eq!(state.values.len(), 2);
-        assert!(!basis.queued);
     }
     let bumped = ix
         .catalog
@@ -542,6 +553,8 @@ async fn one_run_runs_at_a_time_and_counters_issues_and_interruption_are_durable
     let failed = record(&ix.assets[1], next.operation_id, 1, &sha_of(&ix.path(1)), true);
     let next = ix.catalog.record_measurement(next.operation_id, &failed).await.unwrap();
     assert_eq!((next.counters.failed, next.counters.remaining), (1, 0));
+    // A failure reads as one once a rehash proves the bytes it read.
+    ix.catalog.verify_digest(ix.assets[1].id, DiskProbe).await.unwrap();
     let failed_state = state(&ix.catalog.frame_records(&ids[1..2], &method()).await.unwrap()[0]);
     assert_eq!(
         (failed_state.state, failed_state.reason.as_deref()),
@@ -899,4 +912,62 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
     let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
     assert_eq!(records[0].record.as_ref(), Some(&third), "the latest stays the record");
+    assert_ne!(Some(sha_of(&ix.path(0)).as_str()), third.basis.sha256());
+    assert_eq!(records[0].validity, RecordValidity::Stale, "equal stats never read valid");
+}
+
+/// Mark `asset` rehash pending, as a rehash run does, keeping its digest.
+async fn set_pending(ix: &Indexed, asset: Uuid, pending: bool) {
+    let url = format!("sqlite://{}", ix.fx.db.display());
+    let mut conn = sqlx::SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query("UPDATE assets SET verification_pending = ?1 WHERE id = ?2")
+        .bind(i64::from(pending))
+        .bind(asset.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+}
+
+/// PIX-FR-01, PIX-FR-06: only a completed hash of the current bytes proves a
+/// digest. Equal stats, or a digest whose rehash is pending, make no record
+/// valid and give an import candidate no digest; the record stays visible.
+#[tokio::test]
+async fn a_pending_rehash_proves_no_digest_for_validity_or_import() {
+    let ix = indexed().await;
+    let id = [ix.assets[0].id];
+    let candidate = |candidates: Vec<platevault_model::ImportCandidate>| {
+        candidates.into_iter().find(|c| c.asset_id == id[0]).unwrap().sha256
+    };
+
+    // Measured while a rehash is pending: the measurement records no digest
+    // for the asset, and the measurement-fallback digest is withheld.
+    set_pending(&ix, id[0], true).await;
+    let measured = measure(&ix, 0).await;
+    let digest = measured.basis.sha256().map(str::to_owned);
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].asset.fingerprint.content_sha256, None);
+    assert_eq!(records[0].record.as_ref(), Some(&measured), "the record stays visible");
+    assert_eq!(records[0].validity, RecordValidity::Stale);
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), None);
+
+    // No rehash pending, still no digest: equal stats alone prove nothing.
+    set_pending(&ix, id[0], false).await;
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale, "equal stats never read valid");
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), digest);
+
+    // A completed rehash matching the record proves it.
+    ix.catalog.verify_digest(id[0], DiskProbe).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].asset.fingerprint.content_sha256, digest);
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), digest);
+
+    // The stored digest while a rehash is pending.
+    set_pending(&ix, id[0], true).await;
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].asset.fingerprint.content_sha256, digest);
+    assert_eq!(records[0].record.as_ref(), Some(&measured), "kept as history");
+    assert_eq!(records[0].validity, RecordValidity::Stale);
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), None);
 }
