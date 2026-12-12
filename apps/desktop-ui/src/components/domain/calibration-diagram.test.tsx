@@ -25,6 +25,15 @@ describe("CalibrationDiagram", () => {
     expect(screen.getAllByRole("link").length).toBeGreaterThan(5)
   })
 
+  it("a calibration source with no link keeps its name as plain text", async () => {
+    const groups = DIAGRAM_ONE_GROUP.map((g) => ({ ...g, nights: g.nights.map((n) => ({ ...n, lights: n.lights.map((l) => ({ ...l, calibration: l.calibration.map((c) => ({ ...c, link: null })) })) })) }))
+    const name = groups[0]!.nights[0]!.lights[0]!.calibration.find((c) => c.source)!.source!
+    inRouter(<CalibrationDiagram groups={groups} />)
+    const el = await screen.findAllByText(say(m, name))
+    expect(el.length).toBeGreaterThan(0)
+    for (const e of el) expect(e.closest("a")).toBeNull()
+  })
+
   it("one group: no group folder", async () => {
     inRouter(<CalibrationDiagram groups={DIAGRAM_ONE_GROUP} />)
     expect(await screen.findByRole("heading", { level: 3, name: "FRA400 / ASI2600MM" })).toBeInTheDocument()

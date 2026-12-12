@@ -92,7 +92,7 @@ describe("diagramGroups", () => {
     expect(flat!.evidence!.criteria).toEqual([{ name: "optical-train", result: "unknown", lightValue: verbatim("RedCat"), calibrationValue: verbatim("–") }])
     expect(flat!.evidence!.apart).toBe(2)
     expect(dark!.choice).toEqual({ state: "pinned", by: "matching" })
-    expect(dark!.link).toEqual({ to: "/calibration", search: { master: "mst" } })
+    expect(dark!.link).toBeNull()
     expect(say(m, dark!.source!)).toBe(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 2 }))
     expect(bias!.choice).toEqual({ state: "none", by: "camera-default" })
     expect(bias!.source).toBeNull()

@@ -105,6 +105,8 @@ function CalibrationCell({ entry }: { entry: DiagramCalibration }) {
           <MasterPreview label={name} link={entry.link} master={entry.master.record} version={entry.master.version} age={entry.master.age ? say(m, entry.master.age) : null} usedBy={entry.master.usedBy} />
         ) : name && entry.link ? (
           <PlaceLink link={entry.link}>{name}</PlaceLink>
+        ) : name ? (
+          <span>{name}</span>
         ) : null}
         {entry.evidence ? <span className="text-xs text-muted-foreground">{say(m, evidenceRef(entry.kind, entry.evidence))}</span> : null}
       </dd>
