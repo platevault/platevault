@@ -96,12 +96,13 @@ the view carries no leftover review-state controls.
   not sessions whose real metadata was previously mis-parsed).
 
 ### S3 — Filter, group, and sort the session list {#S3}
-- **Do:** Use the Filter and Camera dropdowns, the Group-by control
-  (Target/Filter/Night/Camera/Month), and click a sortable column header.
-- **Expect:** Dropdown options are populated from the full, unfiltered
-  session set (picking one filter never removes the other options); the
-  active sort column exposes `aria-sort`; a "Grouped by X" hint appears
-  under the list while grouping is active.
+- **Do:** Use the Status facet (064 LIB-FR-17) and the Issues facet, the
+  Group control (No grouping, By night), and click a sortable column header.
+  The Rig facet and Group by Rig follow spec 073 (EQB-FR-01, EQB-FR-09).
+- **Expect:** Each facet option shows its count (EQB-FR-04); the active sort
+  column exposes `aria-sort`. There is no Camera dropdown and no Target,
+  Filter or Month grouping: spec 073 Q6 rules camera out as its own
+  dimension and Q7 limits equipment dimensions to the Sessions list.
 - **Expect (negative):** There is no frame-type filter — sessions are light
   frames only; calibration frames are handled on their own surface. There is
   no secondary/multi-column sort control — sort is single-column
@@ -304,3 +305,11 @@ the view carries no leftover review-state controls.
   reports zero frames, which is indistinguishable from genuinely unattributed
   frames (G4).
   Evidence: PR #1736 (da71a9c44) · by: journey-scribe (intent-gated)
+
+- **Δ8** 2026-12-12 · S3 · correction
+  S3 no longer asks for a Camera dropdown or Target, Filter, Camera and Month
+  grouping. Spec 073 (Q6 "Camera as its own dimension? No"; EQB-FR-01,
+  EQB-FR-09) replaces them with the Rig facet and Group by Rig (bead
+  astro_plan-mrzig); 064 LIB-FR-17 names the Status facets. The Rig facet is
+  not built yet; bead astro_plan-s2ppp closes on this doc change.
+  Evidence: specs/073-equipment-browse/spec.md:27,107 · by: w1
