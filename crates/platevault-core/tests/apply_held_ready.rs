@@ -535,3 +535,44 @@ async fn a_correction_after_the_last_apply_is_a_pending_change_until_apply() {
     assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
     assert_eq!(pending().await, Vec::<PendingChange>::new(), "Apply carried it");
 }
+
+/// PREP-FR-03: frames of one held session corrected to different values each
+/// keep their own value in the pending list; equal values show once.
+#[tokio::test]
+async fn frames_corrected_to_different_values_each_stay_pending() {
+    let world = catalogued(ViewMode::Copies).await;
+    world.add_lights(&[sep24_frame()]).await;
+    world.hold(HA[0]).await;
+    let ha = world.session_of(&world.captures, SEP24).await.id;
+    world.apply().await;
+    let offsets = || async {
+        let mut values: Vec<Option<String>> = world
+            .catalog()
+            .project_pending_changes(world.project)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|change| match change {
+                PendingChange::ValueCorrected { session_id, field, value }
+                    if session_id == ha && field == "offset" =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            })
+            .collect();
+        values.sort();
+        values
+    };
+    let some = |text: &str| Some(text.to_string());
+
+    world.correct(SEP24, &[("offset", serde_json::json!(30))]).await;
+    world.correct(HA[0], &[("offset", serde_json::json!(40))]).await;
+    assert_eq!(offsets().await, vec![some("30"), some("40")]);
+
+    world.correct(HA[1], &[("offset", serde_json::json!(50))]).await;
+    assert_eq!(offsets().await, vec![some("30"), some("40"), some("50")]);
+
+    world.correct(HA[1], &[("offset", serde_json::json!(30))]).await;
+    assert_eq!(offsets().await, vec![some("30"), some("40")], "equal values show once");
+}
