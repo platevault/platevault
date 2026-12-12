@@ -11,6 +11,7 @@ import type {
   ImportDuplicate,
   ReasonCode,
   LayoutMarker,
+  NativePathWire,
   NamingFrameType,
   PinState_Serialize,
   RemovableDevice,
@@ -189,4 +190,9 @@ export function duplicateText(m: Messages, duplicate: ImportDuplicate): string {
     case "at_destination":
       return m.import_duplicate_at_destination()
   }
+}
+
+/** The last segment of a picked folder: the name it suggests. */
+export function folderName(path: NativePathWire): string {
+  return path.display.split(/[\\/]/).filter(Boolean).at(-1) ?? path.display
 }
