@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use persistence_library::SessionQuery;
+use persistence_library::{SessionBrowseQuery, SessionQuery};
 use platevault_core::frame_review::FrameReview;
 use platevault_core::library::Library;
 use platevault_core::*;
@@ -32,6 +32,8 @@ use platevault_pixels::fixtures::{
     SyntheticStar, XisfImage,
 };
 use platevault_pixels::{SampleFormat as StoredFormat, Scaling as StoredScaling, StoredSamples};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection, SqliteConnection};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -268,7 +270,12 @@ impl Indexed {
         let query = SessionQuery { include_superseded: true, ..SessionQuery::default() };
         let mut sessions = Vec::new();
         for summary in catalog.list_sessions(&query).await.unwrap() {
-            sessions.push(catalog.session(summary.session.id).await.unwrap());
+            let mut detail =
+                serde_json::to_value(catalog.session(summary.session.id).await.unwrap()).unwrap();
+            // The measurement columns derive from the frame records a run
+            // adds (VSEL-FR-05); they are no library decision.
+            detail["summary"].as_object_mut().unwrap().remove("measurements");
+            sessions.push(detail);
         }
         serde_json::json!({ "assets": assets, "sessions": sessions })
     }
@@ -448,6 +455,275 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     assert_eq!(all, (1..=108).collect::<Vec<_>>());
 
     assert_eq!(indexed.library_state().await, before);
+    indexed.assert_manifest();
+}
+
+/// Mark `asset` with `quality`, as a review mark does.
+async fn mark(indexed: &Indexed, asset: Uuid, quality: Quality) {
+    let catalog = indexed.library().catalog();
+    let stored = catalog
+        .location_assets(indexed.location)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.id == asset)
+        .unwrap();
+    let expected = ExpectedAsset {
+        asset_id: stored.id,
+        decision_revision: stored.decision_revision,
+        fingerprint: stored.fingerprint.clone(),
+    };
+    catalog.set_quality(&[expected], quality, library::InventoryProbe::default()).await.unwrap();
+}
+
+/// T011 (PIX-AC-01, PIX-AC-06): measuring the 208 frames of a real Project
+/// draft leaves the draft as it was, and the Sessions quality filter and
+/// measurement columns read frame states and start no run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn measuring_a_project_draft_leaves_it_unchanged_and_the_sessions_filter_reads_states_only() {
+    let indexed = Indexed::new(|root| write_frames(root, FRAMES)).await;
+    let review = indexed.review();
+    let catalog = indexed.library().catalog();
+    let assets = indexed.assets();
+
+    // A real Project draft holding every session of the 208 frames.
+    let target = catalog
+        .save_target(
+            &TargetCandidate {
+                id: Uuid::new_v4(),
+                designation: "M 31".into(),
+                aliases: Vec::new(),
+                common_name: None,
+                object_type: "galaxy".into(),
+                coordinates: None,
+                provenance: Provenance::User,
+                provider_id: None,
+                angular_size: None,
+                catalogues: Vec::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let rig = catalog
+        .save_equipment(
+            &Equipment {
+                id: Uuid::new_v4(),
+                name: "RedCat 51".into(),
+                camera: Some("ASI2600MM".into()),
+                telescope: Some("RedCat 51".into()),
+                focal_length_mm: Some(250.0),
+                pixel_size_um: Some(3.76),
+                sensor_width_px: Some(6248),
+                sensor_height_px: Some(4176),
+                color_kind: None,
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "M31 draft".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+            rig_ids: vec![rig.id],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let sessions: Vec<Uuid> = catalog
+        .list_sessions(&SessionQuery::default())
+        .await
+        .unwrap()
+        .iter()
+        .map(|summary| summary.session.id)
+        .collect();
+    assert_eq!(sessions.len(), 4);
+    // The Project holds every session whole, as the membership writer leaves
+    // it; the synthetic frames have no calibration, so the rows are written
+    // directly (as `support/apply.rs` does), then read back as the draft.
+    let mut conn =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&indexed.database))
+            .await
+            .unwrap();
+    let group = Uuid::new_v4().to_string();
+    let project_id = project.id.to_string();
+    let at = "2026-10-12T20:00:00Z";
+    sqlx::query(
+        "INSERT INTO project_groups (id, project_id, rig_id, name, name_key, panel, origin, \
+         optics, position, created_at) VALUES (?1, ?2, ?3, 'RedCat', 'redcat', 0, 'framing', \
+         '{\"cameraId\":null,\"focalLengthMm\":\"250\",\"reducer\":null}', 0, ?4)",
+    )
+    .bind(&group)
+    .bind(&project_id)
+    .bind(rig.id.to_string())
+    .bind(at)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for id in &sessions {
+        let session = catalog.session(*id).await.unwrap();
+        let expected = ExpectedSession {
+            session_id: *id,
+            grouping_revision: session.summary.session.grouping_revision,
+            decision_revision: session.summary.session.decision_revision,
+        };
+        catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+        let session = catalog.session(*id).await.unwrap().summary.session;
+        let expected = ExpectedSession {
+            session_id: *id,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
+        };
+        catalog.confirm_equipment(&[expected], rig.id).await.unwrap();
+        sqlx::query(
+            "INSERT INTO session_reviews (session_id, grouping_revision, finished_at) \
+             SELECT id, grouping_revision, ?2 FROM sessions WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .bind(at)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let declined = PinState::Declined { origin: DeclineOrigin::User };
+        for kind in ["flat", "dark", "bias"] {
+            sqlx::query(
+                "UPDATE session_calibration_kinds SET state = ?3, pin = ?4, decided_at = ?5 \
+                 WHERE session_id = ?1 AND kind = ?2",
+            )
+            .bind(id.to_string())
+            .bind(kind)
+            .bind(declined.name())
+            .bind(serde_json::to_string(&declined).unwrap())
+            .bind(at)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+        for statement in [
+            "INSERT INTO session_calibration (session_id, generation, matching_pending, updated_at) \
+             VALUES (?1, 1, 0, ?2) ON CONFLICT (session_id) DO UPDATE SET matching_pending = 0",
+            "INSERT INTO project_sessions (project_id, session_id, group_id, placement, \
+             target_id, grouping_revision, calibration_generation, added_at) \
+             SELECT ?3, s.id, ?4, 'framing', (SELECT target_id FROM associations \
+             WHERE session_id = s.id AND kind = 'target'), s.grouping_revision, \
+             (SELECT generation FROM session_calibration WHERE session_id = s.id), ?2 \
+             FROM sessions s WHERE s.id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(id.to_string())
+                .bind(at)
+                .bind(&project_id)
+                .bind(&group)
+                .execute(&mut conn)
+                .await
+                .unwrap_or_else(|error| panic!("{statement}: {error}"));
+        }
+        for asset in catalog.session(*id).await.unwrap().assets {
+            sqlx::query(
+                "INSERT INTO project_captures (project_id, capture_key, session_id, inclusion, \
+                 basis, quality_when_added, updated_at) VALUES (?1, ?2, ?3, 'included', \
+                 'usable', '\"usable\"', ?4)",
+            )
+            .bind(&project_id)
+            .bind(asset.id.to_string())
+            .bind(id.to_string())
+            .bind(at)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO project_capture_copies (project_id, capture_key, asset_id, \
+                 decision_revision, fingerprint) VALUES (?1, ?2, ?2, CAST(?3 AS INTEGER), ?4)",
+            )
+            .bind(&project_id)
+            .bind(asset.id.to_string())
+            .bind(asset.decision_revision.to_string())
+            .bind(serde_json::to_string(&asset.fingerprint).unwrap())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::query("UPDATE projects SET revision = revision + 1 WHERE id = ?1")
+        .bind(&project_id)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+    let draft = catalog.project_desired(project.id).await.unwrap();
+    let held: BTreeSet<Uuid> = draft
+        .captures
+        .iter()
+        .flat_map(|capture| capture.copies.iter().map(|c| c.asset_id))
+        .collect();
+    assert_eq!(held, assets.iter().copied().collect::<BTreeSet<_>>(), "the draft holds 208 frames");
+
+    // Review marks come first: they decide quality, never the draft.
+    for asset in &assets[..3] {
+        mark(&indexed, *asset, Quality::Usable).await;
+    }
+    mark(&indexed, assets[60], Quality::Unusable).await;
+    let draft = catalog.project_desired(project.id).await.unwrap();
+    let before = draft.clone();
+
+    // Start over the draft's frame ids, cancel, start again and finish.
+    let draft_assets: Vec<Uuid> = held.iter().copied().collect();
+    let run = review.start_measurement(&draft_assets, &[]).await.unwrap();
+    assert_eq!(run.counters.requested, 208);
+    let mut progress = review.subscribe_measurement_progress();
+    settled_frame(&mut progress, run.operation_id).await;
+    drop(progress);
+    match review.cancel_measurement(run.operation_id).await {
+        Ok(_) | Err(LibraryError::Conflict { .. }) => {}
+        Err(error) => panic!("cancel: {error:?}"),
+    }
+    let ended = finished(review, run.operation_id).await;
+    assert!(matches!(ended.state, RunState::Canceled | RunState::Completed), "{:?}", ended.state);
+    indexed.measure_all().await;
+    let after = catalog.project_desired(project.id).await.unwrap();
+    assert_eq!(after, before, "selection, inclusions, exclusions and revision are unchanged");
+    assert_eq!(after.revision, before.revision);
+
+    // PIX-AC-06: the quality filter and measurement columns read states and
+    // start no run.
+    let runs = review.list_runs(0, 50).await.unwrap().len();
+    let browse = |quality| SessionBrowseQuery {
+        location_id: None,
+        include_superseded: false,
+        status: None,
+        rig: None,
+        with_issues: false,
+        quality,
+        search: None,
+        sort: persistence_library::SessionSort::default(),
+        group: persistence_library::SessionGroup::default(),
+        offset: 0,
+        limit: 50,
+    };
+    let all = catalog.sessions_browse(&browse(None)).await.unwrap();
+    assert_eq!(all.total, 4);
+    assert_eq!(all.facets.quality.usable, 1);
+    assert_eq!(all.facets.quality.unusable, 1);
+    assert_eq!(all.facets.quality.unreviewed, 4);
+    for row in &all.rows {
+        assert_eq!(row.measurements.stars.frames, 52, "every frame is measured");
+        assert_eq!(row.measurements.stars.median, Some(2.0));
+    }
+    let usable = catalog.sessions_browse(&browse(Some(Quality::Usable))).await.unwrap();
+    assert_eq!(usable.rows.len(), 1);
+    let counts = usable.rows[0].quality_counts;
+    assert_eq!((counts.unreviewed, counts.usable, counts.unusable), (49, 3, 0));
+    let unusable = catalog.sessions_browse(&browse(Some(Quality::Unusable))).await.unwrap();
+    assert_eq!(unusable.rows.len(), 1);
+    let counts = unusable.rows[0].quality_counts;
+    assert_eq!((counts.unreviewed, counts.usable, counts.unusable), (51, 0, 1));
+    assert_eq!(review.list_runs(0, 50).await.unwrap().len(), runs, "browsing starts no run");
+    assert_eq!(catalog.project_desired(project.id).await.unwrap(), before);
     indexed.assert_manifest();
 }
 
