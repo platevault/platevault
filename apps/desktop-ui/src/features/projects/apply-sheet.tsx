@@ -170,6 +170,19 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     const [next] = await Promise.all([preview.refetch(), readChanges()])
     adopt(next)
   }
+  // Retry takes Apply's own path: the dialog's commit settles a run and closes the sheet unless the start failed retryably again.
+  const retrying = useRef(false)
+  const retry = async () => {
+    if (retrying.current) return
+    retrying.current = true
+    try {
+      await apply.run()
+    } finally {
+      retrying.current = false
+    }
+    if (keepOpen.current) keepOpen.current = false
+    else onClose()
+  }
   const error = preview.error ? failureOf(preview.error) : null
   return (
     <FormDialog open onOpenChange={(next) => {
@@ -194,7 +207,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           />
         </Notice>
       ) : null}
-      {startFailure ? <ActionError message={m.view_apply_not_started_reason({ reason: startFailure })} onRetry={() => void apply.run()} /> : null}
+      {startFailure ? <ActionError message={m.view_apply_not_started_reason({ reason: startFailure })} onRetry={() => void retry()} /> : null}
       {error ? <ActionError message={failureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}
       {shown?.blockers.some((b) => b.blocker === "symlinks_unavailable") ? (
         <DeveloperModeNotice

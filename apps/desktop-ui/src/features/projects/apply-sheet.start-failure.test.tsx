@@ -76,4 +76,30 @@ describe("Apply sheet: a start that failed", () => {
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled()
   })
+
+  it("closes the sheet when Retry meets a failure that a second try cannot fix", async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    let applies = 0
+    mockIPC((command) => {
+      if (command === "project_apply_preview") return preview()
+      if (command === "project_inputs") return inputs
+      if (command === "project_apply") {
+        applies += 1
+        throw applies === 1 ? { code: "persistence_failure", retry: "retry", successors: [] } : { code: "not_found", retry: "none", successors: [] }
+      }
+      return null
+    })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ApplySheet header={HEADER} onClose={onClose} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled())
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await screen.findByText("Apply didn't start. PlateVault couldn't save the change.")
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(applies).toBe(2)
+  })
 })
