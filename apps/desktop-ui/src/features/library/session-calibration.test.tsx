@@ -63,6 +63,10 @@ const FLAT: PinState_Serialize = {
 
 const CLOSER_DARK = { input: { form: "master" as const, masterId: "master-dark-closer", revision: 1 }, captured: "2026-09-10", files: [], evaluation: evaluation([["gain", "compatible", "100", "100"]]) }
 
+const twin = (masterId: string) => ({ input: { form: "master" as const, masterId, revision: 1 }, captured: "2026-09-11", files: [], evaluation: evaluation([["gain", "compatible", "100", "100"]]) })
+const TWIN_A = { target: twin("aaaaaaaa-1111"), cautions: [] }
+const TWIN_B = { target: twin("bbbbbbbb-2222"), cautions: [{ caution: "rotation_warning", degrees: "4" }] }
+
 function admission(): SessionAdmission_Serialize {
   return {
     intake: { sessionId: LIGHTS, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: null, reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 },
@@ -80,7 +84,12 @@ function renderSession() {
     const id = (args as { sessionId?: string } | undefined)?.sessionId
     if (command === "library_session") return id === RAW_FLATS ? session(RAW_FLATS, "capture-v1|type=flat|night=2026-09-12@date-loc-noon|filter=Ha") : session(LIGHTS, "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300")
     if (command === "pix_session_intake") return admission()
-    if (command === "calibration_candidates") return (args as { kind: string }).kind === "dark" ? [{ target: DARK.target, cautions: [] }, { target: CLOSER_DARK, cautions: [] }] : []
+    if (command === "calibration_candidates") {
+      const kind = (args as { kind: string }).kind
+      if (kind === "dark") return [{ target: DARK.target, cautions: [] }, { target: CLOSER_DARK, cautions: [] }]
+      if (kind === "flat") return [TWIN_A, TWIN_B]
+      return []
+    }
     if (command === "calibration_better_matches") return [{ sessionId: LIGHTS, kind: "dark", pinned: DARK.target!.input, better: [{ target: CLOSER_DARK, cautions: [] }] }]
     if (command.startsWith("calibration_")) {
       writes.push({ command, args })
@@ -202,6 +211,29 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     )
   })
 
+  it("names each Choose entry apart and says a cautioned one's cautions before it is taken", async () => {
+    const { writes, user } = renderSession()
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    const name = say(m, KIND_NAME.flat)
+    rowOf(table, name).focus()
+    await user.keyboard("{Shift>}{F10}{/Shift}")
+    const menu = await screen.findByRole("menu", { name })
+    const choose = within(menu).getByRole("menuitem", { name: m.verb_choose() })
+    await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== choose; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(choose).toHaveFocus())
+    await user.keyboard("{ArrowRight}")
+    const dated = m.calibrate_master_dated({ date: formatNight("2026-09-11", true), revision: 1 })
+    const plain = await screen.findByRole("menuitem", { name: `${dated} · aaaaaaaa` })
+    const cautioned = screen.getByRole("menuitem", { name: m.calibration_choices_offer_suggested({ source: `${dated} · bbbbbbbb · ${m.calibration_caution_rotation({ degrees: "4" })}` }) })
+    expect(plain).not.toBe(cautioned)
+    await waitFor(() => expect(cautioned.closest("[role=menu]")).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== cautioned; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(cautioned).toHaveFocus())
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "flat", input: TWIN_B.target.input, expectedGeneration: 5 } }]))
+  })
+
   it("shows the cautions a suggestion was recorded with (CAL-AC-26)", async () => {
     const { user } = renderSession()
     const table = await screen.findByRole("table", { name: m.nav_calibration() })
@@ -210,6 +242,29 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name }) })
     expect(screen.getByText(m.calibration_choices_cautions())).toBeInTheDocument()
     expect(screen.getByText(`${m.calibration_caution_rotation({ degrees: "4" })}; ${m.calibration_caution_outside_nights({ count: 30 })}`)).toBeInTheDocument()
+  })
+
+  it("offers no write and reads no candidates for a session with no calibration record (generation 0)", async () => {
+    const raw = admission()
+    raw.calibration.generation = 0
+    const calls: string[] = []
+    mockIPC((command, args) => {
+      calls.push(command)
+      if (command === "library_session") return session((args as { sessionId: string }).sessionId, "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300")
+      if (command === "pix_session_intake") return raw
+      return null
+    })
+    const root = createRootRoute()
+    const tree = root.addChildren([createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={() => null} /> })])
+    const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: [`/sessions/${LIGHTS}`] }) })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    expect(within(table).queryByRole("button", { name: m.verb_confirm() })).toBeNull()
+    expect(calls.filter((c) => c.startsWith("calibration_"))).toEqual([])
   })
 
   it("offers no write on a superseded session; the evidence still opens", async () => {
