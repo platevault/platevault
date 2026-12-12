@@ -25,6 +25,7 @@
  */
 
 import { useState } from 'react';
+import { useFieldDrafts } from './useFieldDrafts';
 import { m } from '@/lib/i18n';
 import {
   SettingsSection,
@@ -39,6 +40,7 @@ import {
   DEFAULT_USABLE_ALTITUDE_DEG,
 } from '@/shared/planner/altitude-settings';
 import { ObservingSites } from './ObservingSites';
+import { LibraryCriteria } from './LibraryCriteria';
 import {
   useGuidanceParams,
   saveGuidanceParams,
@@ -78,6 +80,7 @@ export function PlannerSettings() {
   return (
     <>
       <ObservingSites />
+      <LibraryCriteria />
       <SettingsSection title={m.settings_planner_altitude_title()}>
         <SettingsRow
           label={m.settings_planner_altitude_label()}
@@ -124,7 +127,8 @@ function MoonAvoidanceSettings() {
   // Local per-cell drafts so typing feels immediate; committed on blur/Enter
   // (no Save button, matching every other settings pane's auto-persist
   // convention). Keyed by band+field so one row's edit doesn't clobber another.
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const fd = useFieldDrafts();
+  const drafts = fd.drafts;
 
   function valueFor(band: Band, field: ParamField): string {
     const key = draftKey(band, field);
@@ -132,7 +136,7 @@ function MoonAvoidanceSettings() {
   }
 
   function setDraft(band: Band, field: ParamField, raw: string) {
-    setDrafts((prev) => ({ ...prev, [draftKey(band, field)]: raw }));
+    fd.edit(draftKey(band, field), raw);
   }
 
   async function commit(band: Band, field: ParamField, raw: string) {
@@ -144,22 +148,16 @@ function MoonAvoidanceSettings() {
         : [WIDTH_MIN, WIDTH_MAX];
     if (Number.isFinite(n)) {
       const clamped = Math.max(lo, Math.min(hi, n));
+      // The field's edit counter at submit; the reply drops only that edit.
+      const mark = fd.mark(key);
       await saveGuidanceParams({
         ...params,
         [band]: { ...params[band], [field]: clamped },
       });
-      setDrafts((prev) => {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
+      fd.clearIfUnedited(key, mark);
     } else {
       // Non-numeric input: drop the draft so the field reverts to the stored value.
-      setDrafts((prev) => {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
+      fd.clear(key);
     }
   }
 
@@ -169,8 +167,9 @@ function MoonAvoidanceSettings() {
       action={
         <RestoreDefaultsBtn
           onRestore={async () => {
+            const marks = fd.markAll();
             await restoreGuidanceDefaults();
-            setDrafts({});
+            fd.clearAllUnedited(marks);
           }}
           scopeLabel={m.settings_planner_moon_avoidance_restore_scope()}
         />
