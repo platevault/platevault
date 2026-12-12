@@ -45,6 +45,7 @@ export {
   MEASUREMENT_PROGRESS_EVENT,
   NATIVE_QUIT_CONFIRM_EVENT,
   NEW_CAPTURES_EVENT,
+  REMINDER_OPEN_EVENT,
   SCAN_PROGRESS_EVENT,
 } from "../../../desktop/src/bindings/library-index"
 

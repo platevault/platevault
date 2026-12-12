@@ -368,7 +368,7 @@ pub fn on_window_event(window: &tauri::Window<Wry>, event: &WindowEvent) {
     }
 }
 
-fn show_window(app: &AppHandle<Wry>) {
+pub(crate) fn show_window(app: &AppHandle<Wry>) {
     let Some(window) = app.webview_windows().into_values().next() else {
         return;
     };

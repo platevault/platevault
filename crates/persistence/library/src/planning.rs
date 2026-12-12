@@ -250,6 +250,8 @@ impl Catalog {
     /// # Errors
     /// `NotFound` for an unknown site.
     pub async fn site(&self, id: Uuid) -> Result<ObservingSite> {
+        #[cfg(feature = "test-counters")]
+        failing_site_reads::take(id)?;
         let mut conn = self.reader().await?;
         load_site(&mut conn, id).await
     }
@@ -906,6 +908,34 @@ impl Catalog {
             delivery_row(&row)?
         });
         Ok(delivery)
+    }
+
+    /// The latest window end any identity of `target_id` at `site_id` records,
+    /// whatever its state; `None` when none is recorded. Start-up looks back
+    /// no further than it, since the run that recorded it covered every
+    /// earlier window (PLAN-FR-06).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn last_reminder_window_end(
+        &self,
+        target_id: Uuid,
+        site_id: Uuid,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut conn = self.reader().await?;
+        // Parsed, not compared as text: RFC 3339 text varies in its fraction.
+        let ends: Vec<String> = sqlx::query_scalar(
+            "SELECT window_end_utc FROM reminder_deliveries WHERE target_id = ?1 AND site_id = ?2",
+        )
+        .bind(target_id.to_string())
+        .bind(site_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut last = None;
+        for end in ends {
+            last = last.max(Some(parse_utc(&end)?));
+        }
+        Ok(last)
     }
 
     /// Delivery records, newest first; a zero `limit` reads one full page.
@@ -1577,5 +1607,72 @@ mod tests {
             (1, None, 0)
         );
         catalog.close().await.unwrap();
+    }
+}
+
+/// Test hook: fail the next reads of one site, as a catalog that cannot be
+/// read does.
+#[cfg(feature = "test-counters")]
+mod failing_site_reads {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+
+    use platevault_model::LibraryError;
+    use uuid::Uuid;
+
+    static FAILING: Mutex<Option<HashMap<Uuid, u32>>> = Mutex::new(None);
+
+    pub(super) fn arm(site: Uuid, reads: u32) {
+        FAILING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .insert(site, reads);
+    }
+
+    pub(super) fn take(site: Uuid) -> Result<(), LibraryError> {
+        let failed = {
+            let mut failing = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+            match failing.as_mut().and_then(|failing| failing.get_mut(&site)) {
+                Some(left) if *left > 0 => {
+                    *left -= 1;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !failed {
+            return Ok(());
+        }
+        Err(LibraryError::PersistenceFailure(format!("site {site} cannot be read (test)")))
+    }
+}
+
+#[cfg(feature = "test-counters")]
+impl Catalog {
+    /// Fail the next `reads` reads of site `id` with `PersistenceFailure`.
+    pub fn fail_site_reads_for_test(id: Uuid, reads: u32) {
+        failing_site_reads::arm(id, reads);
+    }
+
+    /// Stamp `target_id`'s subscription as activated at `at`, as an earlier
+    /// activation would have.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the write cannot be committed.
+    pub async fn set_subscription_activated_for_test(
+        &self,
+        target_id: Uuid,
+        at: OffsetDateTime,
+    ) -> Result<()> {
+        let at = utc_text(at)?;
+        write_txn!(self, |conn| {
+            sqlx::query("UPDATE reminder_subscriptions SET activated_at = ?2 WHERE target_id = ?1")
+                .bind(target_id.to_string())
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+        });
+        Ok(())
     }
 }

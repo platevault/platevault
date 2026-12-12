@@ -408,6 +408,8 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
+            // reminder clicks (072 PLAN-FR-06)
+            crate::library_notifier::library_reminder_open_take,
         ]
     };
 }
@@ -444,6 +446,7 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         )
         .typ::<crate::native_shell_surfaces::NativeQuitRequest>()
         .constant("IMPORT_DEVICES_EVENT", crate::commands::import_devices::IMPORT_DEVICES_EVENT)
+        .constant("REMINDER_OPEN_EVENT", crate::library_notifier::REMINDER_OPEN_EVENT)
         .commands(library_commands!(collect_commands))
 }
 
@@ -496,7 +499,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     app.manage(managed_data_directory(&data_dir));
     // Managed state holds the lock until the app exits.
     app.manage(owner);
-    let notifier = crate::library_notifier::platform_notifier();
+    // A reminder click opens a page (PLAN-FR-06); its answer is in place
+    // before the notifier, so a click that relaunched the app is kept.
+    app.manage(crate::library_notifier::ReminderOpens::default());
+    let handle = app.handle().clone();
+    let notifier = crate::library_notifier::platform_notifier(Arc::new(move |open| {
+        crate::library_notifier::open_reminder(&handle, open);
+    }));
     let clock = Arc::new(platevault_core::notifier::SystemClock);
     tauri::async_runtime::block_on(library.attach_notifier(notifier, clock))
         .map_err(|error| format!("cannot attach the reminder notifier: {error}"))?;

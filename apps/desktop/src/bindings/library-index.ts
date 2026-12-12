@@ -2394,6 +2394,18 @@ export const commands = {
 	 *  The request was already answered or never made.
 	 */
 	libraryNativeQuitAnswer: (requestId: string, confirmed: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_native_quit_answer", { requestId, confirmed })),
+	/**
+	 *  The page the last reminder click left to open, once; `None` when there is
+	 *  none.
+	 * 
+	 *  # Errors
+	 *  Never; the result is a `Result` like every library command.
+	 */
+	libraryReminderOpenTake: () => typedError<
+/**  The Targets page for tonight. */
+{ page: "targetsTonight" } | 
+/**  The reminder's Target at its site. */
+{ page: "target"; targetId: string; siteId: string } | null, ErrorResponse>(__TAURI_INVOKE("library_reminder_open_take")),
 };
 
 /* Constants */
@@ -2406,6 +2418,8 @@ export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
+
+export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
@@ -4642,7 +4656,7 @@ export type DeliveryState =
 "failed" | 
 /**  Left `sending` by an interrupted run; never sent again. */
 "uncertain" | 
-/**  The window ended while PlateVault was closed; nothing was sent. */
+/**  The window ended while `PlateVault` was closed; nothing was sent. */
 "missed";
 
 /**
@@ -9117,6 +9131,13 @@ export type ReminderLeadTime = {
 	leadMinutes: number,
 	revision: number,
 };
+
+/**  The page a clicked reminder opens. */
+export type ReminderOpen = 
+/**  The Targets page for tonight. */
+{ page: "targetsTonight" } | 
+/**  The reminder's Target at its site. */
+{ page: "target"; targetId: string; siteId: string };
 
 /**  A read-only review of reminder activation against the default site. */
 export type ReminderReview = ReminderReview_Serialize | ReminderReview_Deserialize;
