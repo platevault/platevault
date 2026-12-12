@@ -649,10 +649,13 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_library() })
       const table = await within(box).findByRole("table", { name: m.nav_sessions() })
-      // The box body spaces its children, so the session table never touches the last channel line.
-      const body = table.closest("[data-box-body]")
+      // The box body spaces its direct children, so the channel list and the session table must be two adjacent ones.
+      const body = table.closest("[data-box-body]") as HTMLElement
       expect(body).toHaveClass("space-y-3")
-      expect(body?.contains(within(box).getByText(m.coverage_captured()))).toBe(true)
+      const child = (node: Element) => [...body.children].find((c) => c.contains(node))
+      const list = child(within(box).getByText(m.coverage_captured()))
+      expect(list).toBeDefined()
+      expect(list?.nextElementSibling).toBe(child(table))
       const identity = screen.getByRole("region", { name: m.target_identity() })
       expect(within(identity).getByText(/ · ICRS$/)).toBeInTheDocument()
       expect(within(identity).queryByText(/icrs/)).toBeNull()
