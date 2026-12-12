@@ -985,6 +985,7 @@ async fn a_stopped_close_resumes_to_archived_with_its_kept_view_repointed() {
             destination: archive.id,
             sessions,
             digest: review.digest,
+            originals: ArchiveOriginals::Trash,
         }),
     };
     let stop = StopAfter(AtomicUsize::new(9));
@@ -1033,6 +1034,618 @@ async fn a_stopped_close_resumes_to_archived_with_its_kept_view_repointed() {
     );
     let after = world.library.catalog().project_desired(world.project).await.unwrap();
     assert_eq!(after.sessions, desired.sessions, "archiving changes no Project's sessions");
+}
+
+/// D-W174: Archive keeping the originals copies and verifies each file,
+/// moves its catalog record and every kept-View link to the copy, and
+/// leaves the original where it is with its bytes; nothing goes to the OS
+/// Trash. The choice is durable: a stop resumes it as Keep.
+#[tokio::test]
+async fn archive_keeping_originals_leaves_each_original_in_place() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let originals: Vec<(Uuid, std::path::PathBuf, Vec<u8>)> = review
+        .sessions
+        .iter()
+        .flat_map(|offer| &offer.files)
+        .map(|file| {
+            let path = file.from.to_path_buf().unwrap();
+            let bytes = fs::read(&path).unwrap();
+            (file.asset_id, path, bytes)
+        })
+        .collect();
+    assert_eq!(originals.len(), 4, "{review:#?}");
+    let request = close_all_with(&world, &archive, &review, ArchiveOriginals::Keep).await;
+
+    let stop = StopAfter(AtomicUsize::new(9));
+    let report = world.library.close_project(&request, trash.dyn_trash(), &stop).await.unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Closing, "{report:#?}");
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    assert_eq!(settled.len(), 1);
+    let progress = &settled[0];
+    assert!(progress.settled, "{progress:#?}");
+    assert!(progress.moves.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)));
+    assert!(progress.moves.iter().all(|step| step.repointed && step.reason.is_none()));
+    assert_eq!(progress.repointed_links.len(), 4);
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(status.lifecycle, ProjectLifecycle::Archived);
+
+    assert!(trash.moved().is_empty(), "no original went to the OS Trash");
+    for (asset, path, bytes) in &originals {
+        assert_eq!(&fs::read(path).unwrap(), bytes, "{} stays as it was", path.display());
+        assert!(!catalogued_at_source(&world, *asset).await, "the record moved to the copy");
+    }
+    let archived = world.catalog().location_assets(archive.id).await.unwrap();
+    for (asset, _, bytes) in &originals {
+        let record = archived.iter().find(|record| record.id == *asset).expect("catalogued");
+        let copy = archive_root.join(record.relative_path.relative_path().unwrap());
+        assert_eq!(&fs::read(copy).unwrap(), bytes, "the archive copy holds the bytes");
+    }
+    for link in &review.links {
+        let path = link.link.to_path_buf().unwrap();
+        assert!(reads_below(&path, &archive_root), "{} reads outside the archive", path.display());
+    }
+}
+
+/// D-W174: a Keep archive journals a Copy, which settles once each copy
+/// verifies, before the archive moves the file's record. Activity reads the
+/// archive too: the transfer stays Running while a file is still moving, and
+/// a destination refused after its copy verified is reported with its
+/// reason, never as a success. The original stays catalogued and in place.
+#[tokio::test]
+async fn a_keep_archive_refused_after_its_copy_verified_reports_it_in_activity() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all_with(&world, &archive, &review, ArchiveOriginals::Keep).await;
+    // Stops with three files archived and the last copy not yet verified.
+    let stop = StopAfter(AtomicUsize::new(21));
+    let report = world.library.close_project(&request, trash.dyn_trash(), &stop).await.unwrap();
+    let progress = report.archive.unwrap();
+    let storage = progress.storage_operation_id;
+    let last = progress.moves.last().unwrap().clone();
+    assert_eq!(last.outcome, None, "{progress:#?}");
+    assert!(!last.repointed);
+    // The last copy verifies: the journal settles, its record has not moved.
+    let operation = loop {
+        let operation =
+            world.library.step_storage_operation(storage, trash.dyn_trash()).await.unwrap();
+        if operation.state == StorageOperationState::Settled {
+            break operation;
+        }
+    };
+    assert!(operation.items.iter().all(|item| item.outcome == Some(ItemOutcome::Copied)));
+    let running = activity_row(&world, storage).await;
+    assert_eq!(running.status, OperationStatus::Running, "{running:#?}");
+    assert_eq!(running.settled_at, None);
+
+    // The archive disk is replaced before the record moves to the copy.
+    replace_folder(&archive_root);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    assert!(progress.settled, "{progress:#?}");
+    let (last, archived) = progress.moves.split_last().unwrap();
+    assert!(archived.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)));
+    assert_eq!(last.outcome, Some(ArchiveMoveOutcome::Blocked), "{last:#?}");
+    assert_eq!(
+        last.reason.as_ref().map(|reason| reason.code),
+        Some(ReasonCode::DestinationChanged)
+    );
+    assert!(!last.repointed);
+    assert!(catalogued_at_source(&world, last.file.asset_id).await, "the record stays");
+    assert!(last.file.from.to_path_buf().unwrap().exists(), "the original stays");
+    assert!(trash.moved().is_empty(), "no original went to the OS Trash");
+
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert!(row.settled_at.is_some());
+    assert_eq!(
+        row.reasons,
+        vec![
+            "1 of 4 items were copied and verified, but the archive did not take them: their \
+             record stays on the original"
+                .to_string(),
+            "The archive stopped at the archive folder: it changed or is not connected".to_string(),
+        ]
+    );
+}
+
+/// A Keep archive stopped at `stop` steps: its journal operation and the
+/// last file's move, as the stop left them.
+async fn stopped_keep_archive(
+    world: &World,
+    archive: &Location,
+    trash: &Arc<ScopedTrash>,
+    stop: usize,
+) -> (ArchiveReview, ArchiveProgress) {
+    skip_to_archive(world, trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all_with(world, archive, &review, ArchiveOriginals::Keep).await;
+    let stop = StopAfter(AtomicUsize::new(stop));
+    let report = world.library.close_project(&request, trash.dyn_trash(), &stop).await.unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Closing, "{report:#?}");
+    (review, report.archive.unwrap())
+}
+
+/// Review 2b, B1: Activity reads a Keep archive Running until its Close
+/// settles, not only its files: one read gives the journal, the moves and
+/// the Project operation. A stop after the last file archived but before
+/// Close settled stays Running; once it settles, the row ends at Close.
+#[tokio::test]
+async fn a_keep_archive_stays_running_until_its_close_settles() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    // Stops with the last record moved and every link repointed.
+    let (_, progress) = stopped_keep_archive(&world, &archive, &trash, 23).await;
+    let storage = progress.storage_operation_id;
+    let last = progress.moves.last().unwrap();
+    assert!(last.repointed && last.outcome.is_none(), "{progress:#?}");
+    assert_eq!(progress.repointed_links.len(), 4);
+    // The process stops between the last file's settle and Close's.
+    let catalog = world.catalog();
+    let journal = catalog.storage_operation(storage).await.unwrap();
+    let journal = if journal.state == StorageOperationState::Settled {
+        journal
+    } else {
+        catalog.settle_storage_operation(storage).await.unwrap()
+    };
+    catalog
+        .settle_archive_move(storage, last.seq, ArchiveMoveOutcome::Archived, None, None)
+        .await
+        .unwrap();
+    let running = activity_row(&world, storage).await;
+    assert_eq!(running.status, OperationStatus::Running, "{running:#?}");
+    assert_eq!(running.settled_at, None);
+
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    assert!(progress.settled, "{progress:#?}");
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Succeeded, "{row:#?}");
+    let at = |text: &str| {
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap()
+    };
+    assert!(
+        at(row.settled_at.as_deref().unwrap()) > at(&journal.updated_at),
+        "the row ends when Close settled, after the copy: {row:#?} {journal:#?}"
+    );
+}
+
+/// Review 2b, B2: a Keep archive refused before the last copy verified
+/// counts that file once, as not landed, and still says why: the archive
+/// folder changed.
+#[tokio::test]
+async fn a_keep_archive_refused_before_its_copy_verified_says_why() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    // Stops with three files archived and the last copy not yet verified.
+    let (_, progress) = stopped_keep_archive(&world, &archive, &trash, 21).await;
+    let storage = progress.storage_operation_id;
+    assert!(!progress.moves.last().unwrap().repointed, "{progress:#?}");
+    replace_folder(&archive_root);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let last = progress.moves.last().unwrap();
+    assert_eq!(last.outcome, Some(ArchiveMoveOutcome::Blocked), "{last:#?}");
+    assert_eq!(
+        last.reason.as_ref().map(|reason| reason.code),
+        Some(ReasonCode::DestinationChanged)
+    );
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    assert_eq!(journal.items.last().unwrap().outcome, Some(ItemOutcome::Blocked));
+
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert_eq!(
+        row.reasons,
+        [
+            "1 of 4 items did not land",
+            "The archive stopped at the archive folder: it changed or is not connected",
+        ]
+    );
+}
+
+/// Review 2b, B3: a kept View link changed outside the app is named as
+/// the link, never as the archive folder, which is intact.
+#[cfg(unix)] // The test replaces the link with std::os::unix::fs::symlink.
+#[tokio::test]
+async fn a_keep_archive_refused_at_a_changed_link_names_the_link() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    // Stops with the last record moved and its link not yet repointed.
+    let (review, progress) = stopped_keep_archive(&world, &archive, &trash, 22).await;
+    let storage = progress.storage_operation_id;
+    assert!(progress.moves.last().unwrap().repointed, "{progress:#?}");
+    let pending: Vec<_> = review
+        .links
+        .iter()
+        .filter(|link| !progress.repointed_links.iter().any(|done| done.link == link.link))
+        .collect();
+    let [pending] = pending.as_slice() else { panic!("{pending:#?} {progress:#?}") };
+    // The same target, but not the link the View recorded.
+    let path = pending.link.to_path_buf().unwrap();
+    let target = fs::read_link(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let last = progress.moves.last().unwrap();
+    assert_eq!(last.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{last:#?}");
+    assert_eq!(
+        last.reason.as_ref().map(|reason| reason.code),
+        Some(ReasonCode::DestinationChanged)
+    );
+
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert_eq!(
+        row.reasons,
+        [
+            "1 of 4 items were archived, but a kept View link to them could not be repaired",
+            "The archive stopped at a kept View link: it changed outside PlateVault",
+        ]
+    );
+}
+
+/// Review 2b, B3: a recovery whose archive folder check fails after the
+/// record moved names the folder and counts no link as unrepaired: no link
+/// refused the file.
+#[tokio::test]
+async fn a_keep_archive_folder_refused_after_its_record_moved_blames_no_link() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    let (_, progress) = stopped_keep_archive(&world, &archive, &trash, 22).await;
+    let storage = progress.storage_operation_id;
+    assert!(progress.moves.last().unwrap().repointed, "{progress:#?}");
+    replace_folder(&archive_root);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let last = progress.moves.last().unwrap();
+    assert_eq!(last.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{last:#?}");
+    assert_eq!(
+        last.reason.as_ref().map(|reason| reason.code),
+        Some(ReasonCode::DestinationChanged)
+    );
+
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert_eq!(
+        row.reasons,
+        [
+            "1 of 4 items were moved to the archive copy, but the archive stopped before it \
+             finished with them",
+            "The archive stopped at the archive folder: it changed or is not connected",
+        ]
+    );
+}
+
+/// Review 3, B1: the process stops after the journal records a folder
+/// refusal and before the move's outcome and subject land. Both commit in
+/// one transaction, so the restart refuses the file at the archive folder
+/// again, never as a copy that changed after it verified.
+#[tokio::test]
+async fn a_keep_archive_folder_refusal_survives_a_stop_between_its_records() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    // Stops with three files archived and the last copy not yet verified.
+    let (_, progress) = stopped_keep_archive(&world, &archive, &trash, 21).await;
+    let storage = progress.storage_operation_id;
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    let item = journal.items.last().unwrap();
+    // Its copy is written, unverified: only the move's own record can say
+    // the folder refused it.
+    assert!(item.written.is_some() && item.outcome.is_none(), "{item:#?}");
+    replace_folder(&archive_root);
+    // The move's outcome cannot be written: the process stops there.
+    world
+        .sql(
+            "CREATE TRIGGER stop_before_move_outcome BEFORE UPDATE ON archive_moves \
+             WHEN NEW.outcome IS NOT NULL BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+            &[],
+        )
+        .await;
+    world.reopen().await;
+    let _stopped = world.library.recover_wrap_up(trash.dyn_trash()).await;
+    world.sql("DROP TRIGGER stop_before_move_outcome", &[]).await;
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let last = progress.moves.last().unwrap();
+    assert_eq!(last.outcome, Some(ArchiveMoveOutcome::Blocked), "{last:#?}");
+
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert_eq!(
+        row.reasons,
+        [
+            "1 of 4 items did not land",
+            "The archive stopped at the archive folder: it changed or is not connected",
+        ]
+    );
+}
+
+/// Review 3, B2: with the registered root intact, a regular file where a
+/// required subfolder belongs refuses the file at the archive folder before
+/// any byte is written; it never reads as a verified copy that changed.
+#[tokio::test]
+async fn a_keep_archive_with_an_obstructed_subfolder_blames_the_folder() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let files: Vec<&ArchiveFile> = review.sessions.iter().flat_map(|offer| &offer.files).collect();
+    let folder = files.last().unwrap().to.to_path_buf().unwrap().parent().unwrap().to_path_buf();
+    assert!(folder.starts_with(&archive_root) && folder != archive_root, "{folder:?}");
+    let blocked =
+        files.iter().filter(|file| file.to.to_path_buf().unwrap().starts_with(&folder)).count();
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    fs::write(&folder, b"not a folder").unwrap();
+    let request = close_all_with(&world, &archive, &review, ArchiveOriginals::Keep).await;
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let progress = report.archive.unwrap();
+    assert!(progress.settled, "{progress:#?}");
+    let refused: Vec<_> = progress
+        .moves
+        .iter()
+        .filter(|step| step.outcome == Some(ArchiveMoveOutcome::Blocked))
+        .collect();
+    assert_eq!(refused.len(), blocked, "{progress:#?}");
+    assert!(refused.iter().all(|step| step.reason.as_ref().map(|reason| reason.code)
+        == Some(ReasonCode::DestinationChanged)));
+
+    let row = activity_row(&world, progress.storage_operation_id).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert_eq!(
+        row.reasons,
+        [
+            format!("{blocked} of 4 items did not land"),
+            "The archive stopped at the archive folder: it changed or is not connected".into(),
+        ]
+    );
+}
+
+/// Review 3, B3: Sessions > Archive has no Project operation, so a Keep
+/// archive ends when its last move settled, not when its last copy
+/// verified, even when a restart settles the moves later.
+#[tokio::test]
+async fn a_sessions_keep_archive_ends_when_its_last_move_settles() {
+    let mut world = world(ViewMode::Symlinks).await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    // A Closed Project holds no session.
+    skip_to_archive(&world, &trash).await;
+    let close = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(&world).await,
+        archive: None,
+    };
+    world.library.close_project(&close, trash.dyn_trash(), &Unattended).await.unwrap();
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+    let review = world.library.sessions_archive_review(&[oiii], archive.id).await.unwrap();
+    let selection = ArchiveSelection {
+        destination: archive.id,
+        sessions: vec![oiii],
+        digest: review.digest.clone(),
+        originals: ArchiveOriginals::Keep,
+    };
+    let stop = StopAfter(AtomicUsize::new(0));
+    let progress =
+        world.library.sessions_archive(&selection, trash.dyn_trash(), &stop).await.unwrap();
+    let storage = progress.storage_operation_id;
+    assert!(!progress.settled, "{progress:#?}");
+    // Every copy verifies: the journal settles while every move is open.
+    let journal = loop {
+        let operation =
+            world.library.step_storage_operation(storage, trash.dyn_trash()).await.unwrap();
+        if operation.state == StorageOperationState::Settled {
+            break operation;
+        }
+    };
+    assert!(journal.items.iter().all(|item| item.outcome == Some(ItemOutcome::Copied)));
+    let running = activity_row(&world, storage).await;
+    assert_eq!(running.status, OperationStatus::Running, "{running:#?}");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    assert!(progress.settled, "{progress:#?}");
+    assert!(progress.moves.iter().all(|step| step.outcome == Some(ArchiveMoveOutcome::Archived)));
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.status, OperationStatus::Succeeded, "{row:#?}");
+    let at = |text: &str| {
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap()
+    };
+    assert!(
+        at(row.settled_at.as_deref().unwrap()) > at(&journal.updated_at),
+        "the row ends when the last move settled, after the copies: {row:#?} {journal:#?}"
+    );
+}
+
+/// A Sessions > Archive Keep of OIII's two files under `control`; the
+/// Project is Closed first, so it holds no session.
+async fn sessions_keep_archive(
+    world: &World,
+    archive: &Location,
+    trash: &Arc<ScopedTrash>,
+    control: &dyn ArchiveControl,
+) -> ArchiveProgress {
+    skip_to_archive(world, trash).await;
+    let close = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(world).await,
+        archive: None,
+    };
+    world.library.close_project(&close, trash.dyn_trash(), &Unattended).await.unwrap();
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+    let review = world.library.sessions_archive_review(&[oiii], archive.id).await.unwrap();
+    let selection = ArchiveSelection {
+        destination: archive.id,
+        sessions: vec![oiii],
+        digest: review.digest.clone(),
+        originals: ArchiveOriginals::Keep,
+    };
+    world.library.sessions_archive(&selection, trash.dyn_trash(), control).await.unwrap()
+}
+
+/// [`sessions_keep_archive`] stopped before its first step.
+async fn stopped_sessions_keep_archive(
+    world: &World,
+    archive: &Location,
+    trash: &Arc<ScopedTrash>,
+) -> Uuid {
+    let stop = StopAfter(AtomicUsize::new(0));
+    let progress = sessions_keep_archive(world, archive, trash, &stop).await;
+    assert!(!progress.settled, "{progress:#?}");
+    progress.storage_operation_id
+}
+
+/// Review 4, B1: the archive root refuses every file of a Sessions > Archive
+/// Keep, which has no Project operation. The last refusal settles the
+/// storage operation in its own transaction, so a stop right after it never
+/// leaves the operation Running with every file settled, and a restart
+/// settles it with the folder's reason.
+#[tokio::test]
+async fn a_sessions_keep_archive_stopped_after_its_last_refusal_settles_on_restart() {
+    let mut world = world(ViewMode::Symlinks).await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    let storage = stopped_sessions_keep_archive(&world, &archive, &trash).await;
+    replace_folder(&archive_root);
+    // The process stops once the last refusal commits, before anything else
+    // settles the storage operation.
+    world
+        .sql(
+            "CREATE TRIGGER stop_after_last_refusal BEFORE UPDATE ON storage_operations \
+             WHEN NEW.state = 'settled' BEGIN SELECT RAISE(ABORT, 'stopped'); END",
+            &[],
+        )
+        .await;
+    world.reopen().await;
+    let _stopped = world.library.recover_wrap_up(trash.dyn_trash()).await;
+    let progress = world.catalog().archive_run(storage).await.unwrap();
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    assert!(
+        progress.moves.iter().any(|step| step.outcome.is_none())
+            || journal.state == StorageOperationState::Settled,
+        "every file settled while the operation stayed Running: {progress:#?} {journal:#?}"
+    );
+    world.sql("DROP TRIGGER stop_after_last_refusal", &[]).await;
+    world.reopen().await;
+    world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    assert_eq!(journal.state, StorageOperationState::Settled, "{journal:#?}");
+
+    let row = activity_row(&world, storage).await;
+    assert_ne!(row.status, OperationStatus::Running, "{row:#?}");
+    assert!(
+        row.reasons.iter().any(|reason| reason
+            == "The archive stopped at the archive folder: it changed or is not connected"),
+        "{row:#?}"
+    );
+}
+
+/// Review 4, B1: an archive an older build left with every file settled
+/// and its storage operation Running resumes on restart and settles.
+#[tokio::test]
+async fn a_keep_archive_left_running_with_every_file_settled_settles_on_restart() {
+    let mut world = world(ViewMode::Symlinks).await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    let storage = stopped_sessions_keep_archive(&world, &archive, &trash).await;
+    replace_folder(&archive_root);
+    world.reopen().await;
+    world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    // What an older build left: the moves and items settled, the operation not.
+    world
+        .sql(
+            "UPDATE storage_operations SET state = 'running' WHERE id = ?1",
+            &[&storage.to_string()],
+        )
+        .await;
+    assert_eq!(activity_row(&world, storage).await.status, OperationStatus::Running);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    assert_eq!(settled.len(), 1, "{settled:#?}");
+    let journal = world.catalog().storage_operation(storage).await.unwrap();
+    assert_eq!(journal.state, StorageOperationState::Settled, "{journal:#?}");
+    assert_ne!(activity_row(&world, storage).await.status, OperationStatus::Running);
+}
+
+/// Review 4, B2: the finish time is the latest settle by time, not by
+/// RFC 3339 text, whose fractional precision varies: `.12Z` sorts after
+/// `.123Z` as text.
+#[tokio::test]
+async fn a_sessions_keep_archive_ends_at_its_latest_settle_by_time() {
+    let world = world(ViewMode::Symlinks).await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    let progress = sessions_keep_archive(&world, &archive, &trash, &Unattended).await;
+    let storage = progress.storage_operation_id;
+    assert!(progress.settled, "{progress:#?}");
+    let [first, second] = progress.moves.as_slice() else { panic!("{progress:#?}") };
+    let id = storage.to_string();
+    let (first, second) = (first.seq.to_string(), second.seq.to_string());
+    world
+        .sql(
+            "UPDATE archive_move_settlements SET settled_at = '2026-01-01T05:42:00.12Z' \
+             WHERE storage_operation_id = ?1 AND seq = ?2",
+            &[&id, &first],
+        )
+        .await;
+    world
+        .sql(
+            "UPDATE archive_move_settlements SET settled_at = '2026-01-01T05:42:00.123Z' \
+             WHERE storage_operation_id = ?1 AND seq = ?2",
+            &[&id, &second],
+        )
+        .await;
+    let row = activity_row(&world, storage).await;
+    assert_eq!(row.settled_at.as_deref(), Some("2026-01-01T05:42:00.123Z"), "{row:#?}");
+}
+
+/// The Activity row of the storage operation `id`.
+async fn activity_row(world: &World, id: Uuid) -> ActivityOperation {
+    let rows = world.catalog().activity_operations(None, 0, 100).await.unwrap();
+    rows.into_iter().find(|row| row.id == id).expect("the operation is listed")
+}
+
+/// D-W174: a request without `originals` trashes them, as before.
+#[test]
+fn an_archive_selection_without_originals_trashes_them() {
+    let selection: ArchiveSelection = serde_json::from_value(serde_json::json!({
+        "destination": Uuid::nil(),
+        "sessions": [],
+        "digest": "",
+    }))
+    .unwrap();
+    assert_eq!(selection.originals, ArchiveOriginals::Trash);
 }
 
 /// STO-IMP-FR-07, D-W107, D-W129: `{target}` is the session's confirmed
@@ -1142,6 +1755,7 @@ async fn archive_refuses_a_session_another_open_project_holds() {
             destination: archive.id,
             sessions,
             digest: review.digest.clone(),
+            originals: ArchiveOriginals::Trash,
         }),
     };
 
@@ -1297,8 +1911,19 @@ fn replace_folder(root: &Path) {
     fs::create_dir(root).unwrap();
 }
 
-/// Close with Archive of every reviewed session to `archive`.
+/// Close with Archive of every reviewed session to `archive`, trashing the
+/// originals.
 async fn close_all(world: &World, archive: &Location, review: &ArchiveReview) -> CloseRequest {
+    close_all_with(world, archive, review, ArchiveOriginals::Trash).await
+}
+
+/// Close with Archive of every reviewed session to `archive`.
+async fn close_all_with(
+    world: &World,
+    archive: &Location,
+    review: &ArchiveReview,
+    originals: ArchiveOriginals,
+) -> CloseRequest {
     CloseRequest {
         project_id: world.project,
         desired_revision: revision(world).await,
@@ -1306,6 +1931,7 @@ async fn close_all(world: &World, archive: &Location, review: &ArchiveReview) ->
             destination: archive.id,
             sessions: review.sessions.iter().map(|offer| offer.session_id).collect(),
             digest: review.digest.clone(),
+            originals,
         }),
     }
 }
@@ -1478,6 +2104,35 @@ async fn archive_review_names_an_unwritable_destination_beside_a_naming_error() 
     assert_eq!(World::tree(&archive_root), Vec::<String>::new(), "nothing is written");
     let status = world.library.wrap_up_status(world.project).await.unwrap();
     assert_eq!(status.lifecycle, ProjectLifecycle::Open);
+}
+
+/// A frame whose value the template refuses holds only its own session; the
+/// other sessions of the review stay offered.
+#[tokio::test]
+async fn archive_review_holds_only_the_session_whose_frame_the_template_refuses() {
+    let world = world(ViewMode::Copies).await;
+    let refused = world.session_of(&world.captures, OIII[0]).await.id;
+    let asset = world.asset_at(&world.captures, OIII[0]).await.id.to_string();
+    world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.filter', 'CON') WHERE id = ?1",
+            &[&asset],
+        )
+        .await;
+    let (archive, _root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+
+    for offer in &review.sessions {
+        if offer.session_id == refused {
+            let hold = offer.hold.as_ref().expect("the refused frame holds its session");
+            assert!(hold.detail.starts_with("naming: "), "{hold:#?}");
+        } else {
+            assert_eq!(offer.hold, None, "{offer:#?}");
+        }
+    }
 }
 
 /// STO-FR-06/07 (C5): the destination root is checked again before each
