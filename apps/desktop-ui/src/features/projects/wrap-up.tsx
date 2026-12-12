@@ -457,7 +457,15 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
               selection={{ selected, onChange: setTicked, rowLabel: (g) => groupLabel(m, g.group) }}
               empty={m.wrapup_nothing_to_trash()}
             />
-            {data.protectedMasters.length > 0 ? <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })} /> : null}
+            {data.protectedMasters.length > 0 ? (
+              <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })}>
+                <ul>
+                  {data.protectedMasters.map((p, i) => (
+                    <li key={i}>{p.display}</li>
+                  ))}
+                </ul>
+              </Notice>
+            ) : null}
             <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashRows(m, g).length, 0)) })}</p>
             {chosen.length > 0 ? <FileReview groups={chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true }))} /> : null}
           </>

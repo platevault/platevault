@@ -354,6 +354,15 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     expect(within(dialog).getByText(m.wrapup_keeps_copy({ name: "/A/keep.fit" }))).toBeInTheDocument()
   })
 
+  it("names each protected master in the Trash step so the user can adopt it first", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    host({ project_trash_review: () => ({ ...trashReview, protectedMasters: [path("/p/Processing/masterDark_300s.xisf")] }) })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    expect(await within(dialog).findByText("/p/Processing/masterDark_300s.xisf")).toBeInTheDocument()
+  })
+
   it("keeps the files Clean up left in place, with why, after the dialog closes", async () => {
     const user = userEvent.setup()
     atStep("clean_up")
