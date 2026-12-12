@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
@@ -272,5 +272,47 @@ describe("busy dialog (astro-plan-u9k3r)", () => {
     await vi.waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"))
     expect(within(retry).getByText(m.verb_retry())).toBeInTheDocument()
     expect(screen.queryByText("Save changes now")).toBeNull()
+  })
+})
+
+/** A page button that opens the dialog from state, as New Project… does. */
+function OpenerPage() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        New Project…
+      </button>
+      {open ? (
+        <FormDialog open onOpenChange={(next) => !next && setOpen(false)} title="New Project" confirm={{ id: "create", label: "Create", kind: "primary", run: vi.fn() }}>
+          <TextField label="Name" value="" onChange={() => {}} />
+        </FormDialog>
+      ) : null}
+    </>
+  )
+}
+
+/** One press on the backdrop, as a browser sends it; `detail` is the click count. */
+function pressBackdrop(detail: number) {
+  const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]')!
+  for (const type of ["pointerDown", "mouseDown", "pointerUp", "mouseUp", "click"] as const) fireEvent[type](backdrop, { detail, button: 0 })
+}
+
+describe("FormDialog opened by a double-click", () => {
+  it("stays open: the second click of the double-click does not dismiss it", async () => {
+    const user = userEvent.setup()
+    render(<OpenerPage />)
+    await user.click(screen.getByRole("button", { name: "New Project…" }))
+    pressBackdrop(2)
+    expect(await screen.findAllByRole("dialog", { name: "New Project" })).toHaveLength(1)
+  })
+
+  it("is still dismissed by a single outside click", async () => {
+    const user = userEvent.setup()
+    render(<OpenerPage />)
+    await user.click(screen.getByRole("button", { name: "New Project…" }))
+    expect(await screen.findByRole("dialog", { name: "New Project" })).toBeInTheDocument()
+    pressBackdrop(1)
+    expect(screen.queryByRole("dialog", { name: "New Project" })).not.toBeInTheDocument()
   })
 })
