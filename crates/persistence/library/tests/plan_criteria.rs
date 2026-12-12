@@ -190,7 +190,7 @@ async fn recorded_version(db: &Path) -> i64 {
 #[tokio::test]
 async fn a_catalog_at_every_known_version_upgrades_to_the_current_one() {
     let known: Vec<i64> = KNOWN_VERSIONS.iter().map(|(version, _)| *version).collect();
-    // shortcut: 32..=35 belong to other open PRs and carry no fixture here; widen to SCHEMA_VERSION when they land.
+    // shortcut: 32..=36 belong to other open PRs and carry no fixture here; widen to SCHEMA_VERSION when they land.
     let expected: Vec<i64> = (UPGRADE_FROM..32).collect();
     assert_eq!(known, expected, "every upgradable version needs a fixture");
     for (version, _) in KNOWN_VERSIONS {

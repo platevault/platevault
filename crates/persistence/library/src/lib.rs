@@ -137,17 +137,17 @@ const SCHEMA: &str = schema_modules![
 /// night: a version 31 catalog is upgraded to it
 /// (`planning::upgrade_from_31`), its marks not carried into any night's
 /// plan.
-/// Version 37 makes the plan global, as PLAN-TGT-FR-18 rules: a Target is
+/// Version 38 makes the plan global, as PLAN-TGT-FR-18 rules: a Target is
 /// planned or not, whatever the night. `target_plan` and `target_plan_members`
 /// replace the per-night tables, and a version 32 catalog is upgraded to it
-/// (`planning::upgrade_from_36`) with every Target any night's plan held.
+/// (`planning::upgrade_from_37`) with every Target any night's plan held.
 /// Every schema change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2878,9 +2878,9 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
-        // shortcut: 32..=35 are held by other open PRs; no-ops here, replaced by theirs on merge.
-        32..=35 => {}
-        36 => planning::upgrade_from_36(conn).await?,
+        // shortcut: 32..=36 are held by other open PRs; no-ops here, replaced by theirs on merge.
+        32..=36 => {}
+        37 => planning::upgrade_from_37(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
