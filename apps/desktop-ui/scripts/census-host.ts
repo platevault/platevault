@@ -144,6 +144,7 @@ const ADMISSION: SessionAdmission_Serialize = {
   intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 6, changedFrames: 0 },
   calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
   health: { bias: "intact", dark: "intact", flat: "intact" },
+  offline: [],
   blockers: [{ blocker: "not_ready", readiness: "needs_review" }],
 }
 

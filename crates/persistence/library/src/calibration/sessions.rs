@@ -1588,6 +1588,19 @@ async fn write_kind(
 /// # Errors
 /// `PersistenceFailure` for a corrupt record.
 pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Result<PinHealth> {
+    Ok(pin_observation(conn, target).await?.0)
+}
+
+/// A pin's health and whether any of its files sits on an offline drive.
+/// Offline is carried apart from health: an offline file makes no claim on
+/// integrity, so a pin that reads intact can still be offline.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn pin_observation(
+    conn: &mut SqliteConnection,
+    target: &PinTarget,
+) -> Result<(PinHealth, bool)> {
     let observed: Vec<(Option<Asset>, &PinnedFile)> = match target.input {
         InputRef::RawSet { .. } => {
             let ids: BTreeSet<Uuid> =
@@ -1602,9 +1615,9 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
         }
         InputRef::Master { master_id, .. } => {
             let Some(copy) = master_copy(conn, master_id).await? else {
-                return Ok(PinHealth::Missing);
+                return Ok((PinHealth::Missing, false));
             };
-            let Some(file) = target.files.first() else { return Ok(PinHealth::Missing) };
+            let Some(file) = target.files.first() else { return Ok((PinHealth::Missing, false)) };
             match copy {
                 Some(asset) => vec![(Some(asset), file)],
                 None => Vec::new(),
@@ -1612,7 +1625,9 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
         }
     };
     let mut health = PinHealth::Intact;
+    let mut offline = false;
     for (asset, file) in observed {
+        offline |= asset.as_ref().is_some_and(|a| a.availability == Availability::Offline);
         let file_health = match asset {
             None => PinHealth::Missing,
             Some(asset) => match asset.availability {
@@ -1634,7 +1649,7 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
             (PinHealth::Intact, PinHealth::Intact) => PinHealth::Intact,
         };
     }
-    Ok(health)
+    Ok((health, offline))
 }
 
 /// A pinned master's library copy as a scan last observed it: `None` when
@@ -1659,6 +1674,24 @@ async fn master_copy(
     let Some(asset) = asset else { return Ok(Some(None)) };
     let ids = BTreeSet::from([parse_uuid(&asset)?]);
     Ok(Some(load_assets(conn, &ids).await?.into_iter().next()))
+}
+
+/// The pinned kinds with a file on an offline drive, in kind order.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn read_offline(
+    conn: &mut SqliteConnection,
+    calibration: &SessionCalibration,
+) -> Result<Vec<InputKind>> {
+    let mut offline = Vec::new();
+    for kind in [InputKind::Bias, InputKind::Dark, InputKind::Flat] {
+        let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
+        if pin_observation(conn, target).await?.1 {
+            offline.push(kind);
+        }
+    }
+    Ok(offline)
 }
 
 /// Each pinned kind's health.

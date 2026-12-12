@@ -30,8 +30,8 @@ use std::path::Path;
 use persistence_library::{Catalog, InputQuery, SessionFilter, SessionQuery};
 use platevault_model::{
     counts_as_confirmed, AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState,
-    EvidenceItem, ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
-    ProjectOperationKind, Quality, SessionReadiness,
+    Availability, EvidenceItem, ExpectedAsset, InputKind, LocationRole, PinHealth, PinState,
+    ProjectLifecycle, ProjectOperationKind, Quality, SessionReadiness,
 };
 use project_state_support::{ha_frames, world, World};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -452,6 +452,24 @@ async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::Pa
         .await
         .unwrap();
     (flats, root)
+}
+
+/// A pinned flat on an unplugged drive reads intact for health and is named
+/// offline beside it, so the diagram can show Offline instead of Pinned.
+#[tokio::test]
+async fn a_pinned_flat_on_an_offline_drive_is_named_offline() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let before = catalog.session_admission(session).await.unwrap();
+    assert!(before.offline.is_empty(), "an online pin is not offline");
+    catalog.mark_location_unavailable(flats.id, Availability::Offline, "unplugged").await.unwrap();
+    let admission = catalog.session_admission(session).await.unwrap();
+    assert!(matches!(admission.calibration.flat, PinState::Pinned { .. }), "the pin stays");
+    assert_eq!(admission.health.flat, PinHealth::Intact);
+    assert_eq!(admission.offline, vec![InputKind::Flat]);
 }
 
 /// D-W113, LIB-FR-23: a settled session whose pinned flat changed or went

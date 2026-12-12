@@ -130,6 +130,7 @@ function admission(): SessionAdmission_Serialize {
       bias: { state: "declined", origin: "user" },
     } as unknown as SessionAdmission_Serialize["calibration"],
     health: { dark: "intact", flat: "intact", bias: "intact" },
+    offline: [],
     blockers: [],
   }
 }
@@ -155,6 +156,23 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
     expect(screen.getByText(m.calibration_no_bias())).toBeInTheDocument()
     expect(sent("pix_session_intake")).toEqual([{ command: "pix_session_intake", args: { sessionId: S1 } }])
+  })
+
+  it("reads a pinned master on an offline drive as Offline through intake, with no Retry", async () => {
+    host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => ({ ...admission(), offline: ["dark"] }) })
+    renderView()
+    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findAllByText(m.status_offline())).toHaveLength(1)
+    expect(screen.queryByText(m.calibration_pin_read_failed())).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
+  })
+
+  it("reads a pinned master on an online drive as pinned, not Offline", async () => {
+    host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
+    renderView()
+    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
+    expect(screen.queryByText(m.status_offline())).not.toBeInTheDocument()
   })
 
   it("reads a session whose pins could not be read as a read failure, never as Waiting or Offline", async () => {

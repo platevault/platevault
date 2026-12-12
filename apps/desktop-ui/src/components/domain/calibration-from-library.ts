@@ -86,7 +86,9 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
   // A pin read that failed reads as a read failure, never waiting or offline: the library may hold a pin the diagram could not read.
   if (!admission) return unreadable ? { ...waiting, health: "read-failed" } : waiting
   const pin = admission.calibration[kind]
-  const health = HEALTH[admission.health[kind]]
+  // A file on an offline drive makes no claim on integrity (it reads intact), so offline is read beside health and beats a pin that reads ok.
+  const stored = HEALTH[admission.health[kind]]
+  const health = stored === "ok" && admission.offline.includes(kind) ? "unreadable" : stored
   if (pin.state === "unresolved") return { ...waiting, health }
   if (pin.state === "declined") return { ...waiting, choice: { state: "none", by: pin.origin === "camera_default" ? "camera-default" : "user" }, health }
   const source = sourceOf(pin.target.input)

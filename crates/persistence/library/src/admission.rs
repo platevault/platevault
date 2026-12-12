@@ -72,8 +72,9 @@ pub async fn read_admission(
     let intake = read_intake(conn, session_id).await?;
     let calibration = read_calibration(conn, session_id).await?;
     let health = calibration::read_health(conn, &calibration).await?;
+    let offline = calibration::read_offline(conn, &calibration).await?;
     let blockers = session_blockers(&intake, &calibration);
-    Ok(SessionAdmission { intake, calibration, health, blockers })
+    Ok(SessionAdmission { intake, calibration, health, offline, blockers })
 }
 
 /// The admission rule inside the caller's transaction. A membership writer
