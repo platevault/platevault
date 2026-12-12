@@ -1499,7 +1499,7 @@
       }
     }
   ],
-  "wrapup_refused": "refused",
+  "wrapup_refused": "Refused",
   "wrapup_archive_title": "Archive",
   "wrapup_archive_confirm_title": "Archive {name}?",
   "wrapup_archive_change": [
