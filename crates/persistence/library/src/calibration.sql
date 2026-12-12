@@ -51,6 +51,19 @@ CREATE TABLE IF NOT EXISTS adopted_masters (
 CREATE INDEX IF NOT EXISTS adopted_masters_source ON adopted_masters (source_asset_id)
     WHERE source_asset_id IS NOT NULL;
 
+-- Dated versions of a library master (CAL-FR-14): each row makes an adopted
+-- master a version of the record `master_id`, which is never itself a
+-- version. A master in no row is a record of one version. Pins name the
+-- version, so adding one moves no session.
+CREATE TABLE IF NOT EXISTS adopted_master_versions (
+    version_id TEXT PRIMARY KEY NOT NULL REFERENCES adopted_masters (id),
+    master_id TEXT NOT NULL REFERENCES adopted_masters (id),
+    added_at TEXT NOT NULL,
+    CHECK (version_id <> master_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS adopted_master_versions_master
+    ON adopted_master_versions (master_id);
+
 -- One confirmation of a review; each lifecycle phase commits before the next
 -- file effect. At most one operation of a review runs at a time.
 CREATE TABLE IF NOT EXISTS adoption_operations (

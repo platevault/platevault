@@ -1,5 +1,7 @@
 # Feature Specification: Processing Artifact Observation
 
+> **Status: Superseded** by spec 063 D-W98 and D-W94, restated as spec 070 RES-FR-01 (2026-12-11). See specs/070-results-reuse/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **See Spec 032**: UI implementation of this feature must follow
 > [Spec 032 — Design V4](../032-design-v4-implementation/spec.md), the current UI
 > truth, for layout, navigation, and component patterns. Spec 030 (UI Audit &
