@@ -67,6 +67,11 @@
 //!
 //! `--full`: the popular families plus `ACO` and `APG`, keeping "other" rows.
 //!
+//! `--overrides <file>` (default `assets/seed/seed-overrides.json`) holds
+//! curated values, keyed by SIMBAD oid with a cited source, applied after the
+//! TAP data so they win over it and survive a rebuild. Today it carries the
+//! angular size of objects SIMBAD gives no `galdim` (NGC 7000, IC 5070).
+//!
 //! `--generated-at <RFC 3339>` pins the recorded build time (default: now;
 //! a replay reuses the transcript's).
 
@@ -189,7 +194,7 @@ struct SeedRow {
     aliases: Vec<SeedAlias>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct AngularSize {
     major_arcmin: f64,
     minor_arcmin: Option<f64>,
@@ -228,6 +233,29 @@ struct ManifestSource {
     responses_sha256: String,
     /// SHA-256 of the `--record` transcript JSON this build wrote or replayed.
     transcript_sha256: String,
+    /// SHA-256 of the curated overrides file applied after the TAP data.
+    overrides_sha256: String,
+}
+
+/// Curated corrections applied after the TAP data (`--overrides`). Each one
+/// names its object by SIMBAD oid and cites the published source of its value.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Overrides {
+    #[serde(rename = "_comment")]
+    _comment: Option<String>,
+    overrides: Vec<Override>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Override {
+    simbad_oid: i64,
+    /// The seed's primary designation; a mismatch means the oid drifted.
+    designation: String,
+    angular_size: AngularSize,
+    /// Citation for the curated value.
+    source: String,
 }
 
 /// Every query and response of one build, replayable offline.
@@ -319,6 +347,7 @@ struct Options {
     generated_at: Option<String>,
     record: Option<String>,
     replay: Option<String>,
+    overrides: String,
 }
 
 fn main() {
@@ -330,6 +359,7 @@ fn main() {
         generated_at: None,
         record: None,
         replay: None,
+        overrides: String::from("assets/seed/seed-overrides.json"),
     };
     let mut i = 0;
     while i < args.len() {
@@ -350,6 +380,7 @@ fn main() {
             "--generated-at" => options.generated_at = Some(value()),
             "--record" => options.record = Some(value()),
             "--replay" => options.replay = Some(value()),
+            "--overrides" => options.overrides = value(),
             "--slice" => options.mode = Mode::Slice,
             "--popular" => options.mode = Mode::Popular,
             "--full" => options.mode = Mode::Full,
@@ -397,9 +428,14 @@ fn run(mut options: Options) -> Result<(), BoxError> {
         }
         None => Tap::live()?,
     };
+    let overrides_bytes = std::fs::read(&options.overrides)
+        .map_err(|e| format!("reading overrides {}: {e}", options.overrides))?;
+    let overrides: Overrides = serde_json::from_slice(&overrides_bytes)?;
     let generated_at = options.generated_at.clone().unwrap_or_else(Timestamp::now_iso);
     let mode = options.mode;
-    let Pulled { caldwell, entries, like_patterns } = pull(&mut tap, mode, options.ngc_slice)?;
+    let Pulled { caldwell, mut entries, like_patterns } = pull(&mut tap, mode, options.ngc_slice)?;
+    let applied = apply_overrides(&mut entries, &overrides.overrides, mode)?;
+    eprintln!("applied {applied} curated overrides from {}", options.overrides);
 
     let document = SeedDocument {
         version: FORMAT_VERSION,
@@ -448,6 +484,7 @@ fn run(mut options: Options) -> Result<(), BoxError> {
             queries_sha256: digest_all(transcript.exchanges.iter().map(|e| e.query.as_str())),
             responses_sha256: digest_all(transcript.exchanges.iter().map(|e| e.response.as_str())),
             transcript_sha256: hex::encode(Sha256::digest(&transcript_json)),
+            overrides_sha256: hex::encode(Sha256::digest(&overrides_bytes)),
         },
     };
     let mut manifest_json = serde_json::to_string_pretty(&manifest)?;
@@ -551,6 +588,45 @@ fn pull(tap: &mut Tap, mode: Mode, ngc_slice: u32) -> Result<Pulled, BoxError> {
         a.primary_designation.cmp(&b.primary_designation).then(a.simbad_oid.cmp(&b.simbad_oid))
     });
     Ok(Pulled { caldwell, entries, like_patterns })
+}
+
+/// Replace each overridden entry's angular size with its curated value, so
+/// the curated value wins over (and survives a rebuild from) the TAP data.
+/// An override whose oid is absent fails the build, except in the `--slice`
+/// smoke build, which pulls only part of the catalogue.
+fn apply_overrides(
+    entries: &mut [SeedRow],
+    overrides: &[Override],
+    mode: Mode,
+) -> Result<usize, BoxError> {
+    let mut applied = 0;
+    for o in overrides {
+        if o.source.trim().is_empty() {
+            return Err(format!("override for oid {} cites no source", o.simbad_oid).into());
+        }
+        match entries.iter_mut().find(|e| e.simbad_oid == Some(o.simbad_oid)) {
+            Some(entry) if entry.primary_designation != o.designation => {
+                return Err(format!(
+                    "override for oid {} names {}, but the seed names it {}",
+                    o.simbad_oid, o.designation, entry.primary_designation
+                )
+                .into());
+            }
+            Some(entry) => {
+                entry.angular_size = Some(o.angular_size);
+                applied += 1;
+            }
+            None if mode == Mode::Slice => {}
+            None => {
+                return Err(format!(
+                    "override for oid {} ({}) matches no seed entry",
+                    o.simbad_oid, o.designation
+                )
+                .into());
+            }
+        }
+    }
+    Ok(applied)
 }
 
 /// The SIMBAD identifier for a Caldwell number. The committed map uses
@@ -754,5 +830,81 @@ mod tap_url_tests {
             ]
         );
         assert!(url.as_str().starts_with(TAP_ENDPOINT));
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+
+    const SEED_JSON: &str = include_str!("../../../../assets/seed/seed.json");
+    const OVERRIDES_JSON: &[u8] = include_bytes!("../../../../assets/seed/seed-overrides.json");
+
+    fn row(oid: i64, designation: &str, angular_size: Option<AngularSize>) -> SeedRow {
+        SeedRow {
+            simbad_oid: Some(oid),
+            primary_designation: designation.to_owned(),
+            common_name: None,
+            object_type: ObjectType::EmissionNebula,
+            ra_deg: 0.0,
+            dec_deg: 0.0,
+            v_mag: None,
+            angular_size,
+            aliases: Vec::new(),
+        }
+    }
+
+    fn committed() -> Vec<Override> {
+        serde_json::from_slice::<Overrides>(OVERRIDES_JSON).expect("overrides parse").overrides
+    }
+
+    #[test]
+    fn override_wins_over_the_tap_value() {
+        let tap_size =
+            AngularSize { major_arcmin: 5.0, minor_arcmin: Some(4.0), pa_deg: Some(10.0) };
+        let mut entries = vec![row(59950, "NGC 7000", Some(tap_size)), row(58096, "IC 5070", None)];
+        assert_eq!(apply_overrides(&mut entries, &committed(), Mode::Popular).unwrap(), 2);
+        let size = entries[0].angular_size.unwrap();
+        assert_eq!((size.major_arcmin, size.minor_arcmin, size.pa_deg), (120.0, Some(100.0), None));
+        let size = entries[1].angular_size.unwrap();
+        assert_eq!((size.major_arcmin, size.minor_arcmin, size.pa_deg), (60.0, Some(50.0), None));
+    }
+
+    #[test]
+    fn override_drift_fails_the_build() {
+        let mut renamed = vec![row(59950, "NGC 7001", None), row(58096, "IC 5070", None)];
+        assert!(apply_overrides(&mut renamed, &committed(), Mode::Popular).is_err());
+        let mut missing = vec![row(59950, "NGC 7000", None)];
+        assert!(apply_overrides(&mut missing, &committed(), Mode::Popular).is_err());
+        assert_eq!(apply_overrides(&mut missing, &committed(), Mode::Slice).unwrap(), 1);
+    }
+
+    /// The committed seed holds each override exactly as the builder writes it,
+    /// so a rebuild reproduces these bytes.
+    #[test]
+    fn committed_seed_carries_each_override_as_built() {
+        for o in committed() {
+            let mut entries = vec![row(o.simbad_oid, &o.designation, None)];
+            apply_overrides(&mut entries, std::slice::from_ref(&o), Mode::Popular).unwrap();
+            let doc = SeedDocument {
+                version: FORMAT_VERSION,
+                generated_at: String::new(),
+                source: String::new(),
+                caldwell: Vec::new(),
+                entries,
+            };
+            let json = serde_json::to_string_pretty(&doc).unwrap();
+            let start = json.find("      \"angular_size\"").unwrap();
+            let block = &json[start..start + json[start..].find("},").unwrap() + 2];
+            let at = SEED_JSON
+                .find(&format!("\"simbad_oid\": {},", o.simbad_oid))
+                .unwrap_or_else(|| panic!("oid {} in seed", o.simbad_oid));
+            let entry_end = at + SEED_JSON[at..].find("\"aliases\"").unwrap();
+            assert!(
+                SEED_JSON[at..entry_end].contains(block),
+                "{} not as built:\n{block}",
+                o.designation
+            );
+        }
     }
 }
