@@ -23,7 +23,7 @@ import { CalibrationChoices, type CalibrationChoiceRow, type CalibrationOffer, c
 import { HEALTH, cautionRefs, evidenceOf, sourceName, sourceOf } from "@/components/domain/calibration-from-library"
 import { type CalibrationChoice, type CalibrationSource, PIN_KINDS, type PinKind, type SessionKind } from "@/components/domain/calibration-model"
 import { keyParts, sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
-import { type MessageRef, type Messages, msg, verbatim } from "@/lib/i18n"
+import { type MessageRef, type Messages, joinRefs, msg, verbatim } from "@/lib/i18n"
 import { homeWrite } from "./queries"
 
 /** What matching offers each kind of this session, and the inputs ranked above its pins. */
@@ -46,17 +46,24 @@ function sameSource(a: CalibrationSource, b: CalibrationSource): boolean {
 
 const inputKey = (input: InputRef) => (input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw:${input.sessionId}:${input.groupingRevision}`)
 
-/** What Choose ▸ offers a kind: every input matching offers but the one pinned. */
+/** What Choose ▸ offers a kind: every input matching offers but the one pinned. Each names its cautions, so a cautioned choice is taken knowingly; two that would read the same also name their master. */
 function offerChoices(kind: PinKind, pinned: InputRef | null, candidates: readonly MatchOffer_Serialize[], night: string | null, rawName: (sessionId: string) => MessageRef): CalibrationOffer[] {
-  return candidates
-    .filter((offer) => pinned === null || !sameInput(offer.target.input, pinned))
-    .map((offer) => ({
-      key: inputKey(offer.target.input),
-      source: sourceOf(offer.target.input),
-      label: sourceName(offer.target, rawName),
+  const kept = candidates.filter((offer) => pinned === null || !sameInput(offer.target.input, pinned))
+  const named = kept.map((offer) => sourceName(offer.target, rawName))
+  const seen = named.map((name) => JSON.stringify(name))
+  return kept.map((offer, i) => {
+    const input = offer.target.input
+    const cautions = cautionRefs(kind, offer.cautions)
+    const twin = seen.filter((s) => s === seen[i]).length > 1 && input.form === "master"
+    const name = twin ? joinRefs([named[i]!, verbatim(input.masterId.slice(0, 8))], " · ") : named[i]!
+    return {
+      key: inputKey(input),
+      source: sourceOf(input),
+      label: cautions.length > 0 ? joinRefs([name, ...cautions], " · ") : name,
       verdict: offer.cautions.length === 0 ? "pin" : "suggest",
-      evidence: { ...evidenceOf(offer.target, night), cautions: cautionRefs(kind, offer.cautions) },
-    }))
+      evidence: { ...evidenceOf(offer.target, night), cautions },
+    }
+  })
 }
 
 /** Whether the ranking places another input above the kind's pin: a passive hint (CAL-FR-25). */
@@ -113,7 +120,8 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
   const m = useMessages()
   const client = useQueryClient()
   const sessionId = session.detail.summary.session.id
-  const changeable = !admission.intake.superseded && session.detail.summary.availability !== "trashed"
+  // A session with no calibration record (a raw calibration set) reads generation 0: it takes no write and has nothing to match.
+  const changeable = !admission.intake.superseded && session.detail.summary.availability !== "trashed" && admission.calibration.generation > 0
   const candidates = useQueries({ queries: PIN_KINDS.map((kind) => ({ ...libraryQuery("calibrationCandidates", sessionId, kind), enabled: changeable })) })
   const better = useQuery({ ...libraryQuery("calibrationBetterMatches"), enabled: changeable })
   const offers: SessionCalibrationOffers = {
