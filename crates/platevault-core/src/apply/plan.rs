@@ -22,7 +22,7 @@
 //! the same settings use different versions, every one of those goes into
 //! the night folders of the lights that use it. A dark the installed View
 //! already holds in the gain and offset folder of the layout before the
-//! exposure part keeps that folder while its assignment is unchanged, so a
+//! exposure part keeps that folder, which holds exactly its pin, so a
 //! stacking project that saved its path still finds it (PREP-FR-19). In
 //! Copies mode a file placed twice is two copies of its original, never a
 //! hard link (D-W81).
@@ -380,8 +380,9 @@ struct SessionFolders {
 }
 
 /// Each lit session's folders, in `lit` order. A session whose dark pin
-/// is exactly the files `installed` holds in the dark folder of the layout
-/// before the exposure part keeps that folder (PREP-FR-19).
+/// shares files with what `installed` holds in the dark folder of the
+/// layout before the exposure part keeps that folder, rebuilt to hold
+/// exactly its pin, as [`kept_dark_folders`] decides (PREP-FR-19).
 fn session_folders(
     basis: &ProjectBasis,
     metadata: &BTreeMap<Uuid, CaptureMetadata>,
@@ -394,6 +395,7 @@ fn session_folders(
     let per_night = |kind: InputKind| per_night_calibration(&names, lit, kind);
     let (dark_per_night, bias_per_night) = (per_night(InputKind::Dark), per_night(InputKind::Bias));
     let mut all = Vec::with_capacity(lit.len());
+    let mut earlier_darks = Vec::with_capacity(lit.len());
     for (index, (group, session, settings)) in lit.iter().enumerate() {
         let group_folder = names.group_folders.get(&group.id).cloned().flatten();
         let group_root: PathBuf = group_folder.clone().map(PathBuf::from).unwrap_or_default();
@@ -415,21 +417,26 @@ fn session_folders(
             let mut earlier = target.clone();
             target.extend(names.calibration_folder(settings, kind));
             earlier.extend(names.calibration_folder(settings, InputKind::Bias));
-            let pin = session.calibration.kind(kind);
-            if kind == InputKind::Dark && installed_in(&installed, pin, kind, &earlier) {
-                return (earlier, placed);
-            }
-            (target, placed)
+            (target, earlier, placed)
         };
+        let (darks, earlier, placed) = calibration(&dark_per_night, "Darks", InputKind::Dark);
+        let (bias, _, bias_placed) = calibration(&bias_per_night, "Bias", InputKind::Bias);
+        earlier_darks.push((earlier, pinned(session.calibration.kind(InputKind::Dark))));
         all.push(SessionFolders {
             group: group_folder,
             night,
             filter: names.filter(settings),
             lights,
             flats,
-            darks: calibration(&dark_per_night, "Darks", InputKind::Dark),
-            bias: calibration(&bias_per_night, "Bias", InputKind::Bias),
+            darks: (darks, placed),
+            bias: (bias, bias_placed),
         });
+    }
+    let keep = kept_dark_folders(&installed, &earlier_darks);
+    for ((folders, (earlier, _)), keep) in all.iter_mut().zip(earlier_darks).zip(keep) {
+        if keep {
+            folders.darks.0 = earlier;
+        }
     }
     Ok(all)
 }
@@ -602,26 +609,62 @@ fn installed_folders(installed: Option<&ViewManifest>) -> HashMap<PathBuf, HashS
     folders
 }
 
-/// Whether `installed` holds exactly the files of `pin` in `folder`: a pin
-/// that dropped or gained a file there takes a folder of its own, so the
-/// kept folder never holds a file the pin no longer names.
-fn installed_in(
-    installed: &HashMap<PathBuf, HashSet<EntrySource>>,
-    pin: &SettledPin,
-    kind: InputKind,
-    folder: &Path,
-) -> bool {
-    let Some(target) = pin.target() else { return false };
-    let pinned: HashSet<EntrySource> = target
+/// The dark entry sources `pin` places.
+fn pinned(pin: &SettledPin) -> HashSet<EntrySource> {
+    let Some(target) = pin.target() else { return HashSet::new() };
+    target
         .files
         .iter()
-        .filter_map(|file| entry_of(target, file, kind))
+        .filter_map(|file| entry_of(target, file, InputKind::Dark))
         .map(|(source, _, _)| source)
-        .collect();
-    let Some(held) = installed.get(folder) else { return false };
-    let held: HashSet<EntrySource> =
-        held.iter().filter(|source| source.calibration_kind() == Some(kind)).copied().collect();
-    !pinned.is_empty() && pinned == held
+        .collect()
+}
+
+/// Which sessions keep the dark folder `installed` gave them, by session.
+/// Each session is its folder of the layout before the exposure part and
+/// the darks its pin places. Of the sessions whose pin shares a file with
+/// what `installed` holds in that folder, those whose pin is exactly those
+/// files keep it; with none such, they all keep it when they pin the same
+/// files, which the folder is rebuilt to hold. Any other session takes a
+/// folder of its own, so a kept folder holds exactly the pin of every
+/// session that reads it and Siril links no dropped dark.
+fn kept_dark_folders(
+    installed: &HashMap<PathBuf, HashSet<EntrySource>>,
+    sessions: &[(PathBuf, HashSet<EntrySource>)],
+) -> Vec<bool> {
+    let held = |folder: &Path| -> Option<HashSet<EntrySource>> {
+        let held: HashSet<EntrySource> = installed
+            .get(folder)?
+            .iter()
+            .filter(|source| source.calibration_kind() == Some(InputKind::Dark))
+            .copied()
+            .collect();
+        (!held.is_empty()).then_some(held)
+    };
+    let mut keep = vec![false; sessions.len()];
+    let mut users: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
+    for (index, (folder, pinned)) in sessions.iter().enumerate() {
+        if held(folder).is_some_and(|held| !held.is_disjoint(pinned)) {
+            users.entry(folder.as_path()).or_default().push(index);
+        }
+    }
+    for (folder, users) in users {
+        let Some(held) = held(folder) else { continue };
+        let exact: Vec<usize> =
+            users.iter().copied().filter(|&index| sessions[index].1 == held).collect();
+        let first = &sessions[users[0]].1;
+        let keepers = if !exact.is_empty() {
+            exact
+        } else if users.iter().all(|&index| &sessions[index].1 == first) {
+            users
+        } else {
+            Vec::new()
+        };
+        for index in keepers {
+            keep[index] = true;
+        }
+    }
+    keep
 }
 
 /// What one file of a pin places: its entry source, source id and input.

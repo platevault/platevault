@@ -214,13 +214,8 @@ async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
     }
 }
 
-/// PREP-FR-19, PREP-AC-38: when one of two lights sharing a kept dark
-/// folder drops a dark from its pin, the folder keeps exactly the unchanged
-/// pin's files and the changed pin takes the folder of the current layout,
-/// so Siril's set for it links only the dark it still pins.
-#[tokio::test]
-async fn a_dark_pin_that_drops_a_file_leaves_the_kept_folder() {
-    let world = catalogued(ViewMode::Symlinks).await;
+/// Give the Project a Siril profile, so Apply builds its working sets.
+async fn with_siril(world: &World) {
     let profile = ProfileInput {
         name: "Siril".into(),
         kind: ProfileKind::Siril,
@@ -241,6 +236,101 @@ async fn a_dark_pin_that_drops_a_file_leaves_the_kept_folder() {
             &[&world.project.to_string(), &profile.id.to_string()],
         )
         .await;
+}
+
+/// Each Siril set's dark links, as `<set> -> <View path>`, sorted.
+fn siril_dark_links(world: &World) -> Vec<String> {
+    let siril = world.folder().join("Processing/Siril");
+    let mut links: Vec<String> = Vec::new();
+    for set in fs::read_dir(&siril).unwrap() {
+        let set = set.unwrap().path();
+        let Ok(files) = fs::read_dir(set.join("darks")) else { continue };
+        for link in files {
+            let link = link.unwrap().path();
+            let to = fs::read_link(&link).unwrap();
+            let to = fs_pathsafe::wire_path(&to);
+            let to = to.split_once("View/").unwrap().1.to_owned();
+            links.push(format!("{} -> {to}", set.file_name().unwrap().to_string_lossy()));
+        }
+    }
+    links.sort();
+    links
+}
+
+/// The digest of every file below the calibration location, by path.
+fn library_darks(world: &World) -> Vec<(String, String)> {
+    let root = world.calibration.path.to_path_buf().unwrap();
+    World::tree(&root).into_iter().map(|path| (digest(&root.join(&path)), path)).collect()
+}
+
+/// PREP-FR-19, PREP-AC-38: when the only light reading a kept dark folder
+/// drops a dark from its pin, the folder stays and is rebuilt to hold
+/// exactly the dark the pin keeps; Siril links only that dark, and no
+/// library file changes.
+#[tokio::test]
+async fn the_last_pin_that_drops_a_dark_keeps_its_folder_with_only_its_pin() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    with_siril(&world).await;
+    let ha = world.hold(HA[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    assert_eq!(old.iter().filter(|path| path.starts_with("Darks/GAIN_100/")).count(), 2);
+    let library = library_darks(&world);
+    for path in DARKS {
+        assert!(library.iter().any(|(_, held)| held == path), "{path}: {library:#?}");
+    }
+
+    let mut pin = world.raw_set(DARKS[0], "2026-10-12").await;
+    let PinState::Pinned { target, .. } = &mut pin else { unreachable!() };
+    target.files.truncate(1);
+    let kept = target.files[0].asset_id.unwrap();
+    world.pin(ha, "dark", &pin).await;
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+    let mut name = None;
+    for path in DARKS {
+        if world.asset_at(&world.calibration, path).await.id == kept {
+            name = path.rsplit('/').next();
+        }
+    }
+    let name = name.unwrap();
+    let tree = World::tree(&world.view());
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    let expected: Vec<String> = old
+        .iter()
+        .filter(|path| !path.starts_with("Darks/GAIN_100/") || path.ends_with(name))
+        .cloned()
+        .collect();
+    assert_eq!(darks, expected, "{tree:#?}");
+    assert_eq!(library_darks(&world), library);
+
+    let mut links: Vec<String> = siril_dark_links(&world)
+        .into_iter()
+        .map(|link| link.split_once(" -> ").unwrap().1.to_owned())
+        .collect();
+    links.sort();
+    let mut expected: Vec<String> = old
+        .iter()
+        .filter(|path| path.starts_with("Darks/GAIN_0/"))
+        .cloned()
+        .chain([format!("Darks/GAIN_100/{name}")])
+        .collect();
+    expected.sort();
+    assert_eq!(links, expected);
+}
+
+/// PREP-FR-19, PREP-AC-38: when one of two lights sharing a kept dark
+/// folder drops a dark from its pin, the folder keeps exactly the unchanged
+/// pin's files and the changed pin takes the folder of the current layout,
+/// so Siril's set for it links only the dark it still pins.
+#[tokio::test]
+async fn a_dark_pin_that_drops_a_file_leaves_the_kept_folder() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    with_siril(&world).await;
     world.hold(HA[0]).await;
     let oiii = world.hold(OIII[0]).await;
     world.hold(HA_GAIN_0).await;
@@ -273,20 +363,7 @@ async fn a_dark_pin_that_drops_a_file_leaves_the_kept_folder() {
     expected.sort();
     assert_eq!(darks, expected, "{tree:#?}");
 
-    let siril = world.folder().join("Processing/Siril");
-    let mut links: Vec<String> = Vec::new();
-    for set in fs::read_dir(&siril).unwrap() {
-        let set = set.unwrap().path();
-        let Ok(files) = fs::read_dir(set.join("darks")) else { continue };
-        for link in files {
-            let link = link.unwrap().path();
-            let to = fs::read_link(&link).unwrap();
-            let to = fs_pathsafe::wire_path(&to);
-            let to = to.split_once("View/").unwrap().1.to_owned();
-            links.push(format!("{} -> {to}", set.file_name().unwrap().to_string_lossy()));
-        }
-    }
-    links.sort();
+    let links = siril_dark_links(&world);
     let expected = [
         "NIGHT_2026-10-12_Ha -> Darks/GAIN_100/Dark_300s_001.fits".to_owned(),
         "NIGHT_2026-10-12_Ha -> Darks/GAIN_100/Dark_300s_002.fits".to_owned(),
