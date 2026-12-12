@@ -60,7 +60,9 @@ function regroupEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
     .filter((op) => op.kind === "regroup" && op.lineage !== null)
     .map((op) => {
       const lineage = op.lineage as NonNullable<ActivityOperation["lineage"]>
-      const detail = m.activity_regroup_detail({ count: lineage.movedAssets.length, moved: formatCount(lineage.movedAssets.length), from: formatCount(lineage.predecessors.length), to: formatCount(lineage.successors.length) })
+      const moves = lineage.moves ?? []
+      const summary = m.activity_regroup_detail({ count: lineage.movedAssets.length, moved: formatCount(lineage.movedAssets.length), from: formatCount(lineage.predecessors.length), to: formatCount(lineage.successors.length) })
+      const detail = moves.length === 0 ? summary : moves.map((move) => m.activity_regroup_move({ from: move.from, to: move.to, count: formatCount(move.assets.length), frames: move.assets.join(", ") })).join("; ")
       return { id: `regroup:${op.id}`, what: m.activity_regroup(), outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
     })
 }

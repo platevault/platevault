@@ -122,7 +122,7 @@ describe("Activity and running work", () => {
         status: "succeeded",
         settledAt: "2026-12-11T08:00:00Z",
         subject: null,
-        lineage: { predecessors: ["s"], successors: ["s1", "s2"], movedAssets: ["a", "b", "c"] },
+        lineage: { predecessors: ["s"], successors: ["s1", "s2"], movedAssets: ["a", "b", "c", "d"], moves: [{ from: "s", to: "s1", assets: ["a", "b"] }, { from: "s", to: "s2", assets: ["c", "d"] }] },
       })
       serve({ feed: [operation({}), interrupted, regroup], reminders })
       renderAt("/activity")
@@ -142,7 +142,7 @@ describe("Activity and running work", () => {
 
       // LIB-AC-37: Activity records where a confirmed regroup moved frames from.
       const regrouped = (await screen.findByText(m.activity_regroup())).closest("tr") as HTMLElement
-      expect(within(regrouped).getByText(m.activity_regroup_detail({ count: 3, moved: "3", from: "1", to: "2" }))).toBeInTheDocument()
+      expect(within(regrouped).getByText("s → s1 · 2 (a, b); s → s2 · 2 (c, d)")).toBeInTheDocument()
 
       const reminder = (await screen.findByText(new RegExp(m.activity_reminder()))).closest("tr") as HTMLElement
       expect(within(reminder).getByText(m.activity_reminder_submitted())).toBeInTheDocument()

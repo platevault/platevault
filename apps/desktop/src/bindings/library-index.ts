@@ -2389,6 +2389,15 @@ export type ActivityLineage = {
 	predecessors: string[],
 	successors: string[],
 	movedAssets: string[],
+	/**  The moved frames grouped by the session they left and the one they joined. */
+	moves?: ActivityMove[],
+};
+
+/**  Frames that one regroup moved from one session to another. */
+export type ActivityMove = {
+	from: string,
+	to: string,
+	assets: string[],
 };
 
 export type ActivityOperation = {

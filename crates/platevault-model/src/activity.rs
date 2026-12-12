@@ -157,6 +157,19 @@ pub struct ActivityLineage {
     pub predecessors: Vec<Uuid>,
     pub successors: Vec<Uuid>,
     pub moved_assets: Vec<Uuid>,
+    /// The moved frames grouped by the session they left and the one they joined.
+    #[serde(default)]
+    pub moves: Vec<ActivityMove>,
+}
+
+/// Frames that one regroup moved from one session to another.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityMove {
+    pub from: Uuid,
+    pub to: Uuid,
+    pub assets: Vec<Uuid>,
 }
 
 /// Where an Import or transfer stands.

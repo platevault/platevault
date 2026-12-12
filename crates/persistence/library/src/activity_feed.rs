@@ -11,11 +11,12 @@
 //! the shared vocabulary and orders it.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use platevault_model::{
-    ActivityKind, ActivityLineage, ActivityOperation, ActivityRecordInput, ActivityRecordKind,
-    ActivityRetry, ActivitySubject, ArchiveStop, CountedState, LandCounts, LibraryError,
-    ReasonCode, RunState,
+    ActivityKind, ActivityLineage, ActivityMove, ActivityOperation, ActivityRecordInput,
+    ActivityRecordKind, ActivityRetry, ActivitySubject, ArchiveStop, CountedState, LandCounts,
+    LibraryError, ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -528,20 +529,60 @@ async fn regroup_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<A
     .bind(id_list(ids)?)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
-        .map(|row| {
-            let lineage = ActivityLineage {
-                predecessors: from_json(&row.try_get::<String, _>("predecessors")?)?,
-                successors: from_json(&row.try_get::<String, _>("successors")?)?,
-                moved_assets: from_json(&row.try_get::<String, _>("moved_assets")?)?,
-            };
-            Ok(ActivityOperation::from_regroup(
-                parse_uuid(&row.try_get::<String, _>("correction_id")?)?,
-                lineage,
-                row.try_get("created_at")?,
-            ))
-        })
-        .collect()
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let predecessors: Vec<Uuid> = from_json(&row.try_get::<String, _>("predecessors")?)?;
+        let successors: Vec<Uuid> = from_json(&row.try_get::<String, _>("successors")?)?;
+        let moved_assets: Vec<Uuid> = from_json(&row.try_get::<String, _>("moved_assets")?)?;
+        let moves = regroup_moves(conn, &predecessors, &successors, &moved_assets).await?;
+        out.push(ActivityOperation::from_regroup(
+            parse_uuid(&row.try_get::<String, _>("correction_id")?)?,
+            ActivityLineage { predecessors, successors, moved_assets, moves },
+            row.try_get("created_at")?,
+        ));
+    }
+    Ok(out)
+}
+
+// Each moved frame's old session (a predecessor holding it) and new one (a
+// successor holding it, else the session it sits in now), grouped per pair.
+// Superseded sessions keep their members, so the old side stays readable.
+async fn regroup_moves(
+    conn: &mut SqliteConnection,
+    predecessors: &[Uuid],
+    successors: &[Uuid],
+    moved: &[Uuid],
+) -> Result<Vec<ActivityMove>> {
+    let rows = sqlx::query(
+        "SELECT m.asset_id, m.session_id, a.session_id AS current_session \
+         FROM session_members m JOIN assets a ON a.id = m.asset_id \
+         WHERE m.asset_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(moved)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut by_asset: BTreeMap<Uuid, (Option<Uuid>, Option<Uuid>)> = BTreeMap::new();
+    for row in &rows {
+        let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let current: Option<String> = row.try_get("current_session")?;
+        let entry = by_asset.entry(asset).or_default();
+        if predecessors.contains(&session) {
+            entry.0 = Some(session);
+        }
+        if successors.contains(&session) {
+            entry.1 = Some(session);
+        } else if entry.1.is_none() {
+            entry.1 = current.as_deref().map(parse_uuid).transpose()?;
+        }
+    }
+    let mut grouped: BTreeMap<(Uuid, Uuid), Vec<Uuid>> = BTreeMap::new();
+    for (asset, (from, to)) in by_asset {
+        if let (Some(from), Some(to)) = (from, to) {
+            grouped.entry((from, to)).or_default().push(asset);
+        }
+    }
+    Ok(grouped.into_iter().map(|((from, to), assets)| ActivityMove { from, to, assets }).collect())
 }
 
 async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {

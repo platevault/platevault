@@ -1867,6 +1867,7 @@
   "activity_reminder_submitted": "Sent to the system",
   "activity_transfer": "Transfer",
   "activity_regroup": "Regroup",
+  "activity_regroup_move": "{from} → {to} · {count} ({frames})",
   "activity_regroup_detail": [
     {
       "declarations": [

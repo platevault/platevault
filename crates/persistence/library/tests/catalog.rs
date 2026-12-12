@@ -18,10 +18,10 @@ use persistence_library::{
     SuggestedAssociation, SCHEMA_VERSION, UPGRADE_FROM,
 };
 use platevault_model::{
-    ActivityKind, ActivityLineage, ActivityOperation, ApplicableQuality, Asset, AssetReference,
-    Association, AssociationKind, AssociationState, Availability, CorrectionInput, EvidenceItem,
-    ExpectedSession, FileIdentity, GroupingResult, ImageFormat, LibraryError, Location,
-    LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, OperationStatus,
+    ActivityKind, ActivityLineage, ActivityMove, ActivityOperation, ApplicableQuality, Asset,
+    AssetReference, Association, AssociationKind, AssociationState, Availability, CorrectionInput,
+    EvidenceItem, ExpectedSession, FileIdentity, GroupingResult, ImageFormat, LibraryError,
+    Location, LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, OperationStatus,
     PathSensitivity, Provenance, Quality, ReferenceKind, RemapBlockReason, RemapReview,
     RetryAction, Revision, ScanBatch, ScanFile, ScanIssue, ScanObservation, ScanOperation,
     ScanProgress, ScanState, Session, VolumeIdentity, VolumeKind,
@@ -277,12 +277,24 @@ async fn correction_regroup_commits_lineage_atomically_and_inherits_only_shared_
     assert_eq!(rows.len(), 1, "one row per confirmed regroup");
     assert_eq!(rows[0].id, outcome.correction_id);
     assert_eq!(rows[0].status, OperationStatus::Succeeded);
+    let mut joined = None;
+    for successor in &lineage.successors {
+        let members = catalog.session(*successor).await.unwrap().summary.session.asset_ids;
+        if members.contains(&corrected.id) {
+            joined = Some(*successor);
+        }
+    }
     assert_eq!(
         rows[0].lineage,
         Some(ActivityLineage {
             predecessors: lineage.predecessors.clone(),
             successors: lineage.successors.clone(),
             moved_assets: vec![corrected.id],
+            moves: vec![ActivityMove {
+                from: ha.id,
+                to: joined.expect("a successor holds the moved frame"),
+                assets: vec![corrected.id],
+            }],
         })
     );
     assert!(lineage.predecessors.contains(&ha.id));
