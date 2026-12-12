@@ -455,7 +455,7 @@ fn stored_override_moon(text: &str) -> Result<MoonAvoidanceOverride> {
 }
 
 /// The Project's lifecycle text; `NotFound` when there is no such Project.
-async fn require_project(conn: &mut SqliteConnection, project: Uuid) -> Result<String> {
+pub async fn require_project(conn: &mut SqliteConnection, project: Uuid) -> Result<String> {
     let lifecycle: Option<String> =
         sqlx::query_scalar("SELECT lifecycle FROM projects WHERE id = ?1")
             .bind(project.to_string())

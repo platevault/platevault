@@ -40,3 +40,24 @@ export function firstInvalidIndex(curves: MoonAvoidance): number {
   const first = invalidCells(curves)[0]
   return first ? MOON_BANDS.indexOf(first.band) * CURVE_FIELDS.length + CURVE_FIELDS.indexOf(first.field) : -1
 }
+
+type Moon = MoonAvoidance | PlanMoonAvoidance
+
+const sameCurve = (a: MoonAvoidanceCurve, b: MoonAvoidanceCurve) => a.distanceDeg === b.distanceDeg && a.widthDays === b.widthDays
+
+/**
+ * The curves to save over `fresh`, the criteria read now: the bands the user `edited` from the dialog's `draft`, every
+ * other band as `fresh` holds it, so a retry after a conflict keeps another writer's edit of a band the user left alone.
+ * `clashes` names each edited band that `fresh` changed since `base`, the curves the dialog opened on, to a curve other
+ * than the user's: the user resolves those before anything is saved.
+ */
+export function rebaseEdits(base: Moon, fresh: PlanMoonAvoidance, draft: MoonAvoidance, edited: ReadonlySet<Band>): { moon: MoonAvoidance; clashes: Band[] } {
+  const moon: MoonAvoidance = { ...fresh }
+  const clashes: Band[] = []
+  for (const band of MOON_BANDS) {
+    if (!edited.has(band)) continue
+    moon[band] = draft[band]
+    if (!sameCurve(fresh[band], base[band]) && !sameCurve(fresh[band], draft[band])) clashes.push(band)
+  }
+  return { moon, clashes }
+}

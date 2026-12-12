@@ -8,18 +8,21 @@
  * library planning criteria they read (D-W175); the host's `save` writes the
  * edited curves at that revision (`planning_save_library_criteria`). A stale
  * revision is refused as `conflict`, the host reads the criteria again, and
- * the next Save names the revision read now. Save while a cell is invalid is not a failed action: the
+ * the next Save names the revision read now with only the bands the user
+ * edited taken from the table: another writer's edit of any other band stays.
+ * An edited band the other writer also changed is a conflict the user
+ * resolves: its cells are marked and the next Save keeps the table's value. Save while a cell is invalid is not a failed action: the
  * cells are marked, focus goes to the first, and the dialog shows no message
  * and no Retry (the submit is stopped before the dialog's action runs).
  */
 import { useCallback, useRef, useState } from "react"
-import type { ActionResult, LibraryPlanCriteria, PlanMoonAvoidance } from "@/api/ipc"
+import type { ActionResult, Band, LibraryFailure, LibraryPlanCriteria, PlanMoonAvoidance } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { NumberField } from "@/components/app/fields"
 import { type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { CURVE_FIELDS, type CurveField, curveInvalid, DISTANCE, firstInvalidIndex, MOON_BANDS, type MoonAvoidance, type MoonAvoidanceCurve, WIDTH } from "./moon-curve"
+import { CURVE_FIELDS, type CurveField, curveInvalid, DISTANCE, firstInvalidIndex, MOON_BANDS, type MoonAvoidance, type MoonAvoidanceCurve, rebaseEdits, WIDTH } from "./moon-curve"
 
 export { MOON_BANDS }
 
@@ -45,6 +48,9 @@ export function MoonLimitsDialog({ record, open, onOpenChange, save }: MoonLimit
   const { values, set, shown, refusing } = useDialogForm<MoonAvoidance, MoonField>(open, () => record.criteria.moon)
   const [attempt, setAttempt] = useState<{ open: boolean; made: boolean }>({ open, made: false })
   if (attempt.open !== open) setAttempt({ open, made: false })
+  // What the dialog opened on, the bands the user edited, and the edited bands another writer changed too.
+  const [draft, setDraft] = useState<{ open: boolean; base: PlanMoonAvoidance; edited: ReadonlySet<Band>; clashes: ReadonlySet<Band> }>({ open, base: record.criteria.moon, edited: new Set(), clashes: new Set() })
+  if (draft.open !== open) setDraft({ open, base: record.criteria.moon, edited: new Set(), clashes: new Set() })
   const table = useRef<HTMLTableElement | null>(null)
   const current = useRef(values)
   current.current = values
@@ -66,9 +72,20 @@ export function MoonLimitsDialog({ record, open, onOpenChange, save }: MoonLimit
     return () => form.removeEventListener("submit", onSubmit)
   }, [])
   const label = m.settings_save()
-  const edit = (band: (typeof MOON_BANDS)[number], field: CurveField, value: number | null) => set({ [band]: { ...values[band], [field]: value } }, [`${band}.${field}`])
-  // The submit guard above stops a table with an empty or out-of-range cell, so every cell holds a number here.
-  const run = () => refusing(save(values as PlanMoonAvoidance), paths)
+  const edit = (band: (typeof MOON_BANDS)[number], field: CurveField, value: number | null) => {
+    set({ [band]: { ...values[band], [field]: value } }, [`${band}.${field}`])
+    setDraft((d) => ({ ...d, edited: new Set([...d.edited, band]), clashes: new Set([...d.clashes].filter((b) => b !== band)) }))
+  }
+  const run = (): Promise<ActionResult<unknown>> => {
+    const fresh = record.criteria.moon
+    const { moon, clashes } = rebaseEdits(draft.base, fresh, values, draft.edited)
+    // The table shows the criteria read now; the next Save rebases on them.
+    set(moon, [])
+    setDraft((d) => ({ ...d, base: fresh, clashes: new Set(clashes) }))
+    if (clashes.length > 0) return Promise.resolve({ ok: false, failure: changedElsewhere(record.revision) })
+    // The submit guard above stops a table with an empty or out-of-range cell, so every cell holds a number here.
+    return refusing(save(moon as PlanMoonAvoidance), paths)
+  }
   return (
     <FormDialog open={open} onOpenChange={onOpenChange} title={m.tonight_moon_limits()} confirm={{ id: "moon-limits-save", label, kind: "primary", run }}>
       <table ref={guard} className="w-full border-separate border-spacing-y-1 text-sm">
@@ -92,7 +109,7 @@ export function MoonLimitsDialog({ record, open, onOpenChange, save }: MoonLimit
                   step={step}
                   value={values[band][field]}
                   onChange={(value) => edit(band, field, value)}
-                  invalid={bad[field] && (attempt.made || shown({ [`${band}.${field}`]: "x" }, `${band}.${field}`) !== undefined)}
+                  invalid={draft.clashes.has(band) || (bad[field] && (attempt.made || shown({ [`${band}.${field}`]: "x" }, `${band}.${field}`) !== undefined))}
                 />
               </td>
             )
@@ -108,4 +125,13 @@ export function MoonLimitsDialog({ record, open, onOpenChange, save }: MoonLimit
       </table>
     </FormDialog>
   )
+}
+
+/** The library's own conflict at `revision`, for an edited band another writer changed since the dialog read it. */
+function changedElsewhere(revision: number): LibraryFailure {
+  return {
+    source: "library",
+    command: "planningSaveLibraryCriteria",
+    error: { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: revision, successors: [], window: null, correction: null, field: null, drift: null },
+  }
 }

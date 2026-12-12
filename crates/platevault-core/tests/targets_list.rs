@@ -1015,23 +1015,27 @@ async fn bands_are_graded_under_the_saved_moon_avoidance_curves() {
 
     let catalog = library.catalog();
     let record = catalog.library_plan_criteria().await.unwrap();
-    assert_eq!((record.criteria.moon, record.revision), (MoonAvoidance::default(), 1));
+    assert_eq!(record.criteria.moon, MoonAvoidance::default());
+    let read = record.revision;
     let mut values = record.criteria;
     let never = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
     for band in [Band::L, Band::R, Band::G, Band::B, Band::Sii, Band::Oiii] {
         values.moon.set(band, never);
     }
     values.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    let saved = catalog.save_library_plan_criteria(1, &values).await.unwrap();
-    assert_eq!((saved.criteria, saved.revision), (values, 2));
+    let saved = catalog.save_library_plan_criteria(read, &values).await.unwrap();
+    assert_eq!((saved.criteria, saved.revision), (values, read + 1));
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha]);
 
     values.moon.set(Band::Ha, never);
     values.moon.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    let stale = catalog.save_library_plan_criteria(1, &values).await.unwrap_err();
-    assert!(matches!(stale, LibraryError::Conflict { current: 2, .. }), "{stale:?}");
+    let stale = catalog.save_library_plan_criteria(read, &values).await.unwrap_err();
+    assert!(
+        matches!(stale, LibraryError::Conflict { current, .. } if current == saved.revision),
+        "{stale:?}"
+    );
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha], "stale: unchanged");
-    catalog.save_library_plan_criteria(2, &values).await.unwrap();
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Oiii]);
 }
 

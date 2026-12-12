@@ -728,15 +728,20 @@ describe("Targets list", () => {
     async () => {
       const user = userEvent.setup()
       const curve = { distanceDeg: 120, widthDays: 7 }
-      const record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
+      let record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
+      // Another writer saved OIII before the first save, which is refused as stale.
+      const theirs = { distanceDeg: 45, widthDays: 3 }
       let saves = 0
       const lib = host({
         planning_target_rows: () => targetsPage([row(M31)]),
         planning_library_criteria: () => record,
         planning_save_library_criteria: (args) => {
           saves += 1
-          if (saves === 1) refuse("conflict", "review")
-          return { criteria: args.criteria, revision: 8 }
+          if (saves === 1) {
+            record = { criteria: { ...record.criteria, moon: { ...record.criteria.moon, OIII: theirs } }, revision: 8 }
+            refuse("conflict", "review")
+          }
+          return { criteria: args.criteria, revision: 9 }
         },
       })
       renderAt("/targets")
@@ -755,6 +760,51 @@ describe("Targets list", () => {
       await waitFor(() => expect(lib.sent("planning_library_criteria").length).toBeGreaterThan(1))
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(saves).toBe(2))
+      const retried = lib.sent("planning_save_library_criteria")[1]?.args as { criteria: { moon: Record<string, unknown> }; expectedRevision: number }
+      expect(retried.expectedRevision).toBe(8)
+      expect(retried.criteria.moon.L).toEqual({ distanceDeg: 90, widthDays: 7 })
+      expect(retried.criteria.moon.OIII).toEqual(theirs)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "asks the user to resolve an edited Moon band another writer changed too, and saves the user's value on the next Save",
+    async () => {
+      const user = userEvent.setup()
+      const curve = { distanceDeg: 120, widthDays: 7 }
+      let record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
+      const theirs = { distanceDeg: 45, widthDays: 3 }
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_library_criteria: () => record,
+        planning_save_library_criteria: (args) => {
+          if (args.expectedRevision !== record.revision) refuse("conflict", "review")
+          record = { criteria: args.criteria as typeof record.criteria, revision: record.revision + 1 }
+          return record
+        },
+      })
+      renderAt("/targets")
+      await user.click(await screen.findByRole("button", { name: `${m.tonight_moon_limits()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      const separation = within(dialog).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "L", field: m.tonight_curve_separation() }) })
+      await user.clear(separation)
+      await user.type(separation, "90")
+      // Another writer saves L before this Save.
+      record = { criteria: { ...record.criteria, moon: { ...record.criteria.moon, L: theirs } }, revision: 8 }
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      await waitFor(() => expect(lib.sent("planning_library_criteria").length).toBeGreaterThan(1))
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+      expect(lib.sent("planning_save_library_criteria")).toHaveLength(1)
+      expect(separation).toHaveAttribute("aria-invalid", "true")
+      expect(separation).toHaveValue(90)
+      await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(lib.sent("planning_save_library_criteria")).toHaveLength(2))
+      const saved = lib.sent("planning_save_library_criteria")[1]?.args as { criteria: { moon: Record<string, unknown> }; expectedRevision: number }
+      expect(saved.expectedRevision).toBe(8)
+      expect(saved.criteria.moon.L).toEqual({ distanceDeg: 90, widthDays: 7 })
     },
     TEST_MS,
   )
