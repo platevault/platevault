@@ -54,7 +54,7 @@ import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, KeyValueList, PathText } from "@/components/app/data"
-import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
+import { ActionError, announce, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { FileReview, FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
@@ -210,19 +210,39 @@ function originalSort(entry: CleanUpEntry): string {
   return original.evidence === "missing" ? "" : pathText(original.path)
 }
 
+/** A path cut in the middle so its folder start and its file name both stay readable: `/Astro/Cap…/Light_002.fits`. */
+function middleEllipsis(text: string, max = 44): string {
+  if (text.length <= max) return text
+  const tail = Math.ceil((max - 1) * 0.6)
+  return `${text.slice(0, max - 1 - tail)}…${text.slice(text.length - tail)}`
+}
+
+/** A digest's first and last 8 characters; the whole one is in the tooltip and behind the Copy button. */
+const shortDigest = (digest: string) => (digest.length <= 17 ? digest : `${digest.slice(0, 8)}…${digest.slice(-8)}`)
+
 /**
- * The retained original on record: its full path once and its whole SHA-256, wrapped and selectable so it can be
- * copied. A leftover an earlier Apply placed names the original it came from without claiming it still matches;
- * with none on record, it says so plainly.
+ * The retained original on record: its path cut in the middle (whole in the tooltip) and a short SHA-256 with a Copy
+ * button for the whole one. A leftover an earlier Apply placed names the original it came from without claiming it
+ * still matches; with none on record, it says so plainly.
  */
 function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
   const original = entry.retainedOriginal
   if (original.evidence === "missing") return <>{m.wrapup_cleanup_original_missing()}</>
+  const full = pathText(original.path)
+  const copy: Action = {
+    id: "copy-sha256",
+    label: m.wrapup_cleanup_copy_sha256(),
+    run: async () => {
+      await navigator.clipboard.writeText(original.sha256)
+      announce(m.wrapup_cleanup_sha256_copied())
+    },
+  }
   return (
     <>
       {original.evidence === "placed_from" ? m.wrapup_cleanup_original_placed_from() : null}
-      <PathText path={pathText(original.path)} />
-      <DigestText text={m.wrapup_cleanup_sha256({ digest: original.sha256 })} />
+      <PathText path={middleEllipsis(full)} full={full} />
+      <DigestText text={m.wrapup_cleanup_sha256({ digest: shortDigest(original.sha256) })} full={original.sha256} />
+      <ActionButton action={copy} size="xs" />
     </>
   )
 }
