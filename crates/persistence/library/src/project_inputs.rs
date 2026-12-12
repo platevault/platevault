@@ -1408,7 +1408,7 @@ pub async fn pending_changes(conn: &mut SqliteConnection, id: Uuid) -> Result<Ve
 }
 
 /// Each correction recorded on a held copy after the installed View's
-/// build read the catalog, the latest per held session and field
+/// build read the catalog, the latest per held frame and field, one per distinct value in a session
 /// (PREP-FR-03): the Library's change, which the View carries only after
 /// the next Apply. The build reads the catalog in the transaction that
 /// records its manifest, so a correction recorded after `created_at` is one
@@ -1441,6 +1441,7 @@ async fn corrected_since_build(
     .fetch_all(&mut *conn)
     .await?;
     let mut latest: BTreeMap<(Uuid, String), Option<String>> = BTreeMap::new();
+    let mut session_for: BTreeMap<Uuid, Uuid> = BTreeMap::new();
     for (asset, field, value, created_at) in rows {
         if stamp(&created_at)? <= built {
             continue;
@@ -1451,11 +1452,19 @@ async fn corrected_since_build(
             serde_json::Value::String(text) => Some(text),
             other => Some(other.to_string()),
         };
-        latest.insert((*session, field), value);
+        let asset = parse_uuid(&asset)?;
+        session_for.insert(asset, *session);
+        latest.insert((asset, field), value);
     }
-    Ok(latest
+    // One change per distinct corrected value in a session and field, so
+    // two frames corrected to different values both show.
+    let distinct: std::collections::BTreeSet<(Uuid, String, Option<String>)> = latest
         .into_iter()
-        .map(|((session_id, field), value)| PendingChange::ValueCorrected {
+        .map(|((asset, field), value)| (session_for[&asset], field, value))
+        .collect();
+    Ok(distinct
+        .into_iter()
+        .map(|(session_id, field, value)| PendingChange::ValueCorrected {
             session_id,
             field,
             value,
