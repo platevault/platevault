@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { m } from "@/lib/i18n"
 import { type CoachStep, CoachWalk } from "./walk"
 
@@ -71,6 +72,27 @@ describe("CoachWalk", () => {
     const inside = new MouseEvent("mousedown", { bubbles: true, cancelable: true })
     next.dispatchEvent(inside)
     expect(inside.defaultPrevented).toBe(false)
+  })
+
+  it("at a raised stop over an open modal sheet, Next and Skip stay reachable by role and work", async () => {
+    const user = userEvent.setup()
+    anchor("one")
+    const onEnd = vi.fn()
+    render(
+      <>
+        <Sheet open>
+          <SheetContent>
+            <SheetTitle>Import sheet</SheetTitle>
+          </SheetContent>
+        </Sheet>
+        <CoachWalk steps={[{ id: "one", title: "One", body: "First", anchors: ['[data-anchor="one"]'], raised: true }, { id: "two", title: "Two", body: "Second", anchors: ['[data-anchor="one"]'], raised: true }]} onEnd={onEnd} waitFrames={2} />
+      </>
+    )
+    await screen.findByRole("dialog", { name: "Import sheet" })
+    await user.click(await screen.findByRole("button", { name: m.walk_next() }))
+    expect(await screen.findByRole("dialog", { name: "Two" })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.walk_skip() }))
+    expect(onEnd).toHaveBeenCalledWith("skipped")
   })
 
   it("ends as skipped on Escape", async () => {

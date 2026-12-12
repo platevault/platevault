@@ -19,6 +19,7 @@
  *   that had it when the walk started, else to `main`.
  */
 import { X } from "lucide-react"
+import { createPortal } from "react-dom"
 import { type KeyboardEvent, type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
@@ -122,6 +123,30 @@ function useAnchorBox(steps: CoachStep[], index: number, waitFrames: number): Bo
   return found.at === index ? found.box : null
 }
 
+/**
+ * The open modal sheet a raised stop sits over. A modal sheet hides everything outside itself from assistive
+ * technology and the keyboard, so the card is mounted inside it: Next and Skip stay reachable by role.
+ * Null while no sheet is open (the card then stays at the root).
+ */
+function useModalHost(raised: boolean): HTMLElement | null {
+  const [host, setHost] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!raised) return undefined
+    let frame = 0
+    const look = () => {
+      const found = document.querySelector<HTMLElement>('[data-slot="sheet-content"]')
+      setHost((previous) => (previous === found ? previous : found))
+      frame = requestAnimationFrame(look)
+    }
+    look()
+    return () => {
+      cancelAnimationFrame(frame)
+      setHost(null)
+    }
+  }, [raised])
+  return host
+}
+
 export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const m = useMessages()
   const uid = useId()
@@ -134,6 +159,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const step = steps[index]
   const box = useAnchorBox(steps, index, waitFrames)
   const last = index === steps.length - 1
+  const host = useModalHost(Boolean(step?.raised))
 
   useLayoutEffect(() => {
     returnTo.current = document.activeElement
@@ -172,7 +198,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
 
   useEffect(() => {
     if (box && box !== "missing") nextButton.current?.focus()
-  }, [box])
+  }, [box, host])
 
   if (!step || box === "missing") return null
   const shown = box !== null
@@ -203,7 +229,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
 
   const titleId = `${uid}-title`
   const bodyId = `${uid}-body`
-  return (
+  const walk = (
     <div className={cn("fixed inset-0", step.raised ? "z-[51]" : "z-overlay")} data-coach-walk={step.id} onKeyDown={onKeyDown} onMouseDown={keepFocus}>
       <svg aria-hidden="true" className="absolute inset-0 size-full" data-coach-scrim="">
         <defs>
@@ -255,4 +281,5 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
       ) : null}
     </div>
   )
+  return host ? createPortal(walk, host) : walk
 }
