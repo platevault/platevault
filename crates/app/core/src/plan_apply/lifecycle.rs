@@ -1,8 +1,8 @@
 use super::{
     active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
-    plans_repo, recovery_holds_plan, resolve_root_path, spawn_executor_run, ActiveRun,
-    CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
+    log_item_cancelled, plans_repo, recovery_holds_plan, resolve_root_path, spawn_executor_run,
+    ActiveRun, CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
     ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
     PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, SkipReservation, SkipSet,
     Source, SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf,
@@ -117,6 +117,17 @@ pub async fn cancel_plan(
             .flatten()
             .map_or_else(|| "unknown".to_owned(), |r| r.id);
 
+        // A queued retry is pending work: Cancel cancels it too, under the
+        // plan's close barrier so no Retry lands between the scan and the
+        // write. The settlement checks that none is left; if it fails, the
+        // plan stays paused and the error is returned (review 2119-10).
+        let settled = {
+            let _barrier = super::plan_close_barrier(plan_id).write_owned().await;
+            apply_repo::cancel_queued_retries(pool, &run_id, plan_id, &at).await.map_err(db_err)?
+        };
+        for item_id in &settled {
+            log_item_cancelled(bus, &run_id, plan_id, item_id, "retry_queued", &at).await;
+        }
         // Emit audit rows for pending items before batch-cancelling them so
         // the per-item prior_state is "pending" (matches Cancelled executor
         // path). Mirror apply.rs's Cancelled outcome: list → batch-cancel →
@@ -145,6 +156,7 @@ pub async fn cancel_plan(
         }
 
         let cancelled_total = cancelled_count + i64::try_from(orphaned.len()).unwrap_or(i64::MAX);
+        let settled_total = i64::try_from(settled.len()).unwrap_or(i64::MAX);
 
         // Transition plan state to cancelled (TIER-1 durability write).
         apply_repo::complete_run(
@@ -153,9 +165,9 @@ pub async fn cancel_plan(
             &run_id,
             "cancelled",
             plan_row.items_applied,
-            plan_row.items_failed,
+            (plan_row.items_failed - settled_total).max(0),
             plan_row.items_skipped,
-            plan_row.items_cancelled + cancelled_total,
+            plan_row.items_cancelled + cancelled_total + settled_total,
         )
         .await
         .map_err(db_err)?;
@@ -167,7 +179,7 @@ pub async fn cancel_plan(
             plan_id: plan_id.to_owned(),
             cancelled_at: at,
             items_applied: plan_row.items_applied,
-            items_cancelled: cancelled_total,
+            items_cancelled: cancelled_total + settled_total,
         });
     }
 

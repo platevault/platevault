@@ -1352,3 +1352,30 @@ fn a_push_adds_a_distinct_entry_and_never_replaces_one() {
         ]
     );
 }
+
+/// Review 2119-10: a live Cancel whose close cannot read the queued retries
+/// leaves the run recoverable. It pauses; it never reports `Cancelled` over
+/// a retry it could not see.
+#[tokio::test]
+async fn a_cancel_with_an_unreadable_record_pauses_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    *callbacks.record.lock().unwrap() = vec![("item-db".to_owned(), "ev-db".to_owned())];
+    callbacks.unreadable.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut items = failed_move_items(&root, &["item-db"]);
+    let src = root.join("item-p.fits");
+    std::fs::write(&src, b"x").unwrap();
+    items.push(make_move_item("item-p", &src, &root.join("item-p_dst.fits")));
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let outcome =
+        execute_plan(items, &callbacks, &cancel, &SkipSet::new(), &RetryQueue::new()).await;
+
+    assert!(
+        matches!(&outcome, ApplyOutcome::Paused { reason, .. }
+            if reason == super::QUEUED_RETRIES_UNREADABLE),
+        "got {outcome:?}"
+    );
+}

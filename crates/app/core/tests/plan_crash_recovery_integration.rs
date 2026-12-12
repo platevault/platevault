@@ -722,6 +722,47 @@ fn finished_but_unflushed_items_are_interrupted_not_rerun() {
 /// gone. Resume re-queues it from that event, so the retry runs.
 #[tokio::test]
 async fn a_retry_queued_at_the_crash_runs_after_resume() {
+    let (db, bus, plan, ids, run_id, dir) = retry_queued_at_crash().await;
+    app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
+    support::wait_plan_terminal(db.pool(), &plan).await;
+
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "succeeded", "the queued retry ran");
+    assert!(dir.path().join("out/a.fits").exists());
+}
+
+/// Review 2119-10: the same crash, then Cancel instead of resume. A queued
+/// retry is pending work, so Cancel cancels it: none is left queued.
+#[tokio::test]
+async fn cancel_after_a_crash_cancels_the_queued_retry() {
+    let (db, bus, plan, ids, _run_id, _dir) = retry_queued_at_crash().await;
+    sqlx::query("UPDATE plans SET items_failed = 1 WHERE id = ?")
+        .bind(&plan)
+        .execute(db.pool())
+        .await
+        .expect("count the failure");
+    let response = app_core::plan_apply::cancel_plan(db.pool(), &bus, &plan).await.expect("cancel");
+
+    assert_eq!(plan_state(db.pool(), &plan).await, "cancelled");
+    assert!(
+        apply_repo::list_queued_retries(db.pool(), &plan).await.expect("read").is_empty(),
+        "no queued retry is left"
+    );
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "cancelled");
+    assert_eq!(response.items_cancelled, 1);
+    let row = plans_repo::get_plan(db.pool(), &plan, false).await.expect("plan");
+    assert_eq!((row.items_failed, row.items_cancelled), (0, 1));
+}
+
+/// A plan whose one item failed and has a Retry queued, booted after a crash:
+/// the plan reads `paused`.
+async fn retry_queued_at_crash() -> (
+    persistence_core::Database,
+    audit::bus::EventBus,
+    String,
+    Vec<String>,
+    String,
+    tempfile::TempDir,
+) {
     let (db, _repo, bus) = support::setup().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let root = register_root(db.pool(), dir.path()).await;
@@ -766,9 +807,5 @@ async fn a_retry_queued_at_the_crash_runs_after_resume() {
 
     boot(db.pool()).await;
     assert_eq!(plan_state(db.pool(), &plan).await, "paused");
-    app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
-    support::wait_plan_terminal(db.pool(), &plan).await;
-
-    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "succeeded", "the queued retry ran");
-    assert!(dir.path().join("out/a.fits").exists());
+    (db, bus, plan, ids, run_id, dir)
 }

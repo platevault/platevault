@@ -735,6 +735,97 @@ pub async fn close_queued_retry(
     Ok(rows == 1)
 }
 
+/// Cancel every queued retry of a plan, for a Cancel: a queued retry is
+/// pending work (review 2119-10). One transaction appends `retry_queued ->
+/// cancelled` as a compare-and-set on each live `retry_queued` event, moves
+/// the row `failed -> cancelled`, and moves one count from `items_failed` to
+/// `items_cancelled` per item. It then checks that the plan has no
+/// `retry_queued` left and commits only if so.
+///
+/// Returns the cancelled item ids, for their audit rows.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure, and
+/// [`persistence_core::DbError::CasFailed`] when a queued retry is still
+/// live after the settlement; nothing is written then.
+pub async fn cancel_queued_retries(
+    pool: &SqlitePool,
+    run_id: &str,
+    plan_id: &str,
+    at: &str,
+) -> DbResult<Vec<String>> {
+    const QUEUED: &str =
+        "SELECT i.id, e.id FROM plan_items i JOIN plan_apply_events e ON e.rowid = \
+           (SELECT rowid FROM plan_apply_events WHERE plan_id = ?1 AND item_id = i.id \
+            ORDER BY rowid DESC LIMIT 1) \
+         WHERE i.plan_id = ?1 AND i.item_state = 'failed' AND e.new_state = 'retry_queued' \
+         ORDER BY i.item_index ASC";
+    #[cfg(any(test, feature = "test-fixture"))]
+    if test_fail::take(plan_id, test_fail::Point::CancelQueuedRetries) {
+        return Err(sqlx::Error::PoolTimedOut.into());
+    }
+    let mut tx = pool.begin().await?;
+    let queued: Vec<(String, String)> =
+        sqlx::query_as(QUEUED).bind(plan_id).fetch_all(&mut *tx).await?;
+    let mut cancelled = Vec::with_capacity(queued.len());
+    for (item_id, queued_event) in queued {
+        let event = sqlx::query(concat!(
+            "INSERT INTO plan_apply_events (id, run_id, plan_id, item_id, prior_state, new_state, at) \
+             SELECT ?3, ?4, ?2, ?1, 'retry_queued', 'cancelled', ?5 \
+             WHERE EXISTS (SELECT 1 FROM plan_items \
+                           WHERE id = ?1 AND plan_id = ?2 AND item_state = 'failed') AND ",
+            latest_event_is!("?6")
+        ))
+        .bind(&item_id)
+        .bind(plan_id)
+        .bind(domain_core::ids::new_id())
+        .bind(run_id)
+        .bind(at)
+        .bind(&queued_event)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if event != 1 {
+            continue;
+        }
+        let moved = sqlx::query(
+            "UPDATE plan_items SET item_state = 'cancelled' \
+             WHERE id = ? AND plan_id = ? AND item_state = 'failed'",
+        )
+        .bind(&item_id)
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if moved == 1 {
+            cancelled.push(item_id);
+        }
+    }
+    if !cancelled.is_empty() {
+        let n = i64::try_from(cancelled.len()).unwrap_or(i64::MAX);
+        sqlx::query(
+            "UPDATE plans SET items_failed = MAX(0, items_failed - ?1), \
+             items_cancelled = items_cancelled + ?1 WHERE id = ?2",
+        )
+        .bind(n)
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let left: Vec<(String, String)> =
+        sqlx::query_as(QUEUED).bind(plan_id).fetch_all(&mut *tx).await?;
+    if !left.is_empty() {
+        tx.rollback().await?;
+        return Err(persistence_core::DbError::CasFailed(format!(
+            "plan {plan_id} still has {} queued retries after cancelling them",
+            left.len()
+        )));
+    }
+    tx.commit().await?;
+    Ok(cancelled)
+}
+
 /// List the IDs of all `pending` items for a plan.
 ///
 /// Used to emit per-item audit rows before batch-cancelling (FR-005, T021).
@@ -1553,6 +1644,8 @@ pub mod test_fail {
         SkipWrite,
         /// [`super::batch_flush_item_states`], before any write.
         BatchFlush,
+        /// [`super::cancel_queued_retries`], before its transaction.
+        CancelQueuedRetries,
     }
 
     static FAILS: Mutex<Option<HashMap<(String, Point), u32>>> = Mutex::new(None);

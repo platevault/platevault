@@ -5570,3 +5570,86 @@ async fn a_paused_segments_retry_cannot_commit_across_the_resumed_close() {
     );
     assert_eq!(item_state_and_reason(&db, &failed).await.0, "failed");
 }
+
+/// A live run with one failed item whose Retry is queued only in the record,
+/// then cancelled: what `finish_run` gets after the executor halts.
+async fn live_cancel_with_a_queued_retry(db: &Database, plan_id: &str) -> String {
+    applying_plan(db, plan_id, 2).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(db, plan_id, &item).await;
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("the Retry is queued");
+    sqlx::query("UPDATE plans SET items_failed = 1 WHERE id = ?")
+        .bind(plan_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    active_runs().remove(plan_id);
+    item
+}
+
+/// Review 2119-10: a live Cancel cancels a retry the record still holds, so
+/// the plan reads `cancelled` with no queued retry left.
+#[tokio::test]
+async fn a_live_cancel_cancels_the_queued_retry() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r10-live";
+    let item = live_cancel_with_a_queued_retry(&db, plan_id).await;
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+
+    apply::finish_run(
+        &callbacks,
+        ApplyOutcome::Cancelled(TerminalCounts::default()),
+        &RetryQueue::new(),
+        "manual",
+        None,
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    let plan = repo::get_plan(db.pool(), plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "cancelled");
+    assert!(
+        apply_repo::list_queued_retries(db.pool(), plan_id).await.unwrap().is_empty(),
+        "no queued retry is left"
+    );
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "cancelled");
+    assert_eq!(plan.items_failed, 0);
+}
+
+/// Review 2119-10 probe: a live Cancel whose queued-retry settlement fails
+/// leaves the plan recoverable: it pauses, and the retry stays queued.
+#[tokio::test]
+async fn a_live_cancel_whose_settlement_fails_pauses() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r10-fail";
+    let item = live_cancel_with_a_queued_retry(&db, plan_id).await;
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    test_fail::fail(plan_id, test_fail::Point::CancelQueuedRetries, 1);
+
+    apply::finish_run(
+        &callbacks,
+        ApplyOutcome::Cancelled(TerminalCounts::default()),
+        &RetryQueue::new(),
+        "manual",
+        None,
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    let plan = repo::get_plan(db.pool(), plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "paused", "never cancelled over a queued retry");
+    assert_eq!(apply_repo::list_queued_retries(db.pool(), plan_id).await.unwrap().len(), 1);
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "failed");
+}

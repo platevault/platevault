@@ -144,8 +144,9 @@ static CLOSE_BARRIERS: std::sync::Mutex<
     Option<std::collections::HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
 > = std::sync::Mutex::new(None);
 
-/// A new queue segment for `plan_id`, closing through the plan's barrier.
-fn plan_retry_queue(plan_id: &str) -> RetryQueue {
+/// The close barrier of `plan_id`, shared with every queue segment and Retry
+/// of the plan that still holds it.
+fn plan_close_barrier(plan_id: &str) -> fs_executor::run::CloseBarrier {
     let mut guard = CLOSE_BARRIERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let barriers = guard.get_or_insert_with(std::collections::HashMap::new);
     // A dead entry means nothing of the plan holds its barrier any more.
@@ -156,7 +157,12 @@ fn plan_retry_queue(plan_id: &str) -> RetryQueue {
         barrier
     });
     drop(guard);
-    RetryQueue::with_barrier(barrier)
+    barrier
+}
+
+/// A new queue segment for `plan_id`, closing through the plan's barrier.
+fn plan_retry_queue(plan_id: &str) -> RetryQueue {
+    RetryQueue::with_barrier(plan_close_barrier(plan_id))
 }
 
 struct ActiveRun {
@@ -308,7 +314,7 @@ pub(crate) use paths::resolve_root_path;
 pub use reconcile::{reconcile_crashed_plans, ReconcileReport};
 
 use apply::{spawn_executor_run, SpawnExecutorParams};
-use callbacks::{audit_item_cancelled, PlanApplyCallbacks};
+use callbacks::{audit_item_cancelled, log_item_cancelled, PlanApplyCallbacks};
 use finalizers::{
     finalize_archive_lifecycle, finalize_calibration_master_archive,
     finalize_calibration_master_restore, finalize_prepared_lifecycle,

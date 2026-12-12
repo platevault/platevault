@@ -42,7 +42,7 @@ pub async fn execute_plan<C: ExecutorCallbacks>(
     skip_set: &SkipSet,
     retry_queue: &RetryQueue,
 ) -> ApplyOutcome {
-    let outcome = drive_plan(items, callbacks, cancel, skip_set, retry_queue).await;
+    let mut outcome = drive_plan(items, callbacks, cancel, skip_set, retry_queue).await;
     // Idempotent: the `Completed` path already closed the queue jointly with
     // its final drain. This covers the cancel and pause exits, where remaining
     // ids become orphans instead. It closes through the plan's close barrier,
@@ -59,9 +59,18 @@ pub async fn execute_plan<C: ExecutorCallbacks>(
                     let _ = retry_queue.push_queued(&item_id, &queued);
                 }
             }
-            // shortcut: an unreadable record leaves its queued retries to
-            // resume or recovery; this exit is already a halt.
-            Err(error) => tracing::error!(%error, "queued retries unreadable at a halting close"),
+            // A pause already leaves the run recoverable. A cancel does not:
+            // `Cancelled` would end the plan over a retry the record still
+            // holds, so the run pauses for recovery instead (review 2119-10).
+            Err(error) => {
+                tracing::error!(%error, "queued retries unreadable at a halting close");
+                if let ApplyOutcome::Cancelled(counts) = outcome {
+                    outcome = ApplyOutcome::Paused {
+                        reason: super::QUEUED_RETRIES_UNREADABLE.to_owned(),
+                        counts,
+                    };
+                }
+            }
         }
         retry_queue.close();
     }

@@ -745,6 +745,19 @@ pub(super) async fn audit_item_cancelled(
     )
     .await;
 
+    log_item_cancelled(bus, run_id, plan_id, item_id, prior_state, at).await;
+}
+
+/// The durable `audit_log_entry` row of [`audit_item_cancelled`], for a cancel
+/// whose `plan_apply_events` row its own transaction already wrote.
+pub(super) async fn log_item_cancelled(
+    bus: &EventBus,
+    run_id: &str,
+    plan_id: &str,
+    item_id: &str,
+    prior_state: &str,
+    at: &str,
+) {
     let entry = AuditLogEntry::new(
         EntityType::FilesystemPlan,
         deterministic_entity_id("plan_apply.item", item_id),

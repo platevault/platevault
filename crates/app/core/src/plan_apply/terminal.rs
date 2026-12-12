@@ -11,10 +11,11 @@ use super::{
     finalize_archive_lifecycle, finalize_calibration_master_archive,
     finalize_calibration_master_restore, finalize_prepared_lifecycle,
     finalize_project_create_manifest, finalize_restore_lifecycle, finalize_view_generation,
-    finalize_view_regeneration, finalize_view_removal, json, ActiveRunGuard, AuditLogEntry,
-    EntityType, EventBus, OpEventEmitter, OperationEventType, OperationStatus, Outcome,
-    PlanApplyingCompleted, PlanApplyingPaused, Severity, Source, SqlitePool, TerminalCounts,
-    Timestamp, TOPIC_PLAN_APPLYING_COMPLETED, TOPIC_PLAN_APPLYING_PAUSED,
+    finalize_view_regeneration, finalize_view_removal, json, log_item_cancelled,
+    plan_close_barrier, ActiveRunGuard, AuditLogEntry, EntityType, EventBus, OpEventEmitter,
+    OperationEventType, OperationStatus, Outcome, PlanApplyingCompleted, PlanApplyingPaused,
+    Severity, Source, SqlitePool, TerminalCounts, Timestamp, TOPIC_PLAN_APPLYING_COMPLETED,
+    TOPIC_PLAN_APPLYING_PAUSED,
 };
 
 use super::apply::cumulative_counts;
@@ -219,11 +220,37 @@ pub(super) async fn handle_completed(
     }
 }
 
+/// Cancel the plan's queued retries under its close barrier, released before
+/// the audit rows, and log each one.
+async fn cancel_queued_retries(
+    pool: &SqlitePool,
+    bus: &EventBus,
+    plan_id: &str,
+    run_id: &str,
+    at: &str,
+) -> Result<(), persistence_core::DbError> {
+    let settled = {
+        let _barrier = plan_close_barrier(plan_id).write_owned().await;
+        apply_repo::cancel_queued_retries(pool, run_id, plan_id, at).await?
+    };
+    for item_id in &settled {
+        log_item_cancelled(bus, run_id, plan_id, item_id, "retry_queued", at).await;
+    }
+    Ok(())
+}
+
+/// Pause reason when a Cancel could not cancel the plan's queued retries.
+pub(super) const QUEUED_RETRIES_UNSETTLED: &str = "persist.queued_retries_unsettled";
+
 /// Handle `ApplyOutcome::Cancelled`: batch-cancel pending items, sweep orphans,
 /// persist terminal state, emit events.
 ///
 /// `run_guard` is the run's path claim; it is released just before the
 /// terminal state is written (see [`ActiveRunGuard`]).
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "cancel terminal sequence: queued retries, pending items, orphans, state write"
+)]
 pub(super) async fn handle_cancelled(
     pool: &SqlitePool,
     bus: &EventBus,
@@ -234,6 +261,18 @@ pub(super) async fn handle_cancelled(
     run_guard: ActiveRunGuard,
 ) {
     let at = Timestamp::now_iso();
+
+    // A queued retry is pending work: cancel every one the record holds,
+    // under the plan's close barrier, released before anything else here.
+    // The settlement checks that none is left. If it fails, the plan pauses
+    // with the error and stays recoverable; it never reads `cancelled` over
+    // a queued retry (review 2119-10).
+    if let Err(e) = cancel_queued_retries(pool, bus, plan_id, run_id, &at).await {
+        tracing::error!(error=%e, plan_id, "could not cancel queued retries; pausing");
+        let reason = format!("{QUEUED_RETRIES_UNSETTLED}: {e}");
+        handle_paused(pool, bus, plan_id, run_id, &reason, op_emitter, counts, run_guard).await;
+        return;
+    }
 
     // Batch-cancel remaining pending items (T021: per-item audit row for EACH).
     cancel_pending_items(pool, bus, run_id, plan_id, &at).await;

@@ -418,7 +418,11 @@ pub(super) async fn finish_run(
     // truth, and retryable — instead of `cancelled`, which is
     // indistinguishable from a cancellation the user asked for
     // (astro-plan-ts1z, constitution II).
-    restore_unexecuted_retries(pool, plan_id, run_id, retry_queue).await;
+    // A Cancel leaves them queued instead: `handle_cancelled` cancels every
+    // queued retry with the rest of the pending work (review 2119-10).
+    if !(flushed.is_ok() && matches!(outcome, ApplyOutcome::Cancelled(_))) {
+        restore_unexecuted_retries(pool, plan_id, run_id, retry_queue).await;
+    }
 
     // GF-15: a flush that failed twice left the saved counters short of
     // what the executor did. Finalizing from them could publish `applied`
