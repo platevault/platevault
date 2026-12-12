@@ -809,6 +809,8 @@
   "session_no_target": "No Target",
   "session_add_session": "Add session",
   "session_added_to_project": "Added {session} to {project}",
+  "sessions_add_count": "Add {count} sessions",
+  "sessions_added_to_project": "Added {count} sessions to {project}",
   "session_no_target_chosen": "no Target chosen",
   "session_target_for": "Target for {name}",
   "session_choose_a_target": "Choose a Target",

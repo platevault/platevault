@@ -33,10 +33,10 @@ const rig = (id: string, name: string): Equipment => ({
 const RIGS = [rig("rig-esprit", "Esprit 100"), rig("rig-redcat", "RedCat 51")]
 
 /** The dialog at `/`, with `/settings/equipment` registered only when `withEquipmentSettings`. */
-function renderDialog({ withEquipmentSettings = false } = {}) {
+function renderDialog({ withEquipmentSettings = false, onCreated }: { withEquipmentSettings?: boolean; onCreated?: (id: string, revision: number, name: string) => void } = {}) {
   const root = createRootRoute()
   const routes = [
-    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={() => undefined} /> }),
+    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={() => undefined} onCreated={onCreated} /> }),
     createRoute({ getParentRoute: () => root, path: "/projects/$projectId", component: () => <h1>project page</h1> }),
     ...(withEquipmentSettings ? [createRoute({ getParentRoute: () => root, path: "/settings/equipment", component: () => <h1>equipment</h1> })] : []),
   ]
@@ -91,7 +91,7 @@ function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplat
     if (command === "lookup_provider_get") return lookup
     if (command === "project_create") {
       created.push(args)
-      return { id: "p-new" }
+      return { id: "p-new", name: "Cygnus HOO", revision: 4 }
     }
     return null
   })
@@ -132,6 +132,17 @@ const createdGoals = async (created: unknown[]) => {
 }
 
 describe("New Project", () => {
+  it("hands the created Project's id, revision and name to onCreated and stays where it is", async () => {
+    const created = host()
+    const handed: unknown[] = []
+    const { user, router } = renderDialog({ onCreated: (...args) => handed.push(args) })
+    await readySheet(user)
+    await user.click(createButton())
+    await waitFor(() => expect(handed).toEqual([["p-new", 4, "Cygnus HOO"]]))
+    expect(created).toHaveLength(1)
+    expect(router.state.location.pathname).toBe("/")
+  })
+
   it("creates the Project with its picked subject and rigs", async () => {
     const created = host()
     const { user, router } = renderDialog()

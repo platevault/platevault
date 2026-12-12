@@ -29,11 +29,12 @@ import { draftOf, goalInputsOf } from "./goal-draft"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
 
-export function NewProjectDialog({ open, onOpenChange, initialSubjects = [] }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[] }) {
-  return open ? <NewProjectForm initialSubjects={initialSubjects} onClose={() => onOpenChange(false)} /> : null
+/** `onCreated` replaces opening the new Project: the caller continues with the Project it just got, at its revision. */
+export function NewProjectDialog({ open, onOpenChange, initialSubjects = [], onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[]; onCreated?: (id: string, revision: number, name: string) => void }) {
+  return open ? <NewProjectForm initialSubjects={initialSubjects} onCreated={onCreated} onClose={() => onOpenChange(false)} /> : null
 }
 
-function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject[]; onClose: () => void }) {
+function NewProjectForm({ initialSubjects, onCreated, onClose }: { initialSubjects: Subject[]; onCreated?: (id: string, revision: number, name: string) => void; onClose: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
@@ -70,7 +71,10 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
           goalInputsOf(goals, subjects.map((s) => s.targetId)),
         ),
       )
-      if (result.ok) void navigate({ to: "/projects/$projectId", params: { projectId: result.data.id } })
+      if (result.ok) {
+        if (onCreated) onCreated(result.data.id, result.data.revision, result.data.name)
+        else void navigate({ to: "/projects/$projectId", params: { projectId: result.data.id } })
+      }
       return result
     },
   }

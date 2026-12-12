@@ -29,6 +29,7 @@ import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
+import { AddSessionsToProjectDialog, type NewProjectSheet } from "./add-to-project"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
@@ -78,7 +79,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
 
 type Search = { filter?: string; issues?: string; q?: string; group?: string }
 
-export function SessionsPage() {
+export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const m = useMessages()
   const follow = useFollowLink()
   const navigate = useNavigate()
@@ -88,6 +89,7 @@ export function SessionsPage() {
   const query = search.q ?? ""
   const [selected, setSelected] = useState<string[]>([])
   const [archiving, setArchiving] = useState<string[] | null>(null)
+  const [adding, setAdding] = useState<string[] | null>(null)
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
@@ -157,7 +159,7 @@ export function SessionsPage() {
           { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
         ],
         selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
-        batchActions: (ids) => [{ id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
+        batchActions: (ids) => [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(ids) }, { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
         onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
         groups: byNight
           ? {
@@ -193,6 +195,7 @@ export function SessionsPage() {
         empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
       }}
     />
+    {adding ? <AddSessionsToProjectDialog sessionIds={adding} newProject={newProject} onClose={() => setAdding(null)} /> : null}
     {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
     </>
   )
