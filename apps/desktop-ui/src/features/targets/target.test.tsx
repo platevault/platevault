@@ -619,21 +619,86 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const equipment = ["rig-red", "rig-esp"].map((id) => ({ id, name: id === "rig-red" ? "RedCat" : "Esprit", state: "confirmed" }))
       host({
         targets_get: detail,
-        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-mix", channel: "SII", availability: "offline" }),
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-mix", channel: "SII", availability: "offline", locationId: "loc-2" }),
         library_session: withRig,
         library_list_equipment: () => equipment,
+        library_list_locations: () => [{ location: { id: "loc-1", name: "Backyard NAS" } }, { location: { id: "loc-2", name: "Cold-1" } }],
       })
       renderTarget()
       const box = await screen.findByRole("region", { name: m.nav_library() })
       const table = await within(box).findByRole("table", { name: m.nav_sessions() })
       const rowOf = (date: string) => within(table).getByText(formatNight(date, true)).closest("tr") as HTMLElement
       const cells = (date: string) => within(rowOf(date)).getAllByRole("cell").map((c) => c.textContent)
-      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "RedCat", "6"]))
-      expect(cells("2026-09-18")).toEqual(["Ha", "Esprit", "7"])
-      // A suggested rig is not a confirmed one: left unnamed.
-      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "–", "9"])
+      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "Backyard NAS", "–", "RedCat", "6"]))
+      expect(cells("2026-09-18")).toEqual(["Ha", "Backyard NAS", "–", "Esprit", "7"])
+      // A suggested rig is not a confirmed one: left unnamed. The offline copy names its location and last observation.
+      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 08:00", "–", "9"])
       expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)
       expect(within(table).getAllByRole("row")).toHaveLength(4)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps each channel of one session and location as its own row with its own status and time",
+    async () => {
+      host({
+        targets_get: detail,
+        library_session: librarySession,
+        library_target_coverage: withContributions(
+          {},
+          { channel: "OIII", availability: "offline", lastObservedAt: "2026-09-14T09:30:00Z" },
+          { sessionId: "s-mix", channel: "SII", availability: "offline", locationId: "loc-2", lastObservedAt: "2026-09-15T10:00:00Z" },
+          { sessionId: "s-mix", channel: "OIII", availability: "offline", locationId: "loc-2", lastObservedAt: "2026-09-16T11:15:00Z" },
+        ),
+        library_list_locations: () => [{ location: { id: "loc-1", name: "Backyard NAS" } }, { location: { id: "loc-2", name: "Cold-1" } }],
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      await waitFor(() => expect(within(table).getAllByText(formatNight("2026-09-20", true))).toHaveLength(2), { timeout: 10_000 })
+      const rowsOf = (date: string) =>
+        within(table)
+          .getAllByText(formatNight(date, true))
+          .map((n) => within(n.closest("tr") as HTMLElement).getAllByRole("cell").map((c) => c.textContent).slice(0, 3))
+      expect(rowsOf("2026-09-12")).toEqual(
+        expect.arrayContaining([
+          ["Ha", "Backyard NAS", "–"],
+          ["OIII · Offline", "Backyard NAS", "14 Sep 2026, 09:30"],
+        ]),
+      )
+      expect(rowsOf("2026-09-20")).toEqual(
+        expect.arrayContaining([
+          ["SII · Offline", "Cold-1", "15 Sep 2026, 10:00"],
+          ["OIII · Offline", "Cold-1", "16 Sep 2026, 11:15"],
+        ]),
+      )
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps an offline and an available contribution of the same session, location and channel as two rows",
+    async () => {
+      host({
+        targets_get: detail,
+        library_session: librarySession,
+        library_target_coverage: withContributions({}, { availability: "offline", lastObservedAt: "2026-09-14T09:30:00Z" }),
+        library_list_locations: () => [{ location: { id: "loc-1", name: "Backyard NAS" } }],
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      await waitFor(() => expect(within(table).getAllByText(formatNight("2026-09-12", true))).toHaveLength(2), { timeout: 10_000 })
+      const rows = within(table)
+        .getAllByText(formatNight("2026-09-12", true))
+        .map((n) => within(n.closest("tr") as HTMLElement).getAllByRole("cell").map((c) => c.textContent).slice(0, 3))
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          ["Ha", "Backyard NAS", "–"],
+          ["Ha · Offline", "Backyard NAS", "14 Sep 2026, 09:30"],
+        ]),
+      )
     },
     TEST_MS,
   )

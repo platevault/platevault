@@ -1933,6 +1933,7 @@
   "target_channel": "Canal",
   "target_frames": "Frames",
   "target_no_sessions": "Ainda não fotografado",
+  "target_column_last_observed": "Última observação",
   "calibration_frames": "Frames",
   "target_add_to_title": "Adicionar {target} a {project}?",
   "target_adds_subject": "Adiciona {name} como objeto",
