@@ -951,8 +951,12 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
                     }
                 }
                 if for_siril(inputs) {
-                    let sets =
-                        plan::siril_sets(&inputs.basis, &inputs.metadata).unwrap_or_default();
+                    let sets = plan::siril_sets(
+                        &inputs.basis,
+                        &inputs.metadata,
+                        inputs.installed.as_ref(),
+                    )
+                    .unwrap_or_default();
                     if let Some(path) = siril::occupied(&folder, &sets) {
                         blockers.push(ApplyBlocker::ProjectFolderOccupied {
                             path: NativePath::from_path(&path),
@@ -977,6 +981,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         sources: &inputs.sources,
         names: &inputs.names,
         chosen: &chosen,
+        installed: inputs.installed.as_ref(),
     }) {
         Ok(plan) => Some(plan),
         Err(blocker) => {
@@ -2390,7 +2395,7 @@ impl Run<'_> {
         inputs: &ApplyInputs,
         manifest: &ViewManifest,
     ) -> Result<(), LibraryError> {
-        let sets = plan::siril_sets(&inputs.basis, &inputs.metadata)
+        let sets = plan::siril_sets(&inputs.basis, &inputs.metadata, Some(manifest))
             .map_err(|blocker| refusal(&[blocker]))?;
         let view: Vec<(PathBuf, crate::EntrySource)> = manifest
             .entries

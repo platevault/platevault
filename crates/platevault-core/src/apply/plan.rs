@@ -16,13 +16,19 @@
 //! one night, filter and group takes its own `NIGHT_<date>-2/` with the
 //! lights it calibrates (provisional). Darks and bias sit in `Darks/` and
 //! `Bias/`, at the top with one camera and inside each group with several,
-//! under the gain and offset folder when those are mixed; when lights with
+//! under the gain and offset folder when those are mixed, which for darks
+//! then ends in the exposure, as in `Darks/GAIN_120_300s/` and
+//! `Bias/GAIN_120/`; when lights with
 //! the same settings use different versions, every one of those goes into
-//! the night folders of the lights that use it. In Copies mode a file
-//! placed twice is two copies of its original, never a hard link (D-W81).
+//! the night folders of the lights that use it. A dark the installed View
+//! already holds in the gain and offset folder of the layout before the
+//! exposure part keeps that folder while its assignment is unchanged, so a
+//! stacking project that saved its path still finds it (PREP-FR-19). In
+//! Copies mode a file placed twice is two copies of its original, never a
+//! hard link (D-W81).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use persistence_library::SourcePath;
 use time::Date;
@@ -32,8 +38,8 @@ use crate::layout::{self, name_key, COMPONENT_LIMIT};
 use crate::patched_copy::HeaderPatch;
 use crate::{
     ApplyBlocker, BasisGroup, BasisSession, CaptureMetadata, EntryInput, EntryName, EntryPlacement,
-    EntrySource, InputKind, InputRef, NativePath, ObservationFingerprint, PinTarget, ProjectBasis,
-    Revision, SettledPin, ViewMode,
+    EntrySource, InputKind, InputRef, NativePath, ObservationFingerprint, PinTarget, PinnedFile,
+    ProjectBasis, Revision, SettledPin, ViewManifest, ViewMode,
 };
 
 /// Room a filter token may take in a light folder name, leaving the rest
@@ -50,6 +56,8 @@ pub struct PlanInput<'a> {
     pub names: &'a BTreeMap<EntryInput, String>,
     /// The copy each included capture places, by capture key.
     pub chosen: &'a BTreeMap<Uuid, Uuid>,
+    /// The View Apply replaces, whose darks keep their folders.
+    pub installed: Option<&'a ViewManifest>,
 }
 
 /// One entry the build places.
@@ -237,9 +245,15 @@ impl Names {
         joined(&parts)
     }
 
-    /// `[GAIN_g][_OFFSET_o]` below `Darks/` or `Bias/`.
-    fn calibration_folder(&self, settings: &Settings) -> Option<String> {
-        joined(&self.gain_offset(settings))
+    /// `[GAIN_g][_OFFSET_o]` below `Bias/`, and the same then `_<exposure>s`
+    /// below `Darks/`; no folder when neither gain nor offset is mixed. The
+    /// layout before the exposure part names darks as bias.
+    fn calibration_folder(&self, settings: &Settings, kind: InputKind) -> Option<String> {
+        let mut parts = self.gain_offset(settings);
+        if kind == InputKind::Dark && !parts.is_empty() {
+            parts.extend(settings.exposure.as_ref().map(|exposure| format!("{exposure}s")));
+        }
+        joined(&parts)
     }
 }
 
@@ -304,7 +318,7 @@ struct Draft {
 /// entry name on every platform.
 pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
     let lit = lit(input.basis, input.metadata);
-    let folders = session_folders(input.basis, input.metadata, &lit)?;
+    let folders = session_folders(input.basis, input.metadata, &lit, input.installed)?;
 
     let mut drafts: Vec<Draft> = Vec::new();
     for ((group, session, _), folders) in lit.iter().zip(&folders) {
@@ -365,13 +379,17 @@ struct SessionFolders {
     bias: (PathBuf, Placed),
 }
 
-/// Each lit session's folders, in `lit` order.
+/// Each lit session's folders, in `lit` order. A session whose dark pin
+/// is exactly the files `installed` holds in the dark folder of the layout
+/// before the exposure part keeps that folder (PREP-FR-19).
 fn session_folders(
     basis: &ProjectBasis,
     metadata: &BTreeMap<Uuid, CaptureMetadata>,
     lit: &[(&BasisGroup, &BasisSession, Settings)],
+    installed: Option<&ViewManifest>,
 ) -> Result<Vec<SessionFolders>, ApplyBlocker> {
     let names = Names::new(basis, lit, metadata)?;
+    let installed = installed_folders(installed);
     let flat_index = flat_nights(&names, lit);
     let per_night = |kind: InputKind| per_night_calibration(&names, lit, kind);
     let (dark_per_night, bias_per_night) = (per_night(InputKind::Dark), per_night(InputKind::Bias));
@@ -386,7 +404,7 @@ fn session_folders(
         let in_night = Placed { group_id: Some(group.id), night: session.night };
         let mut flats = night_dir.join("Flats");
         flats.extend(names.flat_folder(settings));
-        let calibration = |per_night: &BTreeSet<usize>, folder: &str| {
+        let calibration = |per_night: &BTreeSet<usize>, folder: &str, kind: InputKind| {
             let (mut target, placed) = if per_night.contains(&index) {
                 (night_dir.join(folder), in_night)
             } else if names.calibration_in_groups {
@@ -394,7 +412,13 @@ fn session_folders(
             } else {
                 (PathBuf::from(folder), Placed { group_id: None, night: None })
             };
-            target.extend(names.calibration_folder(settings));
+            let mut earlier = target.clone();
+            target.extend(names.calibration_folder(settings, kind));
+            earlier.extend(names.calibration_folder(settings, InputKind::Bias));
+            let pin = session.calibration.kind(kind);
+            if kind == InputKind::Dark && installed_in(&installed, pin, kind, &earlier) {
+                return (earlier, placed);
+            }
             (target, placed)
         };
         all.push(SessionFolders {
@@ -403,8 +427,8 @@ fn session_folders(
             filter: names.filter(settings),
             lights,
             flats,
-            darks: calibration(&dark_per_night, "Darks"),
-            bias: calibration(&bias_per_night, "Bias"),
+            darks: calibration(&dark_per_night, "Darks", InputKind::Dark),
+            bias: calibration(&bias_per_night, "Bias", InputKind::Bias),
         });
     }
     Ok(all)
@@ -447,9 +471,10 @@ pub struct SirilLink {
 pub fn siril_sets(
     basis: &ProjectBasis,
     metadata: &BTreeMap<Uuid, CaptureMetadata>,
+    installed: Option<&ViewManifest>,
 ) -> Result<Vec<SirilSet>, ApplyBlocker> {
     let lit = lit(basis, metadata);
-    let folders = session_folders(basis, metadata, &lit)?;
+    let folders = session_folders(basis, metadata, &lit, installed)?;
     let mut nights: BTreeMap<(Option<&str>, Option<&str>), BTreeSet<&str>> = BTreeMap::new();
     for folders in &folders {
         nights
@@ -560,6 +585,66 @@ struct Placed {
     night: Option<Date>,
 }
 
+/// The calibration sources `installed` places in each folder.
+fn installed_folders(installed: Option<&ViewManifest>) -> HashMap<PathBuf, HashSet<EntrySource>> {
+    let mut folders: HashMap<PathBuf, HashSet<EntrySource>> = HashMap::new();
+    for entry in installed.into_iter().flat_map(|manifest| &manifest.entries) {
+        if entry.source.calibration_kind().is_none() {
+            continue;
+        }
+        let Some(folder) =
+            entry.path.relative_path().ok().and_then(|path| path.parent().map(Path::to_path_buf))
+        else {
+            continue;
+        };
+        folders.entry(folder).or_default().insert(entry.source);
+    }
+    folders
+}
+
+/// Whether `installed` holds exactly the files of `pin` in `folder`: a pin
+/// that dropped or gained a file there takes a folder of its own, so the
+/// kept folder never holds a file the pin no longer names.
+fn installed_in(
+    installed: &HashMap<PathBuf, HashSet<EntrySource>>,
+    pin: &SettledPin,
+    kind: InputKind,
+    folder: &Path,
+) -> bool {
+    let Some(target) = pin.target() else { return false };
+    let pinned: HashSet<EntrySource> = target
+        .files
+        .iter()
+        .filter_map(|file| entry_of(target, file, kind))
+        .map(|(source, _, _)| source)
+        .collect();
+    let Some(held) = installed.get(folder) else { return false };
+    let held: HashSet<EntrySource> =
+        held.iter().filter(|source| source.calibration_kind() == Some(kind)).copied().collect();
+    !pinned.is_empty() && pinned == held
+}
+
+/// What one file of a pin places: its entry source, source id and input.
+fn entry_of(
+    target: &PinTarget,
+    file: &PinnedFile,
+    kind: InputKind,
+) -> Option<(EntrySource, Uuid, EntryInput)> {
+    match (target.input, file.asset_id) {
+        (InputRef::Master { master_id, revision }, _) => Some((
+            EntrySource::Master { kind, master_id, revision },
+            master_id,
+            EntryInput::Master { master_id },
+        )),
+        (InputRef::RawSet { session_id, .. }, Some(asset_id)) => Some((
+            EntrySource::CalibrationFrame { kind, session_id, asset_id },
+            asset_id,
+            EntryInput::CalibrationFrame { asset_id },
+        )),
+        (InputRef::RawSet { .. }, None) => None,
+    }
+}
+
 /// Every file of a pinned kind, in `folder`.
 fn place_pin(
     drafts: &mut Vec<Draft>,
@@ -570,19 +655,7 @@ fn place_pin(
 ) {
     let Some(target) = pin.target() else { return };
     for file in &target.files {
-        let (source, source_id, input) = match (target.input, file.asset_id) {
-            (InputRef::Master { master_id, revision }, _) => (
-                EntrySource::Master { kind, master_id, revision },
-                master_id,
-                EntryInput::Master { master_id },
-            ),
-            (InputRef::RawSet { session_id, .. }, Some(asset_id)) => (
-                EntrySource::CalibrationFrame { kind, session_id, asset_id },
-                asset_id,
-                EntryInput::CalibrationFrame { asset_id },
-            ),
-            (InputRef::RawSet { .. }, None) => continue,
-        };
+        let Some((source, source_id, input)) = entry_of(target, file, kind) else { continue };
         drafts.push(Draft {
             folder: folder.to_path_buf(),
             group_id: placed.group_id,
@@ -728,6 +801,7 @@ mod tests {
         lights: Vec<u128>,
         flat: SettledPin,
         dark: SettledPin,
+        bias: SettledPin,
         meta: CaptureMetadata,
     }
 
@@ -757,6 +831,7 @@ mod tests {
             lights: lights.to_vec(),
             flat,
             dark,
+            bias: SettledPin::Declined,
             meta: meta("Ha", 300.0, "ASI2600MM"),
         }
     }
@@ -795,7 +870,7 @@ mod tests {
                         }
                     })
                     .collect();
-                for pin in [&session.flat, &session.dark] {
+                for pin in [&session.flat, &session.dark, &session.bias] {
                     for file in pin.target().into_iter().flat_map(|target| &target.files) {
                         let asset = file.asset_id.unwrap();
                         sources.insert(asset, source(&format!("cal-{}.fits", asset.as_u128())));
@@ -813,7 +888,7 @@ mod tests {
                     calibration: SettledCalibration {
                         dark: session.dark,
                         flat: session.flat,
-                        bias: SettledPin::Declined,
+                        bias: session.bias,
                     },
                 });
             }
@@ -855,6 +930,7 @@ mod tests {
             sources: &layout.sources,
             names: &names,
             chosen: &layout.chosen,
+            installed: None,
         })?;
         Ok(plan.entries.iter().map(|entry| entry.path.clone()).collect())
     }
@@ -912,6 +988,32 @@ mod tests {
         assert!(has_path(&paths, Path::new("GROUP_RedCat/Darks/cal-70.fits")));
         assert!(has_path(&paths, Path::new("GROUP_Esprit/Darks/cal-80.fits")));
         assert!(!paths.iter().any(|path| path.starts_with(Path::new("Darks"))));
+    }
+
+    /// PREP-FR-16, PREP-AC-38: a Project that mixes gain puts its darks in
+    /// a gain folder that ends in the exposure, and its bias in the gain
+    /// folder alone; offset, uniform here, names no folder.
+    #[test]
+    fn mixed_gain_puts_the_exposure_in_dark_folders_but_not_bias() {
+        let (first, second) = (date!(2026 - 10 - 12), date!(2026 - 10 - 13));
+        let mut high = session(1, first, &[10], raw(5, &[50], first), raw(7, &[70], first));
+        high.bias = raw(8, &[80], first);
+        let mut low = session(2, second, &[11], raw(6, &[60], second), raw(9, &[90], second));
+        low.bias = raw(4, &[40], second);
+        low.meta = CaptureMetadata { gain: Some(0.0), ..meta("Ha", 300.0, "ASI2600MM") };
+        let layout = layout(vec![("RedCat", vec![high, low])]);
+        let paths = plan_paths(&layout).unwrap();
+        for expected in [
+            "NIGHT_2026-10-12/Lights/Ha_GAIN_100_300s/light-10.fits",
+            "NIGHT_2026-10-13/Lights/Ha_GAIN_0_300s/light-11.fits",
+            "Darks/GAIN_100_300s/cal-70.fits",
+            "Darks/GAIN_0_300s/cal-90.fits",
+            "Bias/GAIN_100/cal-80.fits",
+            "Bias/GAIN_0/cal-40.fits",
+        ] {
+            assert!(has_path(&paths, Path::new(expected)), "{expected}: {paths:#?}");
+        }
+        assert!(!paths.iter().any(|path| path.to_string_lossy().contains("OFFSET_")));
     }
 
     #[test]
@@ -1007,7 +1109,7 @@ mod tests {
     }
 
     fn sets(layout: &Layout) -> Vec<(String, Vec<(&'static str, String)>)> {
-        siril_sets(&layout.basis, &layout.metadata)
+        siril_sets(&layout.basis, &layout.metadata, None)
             .unwrap()
             .into_iter()
             .map(|set| {
