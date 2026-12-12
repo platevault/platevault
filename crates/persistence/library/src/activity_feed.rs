@@ -13,8 +13,9 @@
 use std::cmp::Reverse;
 
 use platevault_model::{
-    ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
-    ActivitySubject, ArchiveStop, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
+    ActivityKind, ActivityLineage, ActivityOperation, ActivityRecordInput, ActivityRecordKind,
+    ActivityRetry, ActivitySubject, ArchiveStop, CountedState, LandCounts, LibraryError,
+    ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -22,7 +23,9 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
+use super::{
+    from_json, from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE,
+};
 
 /// The running-ids read. `state <> 'settled'` is redundant with `= 'running'`
 /// but lets SQLite use the partial index `storage_operations_open`, so the poll
@@ -35,7 +38,8 @@ pub const RUNNING_IDS_SQL: &str = "SELECT o.id FROM storage_operations o \
 
 impl Catalog {
     /// Durable Activity, newest first: scans, measurement runs, Imports,
-    /// transfers, master adoptions, refusals and failed saves, in one snapshot. A location filter
+    /// transfers, master adoptions, confirmed regroups, refusals and failed
+    /// saves, in one snapshot. A location filter
     /// lists that location's scans only: the other kinds have no one location.
     /// A reviewed transfer and a previewed Import are not operations yet and
     /// are not listed; a Project operation keeps no outcome once settled and is
@@ -142,6 +146,7 @@ enum Source {
     Import,
     Transfer,
     Adoption,
+    Regroup,
     Record,
 }
 
@@ -167,6 +172,7 @@ async fn read_activity_feed(
     rows.extend(import_rows(&mut tx, &ids_of(Source::Import)).await?);
     rows.extend(transfer_rows(&mut tx, &ids_of(Source::Transfer)).await?);
     rows.extend(adoption_rows(&mut tx, &ids_of(Source::Adoption)).await?);
+    rows.extend(regroup_rows(&mut tx, &ids_of(Source::Regroup)).await?);
     rows.extend(record_rows(&mut tx, &ids_of(Source::Record)).await?);
     tx.commit().await?;
     rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
@@ -224,6 +230,17 @@ async fn page_keys(
                 .fetch_all(&mut *conn)
                 .await?,
             Source::Adoption,
+        )?;
+        // A correction regroups once, so its id names its one lineage. A
+        // scan's regroup is not a user action and is not listed.
+        add(
+            sqlx::query_as(
+                "SELECT correction_id, created_at FROM session_lineage \
+                 WHERE cause = 'correction'",
+            )
+            .fetch_all(&mut *conn)
+            .await?,
+            Source::Regroup,
         )?;
         add(
             sqlx::query_as("SELECT id, recorded_at FROM activity_records")
@@ -495,6 +512,33 @@ async fn adoption_rows(
                 row.try_get("error")?,
                 row.try_get("started_at")?,
                 row.try_get("finished_at")?,
+            ))
+        })
+        .collect()
+}
+
+// What a confirmed correction regrouped: the sessions it replaced, their
+// successors and the frames it moved (LIB-FR-12, D-W141).
+async fn regroup_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
+    let rows = sqlx::query(
+        "SELECT correction_id, predecessors, successors, moved_assets, created_at \
+         FROM session_lineage WHERE cause = 'correction' \
+         AND correction_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let lineage = ActivityLineage {
+                predecessors: from_json(&row.try_get::<String, _>("predecessors")?)?,
+                successors: from_json(&row.try_get::<String, _>("successors")?)?,
+                moved_assets: from_json(&row.try_get::<String, _>("moved_assets")?)?,
+            };
+            Ok(ActivityOperation::from_regroup(
+                parse_uuid(&row.try_get::<String, _>("correction_id")?)?,
+                lineage,
+                row.try_get("created_at")?,
             ))
         })
         .collect()

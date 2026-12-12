@@ -2377,7 +2377,19 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 /**  An operation the app refused before any effect. */
 "refusal" | 
 /**  A save that did not commit. */
-"failed_save";
+"failed_save" | 
+/**  A confirmed metadata correction that regrouped sessions (LIB-FR-12). */
+"regroup";
+
+/**
+ *  The sessions a confirmed regroup replaced, the sessions that stand in for
+ *  them, and the frames whose capture key or framing moved them (LIB-FR-12).
+ */
+export type ActivityLineage = {
+	predecessors: string[],
+	successors: string[],
+	movedAssets: string[],
+};
 
 export type ActivityOperation = {
 	id: string,
@@ -2391,6 +2403,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	lineage: ActivityLineage | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */

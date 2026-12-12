@@ -54,6 +54,17 @@ function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
     })
 }
 
+/** Confirmed regroups: the frames a correction moved and the sessions it replaced (LIB-FR-12). */
+function regroupEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
+  return feed
+    .filter((op) => op.kind === "regroup" && op.lineage !== null)
+    .map((op) => {
+      const lineage = op.lineage as NonNullable<ActivityOperation["lineage"]>
+      const detail = m.activity_regroup_detail({ count: lineage.movedAssets.length, moved: formatCount(lineage.movedAssets.length), from: formatCount(lineage.predecessors.length), to: formatCount(lineage.successors.length) })
+      return { id: `regroup:${op.id}`, what: m.activity_regroup(), outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
+    })
+}
+
 const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) => string> = {
   sending: (m) => m.activity_reminder_sending(),
   // The OS accepted the request: that does not prove the notice was seen.
@@ -85,6 +96,7 @@ export function activityEntries(
 ): Entry[] {
   const entries: Entry[] = [
     ...archiveEntries(m, feed),
+    ...regroupEntries(m, feed),
     ...reminderEntries(m, deliveries),
     ...scans.map((s) => ({ id: `scan:${s.id}`, what: m.op_index_title_one({ name: names.get(s.locationId) ?? "–" }), outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt })),
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
