@@ -58,6 +58,21 @@ describe("DataTable", () => {
     vi.unstubAllGlobals()
   })
 
+  // A sideways-scrolling table's state row spans every column, wider than its frame: its message and Retry hold to the visible width.
+  it.each([
+    ["load failure", { error: { message: "Could not load frames.", onRetry: vi.fn() } }, () => screen.getByRole("button", { name: m.verb_retry() })],
+    ["empty list", { empty: <p>No frames</p> }, () => screen.getByText("No frames")],
+  ] as const)("keeps a pinned table's %s inside the visible frame", (_name, state, content) => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+    render(<DataTable label="Frames" rows={[]} columns={COLUMNS} getRowId={(row) => row.id} stickyFirstColumn {...state} />)
+    const frame = screen.getByRole("region", { name: m.table_scroll_region({ name: "Frames" }) })
+    expect(frame.style.getPropertyValue("--frame-w")).toBe(`${frame.clientWidth}px`)
+    const fit = content().closest(".sticky")
+    expect(fit).not.toBeNull()
+    expect(fit!.className).toContain("w-[calc(var(--frame-w)-2rem)]")
+    vi.unstubAllGlobals()
+  })
+
   it("pins the first and the actions column of a pinned table", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} rowLabel={(row) => row.name} rowActions={() => ITEMS} stickyFirstColumn />)

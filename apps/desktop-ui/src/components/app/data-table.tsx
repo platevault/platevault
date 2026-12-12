@@ -523,6 +523,8 @@ export function DataTable<T>({
     if (!stickyFirstColumn || !container || !table) return
     const update = () => {
       const end = container.scrollWidth - container.clientWidth
+      // The visible width: a state row (load failure, empty) keeps its message and Retry inside it, whatever the scroll.
+      container.style.setProperty("--frame-w", `${container.clientWidth}px`)
       container.dataset.scrollStart = String(container.scrollLeft > 0)
       container.dataset.scrollEnd = String(container.scrollLeft < end - 1)
     }
@@ -891,6 +893,8 @@ export function DataTable<T>({
   // A table that scrolls sideways is a named, keyboard-focusable region, so the columns past the pinned one can be reached (WCAG 2.1.1).
   // shortcut: set for every pinned table, not only a narrow one, as the frame's overflow is not measured; add a measure if the extra tab stop bothers.
   const scrollRegion = stickyFirstColumn ? { role: "region", "aria-label": m.table_scroll_region({ name: label }), tabIndex: 0 } : undefined
+  // A sideways-scrolling table's state row spans every column; its content holds to the visible frame (less the cell's p-4).
+  const stateFit = stickyFirstColumn ? "sticky left-4 w-[calc(var(--frame-w)-2rem)]" : undefined
 
   const sortHeader = (column: Column<T>, active: boolean, direction: "asc" | "desc") => {
     const Arrow = active && direction === "desc" ? ArrowDown : ArrowUp
@@ -1002,7 +1006,9 @@ export function DataTable<T>({
           <TableRow kind="state">
             <td colSpan={columnCount} className="p-4">
               {/* ghost/sm: a combination /projects already renders, so the load failure adds no census combo (ocyuc.26). */}
-              <ActionError message={error.message} onRetry={error.onRetry} retryVariant="ghost" />
+              <div className={stateFit}>
+                <ActionError message={error.message} onRetry={error.onRetry} retryVariant="ghost" />
+              </div>
             </td>
           </TableRow>
         </TableBody>
@@ -1010,7 +1016,7 @@ export function DataTable<T>({
         <TableBody>
           <TableRow kind="state">
             <td colSpan={columnCount} className="p-4">
-              {empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}
+              <div className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
             </td>
           </TableRow>
         </TableBody>
