@@ -930,6 +930,16 @@ describe("Goals…", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions box count", { timeout: TEST_MS }, () => {
+  it("shows the count once, with no rows line", async () => {
+    host({})
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(screen.queryByText(m.table_row_count({ count: 1, n: "1" }))).toBeNull()
+    expect(screen.queryByText(/^\d+ rows?$/)).toBeNull()
+  })
+})
+
 describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
   type Inclusion = ProjectInputs_Serialize["desired"]["captures"][number]["inclusion"]
   const capture = (n: number, inclusion: Inclusion) => ({ captureKey: `c${n}`, sessionId: S1, copies: [], inclusion, qualityWhenAdded: "usable" as const })
