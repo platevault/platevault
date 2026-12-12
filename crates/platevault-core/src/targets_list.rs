@@ -951,6 +951,7 @@ enum Key<'a> {
 fn key(row: &TargetRow, column: TargetsColumn) -> Option<Key<'_>> {
     match column {
         TargetsColumn::Designation => Some(Key::Text(&row.target.designation)),
+        TargetsColumn::Favourite => Some(Key::Number(f64::from(u8::from(row.favourite)))),
         TargetsColumn::Type => Some(Key::Text(&row.target.object_type)),
         TargetsColumn::MaxAlt => row.max_altitude_deg.map(Key::Number),
         TargetsColumn::Lunar => row.lunar_separation_deg.map(Key::Number),
