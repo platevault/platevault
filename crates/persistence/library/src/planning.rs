@@ -827,6 +827,8 @@ impl Catalog {
     /// # Errors
     /// `PersistenceFailure` when the record cannot be committed.
     pub async fn record_missed_reminder(&self, claim: &DeliveryClaim) -> Result<bool> {
+        #[cfg(feature = "test-counters")]
+        failing_site_reads::take_missed(claim.key)?;
         let recorded = write_txn!(self, |conn| {
             let at = now()?;
             sqlx::query(
@@ -1610,8 +1612,8 @@ mod tests {
     }
 }
 
-/// Test hook: fail the next reads of one site, as a catalog that cannot be
-/// read does.
+/// Test hook: fail the next reads of one site, or the next missed records of
+/// one window, as a catalog that cannot be read or written does.
 #[cfg(feature = "test-counters")]
 mod failing_site_reads {
     use std::collections::HashMap;
@@ -1620,7 +1622,29 @@ mod failing_site_reads {
     use platevault_model::LibraryError;
     use uuid::Uuid;
 
+    use platevault_model::WindowKey;
+
     static FAILING: Mutex<Option<HashMap<Uuid, u32>>> = Mutex::new(None);
+    static FAILING_MISSED: Mutex<Option<HashMap<WindowKey, u32>>> = Mutex::new(None);
+
+    pub(super) fn arm_missed(key: WindowKey, writes: u32) {
+        FAILING_MISSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .insert(key, writes);
+    }
+
+    pub(super) fn take_missed(key: WindowKey) -> Result<(), LibraryError> {
+        let mut failing = FAILING_MISSED.lock().unwrap_or_else(PoisonError::into_inner);
+        match failing.as_mut().and_then(|failing| failing.get_mut(&key)) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(LibraryError::PersistenceFailure(format!("{key:?} cannot be recorded (test)")))
+            }
+            _ => Ok(()),
+        }
+    }
 
     pub(super) fn arm(site: Uuid, reads: u32) {
         FAILING
@@ -1653,6 +1677,12 @@ impl Catalog {
     /// Fail the next `reads` reads of site `id` with `PersistenceFailure`.
     pub fn fail_site_reads_for_test(id: Uuid, reads: u32) {
         failing_site_reads::arm(id, reads);
+    }
+
+    /// Fail the next `writes` missed records of window `key` with
+    /// `PersistenceFailure`.
+    pub fn fail_missed_records_for_test(key: WindowKey, writes: u32) {
+        failing_site_reads::arm_missed(key, writes);
     }
 
     /// Stamp `target_id`'s subscription as activated at `at`, as an earlier

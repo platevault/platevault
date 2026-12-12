@@ -67,6 +67,14 @@ pub const STARTUP_BATCH_NIGHTS: u32 = 31;
 /// Targets a start-up notice names before "{n} more" (PLAN-FR-06).
 const STARTUP_NAMES: usize = 3;
 
+/// Start-up attempts that hold the notice while any subscription's windows
+/// cannot be read or recorded, so one notice covers every open window. The
+/// last attempt sends for the subscriptions it read (PLAN-FR-06).
+///
+/// shortcut: a failure that outlasts these attempts splits the notice; make
+/// the hold unbounded if a permanent read failure can be told apart.
+const STARTUP_HOLDS: u32 = 3;
+
 /// What a start-up finds in one subscription's windows (PLAN-FR-06).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartupReminders {
@@ -582,10 +590,12 @@ struct Run {
 impl Run {
     async fn until_stopped(self, mut stop: watch::Receiver<bool>, startup: bool) {
         let mut startup = if startup { Startup::Every } else { Startup::Done };
+        let mut attempts: u32 = 0;
         loop {
             // Unfinished start-up work is retried before each pass.
             if startup != Startup::Done {
-                match self.start_up(&startup, &mut stop).await {
+                attempts = attempts.saturating_add(1);
+                match self.start_up(&startup, attempts >= STARTUP_HOLDS, &mut stop).await {
                     Ok(left) => startup = left,
                     Err(Stopped) => return,
                 }
@@ -629,10 +639,14 @@ impl Run {
     /// what is left: the subscriptions whose windows could not be read,
     /// recorded or claimed, or every one when the subscriptions could not be
     /// read. The next attempt runs before the next pass, so a started window
-    /// still gets its notice; a recorded identity is never sent again.
+    /// still gets its notice; a recorded identity is never sent again. Unless
+    /// it is the `last` attempt, one that could not read every subscription
+    /// claims and sends nothing and leaves all of `todo`, so one notice later
+    /// covers every open window.
     async fn start_up(
         &self,
         todo: &Startup,
+        last: bool,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<Startup, Stopped> {
         let Ok(subscriptions) =
@@ -657,6 +671,9 @@ impl Run {
         }
         if open.is_empty() {
             return Ok(Startup::left(failed));
+        }
+        if !failed.is_empty() && !last {
+            return Ok(todo.clone());
         }
         let permission = tokio::select! {
             permission = self.notifier.permission() => permission,
@@ -756,8 +773,10 @@ impl Run {
     }
 
     /// One subscription's start-up windows: each ended one is recorded as
-    /// missed, and the open ones are returned. `None` when its windows could
-    /// not be read or a miss could not be recorded.
+    /// missed, oldest first, and the open ones are returned. `None` when its
+    /// windows could not be read or a miss could not be recorded. Recording
+    /// stops at the first miss that fails, so the latest recorded window end,
+    /// where the next start-up looks back from, never passes it.
     async fn reconcile(
         &self,
         subscription: &ReminderSubscription,
@@ -765,15 +784,17 @@ impl Run {
     ) -> Option<Vec<UpcomingReminder>> {
         let sets = startup_windows(&self.catalog, subscription, now).await.ok()?;
         let mut open = Vec::new();
-        let mut recorded = true;
+        let mut missed = Vec::new();
         for windows in &sets {
             let found = startup_reminders(subscription, windows, now);
-            for missed in &found.missed {
-                recorded &= self.catalog.record_missed_reminder(&claim_of(missed)).await.is_ok();
-            }
+            missed.extend(found.missed);
             open.extend(found.open);
         }
-        recorded.then_some(open)
+        missed.sort_by_key(|reminder| (reminder.end_utc, reminder.window_key));
+        for reminder in &missed {
+            self.catalog.record_missed_reminder(&claim_of(reminder)).await.ok()?;
+        }
+        Some(open)
     }
 
     /// Permission, claim, submission and outcome for each due window, in that
