@@ -1787,6 +1787,56 @@ mod tests {
         }
     }
 
+    /// The applied OSC broadband built-in counts an OSC light with no FILTER;
+    /// the Dual-band built-in and a named-filter goal do not.
+    #[test]
+    fn the_osc_broadband_goal_counts_an_unfiltered_light_and_no_other_channel_does() {
+        use platevault_model::{
+            builtin_goal_templates, ApplicableQuality, GoalSpec, Microseconds, ProjectGoal,
+            QualityCriterion,
+        };
+        use std::collections::BTreeSet;
+
+        let subject = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let frames = [super::Frame {
+            light: Some(true),
+            channel: None,
+            exposure: Microseconds::from_seconds(300.0),
+            quality: ApplicableQuality::Usable,
+            fwhm_arcsec: None,
+            candidate_of: BTreeSet::new(),
+            holdings: vec![super::Holding {
+                subject_id: Some(subject),
+                group_id: group,
+                counts: true,
+            }],
+        }];
+        let progress = |goal: GoalSpec| {
+            let goal =
+                ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
+            super::goal_progress(&goal, &frames)
+        };
+        let builtin = |name: &str| {
+            builtin_goal_templates()
+                .into_iter()
+                .find(|template| template.name == name)
+                .map(|template| template.goals[0].clone())
+                .expect("a built-in")
+        };
+        let osc = progress(builtin("OSC broadband"));
+        assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
+        let ha = GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 3600,
+            quality_bars: vec![QualityCriterion::UsableOnly],
+        };
+        for (name, other) in [("dual-band", builtin("OSC dual-band")), ("Ha", ha)] {
+            let none = progress(other);
+            assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "{name}");
+        }
+    }
+
     /// A disposable `max_page_count` catalog forces `SQLITE_FULL` on a Project
     /// write: it reports `PersistenceFailure`, and nothing of it persists.
     #[tokio::test]
