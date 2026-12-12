@@ -846,8 +846,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} verified duplicate copy · {size}",
-        "countPlural=*": "{count} verified duplicate copies · {size}"
+        "countPlural=one": "{count} copy · {size}",
+        "countPlural=*": "{count} copies · {size}"
       }
     }
   ],

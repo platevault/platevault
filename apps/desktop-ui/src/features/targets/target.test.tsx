@@ -629,8 +629,8 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const table = await within(box).findByRole("table", { name: m.nav_sessions() })
       const rowOf = (date: string) => within(table).getByText(formatNight(date, true)).closest("tr") as HTMLElement
       const cells = (date: string) => within(rowOf(date)).getAllByRole("cell").map((c) => c.textContent)
-      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "RedCat", "6", "2 verified duplicate copies · 3.0 MB"]))
-      expect(cells("2026-09-18")).toEqual(["Ha", "Esprit", "7", "1 verified duplicate copy · 1.5 MB"])
+      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "RedCat", "6", "2 copies · 3.0 MB"]))
+      expect(cells("2026-09-18")).toEqual(["Ha", "Esprit", "7", "1 copy · 1.5 MB"])
       // A suggested rig is not a confirmed one: left unnamed.
       expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "–", "9", "–"])
       expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)

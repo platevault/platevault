@@ -130,7 +130,14 @@ export function SessionsPage() {
     { id: "filter", header: m.run_field_filter(), sortValue: (s) => keyParts(s.session.key).filter, cell: (s) => keyParts(s.session.key).filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (s) => keyParts(s.session.key).exposure, cell: (s) => (keyParts(s.session.key).exposure !== null ? formatExposure(keyParts(s.session.key).exposure!) : "–") },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (s) => s.captureCount, cell: (s) => formatCount(s.captureCount) },
-    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (s) => s.duplicateCopies, cell: (s) => duplicatesLabel(m, s) },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (s) => s.duplicateCopies, cell: (s) =>
+        s.duplicateCopies > 0 ? (
+          // J38 S11: the badge follows to the Duplicates review (the duplicates issue's own route, `issuePageLink`).
+          <ActionButton size="xs" action={{ id: "duplicates-review", label: duplicatesLabel(m, s), run: () => follow({ to: "/sessions", search: { issues: "with-issues" } }) }} />
+        ) : (
+          duplicatesLabel(m, s)
+        ),
+    },
     {
       id: "availability",
       header: m.session_column_availability(),

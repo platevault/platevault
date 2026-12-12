@@ -898,8 +898,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} cópia duplicada verificada · {size}",
-        "countPlural=*": "{count} cópias duplicadas verificadas · {size}"
+        "countPlural=one": "{count} cópia · {size}",
+        "countPlural=*": "{count} cópias · {size}"
       }
     }
   ],
