@@ -179,8 +179,8 @@ describe("Target page", () => {
       renderTarget()
       await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
       const dialog = await screen.findByRole("dialog")
-      expect(await within(dialog).findByText(m.targets_permission_ask())).toBeInTheDocument()
-      expect(within(dialog).getByText(m.plan_reminders_while_open())).toBeInTheDocument()
+      expect(await within(dialog).findByText("Not asked yet")).toBeInTheDocument()
+      expect(within(dialog).getByText("Not sent")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.targets_enable_notifications() }))
       await waitFor(() => expect(lib.sent("planning_enable_reminders")).toHaveLength(1))
       expect(lib.sent("planning_enable_reminders")[0]?.args).toEqual({
