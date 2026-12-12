@@ -178,6 +178,38 @@ describe("CalibrationChoices", () => {
     await waitFor(() => expect(rowOf(flatName)).toHaveFocus())
   })
 
+  it("returns focus to the row in the table the pick came from, when two tables share a row", async () => {
+    const user = userEvent.setup()
+    const rows = ONE_SESSION_ROWS
+    const offer = row(rows, SUGGESTED, "flat").offers.find((o) => o.verdict === "suggest")!
+    const fns = { onConfirm: vi.fn(() => SUCCEEDED), onPick: vi.fn(() => SUCCEEDED), onNo: vi.fn(() => SUCCEEDED) }
+    inRouter(
+      <>
+        <CalibrationChoices label="First" rows={rows} {...fns} />
+        <CalibrationChoices label="Second" rows={rows} {...fns} />
+      </>,
+    )
+    const second = await screen.findByRole("table", { name: "Second" })
+    const flatName = say(m, KIND_NAME.flat)
+    const flat = within(second).getByRole("rowheader", { name: flatName }).closest("tr") as HTMLElement
+    flat.focus()
+    await user.keyboard("{Shift>}{F10}{/Shift}")
+    const menu = await screen.findByRole("menu", { name: flatName })
+    const choose = within(menu).getByRole("menuitem", { name: m.verb_choose() })
+    await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== choose; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(choose).toHaveFocus())
+    await user.keyboard("{ArrowRight}")
+    const pick = await screen.findByRole("menuitem", { name: `${m.calibration_choices_offer_suggested({ source: say(m, offer.label) })}…` })
+    await waitFor(() => expect(pick.closest("[role=menu]")).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== pick; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(pick).toHaveFocus())
+    await user.keyboard("{Enter}")
+    const dialog = await screen.findByRole("alertdialog")
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(flat).toHaveFocus())
+  })
+
   it("not changeable: no row actions, the evidence still opens", async () => {
     renderChoices(ONE_SESSION_ROWS, { changeable: false })
     const table = await screen.findByRole("table", { name: "Calibration" })
