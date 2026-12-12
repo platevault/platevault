@@ -8007,6 +8007,7 @@
   "equipment_show": "Show",
   "targets_planned_empty": "Nothing planned",
   "targets_planned_windows": "Planned windows",
+  "targets_planned_none_in_project": "No {name} subject has a planned window this week",
   "targets_export_plan_title": "Export the plan's calendar",
   "targets_plan_notifications_title": "Notify me of every planned Target's windows",
   "targets_plan_notifications_targets": "Targets",
