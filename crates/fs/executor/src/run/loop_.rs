@@ -104,7 +104,7 @@ async fn drive_plan<C: ExecutorCallbacks>(
             continue;
         }
 
-        match process_single_item(item, callbacks, &mut counts, true).await {
+        match process_single_item(item, callbacks, &mut counts, true, false).await {
             ItemOutcome::Pause(reason) => return ApplyOutcome::Paused { reason, counts },
             ItemOutcome::Continue => {}
         }
@@ -243,24 +243,16 @@ async fn drain_retries<C: ExecutorCallbacks>(
             retry_queue.orphan(std::iter::once(retry_id.clone()));
             continue;
         };
-        // A queued retry the user skipped before it ran is skipped, not run.
-        if skip_set.take_or_start(retry_id) {
-            callbacks
-                .on_item_progress(ItemProgressEvent::terminal(
-                    retry_id.clone(),
-                    "applying",
-                    "skipped",
-                    None,
-                    None,
-                ))
-                .await;
-            counts.skipped += 1;
-            continue;
-        }
+        // Mark the attempt started, so a later Skip reservation refuses. Skip
+        // never reserves a queued retry: its own transaction owns the
+        // `failed -> skipped` move, so nothing here flushes a skip outcome
+        // (review 2119-5). A stray reservation is the Skip of a pending row,
+        // which its own compare-and-set refuses, so the retry runs.
+        let _ = skip_set.take_or_start(retry_id);
         // A retry claims its slot here, under the same start journal and claim
         // limit as the forward pass: `retry_plan_item` left the row `failed`
         // and only recorded the retry (astro_plan-x21gg B5).
-        match process_single_item(retry_item, callbacks, counts, true).await {
+        match process_single_item(retry_item, callbacks, counts, true, true).await {
             ItemOutcome::Pause(reason) => {
                 // A retry its start journal did not claim never ran: it is
                 // an orphan too.
@@ -440,24 +432,18 @@ enum ItemOutcome {
 /// Journal the item's start. `None` lets the item run; `Some` is what the
 /// caller returns instead of running it. A Skip that committed first is
 /// recorded here, once, with no disk work; a write that did not commit pauses.
+/// For a queued retry (`retry`) that Skip's own transaction already moved the
+/// row and its counters, so no outcome is flushed (review 2119-5).
 async fn journal_start<C: ExecutorCallbacks>(
     item: &ExecutorItem,
     callbacks: &C,
     counts: &mut TerminalCounts,
+    retry: bool,
 ) -> Option<ItemOutcome> {
     match callbacks.on_item_start(&item.id).await {
         Ok(super::ItemStart::Started) => None,
         Ok(super::ItemStart::Skipped) => {
-            tracing::debug!(item_id = %item.id, "skip committed before start; item not run");
-            callbacks
-                .on_item_progress(ItemProgressEvent::terminal(
-                    item.id.clone(),
-                    "pending",
-                    "skipped",
-                    None,
-                    None,
-                ))
-                .await;
+            skipped_before_start(item, callbacks, retry).await;
             counts.skipped += 1;
             Some(ItemOutcome::Continue)
         }
@@ -469,6 +455,28 @@ async fn journal_start<C: ExecutorCallbacks>(
             tracing::error!(item_id = %item.id, %error, "item start not saved; item not run, pausing");
             Some(ItemOutcome::Pause(reason.to_owned()))
         }
+    }
+}
+
+/// A Skip committed before the start journal. A forward item's skip outcome
+/// is flushed from `pending`; a queued retry's Skip already moved the row and
+/// its counters in its own transaction, so nothing is flushed (review 2119-5).
+async fn skipped_before_start<C: ExecutorCallbacks>(
+    item: &ExecutorItem,
+    callbacks: &C,
+    retry: bool,
+) {
+    tracing::debug!(item_id = %item.id, retry, "skip committed before start; item not run");
+    if !retry {
+        callbacks
+            .on_item_progress(ItemProgressEvent::terminal(
+                item.id.clone(),
+                "pending",
+                "skipped",
+                None,
+                None,
+            ))
+            .await;
     }
 }
 
@@ -489,10 +497,11 @@ async fn process_single_item<C: ExecutorCallbacks>(
     callbacks: &C,
     counts: &mut TerminalCounts,
     emit_start: bool,
+    retry: bool,
 ) -> ItemOutcome {
     // Claim the item before any refusal (astro_plan-sg106).
     if emit_start {
-        if let Some(outcome) = journal_start(item, callbacks, counts).await {
+        if let Some(outcome) = journal_start(item, callbacks, counts, retry).await {
             return outcome;
         }
     }

@@ -653,16 +653,16 @@ pub async fn skip_plan_item(
     // refuse while it holds the plan, before the write below (x21gg).
     let skip_set = {
         let registry = active_runs();
-        let handle = registry
-            .get(plan_id)
-            .map(|run| (run.is_recovery(), (run.skip_set.clone(), run.run_id.clone())));
+        let handle = registry.get(plan_id).map(|run| {
+            (run.is_recovery(), (run.skip_set.clone(), run.retry_queue.clone(), run.run_id.clone()))
+        });
         drop(registry);
         handle
     };
     if matches!(skip_set, Some((true, _))) {
         return Err(recovery_holds_plan(plan_id));
     }
-    let (skip_set, run_id) = skip_set.map(|(_, run)| run).ok_or_else(|| {
+    let (skip_set, retry_queue, run_id) = skip_set.map(|(_, run)| run).ok_or_else(|| {
         ContractError::new(
             ErrorCode::RunNotFound,
             format!("no active run found for plan {plan_id}; the run may have already finished"),
@@ -670,6 +670,40 @@ pub async fn skip_plan_item(
             false,
         )
     })?;
+
+    // A queued retry is skipped by one transaction that owns its whole
+    // `failed -> skipped` move, never by the SkipSet and the executor's
+    // outcome flush (review 2119-5). Once it commits, the in-memory entry is
+    // dropped so the drain never runs it; a drain that took the id already
+    // finds the row `skipped` at its start journal and does not run it either.
+    // A drain that claimed the retry first leaves the row `applying`, and the
+    // Skip is refused.
+    if item.retry_queued() {
+        #[cfg(test)]
+        super::reconcile::test_hook::hold(
+            plan_id,
+            super::reconcile::test_hook::Stage::SkipReserved,
+        )
+        .await;
+        match apply_repo::skip_queued_retry(pool, &run_id, plan_id, item_id, || skip_set.is_open())
+            .await
+        {
+            Ok(apply_repo::SkipWrite::Skipped) => {
+                let _ = retry_queue.take(item_id);
+            }
+            Ok(apply_repo::SkipWrite::NotEligible) => {
+                return Err(skip_lost(item_id, "the retry has already started"));
+            }
+            Ok(apply_repo::SkipWrite::Stale) => {
+                return Err(skip_lost(item_id, "the run stopped before the skip was recorded"));
+            }
+            Err(e) => return Err(db_err(e)),
+        }
+        return Ok(PlanItemSkipResponse {
+            item_id: item_id.to_owned(),
+            new_state: "skipped".to_owned(),
+        });
+    }
 
     // Reserve the skip in memory first, atomically with the executor's start
     // check: once the executor has reached the item, the reservation is
@@ -706,8 +740,7 @@ pub async fn skip_plan_item(
     // the reservation is no proof, its event may still be buffered (R2).
     // The commit is bound to this run: once the set is closed, a resume may
     // have claimed the row for a new run, so the write is refused (R3).
-    let write =
-        apply_repo::skip_pending_item(pool, &run_id, plan_id, item_id, || skip_set.is_open()).await;
+    let write = apply_repo::skip_pending_item(pool, plan_id, item_id, || skip_set.is_open()).await;
     if !matches!(write, Ok(apply_repo::SkipWrite::Skipped)) {
         // Our own reservation only. `false` means the executor consumed it and
         // skips the item in this run, but nothing durable says so.

@@ -894,16 +894,17 @@ async fn resume_then_retry_of_pre_pause_failed_item_reaches_terminal_state() {
     assert_eq!(gated.state, "applying", "the gated run must still be mid-apply");
 
     // Retry item 0, still `failed` from the pre-pause attempt. `retry_plan_item`
-    // writes the item row directly (not through the progress buffer), so the
-    // transition is observable here.
+    // records the retry as an event and queues it; the row is unchanged.
     app_core::plan_apply::retry_plan_item(db.pool(), &plan_id, &item0_id)
         .await
         .expect("retry must be accepted: plan is applying, item is failed, run is active");
     let queued = plans_repo::list_plan_items(db.pool(), &plan_id).await.expect("list_plan_items");
     let queued0 = queued.iter().find(|i| i.id == item0_id).expect("item 0 row");
+    // The row stays `failed` until the drain claims the retry under the claim
+    // limit (astro_plan-x21gg B5).
     assert_eq!(
-        queued0.item_state, "applying",
-        "the accepted retry must flip item 0 out of `failed` before the run drains it"
+        queued0.item_state, "failed",
+        "an accepted retry claims no slot before the run drains it"
     );
     assert!(src0.exists(), "the queued retry must not have executed while the run is gated");
 

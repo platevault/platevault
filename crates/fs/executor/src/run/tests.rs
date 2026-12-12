@@ -1003,3 +1003,82 @@ async fn an_unsaved_item_start_pauses_before_the_item_runs() {
     assert!(callbacks.events.lock().await.is_empty(), "no outcome for an item that did not run");
     assert!(src.exists() && !dst.exists(), "the move must not run");
 }
+
+/// Callbacks for a queued retry that a Skip wins: on `item-1`'s failure they
+/// queue a retry and leave a stray skip reservation, and the retry's start
+/// journal answers `Skipped`, as it does once the Skip's own transaction
+/// committed.
+#[derive(Clone)]
+struct SkippedRetryCallbacks {
+    events: Arc<Mutex<Vec<ItemProgressEvent>>>,
+    retry_queue: RetryQueue,
+    skip_set: SkipSet,
+    starts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ExecutorCallbacks for SkippedRetryCallbacks {
+    fn on_item_start(
+        &self,
+        item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        let second = item_id == "item-1"
+            && self.starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1;
+        Box::pin(async move { Ok(if second { ItemStart::Skipped } else { ItemStart::Started }) })
+    }
+
+    fn on_item_progress(
+        &self,
+        event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        let events = self.events.clone();
+        let (retry_queue, skip_set) = (self.retry_queue.clone(), self.skip_set.clone());
+        Box::pin(async move {
+            if event.item_id == "item-1" && event.new_state == "failed" {
+                assert!(retry_queue.push("item-1"));
+                skip_set.insert("item-1");
+            }
+            events.lock().await.push(event);
+        })
+    }
+}
+
+/// Review 2119-5: the Skip of a queued retry owns its whole move in one
+/// transaction, so the drain never flushes a skip outcome for it, neither from
+/// a skip reservation nor from a start journal that answers `Skipped`, and
+/// never runs it.
+#[tokio::test]
+async fn a_skipped_queued_retry_is_not_run_and_flushes_no_skip_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let (src1, dst1) = (root.join("a.fits"), root.join("a_dst.fits"));
+    let (src2, dst2) = (root.join("b.fits"), root.join("b_dst.fits"));
+    std::fs::write(&src1, b"a").unwrap();
+    std::fs::write(&src2, b"b").unwrap();
+    std::fs::write(&dst1, b"stale").unwrap();
+    let items =
+        vec![make_move_item("item-1", &src1, &dst1), make_move_item("item-2", &src2, &dst2)];
+
+    let retry = RetryQueue::new();
+    let skip = SkipSet::new();
+    let callbacks = SkippedRetryCallbacks {
+        events: Arc::new(Mutex::new(Vec::new())),
+        retry_queue: retry.clone(),
+        skip_set: skip.clone(),
+        starts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let cancel = CancellationToken::new();
+    let outcome = execute_plan(items, &callbacks, &cancel, &skip, &retry).await;
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "{outcome:?}");
+
+    assert!(src1.exists(), "the skipped retry never ran");
+    let item1: Vec<_> = callbacks
+        .events
+        .lock()
+        .await
+        .iter()
+        .filter(|e| e.item_id == "item-1")
+        .map(|e| e.new_state.clone())
+        .collect();
+    assert_eq!(item1, vec!["failed".to_owned()], "no skip outcome is flushed");
+}
