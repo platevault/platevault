@@ -1213,11 +1213,13 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
         planning_plan: () => ({ night: NIGHT, targets: [...written], revision: 3 + written.length, updatedAt: null }),
-        targets_search_result_action: (args) => {
+        library_save_target: () => {
           events.push("save")
+          return { candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }
+        },
+        targets_search_result_action: () => {
           starred = true
-          const result = args.result as { target: typeof M33 }
-          return { action: "added", target: { candidate: { ...result.target, id: "t-m33-saved" }, decisionRevision: 1 } }
+          return { action: "added", target: { candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 } }
         },
         targets_set_favourite: (args) => {
           events.push(`favourite:${String(args.favourite)}`)
@@ -1248,7 +1250,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       expect(add).not.toHaveAttribute("aria-disabled", "true")
       await user.click(add)
       await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(1))
-      expect(events).toEqual(["save", "favourite:false", "plan"])
+      expect(events).toEqual(["save", "plan"])
       expect(starred).toBe(false)
       expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m33-saved", night: NIGHT, planned: true, expectedRevision: 3 })
       // Open Planned: the saved Target is listed for the selected night.
@@ -1272,10 +1274,10 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
         planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
-        targets_search_result_action: (args) => {
+        library_save_target: () => ({ candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }),
+        targets_search_result_action: () => {
           starred = true
-          const result = args.result as { target: typeof M33 }
-          return { action: "added", target: { candidate: { ...result.target, id: "t-m33-saved" }, decisionRevision: 1 } }
+          return { action: "added", target: { candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 } }
         },
         targets_set_favourite: (args) => {
           starred = args.favourite as boolean
@@ -1293,7 +1295,11 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       fireEvent.contextMenu(within(target).getByRole("rowheader"))
       await user.click(await screen.findByRole("menuitem", { name: "Add to Plan" }))
       await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(1))
-      await waitFor(() => expect(starred).toBe(false))
+      await waitFor(() => expect(lib.sent("library_save_target")).toHaveLength(1))
+      expect(lib.sent("library_save_target")[0]?.args.target).toEqual({ source: "seed", id: "t-m33" })
+      expect(lib.sent("targets_search_result_action")).toEqual([])
+      expect(lib.sent("targets_set_favourite")).toEqual([])
+      expect(starred).toBe(false)
     },
     TEST_MS,
   )
@@ -1305,7 +1311,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
         planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
-        targets_search_result_action: () => refuse("unavailable"),
+        library_save_target: () => refuse("unavailable"),
       })
       renderAt("/targets")
       const table = await screen.findByRole("table")
@@ -1319,7 +1325,7 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       const add = await screen.findByRole("menuitem", { name: "Add to Plan" })
       expect(add).not.toHaveAttribute("aria-disabled", "true")
       await user.click(add)
-      await waitFor(() => expect(lib.sent("targets_search_result_action")).toHaveLength(1))
+      await waitFor(() => expect(lib.sent("library_save_target")).toHaveLength(1))
       expect(lib.sent("planning_set_planned")).toEqual([])
     },
     TEST_MS,

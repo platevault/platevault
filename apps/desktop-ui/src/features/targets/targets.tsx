@@ -183,14 +183,10 @@ export function TargetsPage() {
     const saveFirst = row.saved
       ? undefined
       : async (): Promise<ActionResult<string>> => {
-          const saved = await library.targetsSearchResultAction(asResult(row))
+          // A plain save never sets Favourite, so a refused plan leaves no star to clear.
+          const saved = await library.librarySaveTarget({ source: "seed", id: row.target.id }, null)
           if (!saved.ok) return saved
-          const id = saved.data.target.candidate.id
-          // The save action also stars the row; planning must leave Favourite as the user had it.
-          if (saved.data.action === "added") {
-            const unstarred = await library.targetsSetFavourite(id, false)
-            if (!unstarred.ok) return unstarred
-          }
+          const id = saved.data.candidate.id
           return { ok: true, data: id }
         }
     const plan = planAction(m, client, row.target.id, data?.basis?.night ?? null, planRecord, saveFirst)
