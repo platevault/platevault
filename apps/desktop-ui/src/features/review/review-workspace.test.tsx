@@ -855,6 +855,21 @@ describe("Review select by threshold (PIX-FR-15, J22 S7a)", () => {
     expect(marksSent()).toEqual([])
   })
 
+  it("a plain click then a Shift-click on the last row picks the range by hand: a mark never asks", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    const table = await screen.findByRole("table")
+    await user.click(within(table).getByText(nameOf(1)))
+    await user.keyboard("{Shift>}")
+    await user.click(within(table).getByText(nameOf(6)))
+    await user.keyboard("{/Shift}")
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 6 }))
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    press("x")
+    await waitFor(() => expect(marksSent().length).toBeGreaterThan(0))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+  })
+
   it("marks only the one frame a threshold selects, not the current frame, and asks first", async () => {
     await renderReview()
     const user = userEvent.setup()
