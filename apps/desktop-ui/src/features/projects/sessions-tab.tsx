@@ -376,6 +376,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       batchActions={batchActions}
       groups={{ key: (r) => r.member.groupId, label: (key, inGroup) => `${ctx.groupName(key)} · ${m.project_sessions_count({ count: inGroup.length })}` }}
       scroll="none"
+      rowCount={false}
       empty={m.project_no_sessions()}
     />
   )

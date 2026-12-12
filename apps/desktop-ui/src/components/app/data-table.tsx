@@ -303,6 +303,8 @@ interface DataTableBaseProps<T> {
    * the header row pinned and the toolbar row fixed above it.
    */
   scroll?: "frame" | "none" | "fill"
+  /** `false` drops the "N rows" line for a table whose own heading already carries the count. */
+  rowCount?: boolean
   /**
    * Show rows in groups inside this one table. Columns line up across groups
    * because they are one table; the sort applies within each group, and
@@ -398,6 +400,7 @@ export function DataTable<T>({
   rowClassName,
   className,
   scroll = "frame",
+  rowCount = true,
   groups,
   stickyFirstColumn = false,
   onRowClick,
@@ -1203,7 +1206,7 @@ export function DataTable<T>({
           </>
         ) : (
           <>
-            <span className="text-xs text-muted-foreground tabular-nums">{m.table_row_count({ count: rows.length, n: formatCount(rows.length) })}</span>
+            {rowCount ? <span className="text-xs text-muted-foreground tabular-nums">{m.table_row_count({ count: rows.length, n: formatCount(rows.length) })}</span> : null}
             {columnsMenu ? <div className="ml-auto flex shrink-0 items-center">{columnsMenu}</div> : null}
           </>
         )}
