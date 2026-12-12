@@ -13,6 +13,8 @@
     clippy::float_cmp
 )]
 
+#[path = "support/membership.rs"]
+mod membership_support;
 #[path = "support/scan.rs"]
 mod scan_support;
 mod support;
@@ -23,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use persistence_library::SessionQuery;
+use persistence_library::{SessionBrowseQuery, SessionQuery};
 use platevault_core::frame_review::FrameReview;
 use platevault_core::library::Library;
 use platevault_core::*;
@@ -268,7 +270,12 @@ impl Indexed {
         let query = SessionQuery { include_superseded: true, ..SessionQuery::default() };
         let mut sessions = Vec::new();
         for summary in catalog.list_sessions(&query).await.unwrap() {
-            sessions.push(catalog.session(summary.session.id).await.unwrap());
+            let mut detail =
+                serde_json::to_value(catalog.session(summary.session.id).await.unwrap()).unwrap();
+            // The measurement columns derive from the frame records a run
+            // adds (VSEL-FR-05); they are no library decision.
+            detail["summary"].as_object_mut().unwrap().remove("measurements");
+            sessions.push(detail);
         }
         serde_json::json!({ "assets": assets, "sessions": sessions })
     }
@@ -448,6 +455,236 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     assert_eq!(all, (1..=108).collect::<Vec<_>>());
 
     assert_eq!(indexed.library_state().await, before);
+    indexed.assert_manifest();
+}
+
+/// Mark `asset` with `quality`, as a review mark does.
+async fn mark(indexed: &Indexed, asset: Uuid, quality: Quality) {
+    let catalog = indexed.library().catalog();
+    let stored = catalog
+        .location_assets(indexed.location)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.id == asset)
+        .unwrap();
+    let expected = ExpectedAsset {
+        asset_id: stored.id,
+        decision_revision: stored.decision_revision,
+        fingerprint: stored.fingerprint.clone(),
+    };
+    catalog.set_quality(&[expected], quality, library::InventoryProbe::default()).await.unwrap();
+}
+
+/// T011 (PIX-AC-01, PIX-AC-06): measuring the 208 frames of a real Project
+/// draft leaves the draft as it was, and the Sessions quality filter and
+/// measurement columns read frame states and start no run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn measuring_a_project_draft_leaves_it_unchanged_and_the_sessions_filter_reads_states_only() {
+    let indexed = Indexed::new(|root| write_frames(root, FRAMES)).await;
+    let library = indexed.library();
+    let review = indexed.review();
+    let catalog = library.catalog();
+    let assets = indexed.assets();
+
+    // A real Project, then every session held whole through the library.
+    let target = catalog
+        .save_target(
+            &TargetCandidate {
+                id: Uuid::new_v4(),
+                designation: "M 31".into(),
+                aliases: Vec::new(),
+                common_name: None,
+                object_type: "galaxy".into(),
+                coordinates: None,
+                provenance: Provenance::User,
+                provider_id: None,
+                angular_size: None,
+                catalogues: Vec::new(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let rig = catalog
+        .save_equipment(
+            &Equipment {
+                id: Uuid::new_v4(),
+                name: "RedCat 51".into(),
+                camera: Some("ASI2600MM".into()),
+                telescope: Some("RedCat 51".into()),
+                focal_length_mm: Some(250.0),
+                pixel_size_um: Some(3.76),
+                sensor_width_px: Some(6248),
+                sensor_height_px: Some(4176),
+                color_kind: None,
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "M31 draft".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+            rig_ids: vec![rig.id],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let sessions: Vec<Uuid> = catalog
+        .list_sessions(&SessionQuery::default())
+        .await
+        .unwrap()
+        .iter()
+        .map(|summary| summary.session.id)
+        .collect();
+    assert_eq!(sessions.len(), 4);
+    // Review marks decide quality, never the draft: one frame is Unusable in
+    // the Library before its session joins (the join marks the rest Usable).
+    let unusable = assets[60];
+    mark(&indexed, unusable, Quality::Unusable).await;
+    for id in &sessions {
+        let session = catalog.session(*id).await.unwrap().summary.session;
+        let expected = ExpectedSession {
+            session_id: *id,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
+        };
+        catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+        let session = catalog.session(*id).await.unwrap().summary.session;
+        let expected = ExpectedSession {
+            session_id: *id,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
+        };
+        catalog.confirm_equipment(&[expected], rig.id).await.unwrap();
+        membership_support::hold(library, project.id, *id).await;
+    }
+
+    // The user's choices through the Project API: two Usable frames out, the
+    // Unusable one in. Both choices are in the draft before any measuring.
+    let excluded = [assets[0], assets[1]];
+    let revision = catalog.project_desired(project.id).await.unwrap().revision;
+    catalog
+        .set_project_frames(project.id, revision, &excluded, FrameChoice::Exclude)
+        .await
+        .unwrap();
+    let revision = catalog.project_desired(project.id).await.unwrap().revision;
+    catalog
+        .set_project_frames(project.id, revision, &[unusable], FrameChoice::Include)
+        .await
+        .unwrap();
+    let before = catalog.project_desired(project.id).await.unwrap();
+    let held: BTreeSet<Uuid> = before
+        .captures
+        .iter()
+        .flat_map(|capture| capture.copies.iter().map(|c| c.asset_id))
+        .collect();
+    assert_eq!(held, assets.iter().copied().collect::<BTreeSet<_>>(), "the draft holds 208 frames");
+    let out: BTreeSet<Uuid> = before
+        .captures
+        .iter()
+        .filter(|capture| !capture.inclusion.is_included())
+        .map(|capture| capture.capture_key)
+        .collect();
+    assert_eq!(
+        out,
+        excluded.into_iter().collect::<BTreeSet<_>>(),
+        "exactly the two chosen are out"
+    );
+    let kept = before.captures.iter().find(|capture| capture.capture_key == unusable).unwrap();
+    assert!(kept.inclusion.is_included(), "the Unusable frame is included by choice");
+    assert_eq!(before.captures.len(), 208);
+
+    // PIX-AC-06, before any run exists: the quality filter and measurement
+    // columns read frame states and start no run.
+    let browse = |quality| SessionBrowseQuery {
+        location_id: None,
+        include_superseded: false,
+        status: None,
+        rig: None,
+        with_issues: false,
+        quality,
+        search: None,
+        sort: persistence_library::SessionSort::default(),
+        group: persistence_library::SessionGroup::default(),
+        offset: 0,
+        limit: 50,
+    };
+    assert_eq!(review.list_runs(0, 50).await.unwrap().len(), 0, "no run before the first start");
+    let cold = catalog.sessions_browse(&browse(Some(Quality::Usable))).await.unwrap();
+    assert_eq!(cold.rows.len(), 4);
+    let cold_unusable = catalog.sessions_browse(&browse(Some(Quality::Unusable))).await.unwrap();
+    assert_eq!(cold_unusable.rows.len(), 1);
+    for row in cold.rows.iter().chain(&cold_unusable.rows) {
+        assert_eq!(row.measurements.stars.frames, 0, "nothing is measured yet");
+    }
+    assert_eq!(review.list_runs(0, 50).await.unwrap().len(), 0, "browsing starts no run");
+    assert_eq!(catalog.project_desired(project.id).await.unwrap(), before);
+
+    // Subscribe, start over every frame the draft holds and cancel while work
+    // is still pending: the run must end Canceled and leave the draft as is.
+    let draft_assets: Vec<Uuid> = held.iter().copied().collect();
+    let mut progress = review.subscribe_measurement_progress();
+    let run = review.start_measurement(&draft_assets, &[]).await.unwrap();
+    assert_eq!(run.counters.requested, 208);
+    let acknowledged = review.cancel_measurement(run.operation_id).await.unwrap();
+    assert_eq!(acknowledged.operation_id, run.operation_id);
+    let ended = finished(review, run.operation_id).await;
+    assert_eq!(ended.state, RunState::Canceled, "{ended:?}");
+    assert!(ended.counters.measured < 208, "work was still pending at the cancel: {ended:?}");
+    let mut settled = 0;
+    while let Ok(event) = progress.try_recv() {
+        if event.operation_id == run.operation_id && event.asset_id.is_some() {
+            settled += 1;
+        }
+    }
+    assert_eq!(settled, ended.counters.measured, "progress reported each settled frame");
+    assert_eq!(
+        catalog.project_desired(project.id).await.unwrap(),
+        before,
+        "a canceled run leaves the draft as it was"
+    );
+
+    // Start again over the rest and finish: the draft is still as it was.
+    let restart = review.start_measurement(&draft_assets, &[]).await.unwrap();
+    assert_eq!(restart.counters.already_cached, ended.counters.measured);
+    let restart = finished(review, restart.operation_id).await;
+    assert_eq!(restart.state, RunState::Completed, "{restart:?}");
+    let after = catalog.project_desired(project.id).await.unwrap();
+    assert_eq!(after, before, "selection, inclusions, exclusions and revision are unchanged");
+    assert_eq!(after.revision, before.revision);
+
+    // PIX-AC-06 once measured: literal counts and medians, no further run.
+    let runs = review.list_runs(0, 50).await.unwrap().len();
+    assert_eq!(runs, 2);
+    let all = catalog.sessions_browse(&browse(None)).await.unwrap();
+    assert_eq!(all.total, 4);
+    assert_eq!(all.facets.quality.usable, 4);
+    assert_eq!(all.facets.quality.unusable, 1);
+    assert_eq!(all.facets.quality.unreviewed, 0);
+    for row in &all.rows {
+        assert_eq!(row.measurements.stars.frames, 52, "every frame is measured");
+        assert_eq!(row.measurements.stars.median, Some(2.0));
+    }
+    let usable = catalog.sessions_browse(&browse(Some(Quality::Usable))).await.unwrap();
+    assert_eq!(usable.rows.len(), 4);
+    let totals = usable.rows.iter().fold((0, 0, 0), |sum, row| {
+        let counts = row.quality_counts;
+        (sum.0 + counts.unreviewed, sum.1 + counts.usable, sum.2 + counts.unusable)
+    });
+    assert_eq!(totals, (0, 207, 1));
+    let unusable_rows = catalog.sessions_browse(&browse(Some(Quality::Unusable))).await.unwrap();
+    assert_eq!(unusable_rows.rows.len(), 1);
+    let counts = unusable_rows.rows[0].quality_counts;
+    assert_eq!((counts.unreviewed, counts.usable, counts.unusable), (0, 51, 1));
+    assert_eq!(review.list_runs(0, 50).await.unwrap().len(), runs, "browsing starts no run");
+    assert_eq!(catalog.project_desired(project.id).await.unwrap(), before);
     indexed.assert_manifest();
 }
 
