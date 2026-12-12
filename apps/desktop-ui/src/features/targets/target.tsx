@@ -31,9 +31,9 @@
  * values read unknown with that reason; an unsaved Target reads as missing.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import {
   failureOf,
   type AngularSize,
@@ -64,7 +64,7 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
-import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
+import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatListParts, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
@@ -211,7 +211,7 @@ function TargetBody({
       title: m.nav_projects(),
       content: (
         <>
-          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? formatList(row.projects.map((p) => p.name)) : m.sessions_no_project() }]} />
+          <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? <ProjectLinks projects={row.projects} /> : m.sessions_no_project() }]} />
           {projects.error ? <ActionError message={readFailure(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
         </>
       ),
@@ -236,6 +236,21 @@ function TargetBody({
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>
   )
+}
+
+/** The Target's open Projects as links, joined in the locale's words ("A and B" en-GB, "A e B" pt-BR). */
+function ProjectLinks({ projects }: { projects: readonly { projectId: string; name: string }[] }) {
+  let next = 0
+  return formatListParts(projects.map((p) => p.name)).map((part, k) => {
+    if (part.type !== "element") return <Fragment key={k}>{part.value}</Fragment>
+    const project = projects[next++]
+    if (!project) return null
+    return (
+      <Link key={k} to="/projects/$projectId" params={{ projectId: project.projectId }} className="underline underline-offset-2">
+        {project.name}
+      </Link>
+    )
+  })
 }
 
 function tonightItems(
