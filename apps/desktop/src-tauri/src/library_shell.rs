@@ -68,7 +68,7 @@ use std::sync::Arc;
 
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
-use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use desktop_services::jobs::{ActivityChangedFeed, MeasurementProgressFeed, ScanProgressFeed};
 use desktop_services::locale::ActiveLocale;
 use desktop_services::notifications::Notifier;
 use desktop_services::update::{LaunchedApp, Updater, UpdaterConfig};
@@ -109,6 +109,8 @@ pub const FRONTEND_URL_ENV: &str = "PV_LIBRARY_FRONTEND_URL";
 pub const SIMBAD_ENDPOINT_ENV: &str = "PV_LIBRARY_SIMBAD_ENDPOINT";
 /// Committed scan snapshots; polling `library_scan_status` stays the durable truth.
 pub const SCAN_PROGRESS_EVENT: &str = "library_scan_progress";
+/// A saved Activity row changed; reading Activity stays the durable truth.
+pub const ACTIVITY_CHANGED_EVENT: &str = "library_activity_changed";
 /// Optional IPv4 loopback address for the development bridge.
 #[cfg(feature = "dev-tools")]
 pub const BRIDGE_BIND_ENV: &str = "PV_MCP_BRIDGE_BIND";
@@ -479,6 +481,7 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         // name is exported as a constant beside its payload type, so the client
         // takes both from the generated file and writes neither by hand.
         .constant("SCAN_PROGRESS_EVENT", SCAN_PROGRESS_EVENT)
+        .constant("ACTIVITY_CHANGED_EVENT", ACTIVITY_CHANGED_EVENT)
         .typ::<desktop_services::jobs::ScanProgressEvent>()
         .constant(
             "MEASUREMENT_PROGRESS_EVENT",
@@ -740,6 +743,12 @@ fn forward_progress(app: &tauri::App, library: &Arc<Library>) {
                 "scan progress event not delivered"
             );
         },
+    ));
+    tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
+        app.handle().clone(),
+        ACTIVITY_CHANGED_EVENT,
+        ActivityChangedFeed::subscribe(library),
+        |id, error| tracing::error!(%id, %error, "activity changed event not delivered"),
     ));
     tauri::async_runtime::spawn(crate::bootstrap::feeds::forward(
         app.handle().clone(),
