@@ -893,7 +893,7 @@ export function DataTable<T>({
   // A table that scrolls sideways is a named, keyboard-focusable region, so the columns past the pinned one can be reached (WCAG 2.1.1).
   // shortcut: set for every pinned table, not only a narrow one, as the frame's overflow is not measured; add a measure if the extra tab stop bothers.
   const scrollRegion = stickyFirstColumn ? { role: "region", "aria-label": m.table_scroll_region({ name: label }), tabIndex: 0 } : undefined
-  // A sideways-scrolling table's state row spans every column; its content holds to the visible frame (less the cell's p-4).
+  // A sideways-scrolling table's state row spans every column; its content holds to the visible frame (less the cell's px-4).
   const stateFit = stickyFirstColumn ? "sticky left-4 w-[calc(var(--frame-w)-2rem)]" : undefined
 
   const sortHeader = (column: Column<T>, active: boolean, direction: "asc" | "desc") => {
@@ -1004,7 +1004,7 @@ export function DataTable<T>({
       ) : error ? (
         <TableBody>
           <TableRow kind="state">
-            <td colSpan={columnCount} className="p-4">
+            <td colSpan={columnCount} className="px-4 py-1.5">
               {/* ghost/sm: a combination /projects already renders, so the load failure adds no census combo (ocyuc.26). */}
               <div className={stateFit}>
                 <ActionError message={error.message} onRetry={error.onRetry} retryVariant="ghost" />
@@ -1015,7 +1015,7 @@ export function DataTable<T>({
       ) : sorted.length === 0 ? (
         <TableBody>
           <TableRow kind="state">
-            <td colSpan={columnCount} className="p-4">
+            <td colSpan={columnCount} className="px-4 py-1.5">
               <div className={stateFit}>{empty ?? <p className="text-sm text-muted-foreground">{m.table_no_rows()}</p>}</div>
             </td>
           </TableRow>

@@ -77,18 +77,18 @@ export interface EmptyStateProps {
   titleAs?: "h1" | "h2" | "h3"
 }
 
-/** One line plus one action, in a dashed frame; inside a table cell the table is the frame, so it draws none of its own and the cell's padding is its space. */
+/** One line plus one action, in a dashed frame; inside a table cell the table is the frame, so it draws none of its own and lays out on one line, which a short table still shows. */
 export function EmptyState({ icon: Icon, title, description, action, className, titleAs: Title = "h3" }: EmptyStateProps) {
   return (
-    <Empty className={cn("border border-dashed border-border py-8 [td_&]:border-0 [td_&]:py-0", className)}>
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
+    <Empty className={cn("border border-dashed border-border py-8 [td_&]:flex-row [td_&]:gap-3 [td_&]:border-0 [td_&]:p-0", className)}>
+      <EmptyHeader className="[td_&]:flex-row">
+        <EmptyMedia variant="icon" className="[td_&]:mb-0 [td_&]:size-6">
           <Icon aria-hidden="true" />
         </EmptyMedia>
         <Title className="text-sm font-medium text-balance">{title}</Title>
         {description ? <EmptyDescription className="text-pretty">{description}</EmptyDescription> : null}
       </EmptyHeader>
-      <EmptyContent>{action}</EmptyContent>
+      <EmptyContent className="[td_&]:w-auto">{action}</EmptyContent>
     </Empty>
   )
 }
