@@ -131,6 +131,73 @@ async fn copies_place_every_entry_as_its_own_file_and_never_hard_link() {
     assert_eq!(digest(&placed), digest(&world.light(HA_GAIN_0)));
 }
 
+/// PREP-FR-19, PREP-AC-38, J25 S7a: a mixed-gain View built before darks
+/// took the exposure part keeps its dark paths when an unrelated change is
+/// applied, so a stacking project that saved them still opens them.
+#[tokio::test]
+async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    world.hold(HA[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+
+    // The View as the layout before the exposure part built it.
+    world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
+    let mut conn = world.conn().await;
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT generation, seq, entry FROM view_manifest_entries \
+         WHERE project_id = ?1 AND input = 'dark'",
+    )
+    .bind(world.project.to_string())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 4, "{rows:#?}");
+    let mut old = Vec::new();
+    for (generation, seq, entry) in rows {
+        let mut entry: Value = serde_json::from_str(&entry).unwrap();
+        let path: NativePath = serde_json::from_value(entry["path"].clone()).unwrap();
+        let new = path.to_path_buf().unwrap();
+        let folder = new.parent().unwrap().to_string_lossy().replace("_300s", "");
+        let earlier = Path::new(&folder).join(new.file_name().unwrap());
+        fs::create_dir_all(world.view().join(&folder)).unwrap();
+        fs::rename(world.view().join(&new), world.view().join(&earlier)).unwrap();
+        let native = NativePath::from_path(&earlier);
+        entry["path"] = serde_json::to_value(&native).unwrap();
+        let NativePath::UnixBytes(bytes) = &native else { unreachable!() };
+        let key: Vec<u8> = [0].into_iter().chain(bytes.iter().copied()).collect();
+        sqlx::query(
+            "UPDATE view_manifest_entries SET entry = ?1, path_key = ?2 \
+             WHERE project_id = ?3 AND generation = ?4 AND seq = ?5",
+        )
+        .bind(entry.to_string())
+        .bind(key)
+        .bind(world.project.to_string())
+        .bind(generation)
+        .bind(seq)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        old.push(fs_pathsafe::wire_path(&earlier));
+    }
+    for folder in ["Darks/GAIN_100_300s", "Darks/GAIN_0_300s"] {
+        fs::remove_dir(world.view().join(folder)).unwrap();
+    }
+    old.sort();
+
+    world.hold(OIII[0]).await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    let tree = World::tree(&world.view());
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    assert_eq!(darks, old, "{tree:#?}");
+    for path in &old {
+        let placed = world.view().join(path);
+        assert!(reads_below(&placed, &world.calibration.path.to_path_buf().unwrap()), "{path}");
+    }
+}
+
 /// J25 S5: the sheet carries the installed View's footprint and the
 /// processing location's free bytes, so it can state the peak a Copies
 /// Apply needs while both Views exist; a Symlinks View takes no copies.
