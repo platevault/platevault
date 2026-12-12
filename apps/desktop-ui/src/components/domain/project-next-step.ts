@@ -12,7 +12,7 @@ export function projectNextStep(m: Messages, projectId: string, next: NextAction
     case "waits_on_user":
       return { label: next.step === "view" ? m.home_next_view() : m.home_next_sessions(), link: { ...project, search: { stage: next.step } } }
     case "plan_tonight":
-      return { label: m.target_plan_tonight(), link: { to: "/targets" } }
+      return { label: m.target_plan_tonight(), link: { to: "/targets", search: { project: projectId } } }
     case "apply_changes":
       return { label: m.domain_next_apply_changes({ count: next.changes }), link: { ...project, search: { stage: "view" } } }
     case "open_view":
