@@ -38,6 +38,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::project_folder;
+use crate::custody::journal::RetireCheck;
 use crate::custody::trash::OsTrash;
 use crate::custody::{link_reads, observe_entry, same_identity, transfer};
 use crate::import::{classify, naming_metadata, writability};
@@ -670,7 +671,29 @@ impl Library {
                         .await;
                 }
             }
-            self.step_storage_operation(storage, Arc::clone(trash)).await?;
+            // Immediately before the source moves to the OS Trash, first or
+            // resumed, every kept-View link must read the archive copy
+            // (STO-FR-07); one that does not keeps the source.
+            let records = self
+                .catalog()
+                .kept_view_links(run.project_id, &BTreeSet::from([step.asset_id]))
+                .await?;
+            let to = absolute(locations, step.to_location_id, &step.to_path).ok_or_else(|| {
+                LibraryError::PersistenceFailure(format!(
+                    "archive move {} has no destination",
+                    step.seq
+                ))
+            })?;
+            let held = locations.clone();
+            let check: RetireCheck = Box::new(move || links_read_archive(&records, &held, &to));
+            self.step_storage_item_checked(
+                storage,
+                item.seq,
+                item.revision,
+                Arc::clone(trash),
+                check,
+            )
+            .await?;
         };
         let outcome = item.outcome.unwrap_or(ItemOutcome::Uncertain);
         self.settle_move(storage, step.seq, true, outcome, item.reason).await
@@ -760,10 +783,13 @@ impl Library {
             );
             catalog.record_kept_link_repoint(storage, step.seq, &link, &identity).await?;
         }
-        // Immediately before the source retires, every link of the file is
-        // checked again, those an earlier run repointed too: one changed
-        // since keeps the source (STO-FR-07).
-        if let Err(reason) = links_hold(records, done, locations.clone(), from, to).await? {
+        // Every link of the file, those an earlier run repointed too, now
+        // reads the copy with the identity its repoint recorded; one that
+        // does not keeps the source (STO-FR-07).
+        let records =
+            catalog.kept_view_links(run.project_id, &BTreeSet::from([step.asset_id])).await?;
+        let held = locations.clone();
+        if let Err(reason) = blocking(move || Ok(links_read_archive(&records, &held, &to))).await? {
             return settled(ArchiveMoveOutcome::SourceRetained, reason).await;
         }
         if control.interrupted() {
@@ -893,6 +919,39 @@ fn recorded_target(
             )),
         },
     }
+}
+
+/// Whether every one of a file's kept-View links reads the archive copy `to`
+/// with the identity its repoint recorded, by a no-follow check: the check
+/// before a source retires. A link not repointed to `to`, still reading the
+/// original, or changed since its repoint names why.
+fn links_read_archive(
+    records: &[KeptLinkRecord],
+    locations: &BTreeMap<Uuid, Location>,
+    to: &Path,
+) -> Result<(), ItemReason> {
+    for record in records {
+        let Some(link) = absolute_link(record).and_then(|link| link.to_path_buf().ok()) else {
+            return Err(no_folder(record));
+        };
+        let reads_copy = record.repointed.as_ref().is_some_and(|(location, path, identity)| {
+            absolute(locations, *location, path).is_some_and(|reads| reads == to)
+                && observe_entry(&link).is_ok_and(|evidence| {
+                    link_reads(&evidence, to)
+                        && same_identity(&evidence.fingerprint.identity, identity)
+                })
+        });
+        if !reads_copy {
+            return Err(ItemReason::new(
+                ReasonCode::DestinationChanged,
+                format!(
+                    "{} does not read the archive copy; it and its original stay",
+                    link.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether every one of a file's kept-View links is still as recorded
