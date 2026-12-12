@@ -8035,5 +8035,15 @@
   "projects_wrap_up_close_without_archive": "Close without archive",
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
-  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "view_apply_phase_reserved": "Reserved",
+  "view_apply_phase_sources_verified": "Sources verified",
+  "view_apply_phase_building": "Building the new View",
+  "view_apply_phase_build_verified": "New View verified",
+  "view_apply_phase_old_moved": "Previous View moved aside",
+  "view_apply_phase_new_installed": "New View installed",
+  "view_apply_phase_manifest_committed": "Manifest saved",
+  "view_apply_phase_foreign_transferred": "Other files moved",
+  "view_apply_phase_retiring_previous": "Retiring the previous View",
+  "view_open_opened": "Opened in {name}"
 }

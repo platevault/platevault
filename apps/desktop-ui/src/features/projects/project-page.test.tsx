@@ -209,6 +209,28 @@ describe("Apply", { timeout: TEST_MS }, () => {
     expect(sent("project_apply_status")[0]!.args).toEqual({ operationId: OP })
   })
 
+  it("names the running Apply's phase from its durable status", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "new_installed" }), project_apply_status: () => running({ phase: "new_installed" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText(m.view_apply_phase_new_installed())).toBeInTheDocument()
+  })
+
+  it.each([
+    ["every entry cloned", { frames: 18, bytes: 3_400_000_000, cloned: 18 }, ` ${m.view_footprint_cloned()}`],
+    ["some entries cloned", { frames: 18, bytes: 3_400_000_000, cloned: 5 }, ` ${m.view_footprint_some_cloned({ count: 5, n: "5" })}`],
+  ])("reads the settled footprint with clone outcome when %s", async (_case, footprint, suffix) => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running(), project_apply_status: () => settled({ footprint }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    const value = await screen.findByText(new RegExp(`${m.view_footprint_copied({ count: 18, n: "18" })}.*${suffix.trim().replace(/[()]/g, "\\$&")}$`), undefined, POLLED)
+    expect(value).toBeInTheDocument()
+  })
+
   it("lists a missing pin among the blockers and keeps Apply unavailable", async () => {
     host({ project_apply_preview: () => preview({ blockers: [{ blocker: "pin_drift", sessionId: S1, kind: "dark", path: null, health: "missing" }] }) })
     renderAt(`/projects/${P}?stage=view&apply=open`)

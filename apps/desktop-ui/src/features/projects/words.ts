@@ -4,7 +4,8 @@
  * English crosses IPC: each code is worded from the catalogue, and an
  * `ItemReason.detail` is a log diagnostic, never shown.
  */
-import type { InputKind, NativePathWire, ReasonCode, ViewMode } from "@/api/ipc"
+import type { ApplyPhase, InputKind, NativePathWire, ReasonCode, ViewMode } from "@/api/ipc"
+import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
 /** A native path as the OS shows it. */
@@ -37,4 +38,38 @@ const REASON: Record<ReasonCode, (m: Messages) => string> = {
 /** Why one item stayed where it is, from its reason code. */
 export function reasonText(m: Messages, code: ReasonCode): string {
   return REASON[code](m)
+}
+
+/** What a settled or previewed Apply holds: frames copied, their bytes and how many were cloned. */
+export function footprintText(m: Messages, footprint: { frames: number; bytes: number; cloned: number }): string {
+  if (footprint.frames === 0) return m.view_footprint_links_only()
+  const cloned = footprint.cloned === 0 ? "" : footprint.cloned === footprint.frames ? ` ${m.view_footprint_cloned()}` : ` ${m.view_footprint_some_cloned({ count: footprint.cloned, n: formatCount(footprint.cloned) })}`
+  return `${m.view_footprint_copied({ count: footprint.frames, n: formatCount(footprint.frames) })} · ${formatBytes(footprint.bytes)}${cloned}`
+}
+
+/** Where a running Apply stands, from its durable phase. The wait for a tool names itself, so it has no phase line. */
+export function phaseText(m: Messages, phase: ApplyPhase): string | null {
+  switch (phase) {
+    case "reserved":
+      return m.view_apply_phase_reserved()
+    case "sources_verified":
+      return m.view_apply_phase_sources_verified()
+    case "building":
+      return m.view_apply_phase_building()
+    case "build_verified":
+      return m.view_apply_phase_build_verified()
+    case "old_moved":
+      return m.view_apply_phase_old_moved()
+    case "new_installed":
+      return m.view_apply_phase_new_installed()
+    case "manifest_committed":
+      return m.view_apply_phase_manifest_committed()
+    case "foreign_transferred":
+      return m.view_apply_phase_foreign_transferred()
+    case "retiring_previous":
+      return m.view_apply_phase_retiring_previous()
+    case "waiting_for_release":
+    case "settled":
+      return null
+  }
 }

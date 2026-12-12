@@ -8585,5 +8585,15 @@
   "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
   "projects_wrap_up_archive_and_close": "Arquivar e fechar",
   "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
-  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la."
+  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la.",
+  "view_apply_phase_reserved": "Reservado",
+  "view_apply_phase_sources_verified": "Origens verificadas",
+  "view_apply_phase_building": "Montando a nova View",
+  "view_apply_phase_build_verified": "Nova View verificada",
+  "view_apply_phase_old_moved": "View anterior movida",
+  "view_apply_phase_new_installed": "Nova View instalada",
+  "view_apply_phase_manifest_committed": "Manifesto salvo",
+  "view_apply_phase_foreign_transferred": "Outros arquivos movidos",
+  "view_apply_phase_retiring_previous": "Aposentando a View anterior",
+  "view_open_opened": "Aberto em {name}"
 }
