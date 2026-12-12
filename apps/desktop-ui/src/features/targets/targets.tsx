@@ -40,7 +40,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCriteria, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { type ActionResult, library, type MoonAvoidance, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCriteria, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
@@ -55,6 +55,7 @@ import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/d
 import { ListPage } from "@/components/templates/list-page"
 import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDegrees, formatList } from "@/lib/format"
+import { WhyGuidance } from "@/components/domain/why-guidance"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
 import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
@@ -145,7 +146,7 @@ export function TargetsPage() {
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
-  const settings = useQuery(libraryQueryWhen("workflowSettingsGet", dialog === "moon" ? [] : null))
+  const settings = useQuery(libraryQueryWhen("workflowSettingsGet", []))
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
   const openTarget = (targetId: string) => void navigate({ to: "/targets/$targetId", params: { targetId }, search: cleaned(search) })
@@ -174,12 +175,18 @@ export function TargetsPage() {
   const activate = (row: TargetRow_Serialize) => (row.inMyTargets ? openTarget(row.target.id) : void result.act(asResult(row)))
 
   const darkness = darknessTonight(data?.darkness ?? null)
-  const columns = targetColumns(m, state, data, darkness, result.pending)
+  const columns = targetColumns(m, state, data, darkness, result.pending, settings.data?.settings.moonAvoidance ?? null)
   const rowActions = (v: RowView): MenuItem[] => {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
     const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
-    const plan = planAction(m, client, row.target.id, data?.basis?.night ?? null, planRecord)
+    const saveFirst = row.saved
+      ? undefined
+      : async (): Promise<ActionResult<string>> => {
+          const saved = await library.targetsSearchResultAction(asResult(row))
+          return saved.ok ? { ok: true, data: saved.data.target.candidate.id } : saved
+        }
+    const plan = planAction(m, client, row.target.id, data?.basis?.night ?? null, planRecord, saveFirst)
     return [...open, fav, plan]
   }
 
@@ -579,7 +586,7 @@ function favouriteMark(m: Messages, favourite: boolean) {
   return favourite ? <Star role="img" aria-label={m.targets_favourite()} className="size-3.5 fill-warning text-warning" /> : null
 }
 
-function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Serialize | undefined, darkness: Darkness, pending: string | null): Column<RowView>[] {
+function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Serialize | undefined, darkness: Darkness, pending: string | null, curves: MoonAvoidance | null): Column<RowView>[] {
   // The library ordered the rows for the requested sort; the table keeps that order.
   const order = (v: RowView) => (state.sort?.descending ? -v.position : v.position)
   const basis = data?.basis ?? null
@@ -609,7 +616,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
-    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(v.row) },
+    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(m, v.row, curves) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({
@@ -645,12 +652,19 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, 
 }
 
 /** Each band graded for the night, then the library's recommendation; unknown with the row's reason. */
-function filtersCell(row: TargetRow_Serialize) {
+function filtersCell(m: Messages, row: TargetRow_Serialize, curves: MoonAvoidance | null) {
   if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
   return (
     <>
       <GradeBadges grades={bandGrades(row.bands)} />
       {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
+      {curves ? (
+        // The trigger sits in a row that activates on click: keep its clicks and keys off the row.
+        <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          {" "}
+          <WhyGuidance m={m} bands={row.bands.map((b) => b.band)} curves={curves} />
+        </span>
+      ) : null}
     </>
   )
 }

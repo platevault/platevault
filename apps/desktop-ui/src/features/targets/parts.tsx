@@ -5,7 +5,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { CalendarClock, Star } from "lucide-react"
-import { failureOf, library, type ObservingWindow_Serialize, type PlanRecord_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
+import { type ActionResult, failureOf, library, type ObservingWindow_Serialize, type PlanRecord_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { Notice, UnknownValue } from "@/components/app/feedback"
@@ -49,7 +49,7 @@ export function Unavailable({ what }: { what: string }) {
  * Add to Plan / Remove from Plan (PLAN-AC-09, PLAN-FR-03): one Target in or out of the page's night plan,
  * written at the revision `plan` was read at. Unavailable while that read is outstanding or failed.
  */
-export function planAction(m: Messages, client: QueryClient, targetId: string, night: string | null, plan: { data?: PlanRecord_Serialize; error: unknown }): Action {
+export function planAction(m: Messages, client: QueryClient, targetId: string, night: string | null, plan: { data?: PlanRecord_Serialize; error: unknown }, saveFirst?: () => Promise<ActionResult<string>>): Action {
   const record = plan.data
   const planned = record?.targets.includes(targetId) ?? false
   const label = planned ? m.targets_remove_from_plan() : m.targets_add_to_plan()
@@ -58,7 +58,13 @@ export function planAction(m: Messages, client: QueryClient, targetId: string, n
     id: planned ? "plan-remove" : "plan",
     label,
     icon: CalendarClock,
-    run: () => targetsWrite(client, () => library.planningSetPlanned(targetId, night ?? "", !planned, record?.revision ?? 0)),
+    run: () =>
+      targetsWrite(client, async () => {
+        // The plan write needs a saved Target: an unsaved catalogue row is saved first, and its saved id is planned.
+        const saved = saveFirst && !planned ? await saveFirst() : null
+        if (saved && !saved.ok) return saved
+        return library.planningSetPlanned(saved?.ok ? saved.data : targetId, night ?? "", !planned, record?.revision ?? 0)
+      }),
     unavailable: record && night ? undefined : { action: m.actions_blocked({ action: label }), reason, blockers: [] },
   }
 }
