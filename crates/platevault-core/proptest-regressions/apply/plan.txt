@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc fbc8c5e4caf8a94a15c26d108c8973eae4d33c6b5554faed62e4e1e6633c2c8c # shrinks to readers = [Drawn { low_gain: false, exposure: None, before: None, after: None }, Drawn { low_gain: false, exposure: None, before: None, after: Some((7, 6)) }], installed = None, copies = false, rescan = 1, change = None
