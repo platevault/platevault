@@ -69,9 +69,10 @@ impl StoredRecord {
 
     /// The earlier record of `asset`'s recorded digest when the latest is of
     /// other bytes, else the latest. Only a recorded digest picks history:
-    /// equal size and mtime are no proof of equal bytes.
+    /// equal size and mtime are no proof of equal bytes, and a digest whose
+    /// rehash is pending may be of earlier bytes.
     fn for_asset(self, asset: &Asset) -> MeasurementRecord {
-        let Some(sha256) = asset.fingerprint.content_sha256.as_deref() else {
+        let Some(sha256) = proven_digest(asset) else {
             return self.latest;
         };
         if self.latest.basis.sha256() == Some(sha256) {
@@ -425,8 +426,8 @@ pub async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
 }
 
 /// Valid when the record measured the asset's current observation, or its
-/// digest equals the asset's recorded one: the same bytes at another mtime
-/// (PIX-FR-01).
+/// digest equals the asset's recorded one with no rehash pending: the same
+/// bytes at another mtime (PIX-FR-01).
 pub fn validity(
     asset: &Asset,
     record: Option<&MeasurementRecord>,
@@ -438,7 +439,8 @@ pub fn validity(
             if asset.availability != Availability::Retired
                 && record.method == *method
                 && (fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
-                    || same_digest(&asset.fingerprint, record.basis.sha256())) =>
+                    || proven_digest(asset)
+                        .is_some_and(|sha| Some(sha) == record.basis.sha256())) =>
         {
             RecordValidity::Valid
         }
@@ -446,8 +448,9 @@ pub fn validity(
     }
 }
 
-fn same_digest(current: &ObservationFingerprint, measured: Option<&str>) -> bool {
-    current.content_sha256.is_some() && current.content_sha256.as_deref() == measured
+/// The asset's recorded digest, unless a rehash of it is pending.
+fn proven_digest(asset: &Asset) -> Option<&str> {
+    asset.fingerprint.content_sha256.as_deref().filter(|_| !asset.verification_pending)
 }
 
 fn validate_method(method: &MeasurementMethod) -> Result<()> {

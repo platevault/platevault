@@ -292,11 +292,13 @@ impl FrameReview {
         if active.end.is_some() {
             return Err(run_conflict(&catalog.measurement_run(active.id).await?));
         }
-        // A frame this run already measured is counted by it once.
+        // A frame this run already measured or holds is counted by it once,
+        // even when restored bytes read an earlier run's record valid.
         let cached = order
             .iter()
             .filter(|basis| {
                 basis.validity == RecordValidity::Valid
+                    && !active.held.contains(&basis.asset.id)
                     && basis.record.as_ref().is_some_and(|record| record.run_id != active.id)
             })
             .count() as u64;

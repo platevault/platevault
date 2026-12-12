@@ -890,7 +890,7 @@ async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_byt
     assert_eq!(records[0].validity, RecordValidity::Valid, "same bytes, another mtime");
 
     // Other bytes at the earlier record's size and mtime, with no digest yet:
-    // equal stats are no proof, so history is not picked and nothing reads valid.
+    // equal stats are no proof, so history is not picked.
     let mut other = original.clone();
     other[1] ^= 0x01;
     rewrite_keeping_mtime(&ix, 0, &other, modified);
