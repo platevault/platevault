@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! One ordered Activity feed over every durable operation kind, and the
+//! One ordered Activity feed over every durable operation kind (duplicate scans included), and the
 //! durable record of refusals and failed saves (astro-plan-frbco,
 //! astro-plan-wre19.24).
 //!
@@ -22,7 +22,10 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result, MAX_PAGE};
+use super::{
+    duplicate_scan, from_text, now, parse_uuid, scan_activity_rows, to_json, Catalog, Result,
+    MAX_PAGE,
+};
 
 /// The running-ids read. `state <> 'settled'` is redundant with `= 'running'`
 /// but lets SQLite use the partial index `storage_operations_open`, so the poll
@@ -34,7 +37,7 @@ pub const RUNNING_IDS_SQL: &str = "SELECT o.id FROM storage_operations o \
      ORDER BY o.created_at DESC, o.id DESC";
 
 impl Catalog {
-    /// Durable Activity, newest first: scans, measurement runs, Imports,
+    /// Durable Activity, newest first: scans, duplicate scans, measurement runs, Imports,
     /// transfers, master adoptions, refusals and failed saves, in one snapshot. A location filter
     /// lists that location's scans only: the other kinds have no one location.
     /// A reviewed transfer and a previewed Import are not operations yet and
@@ -55,7 +58,8 @@ impl Catalog {
         read_activity_feed(&mut conn, location_id, offset, limit).await
     }
 
-    /// The transfers and archive moves running now, newest first: the one read
+    /// The transfers and archive moves running now, newest first, then the
+    /// duplicate scans running now, newest first: the one read
     /// the status bar polls. It touches only running rows, so its cost follows
     /// the work in flight, not the size of the history.
     ///
@@ -66,7 +70,16 @@ impl Catalog {
         let mut tx = conn.begin().await?;
         let ids: Vec<String> = sqlx::query_scalar(RUNNING_IDS_SQL).fetch_all(&mut *tx).await?;
         let ids = ids.iter().map(|id| parse_uuid(id)).collect::<Result<Vec<_>>>()?;
-        let rows = transfer_rows(&mut tx, &ids).await?;
+        let mut rows = transfer_rows(&mut tx, &ids).await?;
+        let scans: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM duplicate_scans WHERE state = 'running' ORDER BY started_at DESC, id DESC",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let scans = scans.iter().map(|id| parse_uuid(id)).collect::<Result<Vec<_>>>()?;
+        let mut duplicates = duplicate_scan::load_rows(&mut tx, &scans).await?;
+        duplicates.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
+        rows.extend(duplicates);
         tx.commit().await?;
         Ok(rows)
     }
@@ -143,6 +156,7 @@ enum Source {
     Transfer,
     Adoption,
     Record,
+    DuplicateScan,
 }
 
 async fn read_activity_feed(
@@ -168,6 +182,7 @@ async fn read_activity_feed(
     rows.extend(transfer_rows(&mut tx, &ids_of(Source::Transfer)).await?);
     rows.extend(adoption_rows(&mut tx, &ids_of(Source::Adoption)).await?);
     rows.extend(record_rows(&mut tx, &ids_of(Source::Record)).await?);
+    rows.extend(duplicate_scan::load_rows(&mut tx, &ids_of(Source::DuplicateScan)).await?);
     tx.commit().await?;
     rows.sort_by_cached_key(|row| Reverse((instant(&row.started_at), row.id)));
     Ok(rows)
@@ -230,6 +245,12 @@ async fn page_keys(
                 .fetch_all(&mut *conn)
                 .await?,
             Source::Record,
+        )?;
+        add(
+            sqlx::query_as("SELECT id, started_at FROM duplicate_scans")
+                .fetch_all(&mut *conn)
+                .await?,
+            Source::DuplicateScan,
         )?;
     }
     Ok(keys)

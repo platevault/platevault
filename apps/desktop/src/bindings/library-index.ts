@@ -2377,7 +2377,9 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 /**  An operation the app refused before any effect. */
 "refusal" | 
 /**  A save that did not commit. */
-"failed_save";
+"failed_save" | 
+/**  The library-wide duplicate scan after an index or an Import (LIB-AC-43). */
+"duplicate_scan";
 
 export type ActivityOperation = {
 	id: string,
@@ -2391,6 +2393,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	duplicates?: DuplicateScanOutcome | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -4654,6 +4657,15 @@ export type DuplicateRequest = {
 	goals: boolean,
 	notes: boolean,
 	settings: boolean,
+};
+
+/**
+ *  What a duplicate scan found over registered library locations (LIB-AC-43):
+ *  the extra copies of contents held more than once, and their size.
+ */
+export type DuplicateScanOutcome = {
+	copies: number,
+	bytes: number,
 };
 
 /**  Reviewed evidence of one entry, re-verified immediately before it moves (D19). */

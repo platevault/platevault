@@ -54,9 +54,9 @@ use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, CaptureMetadata,
-    CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
-    FramingMargins, ImageTypeEvidence, ImportBlock, ImportChoice, ImportDestination, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry,
+    CorrectionInput, DuplicateScanTrigger, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession,
+    FileIdentity, FramingMargins, ImageTypeEvidence, ImportBlock, ImportChoice, ImportDestination,
+    ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry,
     ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRig, ImportSession,
     ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice,
     InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location,
@@ -468,6 +468,13 @@ impl Library {
             ImportState::Settled
         };
         let record = self.catalog().set_import_state(id, state).await?;
+        if state == ImportState::Settled {
+            // LIB-AC-43: a completed Import is followed by a duplicate scan.
+            let library = Arc::clone(self);
+            tokio::spawn(
+                async move { library.scan_duplicates(DuplicateScanTrigger::Import).await },
+            );
+        }
         self.import_view(record).await
     }
 

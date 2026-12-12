@@ -656,6 +656,34 @@ async fn copy_verifies_and_leaves_source() {
 }
 
 #[tokio::test]
+async fn a_settled_import_starts_a_duplicate_scan() {
+    // LIB-AC-43: a completed Import is followed by a duplicate scan whose
+    // outcome Activity records.
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let trash = fixture.trash();
+    let done = fixture.run(&preview, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let scan = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let rows = fixture.library.catalog().activity_operations(None, 0, 100).await.unwrap();
+            if let Some(row) = rows
+                .into_iter()
+                .find(|row| row.kind == ActivityKind::DuplicateScan && row.status.is_terminal())
+            {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a duplicate scan settles after the Import");
+    assert_eq!(scan.status, OperationStatus::Succeeded, "{scan:?}");
+    assert_eq!(scan.duplicates, Some(DuplicateScanOutcome { copies: 0, bytes: 0 }));
+}
+
+#[tokio::test]
 async fn a_settled_copy_import_is_one_activity_row_after_reopening() {
     let fixture = Fixture::new().await;
     light(&fixture.card.join("light_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");

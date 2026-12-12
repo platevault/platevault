@@ -74,6 +74,7 @@ const SCHEMA: &str = schema_modules![
     "storage.sql",
     "import.sql",
     "activity.sql",
+    "duplicate_scan.sql",
     "targets_list.sql",
     "profiles.sql",
     "workflow_settings.sql",
@@ -274,6 +275,7 @@ pub use measurements::{FrameRecordBasis, ImportReviewInput};
 mod review_lists;
 pub use review_lists::{CorrectionEntryAsset, ReviewAsset, ReviewBasis, ReviewCapture};
 mod activity_feed;
+mod duplicate_scan;
 #[doc(hidden)]
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
@@ -683,6 +685,7 @@ impl Catalog {
         recover_interrupted(&mut writer).await?;
         planning::recover_sending(&mut writer).await?;
         measurements::recover_interrupted(&mut writer).await?;
+        duplicate_scan::recover_interrupted(&mut writer).await?;
         let readers = SqlitePoolOptions::new()
             .max_connections(READER_CONNECTIONS)
             .connect_with(base.read_only(true))
@@ -2312,6 +2315,29 @@ impl Catalog {
         probe: P,
         canceled: Arc<AtomicBool>,
     ) -> Result<ScanOperation> {
+        let (_, hashed) = self.hash_unbound(assets, probe, canceled).await?;
+        let status = write_txn!(self, |conn| {
+            let op = load_operation_row(conn, operation_id).await?;
+            require_running(&op)?;
+            let bound = bind_digests(conn, &hashed).await?;
+            let mut progress = op.progress.clone();
+            progress.duplicates_verified += bound;
+            record_progress(conn, op.id, &progress).await?;
+            load_operation(conn, op.id).await?
+        });
+        Ok(status)
+    }
+
+    /// Hash those of `assets` that are still unhashed and Available, read-only
+    /// and off the writer lock, stopping before the next file once `canceled`
+    /// is set. Returns how many it set out to hash and the digests it took,
+    /// each with the observation it was taken from.
+    pub(crate) async fn hash_unbound<P: SourceProbe>(
+        &self,
+        assets: &[Uuid],
+        probe: P,
+        canceled: Arc<AtomicBool>,
+    ) -> Result<(usize, Vec<(Uuid, String, ObservationFingerprint)>)> {
         let mut conn = self.reader().await?;
         let mut work = Vec::with_capacity(assets.len());
         for id in assets {
@@ -2329,6 +2355,7 @@ impl Catalog {
             }
         }
         drop(conn);
+        let attempted = work.len();
         let hashed = blocking(move || {
             let mut hashed = Vec::with_capacity(work.len());
             for (id, root, relative, fingerprint) in work {
@@ -2345,36 +2372,35 @@ impl Catalog {
             Ok(hashed)
         })
         .await?;
-        let status = write_txn!(self, |conn| {
-            let op = load_operation_row(conn, operation_id).await?;
-            require_running(&op)?;
-            let mut bound = 0_u64;
-            let verified_at = now()?;
-            for (id, sha256, hashed) in &hashed {
-                let asset = load_asset(conn, *id).await?;
-                if asset.fingerprint.content_sha256.is_none()
-                    && fingerprint_matches(&asset.fingerprint, hashed)
-                {
-                    let mut fingerprint = asset.fingerprint.clone();
-                    fingerprint.content_sha256 = Some(sha256.clone());
-                    sqlx::query(
-                        "UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3",
-                    )
-                    .bind(to_json(&fingerprint)?)
-                    .bind(&verified_at)
-                    .bind(id.to_string())
-                    .execute(&mut *conn)
-                    .await?;
-                    bound += 1;
-                }
-            }
-            let mut progress = op.progress.clone();
-            progress.duplicates_verified += bound;
-            record_progress(conn, op.id, &progress).await?;
-            load_operation(conn, op.id).await?
-        });
-        Ok(status)
+        Ok((attempted, hashed))
     }
+}
+
+/// Bind each digest to the exact observation it was taken from (CAS): an asset
+/// hashed or changed since is left alone. Returns how many were bound.
+pub(crate) async fn bind_digests(
+    conn: &mut SqliteConnection,
+    hashed: &[(Uuid, String, ObservationFingerprint)],
+) -> Result<u64> {
+    let mut bound = 0_u64;
+    let verified_at = now()?;
+    for (id, sha256, observed) in hashed {
+        let asset = load_asset(conn, *id).await?;
+        if asset.fingerprint.content_sha256.is_none()
+            && fingerprint_matches(&asset.fingerprint, observed)
+        {
+            let mut fingerprint = asset.fingerprint.clone();
+            fingerprint.content_sha256 = Some(sha256.clone());
+            sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
+                .bind(to_json(&fingerprint)?)
+                .bind(&verified_at)
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            bound += 1;
+        }
+    }
+    Ok(bound)
 }
 
 // ---------------------------------------------------------------------------

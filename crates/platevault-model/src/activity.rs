@@ -106,6 +106,8 @@ pub enum ActivityKind {
     Refusal,
     /// A save that did not commit.
     FailedSave,
+    /// The library-wide duplicate scan after an index or an Import (LIB-AC-43).
+    DuplicateScan,
 }
 
 impl From<ProjectOperationKind> for ActivityKind {
@@ -142,6 +144,39 @@ pub struct ActivityOperation {
     pub subject: Option<ActivitySubject>,
     // How to try a refusal or failed save again; `None` when it has no retry.
     pub retry: Option<ActivityRetry>,
+    // What a settled duplicate scan found; `None` for every other row.
+    #[serde(default)]
+    pub duplicates: Option<DuplicateScanOutcome>,
+}
+
+/// What a duplicate scan found over registered library locations (LIB-AC-43):
+/// the extra copies of contents held more than once, and their size.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct DuplicateScanOutcome {
+    pub copies: u64,
+    pub bytes: u64,
+}
+
+/// What started a duplicate scan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateScanTrigger {
+    Index,
+    Import,
+}
+
+/// Where a duplicate scan stands, as the catalog records it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateScanState {
+    Running,
+    Completed,
+    /// Some candidate could not be read, so its digest stays unknown.
+    Partial,
+    Failed,
+    Interrupted,
 }
 
 /// Where an Import or transfer stands.
@@ -267,6 +302,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            duplicates: None,
         }
     }
 
@@ -408,6 +444,41 @@ impl ActivityOperation {
         Self::settled_row(id, ActivityKind::Adoption, status, started_at, finished_at, reasons)
     }
 
+    /// A duplicate scan: its counters while it runs, what it found once settled.
+    #[must_use]
+    pub fn from_duplicate_scan(
+        id: Uuid,
+        state: DuplicateScanState,
+        candidates: u64,
+        verified: u64,
+        found: Option<DuplicateScanOutcome>,
+        started_at: String,
+        settled_at: Option<String>,
+    ) -> Self {
+        let status = match state {
+            DuplicateScanState::Running => OperationStatus::Running,
+            DuplicateScanState::Completed => OperationStatus::Succeeded,
+            DuplicateScanState::Partial => OperationStatus::Partial,
+            DuplicateScanState::Failed => OperationStatus::Failed,
+            DuplicateScanState::Interrupted => OperationStatus::Interrupted,
+        };
+        let mut row = Self::settled_row(
+            id,
+            ActivityKind::DuplicateScan,
+            status,
+            started_at,
+            settled_at,
+            Vec::new(),
+        );
+        row.progress = Some(ScanProgress {
+            duplicate_candidates: candidates,
+            duplicates_verified: verified,
+            ..ScanProgress::default()
+        });
+        row.duplicates = found.filter(|_| status.is_terminal());
+        row
+    }
+
     /// A refusal or failed save: it ended where it began, Failed.
     #[must_use]
     pub fn from_record(id: Uuid, input: &ActivityRecordInput, recorded_at: String) -> Self {
@@ -426,6 +497,7 @@ impl ActivityOperation {
             action: Some(input.operation.clone()),
             subject: Some(input.subject.clone()),
             retry: input.retry.clone(),
+            duplicates: None,
         }
     }
 
@@ -451,6 +523,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            duplicates: None,
         }
     }
 
@@ -470,6 +543,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            duplicates: None,
         })
     }
 }

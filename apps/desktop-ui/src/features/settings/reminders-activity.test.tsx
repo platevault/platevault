@@ -14,6 +14,7 @@ import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
+import { formatBytes } from "@/lib/format"
 import { catalog, settingsHost } from "./__fixtures__/settings-host"
 
 const TEST_MS = 30_000
@@ -134,6 +135,27 @@ describe("Activity and running work", () => {
 
       const reminder = (await screen.findByText(new RegExp(m.activity_reminder()))).closest("tr") as HTMLElement
       expect(within(reminder).getByText(m.activity_reminder_submitted())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "names a running duplicate scan in the status bar and lists what each settled one found (LIB-AC-43, J38 S9)",
+    async () => {
+      const scan = (id: string, copies: number, bytes: number) =>
+        operation({ id, kind: "duplicate_scan", status: "succeeded", subject: null, settledAt: "2026-12-11T08:01:00Z", duplicates: { copies, bytes } })
+      serve({ feed: [operation({ id: "dup-run", kind: "duplicate_scan", subject: null }), scan("dup-none", 0, 0), scan("dup-two", 2, 104_000_000)] })
+      renderAt("/activity")
+
+      const bar = await screen.findByRole("contentinfo")
+      const running = await waitFor(() => {
+        const group = bar.querySelector('[data-status-work="archive"]')
+        expect(group).not.toBeNull()
+        return group as HTMLElement
+      })
+      expect(within(running).getByText(m.storage_scan())).toBeInTheDocument()
+      expect(await screen.findByText(m.storage_no_duplicates())).toBeInTheDocument()
+      expect(screen.getByText(m.issue_duplicates({ count: 2, bytes: formatBytes(104_000_000) }))).toBeInTheDocument()
     },
     TEST_MS,
   )
