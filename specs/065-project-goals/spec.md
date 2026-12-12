@@ -145,7 +145,7 @@ The [root contract](../063-clean-rebuild-contract/spec.md) governs file custody,
 - **PRJ-FR-21**: The interface calls the Project's input folder the View, labels goal progress "in project" and "captured", and never shows "in project" above "captured". (D-W36, D-W66, D-W94)
 - **PRJ-FR-22**: Home's empty sections read:
   - Pending ingestions: "Everything is imported."; on first run, "Add a Captures location to find new captures." with Add location.
-  - Pending work: "Nothing to sort or review."; on first run, "Import captures to start sorting them." with Import….
+  - Pending work: "Nothing to sort or review."; on first run the same text, with Import….
   - Open work: "No Projects in progress." with New Project….
   - Tonight needs no criteria step: with a default site and a qualifying goal, it shows the goal's grade on first launch, under the seeded library criteria (PLAN-FR-11, PLAN-AC-17, D-W175).
   - Tonight, when no goal suits the night: "No goals suit tonight. Next good night: {date}."; on first run, "Add a site to see tonight's darkness and Moon." with Add site.
