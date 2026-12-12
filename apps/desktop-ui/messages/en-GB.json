@@ -7875,6 +7875,8 @@
   "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_destination_refused": "{name} can't take the archive: {reason}",
   "wrapup_destination_not_online": "it isn't connected",
+  "wrapup_no_location_explain": "Archive needs a place to put the files. Add an archive location, or close without archiving.",
+  "wrapup_add_location": "Add a location",
   "wrapup_volume": "Volume",
   "wrapup_volume_identity": "Volume identity",
   "wrapup_identity_matches": "Matches",
