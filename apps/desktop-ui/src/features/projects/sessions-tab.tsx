@@ -110,10 +110,10 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
+    goalsSection(ctx, progress.data?.goals ?? [], subjectName),
     groupsSection(ctx, inputs),
     heldSection(ctx),
     suggestionsSection(ctx, inputs.suggestions, subjectName),
-    goalsSection(ctx, progress.data?.goals ?? [], subjectName),
     subjectsSection(ctx),
   ]
   if (record.state === "ready" && record.project.notes?.trim()) sections.unshift({ id: "notes", title: m.newproject_notes(), content: record.project.notes })
