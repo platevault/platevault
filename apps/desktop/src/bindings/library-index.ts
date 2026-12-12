@@ -221,10 +221,10 @@ export const commands = {
 	 */
 	libraryUpdateLocation: (locationId: string, displayName: string, expectedDecisionRevision: number) => typedError<Location, ErrorResponse>(__TAURI_INVOKE("library_update_location", { locationId, displayName, expectedDecisionRevision })),
 	/**
-	 *  Record and start a new scan of a failed relative subtree.
+	 *  Record and start a new scan of a failed scope; the root rescans the whole location.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for the root or an escaping scope, or when a scan is running.
+	 *  `InvalidInput` for an escaping scope, or when a scan is running.
 	 */
 	libraryRetryScope: (locationId: string, scope: NativePathWire) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_retry_scope", { locationId, scope })),
 	/**
@@ -9606,9 +9606,9 @@ export type ScanOperation = {
 	completeScopes: NativePathWire[],
 	incompleteScopes: NativePathWire[],
 	/**
-	 *  The scope a restart found this scan still running over and recorded as
-	 *  stopped (spec 063 FR-039), else none. It holds every incomplete scope of
-	 *  the scan, so one Retry of it resumes them all.
+	 *  The scope to retry for a scan a restart stopped (spec 063 FR-039), else
+	 *  none: the scope it was running over, or the root when an incomplete scope
+	 *  lies outside that. It holds every incomplete scope, so one Retry resumes them all.
 	 */
 	interruptedScope?: NativePathWire | null,
 	startedAt: string,

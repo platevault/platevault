@@ -4691,6 +4691,13 @@ async fn load_operation_issues(
             break;
         }
     }
+    // One Retry of the stopped scope must cover every incomplete scope; when one
+    // lies outside it (the location went offline mid-scan), retry the root.
+    if let Some(scope) = &interrupted_scope {
+        if row.incomplete.iter().any(|incomplete| !within(incomplete, scope)) {
+            interrupted_scope = Some(root_scope(scope));
+        }
+    }
     let issues = rows
         .iter()
         .map(|issue| {

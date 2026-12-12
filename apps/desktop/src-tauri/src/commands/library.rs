@@ -569,10 +569,10 @@ pub async fn library_update_location(
         .map_err(fail(Some(location_id)))
 }
 
-/// Record and start a new scan of a failed relative subtree.
+/// Record and start a new scan of a failed scope; the root rescans the whole location.
 ///
 /// # Errors
-/// `InvalidInput` for the root or an escaping scope, or when a scan is running.
+/// `InvalidInput` for an escaping scope, or when a scan is running.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_retry_scope(

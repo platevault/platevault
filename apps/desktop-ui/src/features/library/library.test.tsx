@@ -1032,7 +1032,7 @@ describe("Home", () => {
     expect(within(section).queryByText(m.home_scan_unfinished())).toBeNull()
     await userEvent.click(within(section).getByRole("button", { name: m.verb_retry() }))
     await waitFor(() => expect(calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope: root }]))
-    await waitFor(() => expect(calls.filter((c) => c.command === "library_list_operations").length).toBeGreaterThan(1))
+    await waitFor(() => expect(within(section).queryByText(m.home_scan_interrupted())).toBeNull())
     expect(calls.filter((c) => c.command === "library_retry_scope")).toHaveLength(1)
     expect(screen.queryByText(m.action_failure_invalid_input())).toBeNull()
     expect(calls.some((c) => c.command === "library_start_scan")).toBe(false)

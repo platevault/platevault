@@ -3494,9 +3494,12 @@ async fn interrupted_full_scan_retries_its_root_and_keeps_the_saved_batch() {
     let saved =
         ScanBatch { files: vec![fx.scan_file("night1/Ha_001.fits")], ..ScanBatch::default() };
     catalog.apply_scan_batch(stopped.id, &root, &saved, group).await.unwrap();
+    let saved_id = catalog.location_assets(location.id).await.unwrap()[0].id;
     catalog.close().await.unwrap();
 
     let catalog = Catalog::open(&fx.db).await.unwrap();
+    let kept = catalog.location_assets(location.id).await.unwrap();
+    assert_eq!(kept.iter().map(|asset| asset.id).collect::<Vec<_>>(), vec![saved_id]);
     let recovered = catalog.scan_status(stopped.id).await.unwrap();
     assert_eq!(recovered.incomplete_scopes, vec![root_scope()]);
     let stopped_scope = recovered.interrupted_scope.expect("a restart stopped the full scan");
@@ -3530,6 +3533,33 @@ async fn interrupted_full_scan_retries_its_root_and_keeps_the_saved_batch() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["night1/Ha_001.fits".to_string(), "night2/Ha_002.fits".to_string()]);
+    let after = catalog.location_assets(location.id).await.unwrap();
+    assert!(after.iter().any(|asset| asset.id == saved_id), "the saved asset kept its record");
+    catalog.close().await.unwrap();
+}
+
+// A subtree scan a restart stopped, after the location went offline mid-scan,
+// has the root incomplete too: its retry scope widens to the root so one
+// Retry covers every incomplete scope (review of PR 2274).
+#[tokio::test]
+async fn interrupted_subtree_scan_with_an_incomplete_root_retries_the_root() {
+    let fx = Fixture::new();
+    fx.write("night1/Ha_001.fits", b"a");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let night1 = NativePath::from_path(Path::new("night1"));
+    let stopped = catalog.begin_scan(location.id, Some(night1.clone())).await.unwrap();
+    catalog
+        .mark_location_unavailable(location.id, Availability::Offline, "unplugged")
+        .await
+        .unwrap();
+    catalog.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let recovered = catalog.scan_status(stopped.id).await.unwrap();
+    assert!(recovered.incomplete_scopes.contains(&root_scope()), "{recovered:?}");
+    assert!(recovered.incomplete_scopes.contains(&night1), "{recovered:?}");
+    assert_eq!(recovered.interrupted_scope, Some(root_scope()), "the retry covers the root");
     catalog.close().await.unwrap();
 }
 

@@ -123,7 +123,7 @@ describe("Activity and running work", () => {
       expect(within(row).getByText(m.op_interrupted_summary())).toBeInTheDocument()
       await user.click(within(row).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(host.calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope: root }]))
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await waitFor(() => expect(within(row).getByRole("button", { name: m.verb_retry() })).not.toHaveAttribute("aria-busy"))
       expect(host.calls.filter((c) => c.command === "library_retry_scope")).toHaveLength(1)
       expect(screen.queryByText(m.action_failure_invalid_input())).toBeNull()
     },
