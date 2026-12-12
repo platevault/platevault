@@ -1416,3 +1416,14 @@ describe("Review Stars overlay (PIX-FR-05, J22 S6, S7)", () => {
     await waitFor(() => expect(panel.textContent).toContain(`${m.review_stars_overlay()} · ${m.action_failure_not_found()}`))
   })
 })
+
+describe("a frame whose file is missing", () => {
+  it("says the file is missing and offers a working Retry", async () => {
+    await renderReview({ prepare: (h) => void (h.refuse.pix_open_frame = refusalOf("not_found")) })
+    const alert = await screen.findByText("No pixels · The file is missing from its location.")
+    expect(alert.textContent).not.toContain("couldn't reach")
+    host.refuse = {}
+    await userEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(screen.queryByText("No pixels · The file is missing from its location.")).toBeNull())
+  })
+})

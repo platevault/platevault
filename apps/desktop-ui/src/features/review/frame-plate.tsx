@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { UnknownValue } from "@/components/app/feedback"
+import { ActionError, UnknownValue } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { CornerGrid, type CornerOverlay, type RegionRect } from "@/components/domain/corner-grid"
 import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
@@ -74,7 +74,9 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
   if (!readable) return <UnknownValue label={m.review_no_pixels()} reason={availabilityWord(m, frame.state.availability)} />
   if (pixels.error) {
     const failure = failureOf(pixels.error)
-    return <UnknownValue label={m.review_no_pixels()} reason={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} />
+    const missing = failure?.source === "library" && failure.error.code === "not_found"
+    const reason = missing ? m.review_pixels_missing() : failure ? failureMessage(m, failure) : m.action_failure_unreachable()
+    return <ActionError message={`${m.review_no_pixels()} · ${reason}`} onRetry={pixels.retry} retryVariant="ghost" />
   }
   if (!pixels.image) return <UnknownValue label={m.status_pending()} />
   const surface = corners ? (
