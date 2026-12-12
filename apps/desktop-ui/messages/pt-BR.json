@@ -8483,6 +8483,7 @@
   "wrapup_cleanup_outcome_deleted": "Link apagado",
   "wrapup_cleanup_outcome_trashed": "Movido para a Lixeira",
   "wrapup_cleanup_sha256": "SHA-256 {digest}",
+  "wrapup_cleanup_copy_sha256": "Copiar SHA-256",
   "wrapup_cleanup_row_label": "{path}, {detail}",
   "wrapup_cleanup_referenced_notice": [
     {

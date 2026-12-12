@@ -175,14 +175,34 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     // The path once, as supplied, and the whole digest.
     expect(within(freeRow).getAllByText("/Astro/Captures/Light_002.fits")).toHaveLength(1)
     expect(within(freeRow).queryByText(/\/Astro\/\/Astro/)).toBeNull()
-    const digest = within(freeRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))
-    expect(digest).toHaveClass("break-all", "select-all")
+    // The row shows a short digest; the whole one is the tooltip and what Copy puts on the clipboard.
+    const digest = within(freeRow).getByText("SHA-256 ab12cd34…ef56ab12")
+    expect(digest).toHaveAttribute("title", SHA)
+    expect(within(freeRow).queryByText(SHA, { exact: false })).toBeNull()
+    const copy = within(freeRow).getByRole("button", { name: "Copy SHA-256" })
+    const written: string[] = []
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (t: string) => (written.push(t), Promise.resolve()) } })
+    await userEvent.click(copy)
+    expect(written).toEqual([SHA])
     const leftRow = rowOf("View (previous)/notes.txt")
     expect(within(leftRow).getByText(m.wrapup_cleanup_original_missing())).toBeInTheDocument()
     expect(within(leftRow).queryByText(/SHA-256/)).toBeNull()
     expect(within(leftRow).getByRole("checkbox")).toHaveAccessibleName(
       m.table_select_row({ name: m.wrapup_cleanup_row_label({ path: "View (previous)/notes.txt", detail: m.wrapup_cleanup_original_missing() }) }),
     )
+  })
+
+  it("cuts a long original path in the middle, keeps the file name and shows the whole path on hover", async () => {
+    const name = "Light_005_300s_-10C.fits"
+    const whole = "/Astro/Captures/2026-10-04/Cygnus HOO/Ha/" + name
+    const longEntry = copy(name, { retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(whole), sizeBytes: 2048, sha256: SHA } })
+    host({ project_clean_up_review: () => review([longEntry]) })
+    renderAt(URL_)
+    await openCleanUp()
+    const row = await waitFor(() => rowOf("View/Ha/" + name))
+    const cell = within(row).getByText("/Astro/Captures/2…a/Light_005_300s_-10C.fits")
+    expect(cell).toHaveAttribute("title", whole)
+    expect(within(row).queryByText(whole)).toBeNull()
   })
 
   it("names where an edited leftover was placed from without claiming it still matches", async () => {
@@ -192,7 +212,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     const editedRow = await waitFor(() => rowOf("View (previous)/Ha/Light_003.fits"))
     expect(within(editedRow).getByText(m.wrapup_cleanup_original_placed_from())).toBeInTheDocument()
     expect(within(editedRow).getByText("/Astro/Captures/Light_003.fits")).toBeInTheDocument()
-    expect(within(editedRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))).toBeInTheDocument()
+    expect(within(editedRow).getByText("SHA-256 ab12cd34…ef56ab12")).toBeInTheDocument()
     expect(within(editedRow).getByText(m.wrapup_cleanup_used_by({ count: 1, names: "Sadr region" }))).toBeInTheDocument()
     expect(within(editedRow).queryByText(m.wrapup_cleanup_original_missing())).toBeNull()
     // A file the user added still says it has none.
