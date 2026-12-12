@@ -3409,6 +3409,8 @@ export type BandNight_Deserialize = {
 	night: string,
 	band: Band,
 	moon: MoonCriterion,
+	/**  The band's grade that night under its curve (PLAN-FR-02, J29 S2). */
+	grade: BandGrade,
 	/**  In time order. */
 	windows: ObservingWindow_Deserialize[],
 	clearMinutes: number,
@@ -3423,6 +3425,8 @@ export type BandNight_Serialize = {
 	night: string,
 	band: Band,
 	moon: MoonCriterion,
+	/**  The band's grade that night under its curve (PLAN-FR-02, J29 S2). */
+	grade: BandGrade,
 	/**  In time order. */
 	windows: ObservingWindow_Serialize[],
 	clearMinutes: number,

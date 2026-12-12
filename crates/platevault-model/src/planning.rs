@@ -1060,6 +1060,8 @@ pub struct BandNight {
     pub night: Date,
     pub band: crate::Band,
     pub moon: MoonCriterion,
+    /// The band's grade that night under its curve (PLAN-FR-02, J29 S2).
+    pub grade: BandGrade,
     /// In time order.
     pub windows: Vec<ObservingWindow>,
     pub clear_minutes: u32,

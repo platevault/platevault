@@ -7,8 +7,9 @@
  *   and the window in the site's time, over a bar that places the window
  *   inside the night's dark period.
  * - Under a Target's first line of a night, one row per filter gives that
- *   filter's own windows and imaging time under its Moon-avoidance curve
- *   (J29 S2, PLAN-FR-02); under the night's lines, the night's imaging time.
+ *   filter's own grade, windows and imaging time under its Moon-avoidance curve
+ *   (J29 S2, PLAN-FR-02); under the night's lines, the night's imaging time,
+ *   minutes two Targets share counted once.
  * - Each Planned Target keeps one chart colour on every night, by its place
  *   in the plan.
  * - A line opens the Target; its card (hover and keyboard focus) gives the
@@ -19,6 +20,7 @@ import type { BandNight_Serialize, ObservingWindow_Serialize, PlanCalendarReview
 import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
 import { darkPlacement, NightWeek, type WeekNight } from "@/components/domain/night-calendar"
+import { gradeWord } from "@/components/domain/grade-badges"
 import { siteTimeRange } from "@/components/domain/sky-lines"
 import { formatHours } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -46,7 +48,7 @@ export interface PlannedNight {
   /** The night's dark period in UTC; null on a night never dark. */
   dark: { startUtc: string; endUtc: string } | null
   lines: PlannedLine[]
-  /** The night's planned imaging time: its lines' minutes. */
+  /** The night's planned imaging time: its lines' windows merged, so shared minutes count once. */
   minutes: number
 }
 
@@ -73,7 +75,6 @@ export function plannedNights(review: PlanCalendarReview_Serialize, keep: Readon
     for (const window of s.windows) {
       const night = nights.get(window.night) ?? { night: window.night, dark: null, lines: [], minutes: 0 }
       nights.set(window.night, night)
-      night.minutes += window.durationMinutes
       night.lines.push({
         targetId: s.targetId,
         designation: s.designation,
@@ -89,6 +90,7 @@ export function plannedNights(review: PlanCalendarReview_Serialize, keep: Readon
   const sorted = [...nights.values()].sort((a, b) => a.night.localeCompare(b.night))
   for (const n of sorted) {
     n.lines.sort((a, b) => a.window.startUtc.localeCompare(b.window.startUtc))
+    n.minutes = unionMinutes(n.lines.map((l) => l.window))
     const shown = new Set<string>()
     for (const line of n.lines) {
       if (shown.has(line.targetId)) continue
@@ -99,10 +101,27 @@ export function plannedNights(review: PlanCalendarReview_Serialize, keep: Readon
   return sorted
 }
 
+/**
+ * The minutes `windows`, in start order, cover together: two Targets
+ * sharing the same minutes count them once, since the night has them once.
+ */
+function unionMinutes(windows: readonly ObservingWindow_Serialize[]): number {
+  let total = 0
+  let end = Number.NEGATIVE_INFINITY
+  for (const w of windows) {
+    const start = Math.max(Date.parse(w.startUtc), end)
+    const stop = Date.parse(w.endUtc)
+    if (stop > start) total += stop - start
+    end = Math.max(end, stop)
+  }
+  return Math.round(total / 60_000)
+}
+
 function bandValue(m: Messages, band: BandNight_Serialize): string {
-  if (band.windows.length === 0) return m.targets_planned_band_none()
+  const grade = gradeWord(m, band.grade)
+  if (band.windows.length === 0) return `${grade} · ${m.targets_planned_band_none()}`
   const ranges = band.windows.map((w) => siteTimeRange(w.startUtc, w.endUtc, w.timeZone)).join(", ")
-  return `${ranges} · ${formatHours(band.clearMinutes * 60)}`
+  return `${grade} · ${ranges} · ${formatHours(band.clearMinutes * 60)}`
 }
 
 function lineCard(m: Messages, line: PlannedLine, range: string): ReactNode {

@@ -218,6 +218,9 @@ fn best_curve_night(
     let mut best: Option<(u32, NightMoonLimit, NightPlan)> = None;
     let mut tried: Vec<(MoonCriterion, NightPlan, u32)> = Vec::new();
     let mut bands = Vec::with_capacity(curves.len());
+    let longest = |plan: &NightPlan| plan.windows.iter().map(|w| w.duration_minutes).max();
+    let free_sky = Sky { criteria: PlanCriteria { moon: MoonCriterion::None, ..sky.criteria }, ..*sky };
+    let free = longest(&plan_night(&free_sky, zone, target, site, &free_sky.spans(&context))?);
     for (band, curve) in curves {
         let moon = curve_criterion(*curve, age);
         let (plan, total) =
@@ -237,6 +240,7 @@ fn best_curve_night(
             night,
             band: *band,
             moon,
+            grade: crate::goal_grades::band_grade(longest(&plan), free),
             windows: plan.windows,
             clear_minutes: total,
         });

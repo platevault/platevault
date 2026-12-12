@@ -1619,6 +1619,10 @@ async fn plan_review_gives_each_band_its_own_windows_per_night() {
         pick(&after, Band::Oiii).clear_minutes < pick(&before, Band::Oiii).clear_minutes,
         "raising OIII's curve to 90° costs it time"
     );
+    // J29 S2: each Per filter row reads its grade; OIII is Good under 60°
+    // and Poor under 90°.
+    assert_eq!(pick(&before, Band::Oiii).grade, BandGrade::Good);
+    assert_eq!(pick(&after, Band::Oiii).grade, BandGrade::Poor);
     for band in [Band::R, Band::G, Band::B, Band::Ha] {
         assert_eq!(pick(&before, band), pick(&after, band), "{band:?} is unchanged by OIII");
     }

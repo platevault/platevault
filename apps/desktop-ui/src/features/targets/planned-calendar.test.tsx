@@ -17,7 +17,7 @@ const TZ = "Europe/Amsterdam"
 const NIGHTS = ["2026-10-29", "2026-10-30", "2026-10-31", "2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]
 
 function window(targetId: string, night: string, startUtc: string, endUtc: string) {
-  return { key: `${targetId}-${startUtc}`, startUtc, endUtc, startLocal: startUtc, endLocal: endUtc, timeZone: TZ, durationMinutes: 120, night, siteName: "Backyard", peakAltitudeDeg: 71.4 }
+  return { key: `${targetId}-${startUtc}`, startUtc, endUtc, startLocal: startUtc, endLocal: endUtc, timeZone: TZ, durationMinutes: (Date.parse(endUtc) - Date.parse(startUtc)) / 60_000, night, siteName: "Backyard", peakAltitudeDeg: 71.4 }
 }
 function dark(night: string) {
   const next = new Date(Date.parse(`${night}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
@@ -43,8 +43,8 @@ const REVIEW = {
     {
       targetId: "t-m31",
       nights: [
-        { night: "2026-10-29", band: "OIII", moon: {}, windows: [window("t-m31", "2026-10-29", "2026-10-29T20:00:00Z", "2026-10-29T23:00:00Z")], clearMinutes: 180 },
-        { night: "2026-10-29", band: "Ha", moon: {}, windows: [], clearMinutes: 0 },
+        { night: "2026-10-29", band: "OIII", moon: {}, grade: "good", windows: [window("t-m31", "2026-10-29", "2026-10-29T20:00:00Z", "2026-10-29T23:00:00Z")], clearMinutes: 180 },
+        { night: "2026-10-29", band: "Ha", moon: {}, grade: "poor", windows: [], clearMinutes: 0 },
       ],
     },
   ],
@@ -98,12 +98,21 @@ describe("PlannedCalendar", () => {
     renderCalendar()
     const [m31, m33] = lines("2026-10-29")
     const rows = [...m31!.querySelectorAll<HTMLElement>("[data-week-row]")].map((row) => row.textContent)
-    expect(rows).toEqual(["OIII 21:00-00:00 CET · 3h", "Ha No window"])
+    expect(rows).toEqual(["OIII good · 21:00-00:00 CET · 3h", "Ha poor · No window"])
     expect(m33!.querySelectorAll("[data-week-row]")).toHaveLength(0)
-    // Two 2-hour windows that night; an empty night shows no total.
-    expect(column("2026-10-29").querySelector("[data-week-total]")).toHaveTextContent("Imaging 4h")
+    // 20:00-23:00 and 21:00-02:00 UTC cover six hours together; an empty night shows no total.
+    expect(column("2026-10-29").querySelector("[data-week-total]")).toHaveTextContent("Imaging 6h")
     expect(column("2026-10-30").querySelector("[data-week-total]")).toBeNull()
     expect(lines("2026-10-31")[0]!.querySelectorAll("[data-week-row]")).toHaveLength(0)
+  })
+
+  it("counts minutes two Targets share once in the night's imaging time", () => {
+    const ha = snap("t-ha", "Ha target", [window("t-ha", "2026-10-29", "2026-10-29T20:00:00Z", "2026-10-29T22:00:00Z")])
+    const oiii = snap("t-oiii", "OIII target", [window("t-oiii", "2026-10-29", "2026-10-29T20:00:00Z", "2026-10-29T22:00:00Z")])
+    const night = (snapshots: ReturnType<typeof snap>[]) =>
+      plannedNights({ ...REVIEW, bands: [], snapshots } as unknown as PlanCalendarReview_Serialize).find((n) => n.night === "2026-10-29")!.minutes
+    expect(night([ha])).toBe(120)
+    expect(night([ha, oiii])).toBe(120)
   })
 
   it("places each window's bar inside its night's dark period", () => {
