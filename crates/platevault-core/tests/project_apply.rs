@@ -323,6 +323,66 @@ async fn the_last_pin_that_drops_a_dark_keeps_its_folder_with_only_its_pin() {
     assert_eq!(links, expected);
 }
 
+/// Review of PR 2358 round 4, PREP-FR-19: when two lights sharing a kept
+/// dark folder each keep a different dark of it, the folder stays as
+/// installed, each pin takes a folder of its own, Siril links each light
+/// only the dark it pins, and no library file changes.
+#[tokio::test]
+async fn two_pins_that_shrink_differently_leave_the_kept_folder_as_installed() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    with_siril(&world).await;
+    let ha = world.hold(HA[0]).await;
+    let oiii = world.hold(OIII[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    assert_eq!(old.iter().filter(|path| path.starts_with("Darks/GAIN_100/")).count(), 2);
+    let library = library_darks(&world);
+
+    let mut kept = Vec::new();
+    for (light, index) in [(ha, 0), (oiii, 1)] {
+        let mut pin = world.raw_set(DARKS[0], "2026-10-12").await;
+        let PinState::Pinned { target, .. } = &mut pin else { unreachable!() };
+        let file = target.files.remove(index);
+        target.files = vec![file];
+        kept.push(target.files[0].asset_id.unwrap());
+        world.pin(light, "dark", &pin).await;
+    }
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+    let mut names = Vec::new();
+    for id in &kept {
+        for path in DARKS {
+            if world.asset_at(&world.calibration, path).await.id == *id {
+                names.push(path.rsplit('/').next().unwrap().to_owned());
+            }
+        }
+    }
+    assert_ne!(names[0], names[1]);
+    let tree = World::tree(&world.view());
+    let (kept_folder, own): (Vec<String>, Vec<String>) = tree
+        .iter()
+        .filter(|path| path.starts_with("Darks/"))
+        .cloned()
+        .partition(|path| old.contains(path));
+    assert_eq!(kept_folder, old, "{tree:#?}");
+    assert_eq!(own.len(), 2, "{tree:#?}");
+    assert_eq!(library_darks(&world), library);
+
+    let links = siril_dark_links(&world);
+    let ha_links: Vec<&String> =
+        links.iter().filter(|link| link.starts_with("NIGHT_2026-10-12_Ha ")).collect();
+    let oiii_links: Vec<&String> = links.iter().filter(|link| link.starts_with("OIII ")).collect();
+    for (set, name) in [(&ha_links, &names[0]), (&oiii_links, &names[1])] {
+        assert_eq!(set.len(), 1, "{links:#?}");
+        let to = set[0].split_once(" -> ").unwrap().1;
+        assert!(own.iter().any(|path| path == to), "{to}: {own:#?}");
+        assert!(to.starts_with("Darks/GAIN_100_300s_") && to.ends_with(name.as_str()), "{to}");
+    }
+}
+
 /// PREP-FR-19, PREP-AC-38: when one of two lights sharing a kept dark
 /// folder drops a dark from its pin, the folder keeps exactly the unchanged
 /// pin's files and the changed pin takes the folder of the current layout,

@@ -20,10 +20,16 @@
 //! then ends in the exposure, as in `Darks/GAIN_120_300s/` and
 //! `Bias/GAIN_120/`; when lights with
 //! the same settings use different versions, every one of those goes into
-//! the night folders of the lights that use it. A dark the installed View
-//! already holds in the gain and offset folder of the layout before the
-//! exposure part keeps that folder, which holds exactly its pin, so a
-//! stacking project that saved its path still finds it (PREP-FR-19). In
+//! the night folders of the lights that use it. Every light reads exactly
+//! its own dark pin: lights share a dark folder only when their pins agree,
+//! naming the same files of each set they share, and otherwise each pin
+//! takes a folder of its own, the shared name then `_` and eight hex digits
+//! of its files. A dark folder the installed View holds in the gain and
+//! offset folder of the layout before the exposure part, or at the current
+//! name, stays for the lights that read it when all their pins agree, and
+//! is rebuilt to hold them; else it stays exactly as installed, for the
+//! lights whose pin it holds exactly, so a stacking project that saved its
+//! path still finds it (PREP-FR-19). In
 //! Copies mode a file placed twice is two copies of its original, never a
 //! hard link (D-W81).
 
@@ -34,12 +40,13 @@ use persistence_library::SourcePath;
 use time::Date;
 use uuid::Uuid;
 
+use super::siril::input as input_of;
 use crate::layout::{self, name_key, COMPONENT_LIMIT};
 use crate::patched_copy::HeaderPatch;
 use crate::{
     ApplyBlocker, BasisGroup, BasisSession, CaptureMetadata, EntryInput, EntryName, EntryPlacement,
-    EntrySource, InputKind, InputRef, NativePath, ObservationFingerprint, PinTarget, PinnedFile,
-    ProjectBasis, Revision, SettledPin, ViewManifest, ViewMode,
+    EntrySource, InputKind, InputRef, ManifestEntry, NativePath, ObservationFingerprint, PinTarget,
+    PinnedFile, ProjectBasis, Revision, SettledPin, ViewManifest, ViewMode,
 };
 
 /// Room a filter token may take in a light folder name, leaving the rest
@@ -318,9 +325,29 @@ struct Draft {
 /// entry name on every platform.
 pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
     let lit = lit(input.basis, input.metadata);
-    let folders = session_folders(input.basis, input.metadata, &lit, input.installed)?;
+    let (folders, preserved) = session_folders(input.basis, input.metadata, &lit, input.installed)?;
 
     let mut drafts: Vec<Draft> = Vec::new();
+    for entry in input.installed.into_iter().flat_map(|manifest| &manifest.entries) {
+        if entry.source.calibration_kind() != Some(InputKind::Dark) {
+            continue;
+        }
+        let Some(folder) = entry_folder(entry) else { continue };
+        let Some((source_id, entry_input)) = installed_input(&entry.source) else { continue };
+        if !preserved.contains(&folder) || !input.sources.contains_key(&source_id) {
+            continue;
+        }
+        drafts.push(Draft {
+            folder,
+            group_id: entry.group_id,
+            night: entry.night,
+            source: entry.source,
+            source_id,
+            input: entry_input,
+            basis: entry.source_fingerprint.clone(),
+            sha256: Some(entry.source_sha256.clone()),
+        });
+    }
     for ((group, session, _), folders) in lit.iter().zip(&folders) {
         for capture in session.captures.iter().filter(|capture| capture.included) {
             let Some(asset_id) = input.chosen.get(&capture.capture_key).copied() else {
@@ -379,16 +406,15 @@ struct SessionFolders {
     bias: (PathBuf, Placed),
 }
 
-/// Each lit session's folders, in `lit` order. A session whose dark pin
-/// shares files with what `installed` holds in the dark folder of the
-/// layout before the exposure part keeps that folder, rebuilt to hold
-/// exactly its pin, as [`kept_dark_folders`] decides (PREP-FR-19).
+/// Each lit session's folders, in `lit` order, and the installed dark
+/// folders kept exactly as installed, as [`dark_folders`] decides
+/// (PREP-FR-19).
 fn session_folders(
     basis: &ProjectBasis,
     metadata: &BTreeMap<Uuid, CaptureMetadata>,
     lit: &[(&BasisGroup, &BasisSession, Settings)],
     installed: Option<&ViewManifest>,
-) -> Result<Vec<SessionFolders>, ApplyBlocker> {
+) -> Result<(Vec<SessionFolders>, BTreeSet<PathBuf>), ApplyBlocker> {
     let names = Names::new(basis, lit, metadata)?;
     let installed = installed_folders(installed);
     let flat_index = flat_nights(&names, lit);
@@ -421,7 +447,11 @@ fn session_folders(
         };
         let (darks, earlier, placed) = calibration(&dark_per_night, "Darks", InputKind::Dark);
         let (bias, _, bias_placed) = calibration(&bias_per_night, "Bias", InputKind::Bias);
-        earlier_darks.push((earlier, pinned(session.calibration.kind(InputKind::Dark))));
+        earlier_darks.push(DarkSession {
+            target: darks.clone(),
+            earlier,
+            pin: pinned(session.calibration.kind(InputKind::Dark)),
+        });
         all.push(SessionFolders {
             group: group_folder,
             night,
@@ -432,13 +462,11 @@ fn session_folders(
             bias: (bias, bias_placed),
         });
     }
-    let keep = kept_dark_folders(&installed, &earlier_darks);
-    for ((folders, (earlier, _)), keep) in all.iter_mut().zip(earlier_darks).zip(keep) {
-        if keep {
-            folders.darks.0 = earlier;
-        }
+    let (chosen, preserved) = dark_folders(&installed, &earlier_darks);
+    for (folders, chosen) in all.iter_mut().zip(chosen) {
+        folders.darks.0 = chosen;
     }
-    Ok(all)
+    Ok((all, preserved))
 }
 
 /// One Siril working set (PREP-FR-17): a folder of
@@ -481,7 +509,7 @@ pub fn siril_sets(
     installed: Option<&ViewManifest>,
 ) -> Result<Vec<SirilSet>, ApplyBlocker> {
     let lit = lit(basis, metadata);
-    let folders = session_folders(basis, metadata, &lit, installed)?;
+    let (folders, _) = session_folders(basis, metadata, &lit, installed)?;
     let mut nights: BTreeMap<(Option<&str>, Option<&str>), BTreeSet<&str>> = BTreeMap::new();
     for folders in &folders {
         nights
@@ -592,79 +620,168 @@ struct Placed {
     night: Option<Date>,
 }
 
-/// The calibration sources `installed` places in each folder.
+/// The folder below `View/` an installed entry sits in.
+fn entry_folder(entry: &ManifestEntry) -> Option<PathBuf> {
+    entry.path.relative_path().ok().and_then(|path| path.parent().map(Path::to_path_buf))
+}
+
+/// The source id and input an installed calibration entry places.
+fn installed_input(source: &EntrySource) -> Option<(Uuid, EntryInput)> {
+    match *source {
+        EntrySource::Light { .. } => None,
+        EntrySource::CalibrationFrame { asset_id, .. } => {
+            Some((asset_id, EntryInput::CalibrationFrame { asset_id }))
+        }
+        EntrySource::Master { master_id, .. } => {
+            Some((master_id, EntryInput::Master { master_id }))
+        }
+    }
+}
+
+/// The dark sources `installed` places in each folder.
 fn installed_folders(installed: Option<&ViewManifest>) -> HashMap<PathBuf, HashSet<EntrySource>> {
     let mut folders: HashMap<PathBuf, HashSet<EntrySource>> = HashMap::new();
     for entry in installed.into_iter().flat_map(|manifest| &manifest.entries) {
-        if entry.source.calibration_kind().is_none() {
+        if entry.source.calibration_kind() != Some(InputKind::Dark) {
             continue;
         }
-        let Some(folder) =
-            entry.path.relative_path().ok().and_then(|path| path.parent().map(Path::to_path_buf))
-        else {
-            continue;
-        };
+        let Some(folder) = entry_folder(entry) else { continue };
         folders.entry(folder).or_default().insert(entry.source);
     }
     folders
 }
 
-/// The dark entry sources `pin` places.
-fn pinned(pin: &SettledPin) -> HashSet<EntrySource> {
-    let Some(target) = pin.target() else { return HashSet::new() };
-    target
+/// The dark entry sources `pin` places; `None` when it places none.
+fn pinned(pin: &SettledPin) -> Option<HashSet<EntrySource>> {
+    let target = pin.target()?;
+    let files: HashSet<EntrySource> = target
         .files
         .iter()
         .filter_map(|file| entry_of(target, file, InputKind::Dark))
         .map(|(source, _, _)| source)
-        .collect()
+        .collect();
+    (!files.is_empty()).then_some(files)
 }
 
-/// Which sessions keep the dark folder `installed` gave them, by session.
-/// Each session is its folder of the layout before the exposure part and
-/// the darks its pin places. Of the sessions whose pin shares a file with
-/// what `installed` holds in that folder, those whose pin is exactly those
-/// files keep it; with none such, they all keep it when they pin the same
-/// files, which the folder is rebuilt to hold. Any other session takes a
-/// folder of its own, so a kept folder holds exactly the pin of every
-/// session that reads it and Siril links no dropped dark.
-fn kept_dark_folders(
+/// The files of `set` that place `input`.
+fn of_input(set: &HashSet<EntrySource>, input: Option<Uuid>) -> HashSet<EntrySource> {
+    set.iter().filter(|source| input_of(source) == input).copied().collect()
+}
+
+/// Two pins agree when they name the same files of every input both use, so
+/// one folder holding both gives each, filtered by its input, exactly its
+/// pin.
+fn agree(a: &HashSet<EntrySource>, b: &HashSet<EntrySource>) -> bool {
+    let inputs: HashSet<Option<Uuid>> = a.iter().map(input_of).collect();
+    inputs.into_iter().all(|input| {
+        let theirs = of_input(b, input);
+        theirs.is_empty() || of_input(a, input) == theirs
+    })
+}
+
+/// A folder holds exactly `pin` when its files of the pin's inputs are the
+/// pin's files.
+fn holds_exactly(folder: &HashSet<EntrySource>, pin: &HashSet<EntrySource>) -> bool {
+    let inputs: HashSet<Option<Uuid>> = pin.iter().map(input_of).collect();
+    inputs.into_iter().all(|input| of_input(folder, input) == of_input(pin, input))
+}
+
+/// `folder` named for `pin`: its last part, `_`, and eight hex digits of a
+/// digest of the pin's files.
+fn pin_folder(folder: &Path, pin: &HashSet<EntrySource>) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut files: Vec<String> = pin.iter().map(|source| format!("{source:?}")).collect();
+    files.sort();
+    let digest = Sha256::digest(files.join("\n").as_bytes());
+    let tag = hex::encode(&digest[..4]);
+    let name = folder.file_name().map(|name| name.to_string_lossy().into_owned());
+    folder.with_file_name(format!("{}_{tag}", name.unwrap_or_default()))
+}
+
+/// One lit session's dark folder in the current layout, in the layout
+/// before the exposure part, and the darks its pin places.
+struct DarkSession {
+    target: PathBuf,
+    earlier: PathBuf,
+    pin: Option<HashSet<EntrySource>>,
+}
+
+/// Whether every two of `readers` pin darks that agree.
+fn all_agree(sessions: &[DarkSession], readers: &[usize]) -> bool {
+    readers.iter().all(|&a| {
+        readers.iter().all(|&b| match (&sessions[a].pin, &sessions[b].pin) {
+            (Some(a), Some(b)) => agree(a, b),
+            _ => true,
+        })
+    })
+}
+
+/// Where each session's darks go, and the installed folders kept exactly as
+/// installed. One rule, so every light reads exactly its own pin:
+///
+/// - An installed dark folder at a session's earlier name, else at its
+///   current name, is read by every session with a dark pin and that name,
+///   the earlier names first. When all their pins
+///   agree, they all keep it, rebuilt to hold their pins. Otherwise it stays
+///   exactly as installed, read only by the sessions whose pin it holds
+///   exactly.
+/// - The other sessions with a pin share their current folder when all
+///   their pins agree and it is no installed folder kept above; otherwise
+///   each pin takes [`pin_folder`].
+fn dark_folders(
     installed: &HashMap<PathBuf, HashSet<EntrySource>>,
-    sessions: &[(PathBuf, HashSet<EntrySource>)],
-) -> Vec<bool> {
-    let held = |folder: &Path| -> Option<HashSet<EntrySource>> {
-        let held: HashSet<EntrySource> = installed
-            .get(folder)?
-            .iter()
-            .filter(|source| source.calibration_kind() == Some(InputKind::Dark))
-            .copied()
-            .collect();
-        (!held.is_empty()).then_some(held)
-    };
-    let mut keep = vec![false; sessions.len()];
-    let mut users: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
-    for (index, (folder, pinned)) in sessions.iter().enumerate() {
-        if held(folder).is_some_and(|held| !held.is_disjoint(pinned)) {
-            users.entry(folder.as_path()).or_default().push(index);
+    sessions: &[DarkSession],
+) -> (Vec<PathBuf>, BTreeSet<PathBuf>) {
+    let mut folders: Vec<PathBuf> = sessions.iter().map(|session| session.target.clone()).collect();
+    let mut placed = vec![false; sessions.len()];
+    let mut legacy = BTreeSet::new();
+    let mut preserved = BTreeSet::new();
+    let names: [fn(&DarkSession) -> &Path; 2] =
+        [|session| &session.earlier, |session| &session.target];
+    for name in names {
+        let mut readers_of: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
+        for (index, session) in sessions.iter().enumerate() {
+            if session.pin.is_some() && !placed[index] {
+                readers_of.entry(name(session)).or_default().push(index);
+            }
+        }
+        for (folder, readers) in readers_of {
+            let Some(held) = installed.get(folder) else { continue };
+            legacy.insert(folder.to_path_buf());
+            let readers: Vec<usize> = if all_agree(sessions, &readers) {
+                readers
+            } else {
+                preserved.insert(folder.to_path_buf());
+                readers
+                    .into_iter()
+                    .filter(|&index| {
+                        sessions[index].pin.as_ref().is_some_and(|pin| holds_exactly(held, pin))
+                    })
+                    .collect()
+            };
+            for index in readers {
+                folders[index] = folder.to_path_buf();
+                placed[index] = true;
+            }
         }
     }
-    for (folder, users) in users {
-        let Some(held) = held(folder) else { continue };
-        let exact: Vec<usize> =
-            users.iter().copied().filter(|&index| sessions[index].1 == held).collect();
-        let first = &sessions[users[0]].1;
-        let keepers = if !exact.is_empty() {
-            exact
-        } else if users.iter().all(|&index| &sessions[index].1 == first) {
-            users
-        } else {
-            Vec::new()
-        };
-        for index in keepers {
-            keep[index] = true;
+    let mut current: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+    for (index, session) in sessions.iter().enumerate() {
+        if session.pin.is_some() && !placed[index] {
+            current.entry(session.target.clone()).or_default().push(index);
         }
     }
-    keep
+    for (folder, readers) in current {
+        if all_agree(sessions, &readers) && !legacy.contains(&folder) {
+            continue;
+        }
+        for index in readers {
+            if let Some(pin) = &sessions[index].pin {
+                folders[index] = pin_folder(&folder, pin);
+            }
+        }
+    }
+    (folders, preserved)
 }
 
 /// What one file of a pin places: its entry source, source id and input.
@@ -1283,5 +1400,177 @@ mod tests {
         );
         let darks = found[0].1.iter().filter(|(kind, _)| *kind == "darks").count();
         assert_eq!(darks, 1, "the darks of one setting: {found:#?}");
+    }
+
+    /// The Ha and OIII lights of one night, at gain 100, each pinning `ha`
+    /// and `oiii` of dark raw set 7; SII at gain 0 mixes gain. An empty pin
+    /// is No darks.
+    fn readers(ha: &[u128], oiii: &[u128]) -> Layout {
+        let night = date!(2026 - 10 - 12);
+        let dark = |files: &[u128]| {
+            if files.is_empty() {
+                SettledPin::Declined
+            } else {
+                raw(7, files, night)
+            }
+        };
+        let ha = session(1, night, &[10], raw(5, &[50], night), dark(ha));
+        let mut oiii = session(2, night, &[11], raw(6, &[60], night), dark(oiii));
+        oiii.meta = meta("OIII", 300.0, "ASI2600MM");
+        let mut sii = session(3, night, &[12], raw(4, &[40], night), raw(8, &[80], night));
+        sii.meta = CaptureMetadata { gain: Some(0.0), ..meta("SII", 300.0, "ASI2600MM") };
+        layout(vec![("RedCat", vec![ha, oiii, sii])])
+    }
+
+    /// The installed View `layout` builds, with its darks in the layout
+    /// before the exposure part, `Darks/GAIN_<g>/`, when `before`.
+    fn installed_view(layout: &Layout, before: bool) -> ViewManifest {
+        let names = BTreeMap::new();
+        let built = plan(&PlanInput {
+            basis: &layout.basis,
+            metadata: &layout.metadata,
+            sources: &layout.sources,
+            names: &names,
+            chosen: &layout.chosen,
+            installed: None,
+        })
+        .unwrap();
+        let entries = built
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let mut path = entry.path.clone();
+                if before && entry.source.calibration_kind() == Some(InputKind::Dark) {
+                    let folder = path.parent().unwrap().to_string_lossy().replace("_300s", "");
+                    path = Path::new(&folder).join(path.file_name().unwrap());
+                }
+                ManifestEntry {
+                    seq: entry.seq,
+                    path: NativePath::from_path(&path),
+                    group_id: entry.group_id,
+                    night: entry.night,
+                    source: entry.source,
+                    placement: entry.placement,
+                    source_sha256: entry.sha256.unwrap_or_default(),
+                    source_fingerprint: entry.basis,
+                    written: None,
+                    header_patch: Vec::new(),
+                    patched_sha256: None,
+                }
+            })
+            .collect();
+        ViewManifest {
+            project_id: id(4000),
+            generation: 1,
+            state: crate::ManifestState::Installed,
+            operation_id: id(4001),
+            desired_revision: 1,
+            basis: layout.basis.clone(),
+            entries,
+        }
+    }
+
+    /// Each Siril set's linked darks by asset, as the installer picks them:
+    /// the View files in the link's folder of the link's input.
+    fn linked_darks(
+        layout: &Layout,
+        installed: Option<&ViewManifest>,
+    ) -> BTreeMap<String, Vec<u128>> {
+        let names = BTreeMap::new();
+        let built = plan(&PlanInput {
+            basis: &layout.basis,
+            metadata: &layout.metadata,
+            sources: &layout.sources,
+            names: &names,
+            chosen: &layout.chosen,
+            installed,
+        })
+        .unwrap();
+        let mut linked = BTreeMap::new();
+        for set in siril_sets(&layout.basis, &layout.metadata, installed).unwrap() {
+            let mut darks: Vec<u128> = Vec::new();
+            for link in set.links.iter().filter(|link| link.kind == "darks") {
+                for entry in &built.entries {
+                    if entry.path.parent() == Some(link.folder.as_path())
+                        && link.input.is_none_or(|input| input_of(&entry.source) == Some(input))
+                    {
+                        darks.push(entry.source_id.as_u128());
+                    }
+                }
+            }
+            darks.sort_unstable();
+            linked.insert(set.name, darks);
+        }
+        linked
+    }
+
+    /// The darks of raw set 7 `layout`'s build holds in `folder`.
+    fn held_in(layout: &Layout, installed: Option<&ViewManifest>, folder: &str) -> Vec<u128> {
+        let names = BTreeMap::new();
+        let built = plan(&PlanInput {
+            basis: &layout.basis,
+            metadata: &layout.metadata,
+            sources: &layout.sources,
+            names: &names,
+            chosen: &layout.chosen,
+            installed,
+        })
+        .unwrap();
+        let mut held: Vec<u128> = built
+            .entries
+            .iter()
+            .filter(|entry| entry.path.parent() == Some(Path::new(folder)))
+            .map(|entry| entry.source_id.as_u128())
+            .collect();
+        held.sort_unstable();
+        held
+    }
+
+    /// Review of PR 2358 rounds 3 and 4, PREP-FR-19: for every way two lights
+    /// that read one installed dark folder change their pins, Siril links each
+    /// light exactly its current pin, and the installed folder is rebuilt only
+    /// when both pins are the same, else it stays as installed.
+    #[test]
+    fn each_light_links_exactly_its_own_dark_pin() {
+        type Pins<'a> = (&'a [u128], &'a [u128]);
+        const BEFORE: &str = "Darks/GAIN_100";
+        const CURRENT: &str = "Darks/GAIN_100_300s";
+        let (a, b) = (70, 71);
+        let cases: [(&str, Option<Pins>, Pins, &str, &[u128]); 8] = [
+            ("one reader shrinks", Some((&[a, b], &[])), (&[a], &[]), BEFORE, &[a]),
+            ("both shrink together", Some((&[a, b], &[a, b])), (&[a], &[a]), BEFORE, &[a]),
+            ("both shrink differently", Some((&[a, b], &[a, b])), (&[a], &[b]), BEFORE, &[a, b]),
+            ("one changes, one keeps", Some((&[a, b], &[a, b])), (&[a, b], &[b]), BEFORE, &[a, b]),
+            ("one grows, one moves", Some((&[a], &[a])), (&[a, b], &[b]), BEFORE, &[a]),
+            ("a fresh View, two pins of one set", None, (&[a], &[b]), CURRENT, &[]),
+            (
+                "current layout, both shrink together",
+                Some((&[a, b], &[a, b])),
+                (&[b], &[b]),
+                CURRENT,
+                &[b],
+            ),
+            (
+                "current layout, both shrink differently",
+                Some((&[a, b], &[a, b])),
+                (&[a], &[b]),
+                CURRENT,
+                &[a, b],
+            ),
+        ];
+        for (case, before, (ha, oiii), folder, held) in cases {
+            let installed = before.map(|(ha, oiii)| {
+                installed_view(&readers(ha, oiii), !case.starts_with("current layout"))
+            });
+            let after = readers(ha, oiii);
+            let linked = linked_darks(&after, installed.as_ref());
+            let expected = BTreeMap::from([
+                ("Ha".to_owned(), ha.to_vec()),
+                ("OIII".to_owned(), oiii.to_vec()),
+                ("SII".to_owned(), vec![80]),
+            ]);
+            assert_eq!(linked, expected, "{case}");
+            assert_eq!(held_in(&after, installed.as_ref(), folder), held, "{case}");
+        }
     }
 }

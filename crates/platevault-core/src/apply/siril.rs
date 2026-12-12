@@ -97,8 +97,9 @@ pub fn occupied(project: &Path, sets: &[SirilSet]) -> Option<PathBuf> {
     None
 }
 
-/// The input a View entry places: a master or raw calibration set.
-fn input(source: &EntrySource) -> Option<Uuid> {
+/// The input a View entry places: a master or raw calibration set, which
+/// a Siril link filters a folder's files by.
+pub(super) fn input(source: &EntrySource) -> Option<Uuid> {
     match source {
         EntrySource::Light { .. } => None,
         EntrySource::CalibrationFrame { session_id, .. } => Some(*session_id),
