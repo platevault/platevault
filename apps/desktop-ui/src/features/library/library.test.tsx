@@ -1492,8 +1492,9 @@ describe("Sessions location scope and per-queue row action (J19 S6, S8, S9a)", (
     provisional,
     successors: [],
   })
-  const host = (list: unknown[]) =>
+  const host = (list: unknown[], operations: unknown[] = []) =>
     mockIPC((command) => {
+      if (command === "library_list_operations") return operations
       if (command === "library_list_sessions") return list
       if (command === "library_list_locations") return [{ location: { id: "loc-1", name: "Captures", path: encode("/Astro/Captures"), role: "captures", identity: FINGERPRINT.identity, decisionRevision: 1, availability: "available", freeBytes: null, usedBytes: null, lowSpace: null, lastObservedAt: null, lifecycle: "active", volumeKind: "local" }, failure: null }]
       if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
@@ -1506,6 +1507,22 @@ describe("Sessions location scope and per-queue row action (J19 S6, S8, S9a)", (
     renderAt("/sessions")
     expect(await screen.findByText("2 light sessions · In Captures · 1 Provisional")).toBeInTheDocument()
     expect(await within(await screen.findByRole("table")).findAllByText("Captures")).toHaveLength(2)
+  })
+
+  it("reads Provisional while a Captures location scans, before any of its rows return", async () => {
+    host([], [{ id: "op-1", state: "running", incompleteScopes: [] }])
+    renderAt("/sessions")
+    expect(await screen.findByText("0 light sessions · Provisional")).toBeInTheDocument()
+  })
+
+  it("reads No Project on a Not in any Project row and offers Create Project… with no open Project", async () => {
+    host([listed("s-1", "2026-09-12", false)])
+    const { user } = renderAt("/sessions?filter=not-in-project")
+    expect(await screen.findByRole("cell", { name: "No Project" })).toBeInTheDocument()
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    await user.click(await screen.findByRole("menuitem", { name: "Add to Project…" }))
+    expect(await screen.findByText("No open Project")).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Create Project…" })).toBeInTheDocument()
   })
 
   it("offers Choose Target on a Needs a Target row, not Add to Project", async () => {

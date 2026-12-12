@@ -14,7 +14,7 @@
  * is the one.
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
 import type { ArchiveProgress, ExpectedSession, SessionSummary } from "@/api/ipc"
@@ -31,7 +31,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
-import { filterCountsQuery, issuesQuery, locationsQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
+import { filterCountsQuery, issuesQuery, lastScanQuery, locationsQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -99,6 +99,10 @@ export function SessionsPage() {
   const counts = useQuery(filterCountsQuery())
   const locations = useQuery(locationsQuery())
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
+  // The scan scope: every active Captures location, read for its last scan, so a scan that has returned no rows yet still marks the total.
+  const captureLocations = (locations.data ?? []).map((state) => state.location).filter((l) => l.role === "captures" && l.lifecycle === "active")
+  const scans = useQueries({ queries: captureLocations.map((l) => lastScanQuery(l.id)) })
+  const scanning = scans.some((q) => q.data?.[0]?.state === "running")
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
 
@@ -138,6 +142,7 @@ export function SessionsPage() {
       // Offline is not absence: the session stays listed, read as its last observation.
       cell: (s) => <StatusBadge kind="availability" value={s.availability === "available" ? "online" : s.availability === "retired" ? "retired" : s.availability === "missing" ? "absent" : s.availability === "offline" ? "offline" : "unreadable"} />,
     },
+    ...(filter === "not-in-project" ? [{ id: "project", header: m.nav_projects(), sortValue: () => 0, cell: () => m.sessions_no_project() } satisfies Column<SessionSummary>] : []),
     { id: "provisional", header: m.status_provisional(), hideable: true, defaultHidden: true, sortValue: (s) => (s.provisional ? 1 : 0), cell: (s) => (s.provisional ? m.status_provisional() : "") },
   ]
   const filtered = needle !== "" || filter !== "all" || withIssues
@@ -146,7 +151,7 @@ export function SessionsPage() {
   const shown = filter === "needs-review" ? queue.sessions : (sessions.data ?? [])
   const covered = [...new Set(shown.flatMap(namesOf))]
   const provisionalCount = shown.filter((s) => s.provisional).length
-  const scope = [covered.length > 0 ? m.sessions_scope({ locations: covered.join(", ") }) : "", provisionalCount > 0 ? m.sessions_provisional_count({ count: provisionalCount }) : ""].filter(Boolean)
+  const scope = [covered.length > 0 ? m.sessions_scope({ locations: covered.join(", ") }) : "", provisionalCount > 0 ? m.sessions_provisional_count({ count: provisionalCount }) : scanning ? m.status_provisional() : ""].filter(Boolean)
   const listed = filter === "needs-review" ? queue.sessions.length : (sessions.data?.length ?? 0)
   return (
     <>
