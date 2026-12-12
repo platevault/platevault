@@ -67,16 +67,20 @@ impl StoredRecord {
         std::iter::once(self.latest).chain(self.earlier)
     }
 
-    /// The newest record whose basis matches `asset`'s current observation,
-    /// else the latest.
+    /// The earlier record of `asset`'s recorded digest when the latest is of
+    /// other bytes, else the latest. Only a recorded digest picks history:
+    /// equal size and mtime are no proof of equal bytes.
     fn for_asset(self, asset: &Asset) -> MeasurementRecord {
-        let matches = |record: &MeasurementRecord| {
-            fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
+        let Some(sha256) = asset.fingerprint.content_sha256.as_deref() else {
+            return self.latest;
         };
-        if matches(&self.latest) {
+        if self.latest.basis.sha256() == Some(sha256) {
             return self.latest;
         }
-        self.earlier.into_iter().find(|record| matches(record)).unwrap_or(self.latest)
+        self.earlier
+            .into_iter()
+            .find(|record| record.basis.sha256() == Some(sha256))
+            .unwrap_or(self.latest)
     }
 }
 
@@ -386,13 +390,20 @@ impl Catalog {
     /// `NotFound` for an unknown or replaced record.
     pub async fn measurement(&self, id: Uuid) -> Result<MeasurementRecord> {
         let mut conn = self.reader().await?;
-        let stored: Option<String> = sqlx::query_scalar(
-            "SELECT record FROM measurement_records WHERE id = ?1 OR EXISTS (SELECT 1 FROM \
-             json_each(record, '$.earlier') WHERE json_extract(value, '$.id') = ?1)",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&mut *conn)
-        .await?;
+        let mut stored: Option<String> =
+            sqlx::query_scalar("SELECT record FROM measurement_records WHERE id = ?1")
+                .bind(id.to_string())
+                .fetch_optional(&mut *conn)
+                .await?;
+        if stored.is_none() {
+            stored = sqlx::query_scalar(
+                "SELECT record FROM measurement_records WHERE EXISTS (SELECT 1 FROM \
+                 json_each(record, '$.earlier') WHERE json_extract(value, '$.id') = ?1)",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+        }
         let not_found = || LibraryError::NotFound(format!("measurement {id}"));
         let stored: StoredRecord = from_json(&stored.ok_or_else(not_found)?)?;
         stored.all().find(|record| record.id == id).ok_or_else(not_found)
@@ -413,6 +424,9 @@ pub async fn recover_interrupted(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+/// Valid when the record measured the asset's current observation, or its
+/// digest equals the asset's recorded one: the same bytes at another mtime
+/// (PIX-FR-01).
 pub fn validity(
     asset: &Asset,
     record: Option<&MeasurementRecord>,
@@ -423,12 +437,17 @@ pub fn validity(
         Some(record)
             if asset.availability != Availability::Retired
                 && record.method == *method
-                && fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint) =>
+                && (fingerprint_matches(&asset.fingerprint, &record.basis.fingerprint)
+                    || same_digest(&asset.fingerprint, record.basis.sha256())) =>
         {
             RecordValidity::Valid
         }
         Some(_) => RecordValidity::Stale,
     }
+}
+
+fn same_digest(current: &ObservationFingerprint, measured: Option<&str>) -> bool {
+    current.content_sha256.is_some() && current.content_sha256.as_deref() == measured
 }
 
 fn validate_method(method: &MeasurementMethod) -> Result<()> {
@@ -1304,23 +1323,19 @@ async fn recorded_digests(
     conn: &mut SqliteConnection,
     ids: &BTreeSet<Uuid>,
 ) -> Result<HashMap<Uuid, Vec<(ObservationFingerprint, String)>>> {
-    let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT record FROM measurement_records \
-         WHERE asset_id IN (SELECT value FROM json_each(?1))",
+    let rows = sqlx::query(
+        "SELECT asset_id, content_sha256, json_extract(record, '$.basis.fingerprint') AS basis \
+         FROM measurement_records WHERE content_sha256 IS NOT NULL \
+         AND asset_id IN (SELECT value FROM json_each(?1))",
     )
     .bind(json_ids(ids)?)
     .fetch_all(&mut *conn)
     .await?;
     let mut digests: HashMap<Uuid, Vec<(ObservationFingerprint, String)>> = HashMap::new();
     for row in &rows {
-        for record in from_json::<StoredRecord>(row)?.all() {
-            if let Some(sha256) = record.basis.sha256().map(str::to_owned) {
-                digests
-                    .entry(record.asset_id)
-                    .or_default()
-                    .push((record.basis.fingerprint, sha256));
-            }
-        }
+        let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+        let fingerprint = from_json(&row.try_get::<String, _>("basis")?)?;
+        digests.entry(asset).or_default().push((fingerprint, row.try_get("content_sha256")?));
     }
     Ok(digests)
 }
