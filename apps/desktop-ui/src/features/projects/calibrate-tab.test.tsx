@@ -250,4 +250,16 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     const table = await screen.findByRole("table", { name: m.calibrate_frozen_title() })
     expect(within(table).getByText(m.calibrate_master_dated({ date: "16 Sep 2026", revision: 3 }))).toBeInTheDocument()
   })
+
+  it("names a frozen master pin with no capture date by its revision alone", async () => {
+    const closed = { ...summary, lifecycle: "closed" as const }
+    const settled = { dark: { state: "pinned", target: { ...target, captured: null, input: { form: "master", masterId: "mst", revision: 3 } } }, flat: { state: "declined" }, bias: { state: "declined" } }
+    host({
+      project_list: () => [closed],
+      project_closed_snapshot: () => ({ projectId: P, takenAt: "2026-10-20T10:00:00Z", appliedGeneration: 1, basis: { mode: "symlinks", keywords: { group: "G", panel: "P" }, groups: [{ groupId: G1, sessions: [{ sessionId: S1, night: "2026-09-18", placement: "framing", targetId: "t", captures: [], calibration: settled }] }] }, goals: [] }),
+    })
+    renderView()
+    const table = await screen.findByRole("table", { name: m.calibrate_frozen_title() })
+    expect(within(table).getByText(m.calibrate_master_revision({ revision: 3 }))).toBeInTheDocument()
+  })
 })

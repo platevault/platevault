@@ -153,6 +153,7 @@ describe("diagramGroups", () => {
     const entry = light("c1", "/p/NGC 7000 HOO/View/NIGHT_2026-09-18/Lights/Ha/a.fits")
     const [, dark1] = diagramGroups(inputs(), preview([entry]), new Map([[S1, admission(S1, { dark: undated })]]), words)[0]!.nights[0]!.lights[0]!.calibration
     expect(dark1!.evidence).toMatchObject({ capturedAt: null, apart: null })
+    expect(say(m, dark1!.source!)).toBe(m.calibrate_master_revision({ revision: 2 }))
     const [flat2] = diagramGroups(inputs(), preview([entry]), new Map([[S1, admission(S1)]]), noNight)[0]!.nights[0]!.lights[0]!.calibration
     expect(flat2!.evidence).toMatchObject({ capturedAt: "2026-09-16T21:00:00Z", apart: null })
   })
