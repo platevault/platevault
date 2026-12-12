@@ -67,6 +67,12 @@ export const commands = {
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -9847,6 +9853,12 @@ export type SessionFilter =
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -9859,11 +9871,16 @@ export type SessionFilter =
 "needs_calibration";
 
 /**
- *  The lengths of the "Needs a Target", "Not in any Project" and "Needs
- *  calibration" lists, which Home's top line and Pending work report.
+ *  The lengths of the "Needs a Target", "Needs review", "Not in any Project"
+ *  and "Needs calibration" lists, which Home's top line and Pending work report.
  */
 export type SessionFilterCounts = {
 	needsTarget: number,
+	/**
+	 *  The review queue: sessions with a confirmed Target and rig whose
+	 *  review is not finished (LIB-FR-17, LIB-FR-20).
+	 */
+	needsReview: number,
 	notInAnyProject: number,
 	/**
 	 *  Sessions whose calibration is not settled, or whose pinned file
@@ -10270,10 +10287,11 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
 
-/**  The Status facet's five options' counts. */
+/**  The Status facet's six options' counts. */
 export type StatusCounts = {
 	all: number,
 	needsTarget: number,
+	needsReview: number,
 	notInAnyProject: number,
 	needsCalibration: number,
 	trashed: number,

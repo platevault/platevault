@@ -787,7 +787,7 @@ function tonight(): Tonight_Serialize {
 
 function dashboard(tonight: Tonight_Serialize): HomeDashboard_Serialize {
   return {
-    topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+    topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
     actions: ["import", "new_project", "plan_tonight"],
     projects: [],
     newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -1339,7 +1339,7 @@ describe("Sessions grouping by night (J19 S8)", () => {
   it("groups the same sessions by night and back, changing only the display", async () => {
     mockIPC((command) => {
       if (command === "library_list_sessions") return SESSIONS
-      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      if (command === "library_session_filter_counts") return { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }
       return null
     })
     const { user, router } = renderAt("/sessions")
@@ -1373,7 +1373,7 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
   const SESSIONS = [listed("s-30", "2026-09-30"), listed("s-26", "2026-09-26"), listed("s-24", "2026-09-24")]
   const readiness = (ready: Record<string, string>) => (command: string, args?: unknown) => {
     if (command === "library_list_sessions") return SESSIONS
-    if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+    if (command === "library_session_filter_counts") return { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }
     if (command === "pix_session_intake") {
       const state = ready[String((args as { sessionId?: string } | undefined)?.sessionId)] ?? "ready"
       const base = admission({ targetConfirmed: true })

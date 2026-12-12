@@ -10,13 +10,16 @@ use uuid::Uuid;
 
 use crate::{ExpectedSession, Project, Revision};
 
-/// The lengths of the "Needs a Target", "Not in any Project" and "Needs
-/// calibration" lists, which Home's top line and Pending work report.
+/// The lengths of the "Needs a Target", "Needs review", "Not in any Project"
+/// and "Needs calibration" lists, which Home's top line and Pending work report.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct SessionFilterCounts {
     pub needs_target: u64,
+    /// The review queue: sessions with a confirmed Target and rig whose
+    /// review is not finished (LIB-FR-17, LIB-FR-20).
+    pub needs_review: u64,
     pub not_in_any_project: u64,
     /// Sessions whose calibration is not settled, or whose pinned file
     /// changed or went missing (LIB-FR-17, LIB-FR-24).

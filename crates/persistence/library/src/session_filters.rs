@@ -1,8 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The Sessions filters "Needs a Target", "Not in any Project" and "Needs
-//! calibration", their counts, and a session row's Create Project and Add to
+//! The Sessions filters "Needs a Target", "Needs review", "Not in any
+//! Project" and "Needs calibration", their counts, and a session row's Create Project and Add to
 //! Project (LIB-FR-17, PRJ-FR-08, PRJ-FR-19, D-W59). The filters are derived
 //! on read from current associations, the sessions Projects hold
 //! (`project_sessions`) and session calibration. A Target associated by
@@ -12,12 +12,12 @@
 //! appends its Target and rig ([`append_target_and_rig`]): only a session
 //! whose calibration is settled joins, and a refusal writes nothing.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use platevault_model::{
-    counts_as_confirmed, AddedRig, AssociationState, EvidenceItem, ExpectedSession, LibraryError,
-    Project, ProjectAdded, ProjectAddition, ProjectInput, Revision, Session, SessionFilterCounts,
-    SubjectInput,
+    counts_as_confirmed, AddedRig, ApplicableQuality, Asset, AssociationState, EvidenceItem,
+    ExpectedSession, LibraryError, Project, ProjectAdded, ProjectAddition, ProjectInput, Revision,
+    Session, SessionFilterCounts, SessionIntake, SessionReadiness, SubjectInput,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -27,8 +27,8 @@ use super::project_inputs::{self, NewGroup, SessionAdd};
 use super::projects::{commit_revision, insert_project, load_project, require_project};
 use super::{
     calibration, check_expected_sessions, from_json, from_text, lineage_successors,
-    listed_sessions, load_equipment, load_session_row, load_target, parse_uuid, Catalog, Members,
-    Result, SessionFilter, SourceProbe,
+    listed_sessions, load_assets, load_equipment, load_session_row, load_target, parse_uuid,
+    revision, CaptureView, Catalog, Members, Result, SessionFilter, SourceProbe,
 };
 
 /// Every session's Target row naming a Target; [`counts_as_confirmed`]
@@ -42,8 +42,8 @@ const TARGET_ROWS: &str = "SELECT session_id, state, evidence FROM associations 
 const IN_A_PROJECT: &str = "SELECT DISTINCT session_id FROM project_sessions";
 
 impl Catalog {
-    /// The lengths of the "Needs a Target", "Not in any Project" and "Needs
-    /// calibration" lists over the default Sessions scope, from one catalog
+    /// The lengths of the "Needs a Target", "Needs review", "Not in any
+    /// Project" and "Needs calibration" lists over the default Sessions scope, from one catalog
     /// snapshot, after the Needs calibration sessions' drifted pins are hashed
     /// ([`Catalog::hash_queued_drift`]); nothing else is written. `probe`
     /// revalidates the live root around each read.
@@ -197,6 +197,7 @@ pub async fn retain(
             }
             return Ok(queue);
         }
+        Some(SessionFilter::NeedsReview) => return review_queue(conn, listed).await,
         Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => filter,
         Some(SessionFilter::Trashed) | None => return Ok(listed),
     };
@@ -214,8 +215,10 @@ pub async fn filter_counts(
 ) -> Result<SessionFilterCounts> {
     let standing = Standing::read(conn).await?;
     let count = |filter| listed.iter().filter(|id| standing.holds(filter, **id)).count() as u64;
+    let needs_review = review_queue(conn, listed.to_vec()).await?.len();
     Ok(SessionFilterCounts {
         needs_target: count(SessionFilter::NeedsTarget),
+        needs_review: u64::try_from(needs_review).unwrap_or(u64::MAX),
         not_in_any_project: count(SessionFilter::NotInAnyProject),
         needs_calibration,
     })
@@ -241,9 +244,149 @@ impl Standing {
             SessionFilter::NotInAnyProject => {
                 self.confirmed.contains(&id) && !self.in_project.contains(&id)
             }
-            SessionFilter::Trashed | SessionFilter::NeedsCalibration => true,
+            SessionFilter::Trashed
+            | SessionFilter::NeedsReview
+            | SessionFilter::NeedsCalibration => true,
         }
     }
+}
+
+/// The review queue over `listed`, in order: the sessions whose readiness
+/// reads Needs review (LIB-FR-17, LIB-FR-20). The one predicate for the list
+/// and its counts; [`review_set`] reads it.
+async fn review_queue(conn: &mut SqliteConnection, mut listed: Vec<Uuid>) -> Result<Vec<Uuid>> {
+    let queue = review_set(conn, &listed).await?;
+    listed.retain(|id| queue.contains(id));
+    Ok(listed)
+}
+
+/// The sessions of `listed` whose readiness reads Needs review, from the
+/// intake facts [`super::admission::read_intake`] reads, for every session at
+/// once: a fixed number of queries, and one capture view for the sessions
+/// whose review was finished, since only they need their frames counted.
+pub async fn review_set(conn: &mut SqliteConnection, listed: &[Uuid]) -> Result<HashSet<Uuid>> {
+    let confirmed = confirmed_targets(conn).await?;
+    let rigs = confirmed_rigs(conn).await?;
+    let wanted: HashSet<Uuid> = listed
+        .iter()
+        .copied()
+        .filter(|id| confirmed.contains(id) && rigs.contains_key(id))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut intakes: HashMap<Uuid, SessionIntake> = HashMap::with_capacity(wanted.len());
+    let rows = sqlx::query("SELECT id, grouping_revision, superseded_by FROM sessions")
+        .fetch_all(&mut *conn)
+        .await?;
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        if !wanted.contains(&id) {
+            continue;
+        }
+        let superseded = row.try_get::<Option<i64>, _>("superseded_by")?.is_some();
+        let intake = SessionIntake {
+            session_id: id,
+            grouping_revision: revision(row.try_get("grouping_revision")?)?,
+            superseded,
+            target_confirmed: true,
+            rig_id: rigs.get(&id).copied(),
+            review_finished: false,
+            unreviewed_frames: 0,
+            changed_frames: 0,
+        };
+        intakes.insert(id, intake);
+    }
+    let reviews = sqlx::query("SELECT session_id, grouping_revision FROM session_reviews")
+        .fetch_all(&mut *conn)
+        .await?;
+    for row in &reviews {
+        let id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        if let Some(intake) = intakes.get_mut(&id) {
+            intake.review_finished =
+                revision(row.try_get("grouping_revision")?)? == intake.grouping_revision;
+        }
+    }
+    count_frames(conn, &mut intakes).await?;
+    Ok(intakes
+        .into_values()
+        .filter(|intake| intake.readiness() == SessionReadiness::NeedsReview)
+        .map(|intake| intake.session_id)
+        .collect())
+}
+
+/// Each finished review's Unreviewed and Changed content frames over its
+/// Live members, as `read_intake` counts them, with one capture view.
+async fn count_frames(
+    conn: &mut SqliteConnection,
+    intakes: &mut HashMap<Uuid, SessionIntake>,
+) -> Result<()> {
+    let finished: Vec<Uuid> =
+        intakes.values().filter(|intake| intake.review_finished).map(|i| i.session_id).collect();
+    if finished.is_empty() {
+        return Ok(());
+    }
+    let finished_set: HashSet<Uuid> = finished.iter().copied().collect();
+    let rows = sqlx::query("SELECT session_id, asset_id FROM session_members")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut members_of: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+    for row in &rows {
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        if finished_set.contains(&session) {
+            let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+            members_of.entry(session).or_default().insert(asset);
+        }
+    }
+    let ids: BTreeSet<Uuid> = members_of.values().flatten().copied().collect();
+    let assets: HashMap<Uuid, Asset> = load_assets(conn, &ids)
+        .await?
+        .into_iter()
+        .filter(|asset| Members::Live.holds(asset))
+        .map(|asset| (asset.id, asset))
+        .collect();
+    let all: Vec<Asset> = assets.values().cloned().collect();
+    let view = CaptureView::read(conn, &finished, &all).await?;
+    for id in finished {
+        let own: Vec<Asset> = members_of
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|asset| assets.get(asset).cloned())
+            .collect();
+        let (mut unreviewed, mut changed) = (0_u64, 0_u64);
+        for member in view.members(&own) {
+            match member.applicable_quality {
+                ApplicableQuality::Unreviewed => unreviewed += 1,
+                ApplicableQuality::ChangedContent { .. } => changed += 1,
+                _ => {}
+            }
+        }
+        if let Some(intake) = intakes.get_mut(&id) {
+            intake.unreviewed_frames = unreviewed;
+            intake.changed_frames = changed;
+        }
+    }
+    Ok(())
+}
+
+/// Each session's confirmed rig; a suggested one never counts (R8), as
+/// `calibration::confirmed_equipment` reads it.
+async fn confirmed_rigs(conn: &mut SqliteConnection) -> Result<HashMap<Uuid, Uuid>> {
+    let rows = sqlx::query(
+        "SELECT session_id, equipment_id FROM associations \
+         WHERE kind = 'equipment' AND state = 'confirmed' AND equipment_id IS NOT NULL",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut rigs = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        rigs.insert(
+            parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+            parse_uuid(&row.try_get::<String, _>("equipment_id")?)?,
+        );
+    }
+    Ok(rigs)
 }
 
 async fn session_ids(conn: &mut SqliteConnection, sql: &'static str) -> Result<HashSet<Uuid>> {
