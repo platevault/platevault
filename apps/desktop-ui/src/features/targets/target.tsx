@@ -173,7 +173,7 @@ function TargetBody({
     run: () => setDialog("project"),
     unavailable: open.length === 0 ? { action: m.actions_blocked({ action: m.session_add_to_project() }), reason: projects.error ? readFailure(m, projects.error) : projects.isSuccess ? m.target_no_open_project() : m.home_reading(), blockers: [] } : undefined,
   }
-  const fav = favouriteAction(m, client, target.id, row.favourite)
+  const fav = favouriteAction(m, client, target.id, row.favourite, target.designation)
   // Grades come from Home's Tonight, which is at the default site: shown only when the page plans there too.
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 

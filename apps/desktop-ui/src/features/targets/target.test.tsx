@@ -156,6 +156,26 @@ describe("Target page", () => {
   )
 
   it(
+    "turns Favourite off at once, without a confirm, and Undo turns it back on (063 FR-029)",
+    async () => {
+      const user = userEvent.setup()
+      // `targets_set_favourite` answers whether the ★ changed.
+      const lib = host({ targets_get: detail, targets_set_favourite: () => true })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
+      expect(screen.queryByRole("alertdialog")).toBeNull()
+      await waitFor(() => expect(lib.sent("targets_set_favourite")).toHaveLength(1))
+      expect(await screen.findByText(m.store_saved_removed_from_favourites({ name: "M 31" }))).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([
+        { targetId: "t-m31", favourite: false },
+        { targetId: "t-m31", favourite: true },
+      ]))
+    },
+    TEST_MS,
+  )
+
+  it(
     "enables notifications only after the library's review, sending the reviewed site and revisions",
     async () => {
       const user = userEvent.setup()
