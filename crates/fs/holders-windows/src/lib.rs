@@ -43,7 +43,7 @@ pub fn holders(files: &[PathBuf]) -> io::Result<Vec<Holder>> {
     }
     let wide: Vec<Vec<u16>> =
         files.iter().map(|file| wide(file.as_os_str())).collect::<io::Result<_>>()?;
-    let names: Vec<*const u16> = wide.iter().map(|name| name.as_ptr()).collect();
+    let names: Vec<*const u16> = wide.iter().map(Vec::as_ptr).collect();
     let count = u32::try_from(names.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many files"))?;
     let session = Session::start()?;
@@ -170,6 +170,6 @@ mod tests {
 
     #[test]
     fn no_files_hold_nothing() {
-        assert!(holders(&[]).unwrap().is_empty());
+        assert_eq!(holders(&[]).unwrap(), Vec::<Holder>::new());
     }
 }

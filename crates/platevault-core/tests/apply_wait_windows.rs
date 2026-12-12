@@ -11,7 +11,8 @@
 mod apply_support;
 
 use std::fs;
-use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,16 +37,54 @@ fn a_file_in(root: &std::path::Path) -> std::path::PathBuf {
     panic!("{} holds no file", root.display());
 }
 
+/// A PowerShell child holding `file` open, sharing nothing, until killed.
+struct Holder(Child);
+
+impl Holder {
+    /// Starts the child and waits until Restart Manager reports it holding
+    /// `file`; returns it with the name Restart Manager gives it.
+    fn start(file: &Path) -> (Self, String) {
+        let path = file.display().to_string().replace('\'', "''");
+        let script = format!(
+            "$f = [IO.File]::Open('{path}', 'Open', 'Read', 'None'); Start-Sleep -Seconds 600"
+        );
+        let child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let holder = Self(child);
+        let pid = holder.0.id();
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let found = fs_holders_windows::holders(&[file.to_path_buf()]).unwrap();
+            if let Some(named) = found.into_iter().find(|holder| holder.pid == pid) {
+                assert!(!named.name.is_empty(), "Restart Manager names the child: {named:?}");
+                return (holder, named.name);
+            }
+            assert!(Instant::now() < deadline, "the child never held {}", file.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_status_names_the_application_holding_a_view_file() {
     let world = world(ViewMode::Copies).await;
     world.apply().await;
     world.bump().await;
     let preview = world.preview().await;
-    // This process stands in for the tool: it holds a copied frame open,
+    // A child process stands in for the tool: it holds a copied frame open,
     // sharing nothing, so the View folder cannot be renamed.
     let frame = a_file_in(&world.view());
-    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&frame).unwrap();
+    let (held, name) = Holder::start(&frame);
     let started =
         world.library.start_apply(&World::request(&preview), Arc::new(Unattended)).await.unwrap();
     let ApplyStatus::Running { progress, .. } = started else { panic!("{started:#?}") };
@@ -64,9 +103,8 @@ async fn the_status_names_the_application_holding_a_view_file() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(wait.held, NativePath::from_path(&world.view()), "it names the held View");
-    let holder = wait.holder.as_deref().unwrap_or_default();
-    assert!(!holder.is_empty(), "Restart Manager names the holder: {wait:?}");
-    println!("holder named in the status read: {holder}");
+    assert_eq!(wait.holder.as_deref(), Some(name.as_str()), "it names the child: {wait:?}");
+    println!("holder named in the status read: {name}");
 
     drop(held);
     let report = world.settled(operation).await;
