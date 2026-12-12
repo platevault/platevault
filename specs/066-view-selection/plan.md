@@ -38,7 +38,7 @@ Path prefixes: `P/` = `apps/desktop-ui/src/features/projects/`, `L/` =
 |---|---|---|
 | `astro_plan-e0r0d` T3-A (in progress) | w1 | Project session picker: filters, chips, selection, linked sky, summary (FR-03..09) |
 | `astro_plan-4offy` T3-B | w1 | Held sessions: readiness, association evidence, last-observed counts, per-frame exclude/restore (FR-09/10/15) |
-| `astro_plan-bmt16` T3-C | w1 | Pending changes on Sessions, truthful View reads, leftovers review and exact changes in the sheet, stale-sheet reason, SASpro two-pass (FR-12..14/16/21) |
+| `astro_plan-bmt16` T3-C | w1 | Pending changes on Sessions, truthful View reads, leftovers review and exact changes in the sheet, stale-sheet reason (FR-12..14/16/21) |
 | `astro_plan-i5u1j` | w2 | Apply preview exposes missing kept-file paths (FR-14, AC-34) |
 | `astro_plan-3krbo` | w2 | Quality-state session filter, per-state counts, measurement columns (FR-05) |
 | `astro_plan-efr8w` (PR #2146) | w2 | Frozen Project lists its Trashed frame; held-frame read splits Trashed from Retired, with bindings (AC-25). Linked under the implement step |
