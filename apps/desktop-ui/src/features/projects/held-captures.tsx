@@ -20,8 +20,8 @@ import { availabilityBadge } from "./session-picker"
 import { type FrameDecision, frameDecision, type LiveQuality } from "./sessions-tab-count"
 
 export type FrameChoice = "exclude" | "include" | "follow_library"
-/** Saves each batch in order, one write per batch. */
-export type SetFrameChoices = (batches: { captureKeys: string[]; choice: FrameChoice }[]) => Promise<ActionResult<unknown>>
+/** Saves each batch in order, one write per batch; `onSaved` hears each batch that landed, so a later failure never hides it. */
+export type SetFrameChoices = (batches: { captureKeys: string[]; choice: FrameChoice }[], onSaved: (captureKeys: string[], choice: FrameChoice) => void) => Promise<ActionResult<unknown>>
 
 const CHOICES: readonly FrameChoice[] = ["exclude", "include", "follow_library"]
 
@@ -31,7 +31,7 @@ function inclusionOf(choice: FrameChoice): CaptureInclusion {
 }
 
 /** The Project's own choice overrides the Library: a user exclusion or a use of an Unusable light. */
-const overrides = (inclusion: CaptureInclusion) => inclusion.basis === "user" || inclusion.basis === "explicit"
+export const overrides = (inclusion: CaptureInclusion) => inclusion.basis === "user" || inclusion.basis === "explicit"
 
 /** Whether `choice` changes what the Project stores for this light. */
 function changes(inclusion: CaptureInclusion, choice: FrameChoice): boolean {
@@ -53,19 +53,21 @@ export function decisionWord(m: Messages, decision: FrameDecision): string {
   return decision === "included" ? m.project_frame_state_included() : decision === "user" ? m.import_phase_excluded() : decision === "unusable" ? m.project_frame_state_unusable() : m.project_frame_state_other()
 }
 
-export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, live, locked, setFrames, onClose }: { projectName: string; sessionId: string; sessionLabel: string; captures: readonly ProjectCapture_Serialize[]; live: ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined; locked: boolean; setFrames: SetFrameChoices; onClose: () => void }) {
+export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, live, locked, setFrames, initial, onClose }: { projectName: string; sessionId: string; sessionLabel: string; captures: readonly ProjectCapture_Serialize[]; live: ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined; locked: boolean; setFrames: SetFrameChoices; initial?: ReadonlyMap<string, FrameChoice>; onClose: () => void }) {
   const m = useMessages()
   const detail = useQuery(libraryQuery("librarySession", sessionId)).data?.detail
   const [selected, setSelected] = useState<string[]>([])
   // Staged choices by capture key; one counts only while it changes what the Project stores.
-  const [staged, setStaged] = useState<ReadonlyMap<string, FrameChoice>>(new Map())
+  const [staged, setStaged] = useState<ReadonlyMap<string, FrameChoice>>(initial ?? new Map())
+  // Choices a partly failed Confirm already saved: shown as stored, never sent again.
+  const [saved, setSaved] = useState<ReadonlyMap<string, FrameChoice>>(new Map())
   const pending = captures.flatMap((c) => {
     const choice = staged.get(c.captureKey)
-    return choice && changes(c.inclusion, choice) ? [{ key: c.captureKey, choice }] : []
+    return choice && !saved.has(c.captureKey) && changes(c.inclusion, choice) ? [{ key: c.captureKey, choice }] : []
   })
   const rows: FrameRow[] = captures.map((capture) => {
     const asset = detail?.assets.find((a) => capture.copies.some((c) => c.assetId === a.id))
-    const choice = pending.find((p) => p.key === capture.captureKey)?.choice
+    const choice = pending.find((p) => p.key === capture.captureKey)?.choice ?? saved.get(capture.captureKey)
     const inclusion = choice ? inclusionOf(choice) : capture.inclusion
     return { capture, inclusion, decision: frameDecision({ ...capture, inclusion }, live?.(capture)), name: asset?.relativePath.display ?? capture.captureKey, at: asset?.effective.dateObs ?? null, availability: asset?.availability ?? null }
   })
@@ -86,6 +88,7 @@ export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, l
       unavailable: target.length === 0 ? none(label) : undefined,
       run: () => {
         setStaged((before) => new Map([...before, ...target.map((k) => [k, choice] as const)]))
+        setSaved((before) => new Map([...before].filter(([k]) => !target.includes(k))))
         setSelected([])
       },
     }
@@ -103,10 +106,20 @@ export function HeldCaptures({ projectName, sessionId, sessionLabel, captures, l
     label: m.verb_confirm(),
     kind: "primary",
     unavailable: locked || pending.length === 0 ? none(m.verb_confirm()) : undefined,
-    run: () => setFrames(CHOICES.map((choice) => ({ choice, captureKeys: pending.filter((p) => p.choice === choice).map((p) => p.key) })).filter((b) => b.captureKeys.length > 0)),
+    run: () =>
+      setFrames(
+        CHOICES.map((choice) => ({ choice, captureKeys: pending.filter((p) => p.choice === choice).map((p) => p.key) })).filter((b) => b.captureKeys.length > 0),
+        (keys, choice) => setSaved((before) => new Map([...before, ...keys.map((k) => [k, choice] as const)])),
+      ),
   }
+  const savedCount = saved.size
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_frames_title({ name: sessionLabel })} size="lg" confirm={confirm}>
+      {savedCount > 0 && pending.length > 0 ? (
+        <p role="status">
+          {m.project_frames_partial({ saved: m.project_frames_count({ count: savedCount, n: formatCount(savedCount) }), remaining: m.project_frames_count({ count: pending.length, n: formatCount(pending.length) }) })}
+        </p>
+      ) : null}
       <DataTable
         label={m.project_frames_title({ name: `${sessionLabel} · ${projectName}` })}
         rows={rows}

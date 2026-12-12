@@ -38,13 +38,14 @@ export function HeldStatusCell({ member, captures }: { member: ProjectSessionMem
   const detail = session.data?.detail
   const s = detail && admission.data ? heldStatus(member, captures, detail, admission.data) : null
   const newTarget = useQuery({ ...libraryQuery("targetsGet", s?.newTargetId ?? "", null), enabled: s?.newTargetId != null })
-  if (session.error || admission.error) {
+  if (session.error || admission.error || newTarget.error) {
     return (
       <ActionError
         message={m.project_held_status_unavailable()}
         onRetry={() => {
-          void session.refetch()
-          void admission.refetch()
+          if (session.error) void session.refetch()
+          if (admission.error) void admission.refetch()
+          if (newTarget.error) void newTarget.refetch()
         }}
       />
     )

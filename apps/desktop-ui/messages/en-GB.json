@@ -7815,6 +7815,7 @@
   ],
   "project_frames_title": "Frames of {name}",
   "project_frames_col_frame": "Frame",
+  "project_frames_partial": "Saved: {saved}. Not saved: {remaining}.",
   "project_frame_state_included": "Included",
   "project_frame_state_unusable": "Unusable",
   "project_frame_state_other": "Excluded",

@@ -8365,6 +8365,7 @@
   ],
   "project_frames_title": "Quadros de {name}",
   "project_frames_col_frame": "Quadro",
+  "project_frames_partial": "Salvos: {saved}. Não salvos: {remaining}.",
   "project_frame_state_included": "Incluído",
   "project_frame_state_unusable": "Inutilizável",
   "project_frame_state_other": "Excluído",

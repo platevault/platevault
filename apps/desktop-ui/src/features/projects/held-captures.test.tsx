@@ -53,11 +53,12 @@ function inputs(): ProjectInputs_Serialize {
 
 const capturedAt = (i: number) => `2026-09-18T2${i}:00:00Z`
 const asset = (i: number, availability: string) => ({ id: `a${i}`, availability, relativePath: path(`light_${i}.fits`), lastObservedAt: "2026-10-01T00:00:00Z", effective: { dateObs: capturedAt(i) } })
-const detail = () => ({
+/** `unusable` lists the lights the Library calls Unusable. */
+const detail = (unusable: readonly number[] = [3]) => ({
   detail: {
     summary: { session: { id: "s1", key: "capture-v1|type=light|night=2026-09-18|filter=Ha|exposure_s=300", framing: null, dateBasis: null }, locationIds: ["loc-1"], availability: "offline", lastObservedAt: "2026-10-01T00:00:00Z", assetCount: 3, captureCount: 3, provisional: false, successors: [] },
     assets: [asset(0, "available"), asset(1, "available"), asset(2, "offline"), asset(3, "available")],
-    members: [0, 1, 2, 3].map((i) => ({ copies: [`a${i}`], contentSha256: null, applicableQuality: i === 3 ? "unusable" : "usable", duplicateCandidate: false })),
+    members: [0, 1, 2, 3].map((i) => ({ copies: [`a${i}`], contentSha256: null, applicableQuality: unusable.includes(i) ? "unusable" : "usable", duplicateCandidate: false })),
     associations: [{ sessionId: "s1", kind: "target", subjectId: "t-new", state: "confirmed", evidence: [{ kind: "footprint", overlap: 0.9, qualified: true }], provenance: "user", observationBasis: {}, decisionRevision: 1 }],
     lineage: [],
   },
@@ -66,8 +67,13 @@ const detail = () => ({
 const admission = { intake: { sessionId: "s1", groupingRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig", reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 }, blockers: [] }
 const record = { id: P, name: "NGC 7000 HOO", notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", subjects: [{ id: "sub", targetId: "t-ngc7000", designation: "NGC 7000", name: null }], rigIds: ["rig-redcat"], goals: [] }
 
-function host() {
+const ioFailure = { code: "persistence_failure", retry: "retry", identity: null, scope: null, currentRevision: null, successors: [], window: null, correction: null, field: null }
+
+/** `failTargets` fails each Target read while set; `failSetFrames(n)` fails the n-th frames write (from 1); `unusable` as in `detail`. */
+function host(opts: { failTargets?: boolean; failSetFrames?: (n: number) => boolean; unusable?: readonly number[] } = {}) {
   const calls: { command: string; args: Record<string, unknown> }[] = []
+  const state = { failTargets: opts.failTargets ?? false }
+  let frameWrites = 0
   mockIPC((command, args) => {
     const fields = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return fields.handler
@@ -90,18 +96,21 @@ function host() {
       case "project_progress":
         return { projectId: P, revision: 4, goals: [], warnings: [] }
       case "library_session":
-        return detail()
+        return detail(opts.unusable)
       case "pix_session_intake":
         return admission
       case "targets_get":
+        if (state.failTargets) throw ioFailure
         return { row: { target: { id: "t-new", designation: "IC 5070", aliases: [], commonName: "Pelican Nebula", objectType: "nebula", coordinates: null, provenance: "catalogue", providerId: null } } }
       case "project_set_frames":
+        frameWrites += 1
+        if (opts.failSetFrames?.(frameWrites)) throw ioFailure
         return { ...inputs().desired, revision: (fields.expectedRevision as number) + 1 }
       default:
         return null
     }
   })
-  return { sent: (command: string) => calls.filter((c) => c.command === command) }
+  return { state, sent: (command: string) => calls.filter((c) => c.command === command) }
 }
 
 function renderSessions() {
@@ -138,6 +147,14 @@ async function openFrames() {
   const dialog = await screen.findByRole("dialog")
   await within(dialog).findByText("light_0.fits")
   return { user, dialog }
+}
+
+async function sessionMenu(name: string) {
+  const user = userEvent.setup()
+  const row = (await screen.findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
+  await user.click(within(row).getByRole("button", { name: /actions/i }))
+  await user.click(await screen.findByRole("menuitem", { name: `${name}…` }))
+  return user
 }
 
 const rowOf = (dialog: HTMLElement, name: string) => within(dialog).getByRole("rowheader", { name }).closest("tr")!
@@ -202,5 +219,76 @@ describe("held sessions (J25 S2/S2a, J22 S15a)", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(1))
     expect(h.sent("project_set_frames")[0]!.args).toMatchObject({ captureKeys: ["a3"], choice: "follow_library" })
+  })
+
+  it("shows an error with Retry when the new Target cannot be read, then the Target after Retry", async () => {
+    const h = host({ failTargets: true })
+    renderSessions()
+    expect(await screen.findByText(m.project_held_status_unavailable())).toBeInTheDocument()
+    expect(screen.queryByText(m.project_held_target_changed({ target: "…" }))).not.toBeInTheDocument()
+    h.state.failTargets = false
+    await userEvent.setup().click(screen.getByRole("button", { name: m.verb_retry() }))
+    expect(await screen.findByText(m.project_held_target_changed({ target: "IC 5070" }))).toBeInTheDocument()
+    expect(screen.getByText(m.session_evidence_pointing())).toBeInTheDocument()
+  })
+
+  it("a failed second write keeps the first one saved and Retry sends only the unsaved choice", async () => {
+    const h = host({ failSetFrames: (n) => n === 2 })
+    renderSessions()
+    const { user, dialog } = await openFrames()
+    await user.click(within(rowOf(dialog, "light_0.fits")).getByRole("button", { name: /actions/i }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_leave_out_frames() }))
+    await user.click(within(rowOf(dialog, "light_1.fits")).getByRole("button", { name: /actions/i }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_follow_library() }))
+    const reads = h.sent("project_inputs").length
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(2))
+    const one = m.project_frames_count({ count: 1, n: "1" })
+    expect(await within(dialog).findByText(m.project_frames_partial({ saved: one, remaining: one }))).toBeInTheDocument()
+    await waitFor(() => expect(h.sent("project_inputs").length).toBeGreaterThan(reads))
+    await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(3))
+    expect(h.sent("project_set_frames")[2]!.args).toMatchObject({ expectedRevision: 5, captureKeys: ["a1"], choice: "follow_library" })
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+  })
+})
+
+describe("the held session's menu stages frame choices (VSEL-FR-10/12/15, J25 S7c/S7d)", { timeout: TEST_MS }, () => {
+  it("Leave out frames opens the staged choice; Cancel sends no write", async () => {
+    const h = host()
+    renderSessions()
+    const user = await sessionMenu(m.project_leave_out_frames())
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByText("light_0.fits")
+    expect(within(rowOf(dialog, "light_0.fits")).getByText(m.import_phase_excluded())).toBeInTheDocument()
+    expect(h.sent("project_set_frames")).toHaveLength(0)
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(h.sent("project_set_frames")).toHaveLength(0)
+  })
+
+  it("Follow the Library undoes Use Unusable too, saved only on Confirm", async () => {
+    const h = host()
+    renderSessions()
+    const user = await sessionMenu(m.project_follow_library())
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByText("light_0.fits")
+    expect(h.sent("project_set_frames")).toHaveLength(0)
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(1))
+    expect(h.sent("project_set_frames")[0]!.args).toMatchObject({ expectedRevision: 4, captureKeys: ["a1", "a3"], choice: "follow_library" })
+  })
+
+  it("Use Unusable frames opens the staged choice and writes nothing before Confirm", async () => {
+    const h = host({ unusable: [0, 3] })
+    renderSessions()
+    const user = await sessionMenu(m.project_use_unusable())
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByText("light_0.fits")
+    expect(within(rowOf(dialog, "light_0.fits")).getByText(m.project_frame_state_included())).toBeInTheDocument()
+    expect(h.sent("project_set_frames")).toHaveLength(0)
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(1))
+    expect(h.sent("project_set_frames")[0]!.args).toMatchObject({ expectedRevision: 4, captureKeys: ["a0"], choice: "include" })
   })
 })
