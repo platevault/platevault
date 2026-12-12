@@ -2592,7 +2592,7 @@
   "about_first_run_setup": "Configuração inicial",
   "about_restart_setup": "Reiniciar configuração",
   "about_restart_title": "Reiniciar a configuração inicial?",
-  "about_restart_change": "Abrir a etapa Escolher locais",
+  "about_restart_change": "Abrir a configuração inicial",
   "settings_at_defaults": "Já está no padrão",
   "settings_restore_defaults": "Restaurar padrões",
   "settings_keyboard": "Teclado",
