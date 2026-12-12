@@ -770,8 +770,9 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await user.keyboard("{ArrowDown}")
       await user.click(await screen.findByRole("option", { name: "Other Project" }))
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
-      // The sessions are already read, so the first is picked at once: wait for that, then pick the other two.
-      await waitFor(() => expect(sessionBoxes(dialog)[1]).toBeChecked())
+      // A new project starts with nothing picked (the saved list is cleared): pick all three.
+      expect(sessionBoxes(dialog)[1]).not.toBeChecked()
+      await user.click(sessionBoxes(dialog)[1]!)
       await user.click(sessionBoxes(dialog)[2]!)
       await user.click(sessionBoxes(dialog)[3]!)
       const before = lib.sent("project_add_session").length
