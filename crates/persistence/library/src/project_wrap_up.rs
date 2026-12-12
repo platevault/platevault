@@ -23,12 +23,13 @@ use std::path::Path;
 
 use platevault_model::{
     counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
-    ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference, ClosePolicy,
-    ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase,
-    ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
-    ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
-    WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
+    ArchiveProgress, ArchiveReference, ArchiveReferenceState, Asset, AssociationState,
+    Availability, CleanUpReference, ClosePolicy, ClosedSnapshot, EvidenceItem, FileIdentity,
+    InputRef, ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location,
+    ManifestEntry, MeasurementMethod, NativePath, ObservationFingerprint, PinState, PinTarget,
+    ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision, StorageItemDraft,
+    StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus,
+    WrapUpStep, WrittenCopy,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -1458,6 +1459,24 @@ pub struct ArchiveMoveRecord {
     pub repointed: bool,
     pub outcome: Option<ArchiveMoveOutcome>,
     pub reason: Option<ItemReason>,
+    /// The journal item's phase, revision and outcome.
+    pub phase: ItemPhase,
+    pub item_revision: Revision,
+    pub item_outcome: Option<ItemOutcome>,
+    /// The journal recorded the destination verified (`storage_verified_copies`).
+    pub destination_verified: bool,
+}
+
+impl ArchiveMoveRecord {
+    /// Settled blocked or with its source retained, so the journal holds work
+    /// a retry resumes; an uncertain or archived file has none.
+    #[must_use]
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self.outcome,
+            Some(ArchiveMoveOutcome::Blocked | ArchiveMoveOutcome::SourceRetained)
+        ) && matches!(self.item_outcome, Some(ItemOutcome::Blocked | ItemOutcome::SourceKept))
+    }
 }
 
 /// A journaled archive: Wrap up's (with its Project operation) or Sessions
@@ -1493,10 +1512,34 @@ impl ArchiveRun {
                 })
                 .unwrap_or_else(|| path.clone())
         };
+        let repointed: BTreeSet<(Uuid, Revision, u32)> = self
+            .repointed_links
+            .iter()
+            .map(|link| (link.project_id, link.generation, link.seq))
+            .collect();
+        let reference = |step: &ArchiveMoveRecord, link: &KeptViewLink| {
+            let state = if repointed.contains(&(link.project_id, link.generation, link.seq)) {
+                ArchiveReferenceState::Completed
+            } else {
+                match step.outcome {
+                    None => ArchiveReferenceState::Pending,
+                    Some(ArchiveMoveOutcome::Uncertain) => ArchiveReferenceState::Uncertain,
+                    Some(_) => ArchiveReferenceState::Blocked,
+                }
+            };
+            ArchiveReference { link: link.clone(), state }
+        };
         ArchiveProgress {
             storage_operation_id: self.storage_operation_id,
             project_id: self.project_id,
             settled: self.settled(),
+            expected_reclaim_bytes: self.moves.iter().map(|step| step.size_bytes).sum(),
+            observed_reclaim_bytes: self
+                .moves
+                .iter()
+                .filter(|step| step.item_outcome == Some(ItemOutcome::Moved))
+                .map(|step| step.size_bytes)
+                .sum(),
             moves: self
                 .moves
                 .iter()
@@ -1512,6 +1555,11 @@ impl ArchiveRun {
                     repointed: step.repointed,
                     outcome: step.outcome,
                     reason: step.reason.clone(),
+                    phase: step.phase,
+                    item_revision: step.item_revision,
+                    destination_verified: step.destination_verified,
+                    references: step.links.iter().map(|link| reference(step, link)).collect(),
+                    retryable: step.retryable(),
                 })
                 .collect(),
             repointed_links: self.repointed_links.clone(),
@@ -1995,6 +2043,77 @@ impl Catalog {
         Ok(())
     }
 
+    /// Reopen settled archive move `seq` for a retry (STO-FR-08): its journal
+    /// item resumes at `resume` with `written` as its recorded copy, the move
+    /// loses its outcome and the journal operation runs again. Only the
+    /// recorded work resumes: `DestinationVerified` needs a copy the journal
+    /// recorded verified, `Installed` a recorded copy it never verified,
+    /// `Pending` none.
+    ///
+    /// # Errors
+    /// `Conflict` when the journal item is no longer at `expected`;
+    /// `InvalidInput` for a file that is not retryable or a resume the
+    /// journal can't back.
+    pub async fn reopen_archive_move(
+        &self,
+        storage_operation_id: Uuid,
+        seq: u32,
+        expected: Revision,
+        resume: ItemPhase,
+        written: Option<&WrittenCopy>,
+    ) -> Result<()> {
+        write_txn!(self, |conn| {
+            let step = read_move(conn, storage_operation_id, seq).await?;
+            if step.item_revision != expected {
+                return Err(super::conflict(storage_operation_id, step.item_revision));
+            }
+            if !step.retryable() {
+                return Err(invalid(format!("archive file {seq} has no recorded work to retry")));
+            }
+            let backed = match resume {
+                ItemPhase::Pending => written.is_none(),
+                ItemPhase::Installed => written.is_some() && !step.destination_verified,
+                ItemPhase::DestinationVerified => written.is_some() && step.destination_verified,
+                _ => false,
+            };
+            if !backed {
+                return Err(invalid(format!(
+                    "archive file {seq} can't resume at {resume:?} from its journal"
+                )));
+            }
+            let at = now()?;
+            sqlx::query(
+                "UPDATE storage_items SET phase = ?3, outcome = NULL, reason = NULL, \
+                 written = ?4, revision = revision + 1, updated_at = ?5 \
+                 WHERE op_id = ?1 AND seq = ?2 AND phase = 'settled'",
+            )
+            .bind(storage_operation_id.to_string())
+            .bind(i64::from(seq))
+            .bind(to_text(&resume)?)
+            .bind(written.map(to_json).transpose()?)
+            .bind(&at)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(
+                "UPDATE storage_operations SET state = 'running', revision = revision + 1, \
+                 updated_at = ?2 WHERE id = ?1 AND state <> 'running'",
+            )
+            .bind(storage_operation_id.to_string())
+            .bind(&at)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(
+                "UPDATE archive_moves SET outcome = NULL, reason = NULL \
+                 WHERE storage_operation_id = ?1 AND seq = ?2",
+            )
+            .bind(storage_operation_id.to_string())
+            .bind(i64::from(seq))
+            .execute(&mut *conn)
+            .await?;
+        });
+        Ok(())
+    }
+
     /// Settle an archive whose every move carries an outcome: Wrap up's
     /// operation settles, and its Closing Project becomes Archived when a
     /// record moved to the archive, else Closed. Returns that lifecycle.
@@ -2140,6 +2259,37 @@ async fn read_archive(
     read_archive_with(conn, storage_operation_id, || async {}).await
 }
 
+/// Each archive file's journal item: phase, revision, outcome, and whether
+/// the journal recorded its destination verified.
+async fn archive_journal(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+) -> Result<HashMap<u32, JournalFacts>> {
+    let mut journal: HashMap<u32, JournalFacts> = HashMap::new();
+    for row in sqlx::query(
+        "SELECT i.seq, i.phase, i.revision, i.outcome, \
+         EXISTS (SELECT 1 FROM storage_verified_copies v \
+                 WHERE v.op_id = i.op_id AND v.seq = i.seq) AS verified \
+         FROM storage_items i WHERE i.op_id = ?1",
+    )
+    .bind(storage_operation_id.to_string())
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        let seq = u32::try_from(row.try_get::<i64, _>("seq")?).map_err(|_| corrupt("seq"))?;
+        let phase: ItemPhase = from_text(&row.try_get::<String, _>("phase")?)?;
+        let outcome =
+            row.try_get::<Option<String>, _>("outcome")?.as_deref().map(from_text).transpose()?;
+        journal.insert(
+            seq,
+            (phase, revision(row.try_get("revision")?)?, outcome, row.try_get("verified")?),
+        );
+    }
+    Ok(journal)
+}
+
+type JournalFacts = (ItemPhase, Revision, Option<ItemOutcome>, bool);
+
 async fn read_archive_with<F, Fut>(
     conn: &mut SqliteConnection,
     storage_operation_id: Uuid,
@@ -2169,11 +2319,15 @@ where
         Some(id) => Some(read_operation(conn, id).await?),
         None => None,
     };
+    let journal = archive_journal(conn, storage_operation_id).await?;
     let moves = rows
         .iter()
         .map(|row| {
+            let seq = u32::try_from(row.try_get::<i64, _>("seq")?).map_err(|_| corrupt("seq"))?;
+            let (phase, item_revision, item_outcome, destination_verified) =
+                journal.get(&seq).copied().ok_or_else(|| corrupt("archive move journal item"))?;
             Ok(ArchiveMoveRecord {
-                seq: u32::try_from(row.try_get::<i64, _>("seq")?).map_err(|_| corrupt("seq"))?,
+                seq,
                 session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
                 asset_id: parse_uuid(&row.try_get::<String, _>("asset_id")?)?,
                 from_location_id: parse_uuid(&row.try_get::<String, _>("from_location_id")?)?,
@@ -2195,6 +2349,10 @@ where
                     .as_deref()
                     .map(from_json)
                     .transpose()?,
+                phase,
+                item_revision,
+                item_outcome,
+                destination_verified,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -2461,6 +2619,14 @@ mod tests {
         .execute(&mut *writer)
         .await
         .unwrap();
+        for sql in [
+            "INSERT INTO storage_operations (id, kind, state, revision, created_at, updated_at) \
+             VALUES (?1, 'move', 'running', 1, 't', 't')",
+            "INSERT INTO storage_items (op_id, seq, path, identity, relied_on, phase, revision, \
+             updated_at) VALUES (?1, 0, x'00', '{}', '[]', 'pending', 1, 't')",
+        ] {
+            sqlx::query(sql).bind(storage.to_string()).execute(&mut *writer).await.unwrap();
+        }
         checked(writer).await;
         let mut conn = world.catalog.reader().await.unwrap();
         let read = read_archive_snapshot(&mut conn, storage, || {

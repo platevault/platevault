@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ClosedSnapshot, EntryPlacement, FileIdentity, ItemReason, LifecycleTransition, Location,
-    NativePath, PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision, TrashSupport,
-    VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
+    ClosedSnapshot, EntryPlacement, FileIdentity, ItemPhase, ItemReason, LifecycleTransition,
+    Location, NativePath, PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision,
+    TrashSupport, VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
 };
 
 /// Why Wrap up doesn't open, or one of its steps can't run now.
@@ -486,6 +486,31 @@ pub enum ArchiveMoveOutcome {
     Uncertain,
 }
 
+/// Where one kept-View link of an archived file stands (STO-FR-07).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ArchiveReferenceState {
+    /// Repointed to the archive copy and recorded.
+    Completed,
+    /// Its file has no outcome yet; the link still reads the source.
+    Pending,
+    /// Its file settled without this link repointed; the link reads the
+    /// source, which stays.
+    Blocked,
+    /// Its file settled uncertain; where the link reads is not proven.
+    Uncertain,
+}
+
+/// One kept-View link of an archived file and where it stands.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ArchiveReference {
+    pub link: KeptViewLink,
+    pub state: ArchiveReferenceState,
+}
+
 /// One file of a running or settled archive.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -498,6 +523,29 @@ pub struct ArchiveMove {
     pub repointed: bool,
     pub outcome: Option<ArchiveMoveOutcome>,
     pub reason: Option<ItemReason>,
+    /// The verified-transfer journal phase; `Settled` once it has an outcome.
+    pub phase: ItemPhase,
+    /// The journal item's revision; [`ArchiveRetryRequest`] echoes it.
+    pub item_revision: Revision,
+    /// The destination re-read matched the source snapshot at some point,
+    /// as the journal recorded it.
+    pub destination_verified: bool,
+    /// Each kept-View link that read this file when the archive was confirmed.
+    pub references: Vec<ArchiveReference>,
+    /// Retry is offered: the file settled blocked or with its source
+    /// retained, and the journal holds the work to resume.
+    pub retryable: bool,
+}
+
+/// Retry one settled archive file from its recorded journal work (STO-FR-08).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ArchiveRetryRequest {
+    pub storage_operation_id: Uuid,
+    pub seq: u32,
+    /// [`ArchiveMove::item_revision`] as the user saw it.
+    pub item_revision: Revision,
 }
 
 /// An archive's durable progress.
@@ -512,6 +560,10 @@ pub struct ArchiveProgress {
     pub moves: Vec<ArchiveMove>,
     /// The kept-View links repointed so far.
     pub repointed_links: Vec<KeptViewLink>,
+    /// The bytes retiring every file's source would free.
+    pub expected_reclaim_bytes: u64,
+    /// The bytes of the sources the journal recorded retired to the OS Trash.
+    pub observed_reclaim_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

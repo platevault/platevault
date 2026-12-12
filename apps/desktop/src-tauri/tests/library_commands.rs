@@ -124,6 +124,7 @@ impl Shell {
                 desktop_shell::commands::archive_destinations::archive_default_set,
                 desktop_shell::commands::sessions_archive::sessions_archive_review,
                 desktop_shell::commands::sessions_archive::sessions_archive,
+                desktop_shell::commands::sessions_archive::archive_retry,
                 desktop_shell::commands::library_cleanup::library_cleanup_review,
                 desktop_shell::commands::library_cleanup::library_cleanup,
                 desktop_shell::commands::view_previous::project_previous_items,
@@ -735,6 +736,17 @@ fn sessions_archive_family_takes_its_arguments() {
         } }),
         NOT_FOUND,
         destination,
+    );
+    let storage = Uuid::new_v4();
+    shell.refuses(
+        "archive_retry",
+        &json!({ "request": {
+            "storageOperationId": storage,
+            "seq": 0,
+            "itemRevision": 1,
+        } }),
+        NOT_FOUND,
+        storage,
     );
 }
 

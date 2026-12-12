@@ -46,11 +46,11 @@ use crate::layout::VIEW_FOLDER;
 use crate::library::{blocking, Library};
 use crate::{
     inventory, ArchiveDestinationCheck, ArchiveEmptyReason, ArchiveFile, ArchiveMoveOutcome,
-    ArchiveProgress, ArchiveReview, ArchiveSelection, ArchiveSessionOffer, Availability,
-    CloseReport, CloseRequest, EntryEvidence, EntryKind, FileIdentity, ItemChange, ItemOutcome,
-    ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, MeasurementMethod, NamingFallback,
-    NativePath, ObservationFingerprint, ReasonCode, Revision, StorageItem, StorageItemDraft,
-    StorageOperationState, TransferDestination, Writability,
+    ArchiveProgress, ArchiveRetryRequest, ArchiveReview, ArchiveSelection, ArchiveSessionOffer,
+    Availability, CloseReport, CloseRequest, EntryEvidence, EntryKind, FileIdentity, ItemChange,
+    ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location, MeasurementMethod,
+    NamingFallback, NativePath, ObservationFingerprint, ReasonCode, Revision, StorageItem,
+    StorageItemDraft, StorageOperationState, TransferDestination, Writability,
 };
 
 /// What an archive asks while it runs.
@@ -462,6 +462,82 @@ impl Library {
         Ok(Ok((NativePath::from_path(&relative), resolution.fallbacks)))
     }
 
+    /// Retry one archive file that settled blocked or with its source
+    /// retained (STO-FR-08, D06): it resumes from the work its journal
+    /// recorded and every other file keeps its outcome. A copy the journal
+    /// verified resumes there, checked again with the destination root
+    /// before its record, links and source move; an installed copy never
+    /// verified is read again; with neither, the copy starts over.
+    ///
+    /// # Errors
+    /// `InvalidInput` while the archive runs or for a file with no recorded
+    /// work to retry; `Conflict` when the file moved since the user saw it;
+    /// journal and catalog failures.
+    pub async fn retry_archive_move(
+        &self,
+        request: &ArchiveRetryRequest,
+        trash: Arc<dyn OsTrash>,
+        control: &dyn ArchiveControl,
+    ) -> Result<ArchiveProgress, LibraryError> {
+        let storage = request.storage_operation_id;
+        let claim = Claim::take(storage)?;
+        let catalog = self.catalog();
+        let run = catalog.archive_run(storage).await?;
+        let step = run.moves.iter().find(|step| step.seq == request.seq).ok_or_else(|| {
+            LibraryError::NotFound(format!("archive file {} of {storage}", request.seq))
+        })?;
+        if step.item_revision != request.item_revision {
+            return Err(LibraryError::Conflict {
+                id: storage,
+                current: step.item_revision,
+                successors: Vec::new(),
+            });
+        }
+        if !step.retryable() {
+            return Err(LibraryError::InvalidInput(format!(
+                "archive file {} has no recorded work to retry",
+                request.seq
+            )));
+        }
+        // A Closed Project archived nothing and can't become Archived
+        // (`ClosePolicy::CURRENT`): its sessions archive from Sessions >
+        // Archive instead.
+        if let Some(project) = run.project_id {
+            if self.wrap_up_status(project).await?.lifecycle == crate::ProjectLifecycle::Closed {
+                return Err(LibraryError::InvalidInput(format!(
+                    "project {project} closed without an archive; archive its sessions from \
+                     Sessions > Archive"
+                )));
+            }
+        }
+        let item = self.journal_item(storage, step.seq).await?;
+        let locations: BTreeMap<Uuid, Location> = catalog
+            .list_locations()
+            .await?
+            .into_iter()
+            .map(|location| (location.id, location))
+            .collect();
+        let installed =
+            match (&item.written, absolute(&locations, step.to_location_id, &step.to_path)) {
+                (Some(written), Some(to)) if !step.destination_verified => {
+                    let identity = written.identity.clone();
+                    blocking(move || Ok(transfer::holds(&to, &identity))).await?
+                }
+                _ => false,
+            };
+        let (resume, written) = if step.destination_verified {
+            (ItemPhase::DestinationVerified, item.written.as_ref())
+        } else if installed {
+            (ItemPhase::Installed, item.written.as_ref())
+        } else {
+            (ItemPhase::Pending, None)
+        };
+        catalog
+            .reopen_archive_move(storage, step.seq, request.item_revision, resume, written)
+            .await?;
+        self.drive_archive(claim, storage, &trash, control).await
+    }
+
     /// Run or resume a journaled archive until every file has an outcome,
     /// then settle it and its Closing Project. Returns where it stands; a
     /// stop leaves it resumable.
@@ -471,7 +547,17 @@ impl Library {
         trash: &Arc<dyn OsTrash>,
         control: &dyn ArchiveControl,
     ) -> Result<ArchiveProgress, LibraryError> {
-        let _claim = Claim::take(storage)?;
+        let claim = Claim::take(storage)?;
+        self.drive_archive(claim, storage, trash, control).await
+    }
+
+    async fn drive_archive(
+        &self,
+        _claim: Claim,
+        storage: Uuid,
+        trash: &Arc<dyn OsTrash>,
+        control: &dyn ArchiveControl,
+    ) -> Result<ArchiveProgress, LibraryError> {
         let catalog = self.catalog();
         let locations: BTreeMap<Uuid, Location> = catalog
             .list_locations()
