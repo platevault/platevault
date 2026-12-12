@@ -58,7 +58,7 @@ export interface StatusBarProps {
 
 export function StatusBar({ label, start, middle, end, announcement = "" }: StatusBarProps) {
   return (
-    <footer data-chrome aria-label={label} className="relative flex h-6 shrink-0 items-center gap-2 border-t border-separator bg-chrome px-2 text-xs text-muted-foreground" data-status-bar="">
+    <footer role="contentinfo" data-chrome aria-label={label} className="relative flex h-6 shrink-0 items-center gap-2 border-t border-separator bg-chrome px-2 text-xs text-muted-foreground" data-status-bar="">
       {start}
       <div className="flex min-w-0 flex-1 justify-center">{middle}</div>
       {end}
