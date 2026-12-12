@@ -60,3 +60,28 @@ export function coverageSessions(coverage: TargetCoverage | null | undefined): {
   }
   return [...seen.values()]
 }
+
+export interface CoverageCopy {
+  sessionId: string
+  locationId: string
+  channels: string[]
+  /** Some contribution of this session at this location is available. */
+  available: boolean
+  /** The latest observation behind these contributions, as the library recorded it. */
+  lastObservedAt: string
+}
+
+/** One entry per session and location the coverage names, so an offline copy reads apart from an available one (LIB-FR-08). */
+export function coverageCopies(coverage: TargetCoverage | null | undefined): CoverageCopy[] {
+  const seen = new Map<string, CoverageCopy>()
+  for (const c of coverage?.contributions ?? []) {
+    const key = `${c.sessionId}|${c.locationId}`
+    const entry = seen.get(key) ?? { sessionId: c.sessionId, locationId: c.locationId, channels: [], available: false, lastObservedAt: c.lastObservedAt }
+    entry.available ||= c.availability === "available"
+    if (c.lastObservedAt > entry.lastObservedAt) entry.lastObservedAt = c.lastObservedAt
+    const channel = c.channel ?? "–"
+    if (!entry.channels.includes(channel)) entry.channels.push(channel)
+    seen.set(key, entry)
+  }
+  return [...seen.values()]
+}

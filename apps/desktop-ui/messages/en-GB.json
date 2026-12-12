@@ -1799,6 +1799,7 @@
   "target_channel": "Channel",
   "target_frames": "Frames",
   "target_no_sessions": "Not imaged yet",
+  "target_column_last_observed": "Last observed",
   "calibration_frames": "Frames",
   "target_add_to_title": "Add {target} to {project}?",
   "target_adds_subject": "Adds {name} as a subject",
