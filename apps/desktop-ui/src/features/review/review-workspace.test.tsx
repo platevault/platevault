@@ -1073,6 +1073,16 @@ describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
   const measureButton = () => screen.getByRole("button", { name: m.measure_frames_action() })
   const cell = (n: number) => screen.getByRole("row", { name: new RegExp(nameOf(n)) }).textContent ?? ""
 
+  it("names no measurement state for a session with no frames, and the list names its empty state", async () => {
+    host = installReviewHost({ count: 0 })
+    mountReview()
+    expect(await screen.findByText(m.review_empty_none())).toBeInTheDocument()
+    // The disabled Measure frames still names why in its hover; the status line itself says nothing.
+    const line = screen.getByRole("group", { name: m.review_status_line() })
+    expect(within(line).queryByText(m.measure_all_have_value())).toBeNull()
+    expect(within(line).queryByText(m.measure_frames_not_measured({ count: 0 }))).toBeNull()
+  })
+
   it("opens idle: no run starts, the unmeasured frame reads Not measured and the status line counts it", async () => {
     await renderReview()
     expect(statusLine()).toContain(m.measure_frames_not_measured({ count: 1 }))

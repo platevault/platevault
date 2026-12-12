@@ -1036,12 +1036,12 @@ jobs:
       # port must be free, the server must stay alive and must serve this run's marker.
       - name: Install Playwright chromium (desktop-ui)
         run: pnpm --filter @platevault/desktop-ui exec playwright install --with-deps chromium
-      # J42 keyboard-only driver (apps/desktop-ui/e2e): the @astro-plan/desktop step above runs tests/e2e, not this directory. The list line shows all six cases in the log.
+      # J42 keyboard-only driver and Review table state layout (apps/desktop-ui/e2e): the @astro-plan/desktop step above runs tests/e2e, not this directory. The list line shows every case in the log.
       - name: J42 keyboard driver (desktop-ui)
         working-directory: apps/desktop-ui
         run: |
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts --list
-          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts --list
+          pnpm exec playwright test e2e/j42-keyboard.spec.ts e2e/walk-layers.spec.ts e2e/review-table-states.spec.ts
       - name: Rendered census budgets (desktop-ui, dev server)
         working-directory: apps/desktop-ui
         timeout-minutes: 15
