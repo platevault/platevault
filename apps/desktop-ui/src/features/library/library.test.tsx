@@ -35,6 +35,7 @@ import { ImportSheet } from "./import-sheet"
 import { locationIngestion } from "./ingestions"
 import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
+import { sessionLabel } from "@/components/domain/session-label"
 import { deviceKind, deviceNote } from "./words"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
@@ -574,6 +575,126 @@ describe("Session page notes and Edit", () => {
     await user.type(within(dialog).getByRole("textbox", { name: m.newproject_field_name() }), "Night one")
     await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
     await waitFor(() => expect(saved).toEqual([{ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: "Night one", notes: "Thin cloud after 02:00" }]))
+  })
+})
+
+describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
+  const meta = (over: Record<string, unknown> = {}) => ({
+    raw: {}, imageType: "light", filter: "Ha", object: null, camera: "ASI2600MM", cameraId: null, telescope: null, exposureSeconds: 300, gain: null, offset: null, binningX: 2, binningY: 2, width: null, height: null, readoutMode: null,
+    setTemperatureC: null, measuredTemperatureC: -10, dateObs: null, dateLocal: null, siteLongitudeDeg: null, siteLatitudeDeg: null, raDeg: null, decDeg: null, wcsRaDeg: null, wcsDecDeg: null, skyRotationDeg: null, mechanicalRotationDeg: null, focalLengthMm: null, pixelSizeUm: null,
+    ...over,
+  })
+  /** One session of two 300 s frames, its camera corrected on one frame, no gain in any header. */
+  function docked(): LibrarySession_Serialize {
+    const read = librarySession()
+    read.detail.summary.captureCount = 2
+    read.detail.summary.session.notes = "Thin cloud after 02:00"
+    read.detail.assets = [
+      { id: "a1", effective: meta(), observed: meta() },
+      { id: "a2", effective: meta(), observed: meta({ camera: "ZWO ASI2600MM" }) },
+    ] as never
+    return read
+  }
+  const WRITES = /update|correct|apply|archive|add|associate|confirm/
+  function host(read: LibrarySession_Serialize, commands: string[], update?: (args: Record<string, unknown>) => unknown) {
+    mockIPC((command, args) => {
+      commands.push(command)
+      if (command === "library_list_sessions") return [read.detail.summary]
+      if (command === "library_session_filter_counts") return { needsTarget: 1, notInAnyProject: 1, needsCalibration: 0 }
+      if (command === "library_session") return read
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update" && update) return update(args as Record<string, unknown>)
+      return null
+    })
+  }
+  async function openRow(user: ReturnType<typeof userEvent.setup>, read: LibrarySession_Serialize) {
+    const label = sessionLabel(m, read.detail.summary.session)
+    await user.click(await within(await screen.findByRole("table")).findByText(label))
+    return screen.findByRole("complementary", { name: label })
+  }
+  beforeAll(() => localStorage.removeItem("platevault.dock.sessions"))
+
+  it("a row click docks the detail beside the list, keeps its pin per page, and closing writes nothing", async () => {
+    const commands: string[] = []
+    const read = docked()
+    host(read, commands)
+    const { user, router } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    expect(router.state.location.pathname).toBe("/sessions")
+    expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+    expect(screen.getByRole("table")).toBeInTheDocument()
+    expect(panel).toHaveAttribute("data-detail-panel", "bottom")
+    await user.click(within(panel).getByRole("button", { name: m.display_menu_label() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.dock_right() }))
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("platevault.dock.sessions") ?? "{}")).toMatchObject({ pin: "side" }))
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull())
+    expect(router.state.location.pathname).toBe("/sessions")
+    expect(router.state.location.search).not.toHaveProperty("open")
+    expect(commands.filter((c) => WRITES.test(c))).toEqual([])
+  })
+
+  it("shows the session's facts: values with their source, Unresolved where one is missing, a dash where one does not apply", async () => {
+    const read = docked()
+    host(read, [])
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const fact = (label: string) => within(panel).getByText(label, { selector: "dt" }).parentElement!
+    await waitFor(() => expect(fact(m.session_camera())).toHaveTextContent("ASI2600MM"))
+    expect(fact(m.session_camera())).toHaveTextContent(m.evidence_source_user())
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent("2×2")
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent(m.session_source_fits())
+    expect(fact(m.session_column_exposure())).toHaveTextContent("300 s")
+    expect(fact(m.run_col_integration())).toHaveTextContent("10m")
+    expect(fact(m.sessions_column_frames())).toHaveTextContent("2")
+    expect(fact(m.session_observing_night())).toHaveTextContent(formatNight("2026-09-12", true))
+    expect(fact(m.session_field_gain())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.sessions_column_target())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.session_confirmed_by())).toHaveTextContent("–")
+    expect(fact(m.session_confirmed_by())).not.toHaveTextContent(m.status_unresolved())
+  })
+
+  it("Edit… saves the notes with Save, and the dock reads the saved notes back", async () => {
+    const saved: unknown[] = []
+    const read = docked()
+    host(read, [], (args) => {
+      saved.push(args)
+      read.detail.summary.session.notes = args.notes as string
+      return read.detail.summary.session
+    })
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    expect(await within(panel).findByText("Thin cloud after 02:00")).toBeInTheDocument()
+    await user.click(within(panel).getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const notes = within(dialog).getByRole("textbox", { name: m.newproject_notes() })
+    await user.clear(notes)
+    await user.type(notes, "Dew on the corrector")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(saved).toEqual([{ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: null, notes: "Dew on the corrector" }]))
+    expect(await within(screen.getByRole("complementary")).findByText("Dew on the corrector")).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("Edit… keeps the dialog and the draft open when the library refuses notes past its limit", async () => {
+    const read = docked()
+    const refusal = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null, field: "notes" }
+    host(read, [], () => {
+      throw refusal
+    })
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    await user.click(within(panel).getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    const notes = within(dialog).getByRole("textbox", { name: m.newproject_notes() })
+    await user.clear(notes)
+    await user.type(notes, "Too long")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+    expect(notes).toHaveValue("Too long")
+    expect(within(panel).getByText("Thin cloud after 02:00")).toBeInTheDocument()
   })
 })
 
