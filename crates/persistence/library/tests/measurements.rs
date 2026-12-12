@@ -396,12 +396,23 @@ async fn frame_record_validity_follows_fingerprints_digests_methods_and_availabi
     );
     assert_eq!(records.iter().map(|basis| basis.asset.id).collect::<Vec<_>>(), ids);
     for basis in &records {
+        assert_eq!(basis.validity, RecordValidity::Stale, "valid only once the bytes rehash");
+        assert!(basis.record.is_some(), "the record stays visible");
+        assert!(!basis.queued);
+    }
+
+    // Rehashed bytes that match the record's digest read it valid.
+    for index in [0, 2] {
+        ix.catalog.verify_digest(ix.assets[index].id, DiskProbe).await.unwrap();
+    }
+    let records = ix.catalog.frame_records(&ids, &method()).await.unwrap();
+    for index in [0, 2] {
+        let basis = &records[index];
         assert_eq!(basis.validity, RecordValidity::Valid);
         let state = state(basis);
         assert_eq!(state.state, FrameStateKind::Cached);
         assert_eq!(state.verification, Some(Verification::Current));
         assert_eq!(state.values.len(), 2);
-        assert!(!basis.queued);
     }
     let bumped = ix
         .catalog
@@ -542,6 +553,8 @@ async fn one_run_runs_at_a_time_and_counters_issues_and_interruption_are_durable
     let failed = record(&ix.assets[1], next.operation_id, 1, &sha_of(&ix.path(1)), true);
     let next = ix.catalog.record_measurement(next.operation_id, &failed).await.unwrap();
     assert_eq!((next.counters.failed, next.counters.remaining), (1, 0));
+    // A failure reads as one once a rehash proves the bytes it read.
+    ix.catalog.verify_digest(ix.assets[1].id, DiskProbe).await.unwrap();
     let failed_state = state(&ix.catalog.frame_records(&ids[1..2], &method()).await.unwrap()[0]);
     assert_eq!(
         (failed_state.state, failed_state.reason.as_deref()),
@@ -806,4 +819,155 @@ async fn a_refused_import_review_names_its_field() {
     twice.scope = vec![ix.assets[0].id, ix.assets[1].id, ix.assets[0].id];
     let error = ix.catalog.create_import_review(&twice).await.unwrap_err();
     assert_eq!(field(error), "scope.2");
+}
+
+/// Rewrite `index`'s bytes in place and set its mtime back to `modified`.
+fn rewrite_keeping_mtime(
+    ix: &Indexed,
+    index: usize,
+    bytes: &[u8],
+    modified: std::time::SystemTime,
+) {
+    let path = ix.path(index);
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+}
+
+/// Measure `index` in a run of its own from its current bytes.
+async fn measure(ix: &Indexed, index: usize) -> MeasurementRecord {
+    let asset = &ix.assets[index];
+    let run = ix.catalog.begin_measurement_run(&method(), &[asset.id], 0).await.unwrap();
+    let measured = record(asset, run.operation_id, 1, &sha_of(&ix.path(index)), false);
+    ix.catalog.record_measurement(run.operation_id, &measured).await.unwrap();
+    ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
+    measured
+}
+
+/// PIX-FR-01, PIX-FR-06, J22 S15a/S15b: a re-measurement of changed bytes keeps
+/// the earlier record as history for the earlier digest, and restoring those
+/// bytes reads it valid again. Re-measuring the same bytes replaces it.
+#[tokio::test]
+async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_bytes_return() {
+    let mut ix = indexed().await;
+    let original = std::fs::read(ix.path(0)).unwrap();
+    let modified = std::fs::metadata(ix.path(0)).unwrap().modified().unwrap();
+    let first = measure(&ix, 0).await;
+
+    // Replaced in place with equal size and mtime; the rehash records new bytes.
+    let mut replaced = original.clone();
+    replaced[0] ^= 0x01;
+    rewrite_keeping_mtime(&ix, 0, &replaced, modified);
+    ix.catalog.verify_digest(ix.assets[0].id, DiskProbe).await.unwrap();
+    ix.refresh().await;
+    let id = [ix.assets[0].id];
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale, "other bytes never read valid");
+    let second = measure(&ix, 0).await;
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&second));
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(
+        ix.catalog.measurement(first.id).await.unwrap(),
+        first,
+        "the earlier record stays as history for the earlier digest"
+    );
+
+    // The original bytes come back: a rescan, then the rehash.
+    let grown = [original.clone(), b"x".to_vec()].concat();
+    ix.fx.write(FRAMES[0], &grown);
+    scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
+    rewrite_keeping_mtime(&ix, 0, &original, modified);
+    scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
+    ix.catalog.verify_digest(ix.assets[0].id, DiskProbe).await.unwrap();
+    ix.refresh().await;
+    assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), first.basis.sha256());
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&first), "the restored bytes read their record");
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(ix.catalog.measurement(second.id).await.unwrap(), second);
+
+    // Measuring the same bytes again replaces their record.
+    let third = measure(&ix, 0).await;
+    assert_eq!(kind(&ix.catalog.measurement(first.id).await.unwrap_err()), "not_found");
+    assert_eq!(ix.catalog.measurement(second.id).await.unwrap(), second);
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&third));
+
+    // The replaced bytes come back at a new mtime: their digest proves them.
+    let later = modified + std::time::Duration::from_secs(60);
+    rewrite_keeping_mtime(&ix, 0, &replaced, later);
+    scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
+    ix.catalog.verify_digest(ix.assets[0].id, DiskProbe).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&second), "the digest picks history");
+    assert_eq!(records[0].validity, RecordValidity::Valid, "same bytes, another mtime");
+
+    // Other bytes at the earlier record's size and mtime, with no digest yet:
+    // equal stats are no proof, so history is not picked.
+    let mut other = original.clone();
+    other[1] ^= 0x01;
+    rewrite_keeping_mtime(&ix, 0, &other, modified);
+    scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
+    ix.refresh().await;
+    assert_eq!(ix.assets[0].fingerprint.content_sha256, None);
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&third), "the latest stays the record");
+    assert_ne!(Some(sha_of(&ix.path(0)).as_str()), third.basis.sha256());
+    assert_eq!(records[0].validity, RecordValidity::Stale, "equal stats never read valid");
+}
+
+/// Mark `asset` rehash pending, as a rehash run does, keeping its digest.
+async fn set_pending(ix: &Indexed, asset: Uuid, pending: bool) {
+    let url = format!("sqlite://{}", ix.fx.db.display());
+    let mut conn = sqlx::SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query("UPDATE assets SET verification_pending = ?1 WHERE id = ?2")
+        .bind(i64::from(pending))
+        .bind(asset.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+}
+
+/// PIX-FR-01, PIX-FR-06: only a completed hash of the current bytes proves a
+/// digest. Equal stats, or a digest whose rehash is pending, make no record
+/// valid and give an import candidate no digest; the record stays visible.
+#[tokio::test]
+async fn a_pending_rehash_proves_no_digest_for_validity_or_import() {
+    let ix = indexed().await;
+    let id = [ix.assets[0].id];
+    let candidate = |candidates: Vec<platevault_model::ImportCandidate>| {
+        candidates.into_iter().find(|c| c.asset_id == id[0]).unwrap().sha256
+    };
+
+    // Measured while a rehash is pending: the measurement records no digest
+    // for the asset, and the measurement-fallback digest is withheld.
+    set_pending(&ix, id[0], true).await;
+    let measured = measure(&ix, 0).await;
+    let digest = measured.basis.sha256().map(str::to_owned);
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].asset.fingerprint.content_sha256, None);
+    assert_eq!(records[0].record.as_ref(), Some(&measured), "the record stays visible");
+    assert_eq!(records[0].validity, RecordValidity::Stale);
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), None);
+
+    // No rehash pending, still no digest: equal stats alone prove nothing.
+    set_pending(&ix, id[0], false).await;
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale, "equal stats never read valid");
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), digest);
+
+    // A completed rehash matching the record proves it.
+    ix.catalog.verify_digest(id[0], DiskProbe).await.unwrap();
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].asset.fingerprint.content_sha256, digest);
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), digest);
+
+    // The stored digest while a rehash is pending.
+    set_pending(&ix, id[0], true).await;
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].asset.fingerprint.content_sha256, digest);
+    assert_eq!(records[0].record.as_ref(), Some(&measured), "kept as history");
+    assert_eq!(records[0].validity, RecordValidity::Stale);
+    assert_eq!(candidate(ix.catalog.import_candidates(&id).await.unwrap()), None);
 }

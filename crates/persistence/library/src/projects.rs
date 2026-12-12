@@ -1135,8 +1135,8 @@ pub async fn progress_basis(
     let live: HashMap<Uuid, &Asset> = assets.iter().map(|asset| (asset.id, asset)).collect();
     let captures = CaptureView::read(conn, &[], &assets).await?;
     let (of_asset, copies) = content_frames(&captures, &assets);
-    let copy_ids: BTreeSet<Uuid> = copies.iter().flatten().map(|copy| copy.id).collect();
-    let mut records = measurements::latest_records(conn, &copy_ids, &method.name).await?;
+    let mut records =
+        measurements::current_records(conn, copies.iter().flatten(), &method.name).await?;
     let mut frames: Vec<Frame> =
         copies.iter().map(|copies| frame_of(copies, &mut records, method)).collect();
     for held in held {

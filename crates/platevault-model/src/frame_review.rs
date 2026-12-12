@@ -1298,8 +1298,9 @@ pub struct ImportCandidate {
 pub enum RecordValidity {
     /// No record for this asset and method name.
     Absent,
-    /// Not Retired, the method version is current and the fingerprint (and any
-    /// recorded digest) matches the record's basis.
+    /// Not Retired, the method version is current and a completed hash of the
+    /// current bytes (a recorded digest with no rehash pending) equals the
+    /// record's digest.
     Valid,
     /// The record's basis or method version no longer applies.
     Stale,
