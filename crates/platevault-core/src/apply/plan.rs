@@ -27,7 +27,7 @@
 //! Copies mode a file placed twice is two copies of its original, never a
 //! hard link (D-W81).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use persistence_library::SourcePath;
@@ -380,8 +380,8 @@ struct SessionFolders {
 }
 
 /// Each lit session's folders, in `lit` order. A session whose dark pin
-/// `installed` holds, every file in the dark folder of the layout before
-/// the exposure part, keeps that folder (PREP-FR-19).
+/// is exactly the files `installed` holds in the dark folder of the layout
+/// before the exposure part keeps that folder (PREP-FR-19).
 fn session_folders(
     basis: &ProjectBasis,
     metadata: &BTreeMap<Uuid, CaptureMetadata>,
@@ -585,9 +585,9 @@ struct Placed {
     night: Option<Date>,
 }
 
-/// The folders `installed` places each calibration source in.
-fn installed_folders(installed: Option<&ViewManifest>) -> HashMap<EntrySource, BTreeSet<PathBuf>> {
-    let mut folders: HashMap<EntrySource, BTreeSet<PathBuf>> = HashMap::new();
+/// The calibration sources `installed` places in each folder.
+fn installed_folders(installed: Option<&ViewManifest>) -> HashMap<PathBuf, HashSet<EntrySource>> {
+    let mut folders: HashMap<PathBuf, HashSet<EntrySource>> = HashMap::new();
     for entry in installed.into_iter().flat_map(|manifest| &manifest.entries) {
         if entry.source.calibration_kind().is_none() {
             continue;
@@ -597,25 +597,31 @@ fn installed_folders(installed: Option<&ViewManifest>) -> HashMap<EntrySource, B
         else {
             continue;
         };
-        folders.entry(entry.source).or_default().insert(folder);
+        folders.entry(folder).or_default().insert(entry.source);
     }
     folders
 }
 
-/// Whether `installed` holds every file of `pin` in `folder`.
+/// Whether `installed` holds exactly the files of `pin` in `folder`: a pin
+/// that dropped or gained a file there takes a folder of its own, so the
+/// kept folder never holds a file the pin no longer names.
 fn installed_in(
-    installed: &HashMap<EntrySource, BTreeSet<PathBuf>>,
+    installed: &HashMap<PathBuf, HashSet<EntrySource>>,
     pin: &SettledPin,
     kind: InputKind,
     folder: &Path,
 ) -> bool {
     let Some(target) = pin.target() else { return false };
-    let mut sources =
-        target.files.iter().filter_map(|file| entry_of(target, file, kind)).peekable();
-    sources.peek().is_some()
-        && sources.all(|(source, _, _)| {
-            installed.get(&source).is_some_and(|folders| folders.contains(folder))
-        })
+    let pinned: HashSet<EntrySource> = target
+        .files
+        .iter()
+        .filter_map(|file| entry_of(target, file, kind))
+        .map(|(source, _, _)| source)
+        .collect();
+    let Some(held) = installed.get(folder) else { return false };
+    let held: HashSet<EntrySource> =
+        held.iter().filter(|source| source.calibration_kind() == Some(kind)).copied().collect();
+    !pinned.is_empty() && pinned == held
 }
 
 /// What one file of a pin places: its entry source, source id and input.

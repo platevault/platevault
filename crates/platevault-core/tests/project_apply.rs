@@ -131,17 +131,20 @@ async fn copies_place_every_entry_as_its_own_file_and_never_hard_link() {
     assert_eq!(digest(&placed), digest(&world.light(HA_GAIN_0)));
 }
 
-/// PREP-FR-19, PREP-AC-38, J25 S7a: a mixed-gain View built before darks
-/// took the exposure part keeps its dark paths when an unrelated change is
-/// applied, so a stacking project that saved them still opens them.
-#[tokio::test]
-async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
-    let world = catalogued(ViewMode::Symlinks).await;
-    world.hold(HA[0]).await;
-    world.hold(HA_GAIN_0).await;
-    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+/// The catalog's storage key of `path`: its encoding tag, then its bytes.
+fn path_key(path: &NativePath) -> Vec<u8> {
+    match path {
+        NativePath::UnixBytes(bytes) => [0].into_iter().chain(bytes.iter().copied()).collect(),
+        NativePath::WindowsUtf16(units) => {
+            [1].into_iter().chain(units.iter().flat_map(|unit| unit.to_le_bytes())).collect()
+        }
+    }
+}
 
-    // The View as the layout before the exposure part built it.
+/// Move the installed View's darks to the layout before the exposure part,
+/// `Darks/GAIN_<g>/`, as an Apply of that release built them. Returns their
+/// wire paths, sorted.
+async fn as_before_the_exposure_part(world: &World) -> Vec<String> {
     world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
     let mut conn = world.conn().await;
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(
@@ -152,8 +155,8 @@ async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
     .fetch_all(&mut conn)
     .await
     .unwrap();
-    assert_eq!(rows.len(), 4, "{rows:#?}");
     let mut old = Vec::new();
+    let mut emptied = BTreeSet::new();
     for (generation, seq, entry) in rows {
         let mut entry: Value = serde_json::from_str(&entry).unwrap();
         let path: NativePath = serde_json::from_value(entry["path"].clone()).unwrap();
@@ -162,16 +165,15 @@ async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
         let earlier = Path::new(&folder).join(new.file_name().unwrap());
         fs::create_dir_all(world.view().join(&folder)).unwrap();
         fs::rename(world.view().join(&new), world.view().join(&earlier)).unwrap();
+        emptied.insert(new.parent().unwrap().to_path_buf());
         let native = NativePath::from_path(&earlier);
         entry["path"] = serde_json::to_value(&native).unwrap();
-        let NativePath::UnixBytes(bytes) = &native else { unreachable!() };
-        let key: Vec<u8> = [0].into_iter().chain(bytes.iter().copied()).collect();
         sqlx::query(
             "UPDATE view_manifest_entries SET entry = ?1, path_key = ?2 \
              WHERE project_id = ?3 AND generation = ?4 AND seq = ?5",
         )
         .bind(entry.to_string())
-        .bind(key)
+        .bind(path_key(&native))
         .bind(world.project.to_string())
         .bind(generation)
         .bind(seq)
@@ -180,10 +182,24 @@ async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
         .unwrap();
         old.push(fs_pathsafe::wire_path(&earlier));
     }
-    for folder in ["Darks/GAIN_100_300s", "Darks/GAIN_0_300s"] {
+    for folder in emptied {
         fs::remove_dir(world.view().join(folder)).unwrap();
     }
     old.sort();
+    old
+}
+
+/// PREP-FR-19, PREP-AC-38, J25 S7a: a mixed-gain View built before darks
+/// took the exposure part keeps its dark paths when an unrelated change is
+/// applied, so a stacking project that saved them still opens them.
+#[tokio::test]
+async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    world.hold(HA[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    assert_eq!(old.len(), 4, "{old:#?}");
 
     world.hold(OIII[0]).await;
     let report = world.apply().await;
@@ -196,6 +212,89 @@ async fn an_unchanged_dark_keeps_the_folder_the_installed_view_gave_it() {
         let placed = world.view().join(path);
         assert!(reads_below(&placed, &world.calibration.path.to_path_buf().unwrap()), "{path}");
     }
+}
+
+/// PREP-FR-19, PREP-AC-38: when one of two lights sharing a kept dark
+/// folder drops a dark from its pin, the folder keeps exactly the unchanged
+/// pin's files and the changed pin takes the folder of the current layout,
+/// so Siril's set for it links only the dark it still pins.
+#[tokio::test]
+async fn a_dark_pin_that_drops_a_file_leaves_the_kept_folder() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let profile = ProfileInput {
+        name: "Siril".into(),
+        kind: ProfileKind::Siril,
+        executable: None,
+        args: Vec::new(),
+        capability_evidence: CapabilityEvidence {
+            input_behavior: InputBehavior::ReadOnly,
+            proofs: vec![CapabilityProof {
+                capability: Capability::Input,
+                evidence: "opens View/ read-only".into(),
+            }],
+        },
+    };
+    let profile = world.catalog().create_profile(&profile).await.unwrap();
+    world
+        .sql(
+            "UPDATE projects SET profile_id = ?2 WHERE id = ?1",
+            &[&world.project.to_string(), &profile.id.to_string()],
+        )
+        .await;
+    world.hold(HA[0]).await;
+    let oiii = world.hold(OIII[0]).await;
+    world.hold(HA_GAIN_0).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let old = as_before_the_exposure_part(&world).await;
+    let gain_100 = old.iter().filter(|path| path.starts_with("Darks/GAIN_100/")).count();
+    assert_eq!(gain_100, 2, "{old:#?}");
+
+    let mut pin = world.raw_set(DARKS[0], "2026-10-12").await;
+    let PinState::Pinned { target, .. } = &mut pin else { unreachable!() };
+    target.files.truncate(1);
+    let kept = target.files[0].asset_id.unwrap();
+    world.pin(oiii, "dark", &pin).await;
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+
+    let mut name = None;
+    for path in DARKS {
+        if world.asset_at(&world.calibration, path).await.id == kept {
+            name = path.rsplit('/').next();
+        }
+    }
+    let name = name.unwrap();
+    let tree = World::tree(&world.view());
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    let mut expected: Vec<String> = old.clone();
+    expected.push(format!("Darks/GAIN_100_300s/{name}"));
+    expected.sort();
+    assert_eq!(darks, expected, "{tree:#?}");
+
+    let siril = world.folder().join("Processing/Siril");
+    let mut links: Vec<String> = Vec::new();
+    for set in fs::read_dir(&siril).unwrap() {
+        let set = set.unwrap().path();
+        let Ok(files) = fs::read_dir(set.join("darks")) else { continue };
+        for link in files {
+            let link = link.unwrap().path();
+            let to = fs::read_link(&link).unwrap();
+            let to = fs_pathsafe::wire_path(&to);
+            let to = to.split_once("View/").unwrap().1.to_owned();
+            links.push(format!("{} -> {to}", set.file_name().unwrap().to_string_lossy()));
+        }
+    }
+    links.sort();
+    let expected = [
+        "NIGHT_2026-10-12_Ha -> Darks/GAIN_100/Dark_300s_001.fits".to_owned(),
+        "NIGHT_2026-10-12_Ha -> Darks/GAIN_100/Dark_300s_002.fits".to_owned(),
+        "NIGHT_2026-10-14_Ha -> Darks/GAIN_0/Dark_300s_001.fits".to_owned(),
+        "NIGHT_2026-10-14_Ha -> Darks/GAIN_0/Dark_300s_002.fits".to_owned(),
+        format!("OIII -> Darks/GAIN_100_300s/{name}"),
+    ];
+    assert_eq!(links, expected);
 }
 
 /// J25 S5: the sheet carries the installed View's footprint and the
