@@ -24,6 +24,11 @@ const { settingsGet, settingsUpdate, settingsRestoreDefaults } = vi.hoisted(
 vi.mock('@/bindings/index', () => ({
   commands: { settingsGet, settingsUpdate, settingsRestoreDefaults },
 }));
+vi.mock('@/bindings/library-index', () => ({
+  commands: {
+    planningLibraryCriteria: vi.fn().mockReturnValue(new Promise(() => {})),
+  },
+}));
 vi.mock('@/api/ipc', () => ({ unwrap: (v: unknown) => v }));
 
 import { PlannerSettings } from './PlannerSettings';

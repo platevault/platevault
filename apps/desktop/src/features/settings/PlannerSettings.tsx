@@ -39,6 +39,7 @@ import {
   DEFAULT_USABLE_ALTITUDE_DEG,
 } from '@/shared/planner/altitude-settings';
 import { ObservingSites } from './ObservingSites';
+import { LibraryCriteria } from './LibraryCriteria';
 import {
   useGuidanceParams,
   saveGuidanceParams,
@@ -78,6 +79,7 @@ export function PlannerSettings() {
   return (
     <>
       <ObservingSites />
+      <LibraryCriteria />
       <SettingsSection title={m.settings_planner_altitude_title()}>
         <SettingsRow
           label={m.settings_planner_altitude_label()}
