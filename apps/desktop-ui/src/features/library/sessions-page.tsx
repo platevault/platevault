@@ -95,6 +95,8 @@ export function SessionsPage() {
   const [cleaning, setCleaning] = useState(false)
   const [cleanup, setCleanup] = useState<LibraryCleanupReport | null>(null)
   const cleanupNotice = useCleanupReport(cleanup, () => setCleanup(null))
+  // The latest report shows first; closing it shows the other.
+  const [latest, setLatest] = useState<"archive" | "cleanup">("archive")
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
   const byNight = search.group === "night"
   const sessionFilter = filter === "all" || filter === "needs-review" ? null : FILTERS[filter]
@@ -155,7 +157,7 @@ export function SessionsPage() {
     <>
     <ListPage
       title={m.nav_sessions()}
-      notice={reportNotice ?? cleanupNotice}
+      notice={latest === "cleanup" ? (cleanupNotice ?? reportNotice) : (reportNotice ?? cleanupNotice)}
       actions={[{ id: "library-cleanup", label: m.library_cleanup_title(), opensDialog: true, run: () => setCleaning(true) }]}
       summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? (!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
       table={{
@@ -215,10 +217,21 @@ export function SessionsPage() {
         onReport={(r) => {
           setCleaning(false)
           setCleanup(r)
+          setLatest("cleanup")
         }}
       />
     ) : null}
-    {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
+    {archiving ? (
+      <ArchiveSessionsDialog
+        sessionIds={archiving}
+        open
+        onOpenChange={(open) => !open && setArchiving(null)}
+        onReport={(r) => {
+          setReport(r)
+          setLatest("archive")
+        }}
+      />
+    ) : null}
     </>
   )
 }

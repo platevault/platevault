@@ -23,7 +23,10 @@ const REVIEW: LibraryCleanupReview = {
       group: "rejected_frames",
       items: [{ id: "frame-u1", files: [path("/Lights/U-1.fit"), path("/Spare/U-1.fit")], sizeBytes: 2000, kept: null }],
       sizeBytes: 2000,
-      refused: [{ id: "frame-u2", path: path("/Lights/U-2.fit"), reason: { code: "protected", detail: "pinned" } }],
+      refused: [
+        { id: "frame-u2", path: path("/Lights/U-2.fit"), reason: { code: "pinned_by_calibration", detail: "pinned" } },
+        { id: "frame-u3", path: path("/Lights/U-3.fit"), reason: { code: "in_project_view", detail: "View of M31" } },
+      ],
       preselected: false,
     },
     {
@@ -94,8 +97,9 @@ describe("Clean up library (STO-FR-18)", () => {
     expect(within(dialog).getByRole("table", { name: "Move 2 duplicate copies to Trash (2.0 KB)" })).toBeInTheDocument()
     expect(within(dialog).getByText("Keeps /Cold/C-1.fit")).toBeInTheDocument()
     // Refusals with their reasons.
-    const kept = within(dialog).getByRole("table", { name: "2 items stayed in place" })
-    expect(within(within(kept).getByText("/Lights/U-2.fit").closest("tr") as HTMLElement).getByText("Protected")).toBeInTheDocument()
+    const kept = within(dialog).getByRole("table", { name: "3 items stayed in place" })
+    expect(within(within(kept).getByText("/Lights/U-2.fit").closest("tr") as HTMLElement).getByText("Pinned by a session's calibration")).toBeInTheDocument()
+    expect(within(within(kept).getByText("/Lights/U-3.fit").closest("tr") as HTMLElement).getByText("In an open Project's View")).toBeInTheDocument()
     expect(within(kept).getByText("/Scratch/S-1.fit")).toBeInTheDocument()
     // Nothing is preselected, so Move to Trash waits.
     const move = within(dialog).getByRole("button", { name: "Move to Trash" })
@@ -126,36 +130,46 @@ describe("Clean up library (STO-FR-18)", () => {
     const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
     await user.click(within((await within(dialog).findByText("/Spare/C-2.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
     await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
-    expect(await within(dialog).findByText("The review changed. Check it again, then move.")).toBeInTheDocument()
+    expect(await within(dialog).findByText("Review changed")).toBeInTheDocument()
     await waitFor(() => expect(within(dialog).getByRole("button", { name: /^(Move to Trash|Retry)$/ })).toHaveAttribute("aria-disabled", "true"))
   })
 
-  it("sends the re-read review's digest after a refused one", async () => {
+  it("clears the ticks when the review changes, so a frame that gained a copy moves only once ticked again, at the new digest", async () => {
     let digest = "dg1"
-    const sent: string[] = []
+    const sent: unknown[] = []
+    // dg2 gives the same frame ID one more copy.
+    const grown = (review: LibraryCleanupReview): LibraryCleanupReview => ({
+      ...review,
+      groups: review.groups.map((g) => (g.group === "rejected_frames" ? { ...g, items: g.items.map((i) => ({ ...i, files: [...i.files, path("/Cold/U-1.fit")], sizeBytes: 3000 })) } : g)),
+    })
     mockIPC((command, args) => {
-      if (command === "library_cleanup_review") return { ...REVIEW, digest }
+      if (command === "library_cleanup_review") return digest === "dg1" ? REVIEW : { ...grown(REVIEW), digest }
       if (command === "library_cleanup") {
-        sent.push((args as { request: { digest: string } }).request.digest)
+        sent.push((args as { request: unknown }).request)
         if (digest === "dg1") {
           digest = "dg2"
           throw conflict
         }
-        return { moved: [path("/Spare/C-2.fit")], refused: [], partial: [], uncertain: [], unrecorded: [] } satisfies LibraryCleanupReport
+        return { moved: [path("/Lights/U-1.fit")], refused: [], partial: [], uncertain: [], unrecorded: [] } satisfies LibraryCleanupReport
       }
       return null
     })
     const user = renderDialog()
     const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
-    await user.click(within((await within(dialog).findByText("/Spare/C-2.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
+    await user.click(within((await within(dialog).findByText("/Lights/U-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
     await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
-    const again = await waitFor(() => {
-      const button = within(dialog).getByRole("button", { name: /^(Move to Trash|Retry)$/ })
-      expect(button).not.toHaveAttribute("aria-disabled", "true")
-      return button
-    })
-    await user.click(again)
-    await waitFor(() => expect(sent).toEqual(["dg1", "dg2"]))
+    // The new review is on screen, unticked: Retry waits for a fresh tick.
+    const row = within((await within(dialog).findByText("3 items")).closest("tr") as HTMLElement)
+    expect(row.getByRole("checkbox")).not.toBeChecked()
+    const button = () => within(dialog).getByRole("button", { name: /^(Move to Trash|Retry)$/ })
+    expect(button()).toHaveAttribute("aria-disabled", "true")
+    await user.click(row.getByRole("checkbox"))
+    await waitFor(() => expect(button()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(button())
+    await waitFor(() => expect(sent).toEqual([
+      { digest: "dg1", selected: [{ group: "rejected_frames", id: "frame-u1" }] },
+      { digest: "dg2", selected: [{ group: "rejected_frames", id: "frame-u1" }] },
+    ]))
   })
 
   it("reports each item that stayed with its outcome and reason", async () => {
@@ -163,10 +177,10 @@ describe("Clean up library (STO-FR-18)", () => {
       if (command === "library_cleanup_review") return REVIEW
       if (command === "library_cleanup")
         return {
-          moved: [path("/Lights/U-1.fit")],
-          refused: [],
+          moved: [path("/Lights/U-1.fit"), path("/Spare/C-2.fit")],
+          refused: [{ id: "frame-u3", path: path("/Lights/U-3.fit"), reason: { code: "in_project_view", detail: "" } }],
           partial: [{ id: "frame-u1", path: path("/Spare/U-1.fit"), reason: { code: "trash_failed", detail: "" } }],
-          uncertain: [],
+          uncertain: [{ id: "asset-c1", path: path("/Spare/C-1.fit"), reason: { code: "interrupted", detail: "" } }],
           unrecorded: [{ id: "asset-c2", path: path("/Spare/C-2.fit"), reason: { code: "interrupted", detail: "" } }],
         } satisfies LibraryCleanupReport
       return null
@@ -175,8 +189,12 @@ describe("Clean up library (STO-FR-18)", () => {
     const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
     await user.click(within((await within(dialog).findByText("/Lights/U-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
     await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
-    const table = await screen.findByRole("table", { name: "Moved 1 files to the Trash · 2 stayed" })
+    // A moved copy whose record failed is one move, not a stay; an unproven move is counted on its own.
+    const table = await screen.findByRole("table", { name: "Moved 2 files to the Trash · 2 stayed · 1 not proven" })
+    expect(within(table).getAllByText("/Spare/C-2.fit")).toHaveLength(1)
+    expect(within(within(table).getByText("/Spare/C-2.fit").closest("tr") as HTMLElement).getByText("Moved, not recorded")).toBeInTheDocument()
     expect(within(within(table).getByText("/Spare/U-1.fit").closest("tr") as HTMLElement).getByText(/^Other copies moved · /)).toBeInTheDocument()
-    expect(within(within(table).getByText("/Spare/C-2.fit").closest("tr") as HTMLElement).getByText(/^Moved, not recorded · /)).toBeInTheDocument()
+    expect(within(within(table).getByText("/Lights/U-3.fit").closest("tr") as HTMLElement).getByText("refused · In an open Project's View")).toBeInTheDocument()
+    expect(within(within(table).getByText("/Spare/C-1.fit").closest("tr") as HTMLElement).getByText(/^Location not proven · /)).toBeInTheDocument()
   })
 })

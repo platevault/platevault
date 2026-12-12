@@ -321,7 +321,7 @@ impl<'a> Facts<'a> {
             return Err((
                 Some(NativePath::from_path(path)),
                 ItemReason::new(
-                    ReasonCode::Protected,
+                    ReasonCode::PinnedByCalibration,
                     format!("{} is pinned by a session's calibration", path.display()),
                 ),
             ));
@@ -607,7 +607,7 @@ fn library_copy(
     };
     if let Some(projects) = in_open_views.get(&copy.id) {
         return refuse(
-            ReasonCode::Protected,
+            ReasonCode::InProjectView,
             format!("{} is in the View of {}", path.display(), projects.join(", ")),
         );
     }

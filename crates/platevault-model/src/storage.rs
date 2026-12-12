@@ -180,6 +180,10 @@ pub enum ReasonCode {
     /// A library frame, an original source, a file in `Output/` or a master
     /// `Processing/` offered: Clean up, Trash and Close never touch it.
     Protected,
+    /// A session's calibration pin names the copy (STO-FR-18).
+    PinnedByCalibration,
+    /// The View of an open Project links or copies the copy (STO-FR-18).
+    InProjectView,
 }
 
 impl ReasonCode {

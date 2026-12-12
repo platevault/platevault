@@ -299,7 +299,7 @@ async fn a_copy_an_open_project_view_places_is_refused() {
         .iter()
         .find(|r| r.id == Some(second.id))
         .unwrap_or_else(|| panic!("{offer:#?} {}", second.id));
-    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+    assert_eq!(refusal.reason.code, ReasonCode::InProjectView, "{refusal:?}");
     assert!(refusal.reason.detail.contains("NGC 7000"), "{refusal:?}");
 }
 
@@ -565,7 +565,7 @@ async fn a_pinned_unusable_calibration_frame_is_refused() {
         .iter()
         .find(|refusal| refusal.path == dark)
         .unwrap_or_else(|| panic!("the pinned dark is not reported refused: {offer:#?}"));
-    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+    assert_eq!(refusal.reason.code, ReasonCode::PinnedByCalibration, "{refusal:?}");
 }
 
 /// Finding 5: a frame's second copy failing to move after its first moved is
@@ -656,7 +656,7 @@ async fn a_hold_taken_during_execution_keeps_the_next_copy() {
     assert_eq!(report.moved.len(), 1, "{report:#?}");
     assert_eq!(report.refused.len(), 1, "{report:#?}");
     let kept = &report.refused[0];
-    assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
+    assert_eq!(kept.reason.code, ReasonCode::InProjectView, "{kept:?}");
     let held = world.library.catalog().asset(kept.id.unwrap()).await.unwrap();
     assert_ne!(held.availability, Availability::Trashed);
 }
@@ -712,7 +712,7 @@ async fn an_extra_copy_a_pin_names_is_refused_as_a_duplicate() {
     assert_eq!(offered, [extras[1].id], "{offer:#?}");
     let refusal = offer.refused.iter().find(|r| r.id == Some(extras[0].id));
     let refusal = refusal.unwrap_or_else(|| panic!("the pinned copy is not refused: {offer:#?}"));
-    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+    assert_eq!(refusal.reason.code, ReasonCode::PinnedByCalibration, "{refusal:?}");
     assert!(refusal.reason.detail.contains("calibration"), "{refusal:?}");
 }
 
@@ -768,7 +768,7 @@ async fn a_pin_taken_during_execution_keeps_the_next_copy_and_cannot_take_the_mo
     assert_eq!(report.moved.len(), 1, "{report:#?}");
     assert_eq!(report.refused.len(), 1, "{report:#?}");
     let kept = &report.refused[0];
-    assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
+    assert_eq!(kept.reason.code, ReasonCode::PinnedByCalibration, "{kept:?}");
     assert!(kept.reason.detail.contains("calibration pin"), "{kept:?}");
     let held = world.library.catalog().asset(kept.id.unwrap()).await.unwrap();
     assert_ne!(held.availability, Availability::Trashed);
@@ -1168,7 +1168,7 @@ async fn a_stale_hold_refusal_cannot_block_a_copy_another_driver_is_moving() {
             // A checked both copies while they were pending, at one revision.
             let checked = [(moving.seq, pending.revision), (pending.seq, pending.revision)];
             let refusal =
-                |_: u32, _: Uuid, holder: &str| ItemReason::new(ReasonCode::Protected, holder);
+                |_: u32, _: Uuid, code: ReasonCode, holder: &str| ItemReason::new(code, holder);
             let held = catalog
                 .reserve_cleanup_move(storage, &checked, &[pinned].into(), &refusal)
                 .await

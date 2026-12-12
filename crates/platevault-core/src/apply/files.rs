@@ -85,6 +85,8 @@ const fn diagnostic(code: ReasonCode) -> &'static str {
         ReasonCode::WriteFailed => "its entry couldn't be written",
         ReasonCode::Interrupted => "an interruption left a state the record can't prove",
         ReasonCode::Protected => "it is protected",
+        ReasonCode::PinnedByCalibration => "a session's calibration pins it",
+        ReasonCode::InProjectView => "an open Project's View holds it",
     }
 }
 

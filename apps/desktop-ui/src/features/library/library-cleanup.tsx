@@ -80,6 +80,12 @@ export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: b
   const read = useQuery({ ...libraryQuery("libraryCleanupReview"), enabled: open })
   const review = read.data
   const [ticked, setTicked] = useState<string[]>([])
+  // Ticks belong to the review they were made on: a new digest can give the same item other files, so it starts unticked.
+  const [tickedDigest, setTickedDigest] = useState<string | undefined>(undefined)
+  if (review?.digest !== tickedDigest) {
+    setTickedDigest(review?.digest)
+    setTicked([])
+  }
   // The digest the library refused: Move to Trash waits for a new review rather than sending it again.
   const [refusedDigest, setRefusedDigest] = useState<string | null>(null)
   const offers = new Map((review?.groups ?? []).map((g) => [g.group, g]))
@@ -171,21 +177,23 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
   const m = useMessages()
   if (!report) return null
   const row = (outcome: string) => (r: TrashRefusal) => ({ path: r.path.display, outcome: `${outcome} · ${reasonText(m, r.reason.code)}` })
+  // A move whose record the catalog refused is still a move: one row, worded unrecorded.
+  const unrecorded = new Set(report.unrecorded.map((r) => r.path.display))
   const rows = [
-    ...report.moved.map((p) => ({ path: p.display, outcome: m.wrapup_cleanup_outcome_trashed() })),
+    ...report.moved.map((p) => ({ path: p.display, outcome: unrecorded.has(p.display) ? m.library_cleanup_unrecorded() : m.wrapup_cleanup_outcome_trashed() })),
     ...report.refused.map(row(m.wrapup_refused())),
     ...report.partial.map(row(m.library_cleanup_partial())),
     ...report.uncertain.map(row(m.library_cleanup_uncertain())),
-    ...report.unrecorded.map(row(m.library_cleanup_unrecorded())),
   ]
-  const stayed = report.refused.length + report.partial.length + report.uncertain.length + report.unrecorded.length
+  const stayed = report.refused.length + report.partial.length
+  const unproven = report.uncertain.length
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
     { id: "outcome", header: m.dialog_col_status(), cell: (r) => r.outcome, sortValue: (r) => r.outcome, truncate: true },
   ]
-  const title = m.wrapup_trash_done({ moved: report.moved.length, refused: stayed })
+  const title = unproven > 0 ? m.library_cleanup_done_unproven({ moved: report.moved.length, refused: stayed, unproven }) : m.wrapup_trash_done({ moved: report.moved.length, refused: stayed })
   return {
-    tone: stayed > 0 ? "warning" : "info",
+    tone: stayed + unproven + unrecorded.size > 0 ? "warning" : "info",
     title,
     detail: <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => `${r.path}:${r.outcome}`} />,
     actions: <ActionButton action={{ id: "dismiss-cleanup-report", label: m.verb_close(), run: onDismiss }} />,

@@ -8587,8 +8587,11 @@
   "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
   "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la.",
   "library_cleanup_title": "Limpar biblioteca",
-  "library_cleanup_review_changed": "A revisão mudou. Verifique-a de novo e depois mova.",
+  "library_cleanup_review_changed": "Revisão alterada",
   "library_cleanup_partial": "Outras cópias movidas",
   "library_cleanup_uncertain": "Local não comprovado",
-  "library_cleanup_unrecorded": "Movido, não registrado"
+  "library_cleanup_unrecorded": "Movido, não registrado",
+  "library_cleanup_done_unproven": "{moved} arquivos movidos para a Lixeira · {refused} ficaram · {unproven} não comprovados",
+  "reason_pinned_by_calibration": "Fixado pela calibração de uma sessão",
+  "reason_in_project_view": "Na View de um Projeto aberto"
 }
