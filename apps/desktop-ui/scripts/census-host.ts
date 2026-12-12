@@ -34,7 +34,7 @@ const session = {
 }
 const LIBRARY_SESSION: LibrarySession_Serialize = {
   detail: {
-    summary: { session, locationIds: ["loc-1"], assetCount: 6, captureCount: 6, availability: "available", lastObservedAt: null, provisional: false, successors: [] },
+    summary: { session, locationIds: ["loc-1"], assetCount: 6, captureCount: 6, availability: "available", lastObservedAt: null, provisional: false, successors: [], duplicateCopies: 0, duplicateBytes: 0 },
     assets: [],
     members: [],
     associations: [],
