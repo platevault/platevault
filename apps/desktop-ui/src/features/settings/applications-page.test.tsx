@@ -183,6 +183,24 @@ describe("Settings › Applications", () => {
   )
 
   it(
+    "keeps both list headings, each with its own Retry, when both reads fail",
+    async () => {
+      mockIPC((command) => {
+        if (command === "prepare_profiles" || command === "prepare_profile_detect") throw refusal("persistence_failure")
+        return settingsHost(catalog()).handler(command, undefined)
+      })
+      renderAt("/settings/applications")
+      const profiles = await screen.findByRole("region", { name: "Profiles" })
+      const detected = await screen.findByRole("region", { name: "Detected" })
+      await waitFor(() => expect(within(profiles).getByRole("button", { name: "Retry" })).toBeInTheDocument())
+      await waitFor(() => expect(within(detected).getByRole("button", { name: "Retry" })).toBeInTheDocument())
+      expect(within(profiles).getByRole("heading", { name: "Profiles" })).toBeInTheDocument()
+      expect(within(detected).getByRole("heading", { name: "Detected" })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
     "names how each profile receives corrected values",
     async () => {
       const base = catalog().profiles[0]!
