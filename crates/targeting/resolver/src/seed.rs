@@ -451,7 +451,9 @@ pub async fn warm_from_canonical_target(
         // replaces the whole redb row; carry any dimensions the cache already
         // holds for this target so a warm restart never erases them. Look up
         // by OID, then fall back to the designation id, the same fallback the
-        // redb upsert uses to pick the row it replaces.
+        // redb upsert uses to pick the row it replaces. The fallback row must
+        // not name a different object: when both OIDs are known and differ
+        // (the designation was reassigned), carry no dimensions.
         let by_oid = match durable.simbad_oid {
             Some(oid) => cache.get_by_simbad_oid(oid).await?,
             None => None,
@@ -463,7 +465,10 @@ pub async fn warm_from_canonical_target(
                 namespace,
                 &durable.primary_designation,
             );
-            cache.get_by_id(id).await?
+            cache.get_by_id(id).await?.filter(|e| match (e.simbad_oid, durable.simbad_oid) {
+                (Some(cached), Some(want)) => cached == want,
+                _ => true,
+            })
         };
         let (galdim_majaxis_arcmin, galdim_minaxis_arcmin, galdim_angle_deg) = existing
             .map_or((None, None, None), |e| {
@@ -1062,5 +1067,56 @@ mod tests {
         assert_eq!(got.galdim_majaxis_arcmin, Some(199.53));
         assert_eq!(got.galdim_minaxis_arcmin, Some(70.79));
         assert_eq!(got.galdim_angle_deg, Some(35));
+    }
+
+    /// Collision: the redb row keyed by "M 31" now holds another object (OID
+    /// 111, renamed to NGC 224). Warming M 31 at OID 1575544 must not copy
+    /// that object's dimensions.
+    #[tokio::test]
+    async fn warm_from_canonical_target_ignores_dimensions_of_a_different_oid() {
+        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
+        db.migrate().await.expect("migrations");
+        let identity = crate::ResolvedIdentity {
+            simbad_oid: Some(1_575_544),
+            primary_designation: "M 31".to_owned(),
+            common_name: Some("Andromeda Galaxy".to_owned()),
+            object_type: ObjectType::Galaxy,
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![crate::ResolvedAlias::new("M 31", AliasKind::Designation)],
+            source: TargetSource::Resolved,
+        };
+        crate::cache::upsert_resolved(db.pool(), &identity).await.unwrap();
+
+        let store = Store::in_memory().unwrap();
+        let cache = store.cache();
+        let other = |designation: &str| simbad_resolver::ResolvedIdentity {
+            simbad_oid: Some(111),
+            primary_designation: designation.to_owned(),
+            common_name: None,
+            object_type: simbad_resolver::ObjectType::Galaxy,
+            otype_raw: "G".to_owned(),
+            galdim_majaxis_arcmin: Some(199.53),
+            galdim_minaxis_arcmin: Some(70.79),
+            galdim_angle_deg: Some(35),
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: Some(3.44),
+            aliases: vec![simbad_resolver::ResolvedAlias::new(
+                designation,
+                simbad_resolver::AliasKind::Designation,
+            )],
+            source: simbad_resolver::TargetSource::Resolved,
+        };
+        cache.upsert(&other("M 31"), &ns()).await.unwrap();
+        cache.upsert(&other("NGC 224"), &ns()).await.unwrap();
+
+        warm_from_canonical_target(&cache, db.pool(), &ns()).await.unwrap();
+
+        let got = cache.get_by_simbad_oid(1_575_544).await.unwrap().unwrap();
+        assert_eq!(got.galdim_majaxis_arcmin, None);
+        assert_eq!(got.galdim_minaxis_arcmin, None);
+        assert_eq!(got.galdim_angle_deg, None);
     }
 }
