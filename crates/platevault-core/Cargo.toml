@@ -79,7 +79,8 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-trash.workspace = true
+# NSFileManager trashItemAtURL, whose resulting URL names the entry it moved.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 
 [dev-dependencies]
 parking_lot = "0.12.5"

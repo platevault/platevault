@@ -507,15 +507,30 @@ pub(crate) fn in_place(source: &EntryEvidence) -> bool {
     let Ok(path) = source.path.to_path_buf() else {
         return false;
     };
-    rooted_check(source.root.as_ref(), &path, || match &source.kind {
-        EntryKind::File => inventory::probe_fingerprint(&path)
+    rooted_check(source.root.as_ref(), &path, || identity_holds(source, &path)).is_ok()
+}
+
+/// Whether the entry at `path`, wherever it now lies, is the reviewed one:
+/// its no-follow identity and, for a link, its target. On a volume without
+/// stable file IDs, identity alone cannot tell a same-sized replacement
+/// apart, so a file's reviewed SHA-256 is read again as well.
+pub(crate) fn reviewed_at(source: &EntryEvidence, path: &Path) -> bool {
+    identity_holds(source, path).is_ok()
+        && (source.fingerprint.identity.volume.file_ids_stable
+            || !matches!(source.kind, EntryKind::File)
+            || read_unchanged(path, &Expect::recorded(&source.fingerprint), |_| Ok(()))
+                .is_ok_and(|digest| Some(digest.as_str()) == source.sha256.as_deref()))
+}
+
+fn identity_holds(source: &EntryEvidence, path: &Path) -> Result<(), Check> {
+    match &source.kind {
+        EntryKind::File => inventory::probe_fingerprint(path)
             .ok()
             .filter(|observed| observed.equivalent(&source.fingerprint))
             .map(|_| ())
             .ok_or_else(|| Check::Changed(format!("{} is not the reviewed entry", path.display()))),
-        EntryKind::Link { target } => link_holds(&path, &source.fingerprint, target),
-    })
-    .is_ok()
+        EntryKind::Link { target } => link_holds(path, &source.fingerprint, target),
+    }
 }
 
 fn link_holds(

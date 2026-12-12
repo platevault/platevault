@@ -43,7 +43,7 @@ impl OsTrash for NoTrash {
         }
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, _reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         Err(format!("test Trash refuses {}", entry.display()))
     }
 }

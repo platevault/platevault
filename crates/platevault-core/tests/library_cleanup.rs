@@ -237,7 +237,11 @@ async fn a_copy_with_no_usable_trash_is_listed_refused() {
                 detail: "no Trash".into(),
             }
         }
-        fn move_to_trash(&self, _entry: &Path) -> Result<(), String> {
+        fn move_to_trash(
+            &self,
+            _entry: &Path,
+            _reviewed: &dyn Fn(&Path) -> bool,
+        ) -> Result<(), String> {
             Err("never".into())
         }
     }
@@ -381,7 +385,7 @@ impl OsTrash for HookTrash {
         self.inner.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n == self.hook_at {
             (self.hook)(entry);
@@ -389,7 +393,7 @@ impl OsTrash for HookTrash {
         if self.fail.contains(&n) {
             return Err("the OS Trash refused the move".into());
         }
-        self.inner.move_to_trash(entry)
+        self.inner.move_to_trash(entry, reviewed)
     }
 }
 

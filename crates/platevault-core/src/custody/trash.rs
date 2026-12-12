@@ -30,11 +30,16 @@ pub trait OsTrash: Send + Sync {
     /// Whether moving the entry at `entry` (of `size_bytes`) to the OS Trash
     /// keeps it restorable. An OS action that deletes immediately is unsupported.
     fn support(&self, entry: &Path, size_bytes: u64) -> TrashSupport;
-    /// Move the entry itself, never a link's target, to the OS Trash.
+    /// Move the entry itself, never a link's target, to the OS Trash, and
+    /// only while it is the reviewed entry: `reviewed` says whether the entry
+    /// at a path is. The adapter checks the entry it actually moved, at its
+    /// place in the Trash, and when that is not the reviewed entry (another
+    /// entry took the path after the last check) it puts it back and refuses.
     ///
     /// # Errors
-    /// The OS refusal; the entry must then still be in place.
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String>;
+    /// The OS refusal or an entry that is not the reviewed one; the entry
+    /// must then still be in place.
+    fn move_to_trash(&self, entry: &Path, reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String>;
 }
 
 /// The host operating system's Trash.
@@ -65,8 +70,8 @@ impl OsTrash for SystemTrash {
         platform::support(self, entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        platform::move_entry(self, entry)
+    fn move_to_trash(&self, entry: &Path, reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+        platform::move_entry(self, entry, reviewed)
     }
 }
 
@@ -115,13 +120,24 @@ pub(crate) fn retire(
     if let Err(reason) = super::verify_source(source) {
         return Retirement::Blocked(reason);
     }
-    let refused = trash.move_to_trash(&path).err();
+    // The adapter re-checks identity on the entry it moves, so an entry that
+    // took the path after the check above is put back, never trashed.
+    let swapped = std::cell::Cell::new(false);
+    let reviewed = |at: &Path| {
+        let holds = super::reviewed_at(source, at);
+        swapped.set(swapped.get() || !holds);
+        holds
+    };
+    let refused = trash.move_to_trash(&path, &reviewed).err();
     let gone = matches!(
         std::fs::symlink_metadata(&path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound
     );
     match (refused, gone) {
         (None, true) => Retirement::Moved,
+        (Some(refusal), false) if swapped.get() => {
+            Retirement::Blocked(ItemReason::new(ReasonCode::SourceDrift, refusal))
+        }
         (Some(refusal), false) if super::in_place(source) => Retirement::Blocked(ItemReason::new(
             ReasonCode::TrashFailed,
             format!("the OS Trash refused: {refusal}"),
@@ -143,6 +159,30 @@ pub(crate) fn retire(
 
 fn unsupported(reason: TrashUnsupported, detail: impl Into<String>) -> TrashSupport {
     TrashSupport::Unsupported { reason, detail: detail.into() }
+}
+
+/// Return an entry that was not the reviewed one from the Trash to `entry`,
+/// never over another entry, and refuse the move.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn put_back(moved: &Path, entry: &Path) -> Result<(), String> {
+    let back = rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        moved,
+        rustix::fs::CWD,
+        entry,
+        rustix::fs::RenameFlags::NOREPLACE,
+    );
+    match back {
+        Ok(()) => {
+            Err(format!("another entry took {} before it moved; it was put back", entry.display()))
+        }
+        Err(error) => Err(format!(
+            "another entry took {} before it moved; it could not be put back ({error}) and is \
+             in the Trash at {}",
+            entry.display(),
+            moved.display()
+        )),
+    }
 }
 
 // ── macOS ─────────────────────────────────────────────────────────────────────
@@ -204,13 +244,35 @@ mod platform {
         }
     }
 
-    pub(super) fn move_entry(_trash: &SystemTrash, entry: &Path) -> Result<(), String> {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    pub(super) fn move_entry(
+        _trash: &SystemTrash,
+        entry: &Path,
+        reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), String> {
+        use objc2_foundation::{NSFileManager, NSString, NSURL};
+        // APFS and HFS+ names are UTF-8; any other name is refused, not guessed.
+        let text =
+            entry.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", entry.display()))?;
+        if !reviewed(entry) {
+            return Err(format!("{} is not the reviewed entry", entry.display()));
+        }
         // NSFileManager moves the entry itself and fails where a volume has no
         // Trash; the Finder method could prompt or delete immediately instead.
-        let mut context = trash::TrashContext::new();
-        context.set_delete_method(DeleteMethod::NsFileManager);
-        context.delete(entry).map_err(|error| error.to_string())
+        let url = NSURL::fileURLWithPath(&NSString::from_str(text));
+        let mut resulting = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
+            .map_err(|error| error.to_string())?;
+        let moved = resulting
+            .and_then(|url| url.path())
+            .map(|path| std::path::PathBuf::from(path.to_string()))
+            .ok_or_else(|| format!("the OS Trash did not say where {} went", entry.display()))?;
+        // The move is by path: check the entry it took, and put back one that
+        // took the path after the check above.
+        if reviewed(&moved) {
+            return Ok(());
+        }
+        super::put_back(&moved, entry)
     }
 }
 
@@ -258,7 +320,11 @@ mod platform {
         }
     }
 
-    pub(super) fn move_entry(system: &SystemTrash, entry: &Path) -> Result<(), String> {
+    pub(super) fn move_entry(
+        system: &SystemTrash,
+        entry: &Path,
+        reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), String> {
         let (source, trash) = locate(system, entry).map_err(|refusal| match refusal {
             TrashSupport::Unsupported { detail, .. } => detail,
             TrashSupport::Supported => "no Trash folder".into(),
@@ -316,6 +382,10 @@ mod platform {
                 return Err(format!("{}: {error}", info_path.display()));
             }
             let destination = files.join(&stem);
+            if !reviewed(&source) {
+                let _ = fs::remove_file(&info_path);
+                return Err(format!("{} is not the reviewed entry", source.display()));
+            }
             match rustix::fs::renameat_with(
                 rustix::fs::CWD,
                 &source,
@@ -324,9 +394,20 @@ mod platform {
                 rustix::fs::RenameFlags::NOREPLACE,
             ) {
                 Ok(()) => {
+                    // The rename is by path: check the entry it took, and put
+                    // back one that took the path after the check above.
+                    let outcome = if reviewed(&destination) {
+                        Ok(())
+                    } else {
+                        let back = super::put_back(&destination, &source);
+                        if fs::symlink_metadata(&destination).is_err() {
+                            let _ = fs::remove_file(&info_path);
+                        }
+                        back
+                    };
                     let _ = sync_folder(&files);
                     let _ = sync_folder(source.parent().unwrap_or_else(|| Path::new("/")));
-                    return Ok(());
+                    return outcome;
                 }
                 Err(rustix::io::Errno::EXIST) => {
                     let _ = fs::remove_file(&info_path);
@@ -589,7 +670,11 @@ mod platform {
         }
     }
 
-    pub(super) fn move_entry(_trash: &SystemTrash, entry: &Path) -> Result<(), String> {
+    pub(super) fn move_entry(
+        _trash: &SystemTrash,
+        entry: &Path,
+        _reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), String> {
         // No fallback: an unqualified Recycle Bin is never asked to move anything.
         Err(format!("{} stays in place: the Recycle Bin is not qualified yet", entry.display()))
     }
@@ -727,7 +812,11 @@ mod platform {
         unsupported(TrashUnsupported::NoTrash, "no OS Trash adapter exists for this platform")
     }
 
-    pub(super) fn move_entry(_trash: &SystemTrash, _entry: &Path) -> Result<(), String> {
+    pub(super) fn move_entry(
+        _trash: &SystemTrash,
+        _entry: &Path,
+        _reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), String> {
         Err("no OS Trash adapter exists for this platform".into())
     }
 }
@@ -868,7 +957,7 @@ mod tests {
         let trash = SystemTrash::with_data_home(data_home.clone());
 
         assert_eq!(reason(&trash.support(&entry, 5)), None);
-        trash.move_to_trash(&entry).unwrap();
+        trash.move_to_trash(&entry, &|_| true).unwrap();
 
         let home = data_home.join("Trash");
         for folder in [data_home, home.clone(), home.join("files"), home.join("info")] {
@@ -880,5 +969,101 @@ mod tests {
         let record = std::fs::read_to_string(home.join("info/light_001.fits.trashinfo")).unwrap();
         let path = trashinfo_path(entry.as_os_str().as_bytes());
         assert!(record.starts_with(&format!("[Trash Info]\nPath={path}\n")), "{record}");
+    }
+
+    /// A reviewed frame and a same-sized stranger that can take its path.
+    #[cfg(target_os = "linux")]
+    fn swap_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, EntryEvidence)
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let entry = root.join("light_001.fits");
+        std::fs::write(&entry, b"frame").unwrap();
+        let reviewed = super::super::observe(&entry, None).unwrap();
+        let stranger = root.join("stranger.fits");
+        std::fs::write(&stranger, b"other").unwrap();
+        (temp, entry, stranger, reviewed)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn trashed(root: &Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(root.join("share/Trash/files"))
+            .map(|dir| dir.map(|item| item.unwrap().file_name()).collect())
+            .unwrap_or_default()
+    }
+
+    /// An entry that takes the path after the last identity check, as the
+    /// rename runs, is put back and the move refused: the Trash never keeps
+    /// an entry that is not the reviewed one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_move_puts_back_an_entry_swapped_in_after_the_check() {
+        let (temp, entry, stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = SystemTrash::with_data_home(root.join("share"));
+        let checks = std::cell::Cell::new(0);
+        let reviewed = |at: &Path| {
+            let holds = super::super::reviewed_at(&source, at);
+            if checks.replace(checks.get() + 1) == 0 {
+                // The last check passes; another program then swaps the path.
+                std::fs::rename(&stranger, &entry).unwrap();
+            }
+            holds
+        };
+
+        let refusal = trash.move_to_trash(&entry, &reviewed).unwrap_err();
+
+        assert!(refusal.contains("put back"), "{refusal}");
+        assert_eq!(std::fs::read(&entry).unwrap(), b"other", "the stranger is back at its path");
+        assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
+        assert_eq!(
+            std::fs::read_dir(root.join("share/Trash/info")).unwrap().count(),
+            0,
+            "no Trash record is left for the put-back entry"
+        );
+    }
+
+    /// A trash that lets another entry take the path between retire's
+    /// checks and its own move.
+    #[cfg(target_os = "linux")]
+    struct SwappedFirst {
+        inner: SystemTrash,
+        stranger: std::path::PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl OsTrash for SwappedFirst {
+        fn support(&self, entry: &Path, size_bytes: u64) -> TrashSupport {
+            self.inner.support(entry, size_bytes)
+        }
+
+        fn move_to_trash(
+            &self,
+            entry: &Path,
+            reviewed: &dyn Fn(&Path) -> bool,
+        ) -> Result<(), String> {
+            std::fs::rename(&self.stranger, entry).unwrap();
+            self.inner.move_to_trash(entry, reviewed)
+        }
+    }
+
+    /// Retire acts on the checked identity, not on whatever the path holds
+    /// when the move runs: a swapped-in entry stays and the item reports drift.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retire_never_trashes_an_entry_swapped_in_after_the_checks() {
+        let (temp, entry, stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash =
+            SwappedFirst { inner: SystemTrash::with_data_home(root.join("share")), stranger };
+
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+
+        let Retirement::Blocked(reason) = outcome else {
+            panic!("the swapped-in entry must block the item");
+        };
+        assert_eq!(reason.code, ReasonCode::SourceDrift, "{}", reason.detail);
+        assert_eq!(std::fs::read(&entry).unwrap(), b"other");
+        assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
     }
 }

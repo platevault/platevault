@@ -197,4 +197,27 @@ describe("Clean up library (STO-FR-18)", () => {
     expect(within(within(table).getByText("/Lights/U-3.fit").closest("tr") as HTMLElement).getByText("refused · In an open Project's View")).toBeInTheDocument()
     expect(within(within(table).getByText("/Spare/C-1.fit").closest("tr") as HTMLElement).getByText(/^Location not proven · /)).toBeInTheDocument()
   })
+
+  it("tells apart two moved files whose names display alike, and marks only the unrecorded one", async () => {
+    const lossy = (byte: number): NativePathWire => ({ encoding: "unix-bytes", payload: [47, byte], display: "/\uFFFD" })
+    mockIPC((command) => {
+      if (command === "library_cleanup_review") return REVIEW
+      if (command === "library_cleanup")
+        return {
+          moved: [lossy(255), lossy(254)],
+          refused: [],
+          partial: [],
+          uncertain: [],
+          unrecorded: [{ id: "asset-c2", path: lossy(255), reason: { code: "interrupted", detail: "" } }],
+        } satisfies LibraryCleanupReport
+      return null
+    })
+    const user = renderDialog()
+    const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
+    await user.click(within((await within(dialog).findByText("/Lights/U-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
+    const table = await screen.findByRole("table", { name: "Moved 2 files to the Trash · 0 stayed" })
+    expect(within(table).getAllByText("/\uFFFD")).toHaveLength(2)
+    expect(within(table).getAllByText("Moved, not recorded")).toHaveLength(1)
+  })
 })

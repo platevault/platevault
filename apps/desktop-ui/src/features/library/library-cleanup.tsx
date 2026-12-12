@@ -16,7 +16,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Fragment, useState } from "react"
-import { type ActionResult, library, type LibraryCleanupPick, type LibraryCleanupReport, type TrashCandidate, type TrashGroup, type TrashGroupOffer, type TrashRefusal } from "@/api/ipc"
+import { type ActionResult, library, type LibraryCleanupPick, type LibraryCleanupReport, type NativePathWire, type TrashCandidate, type TrashGroup, type TrashGroupOffer, type TrashRefusal } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -172,15 +172,19 @@ export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: b
   )
 }
 
+/** A path's identity: its native encoding and bytes, which tell apart paths that display alike. */
+const pathKey = (path: NativePathWire) => `${path.encoding}:${path.payload.join(",")}`
+
 /** A settled library clean-up as the Sessions page's notice: what moved, and each item that stayed with why. */
 export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss: () => void): PageNotice | null {
   const m = useMessages()
   if (!report) return null
-  const row = (outcome: string) => (r: TrashRefusal) => ({ path: r.path.display, outcome: `${outcome} · ${reasonText(m, r.reason.code)}` })
+  const row = (outcome: string) => (r: TrashRefusal) => ({ key: pathKey(r.path), path: r.path.display, outcome: `${outcome} · ${reasonText(m, r.reason.code)}` })
   // A move whose record the catalog refused is still a move: one row, worded unrecorded.
-  const unrecorded = new Set(report.unrecorded.map((r) => r.path.display))
+  // Matched by native bytes: display text is lossy, so two files can display alike.
+  const unrecorded = new Set(report.unrecorded.map((r) => pathKey(r.path)))
   const rows = [
-    ...report.moved.map((p) => ({ path: p.display, outcome: unrecorded.has(p.display) ? m.library_cleanup_unrecorded() : m.wrapup_cleanup_outcome_trashed() })),
+    ...report.moved.map((p) => ({ key: pathKey(p), path: p.display, outcome: unrecorded.has(pathKey(p)) ? m.library_cleanup_unrecorded() : m.wrapup_cleanup_outcome_trashed() })),
     ...report.refused.map(row(m.wrapup_refused())),
     ...report.partial.map(row(m.library_cleanup_partial())),
     ...report.uncertain.map(row(m.library_cleanup_uncertain())),
@@ -195,7 +199,7 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
   return {
     tone: stayed + unproven + unrecorded.size > 0 ? "warning" : "info",
     title,
-    detail: <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => `${r.path}:${r.outcome}`} />,
+    detail: <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => `${r.key}:${r.outcome}`} />,
     actions: <ActionButton action={{ id: "dismiss-cleanup-report", label: m.verb_close(), run: onDismiss }} />,
   }
 }
