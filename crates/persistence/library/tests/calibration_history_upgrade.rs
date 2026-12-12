@@ -129,3 +129,69 @@ async fn a_history_without_the_actor_keeps_its_saved_row_as_legacy() {
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
     assert_eq!(state(&fx.db).await.2, ["legacy"]);
 }
+
+/// The history table as #2354 created it at fe58c0c97: the actor column with
+/// the check that predates "unknown", one saved "user" row.
+const HISTORY_WITH_NARROW_ACTOR: &str = "
+CREATE TABLE session_calibration_history (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+    before_pin TEXT NOT NULL,
+    after_pin TEXT NOT NULL,
+    actor TEXT NOT NULL CHECK (actor IN ('user', 'system')),
+    recorded_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX session_calibration_history_session
+    ON session_calibration_history (session_id, sequence);
+CREATE TRIGGER session_calibration_history_kept
+BEFORE UPDATE ON session_calibration_history
+BEGIN SELECT RAISE(ABORT, 'calibration history is never rewritten'); END;
+INSERT INTO session_calibration_history
+    (session_id, kind, before_pin, after_pin, actor, recorded_at)
+VALUES ('00000000-0000-0000-0000-000000000001', 'dark', '\"unresolved\"', '\"pinned\"',
+    'user', '2026-12-01T00:00:00Z');
+";
+
+#[tokio::test]
+async fn a_history_with_the_narrow_actor_check_takes_a_direct_pin_change() {
+    let fx = Fixture::new();
+    create(&fx.db, &[FIXTURES[1].1, HISTORY_WITH_NARROW_ACTOR]).await;
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+
+    let mut conn = raw(&fx.db).await;
+    sqlx::raw_sql("PRAGMA foreign_keys = OFF").execute(&mut conn).await.unwrap();
+    let session = "00000000-0000-0000-0000-000000000002";
+    sqlx::query(
+        "INSERT INTO session_calibration (session_id, generation, matching_pending, updated_at) \
+         VALUES (?1, 1, 0, '2026-12-02T00:00:00Z')",
+    )
+    .bind(session)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE session_calibration_kinds SET state = 'declined', \
+         pin = '{\"state\":\"declined\",\"origin\":\"user\"}' \
+         WHERE session_id = ?1 AND kind = 'dark'",
+    )
+    .bind(session)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT sequence, session_id, actor FROM session_calibration_history ORDER BY sequence",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(
+        rows,
+        [
+            (1, "00000000-0000-0000-0000-000000000001".to_string(), "user".to_string()),
+            (2, session.to_string(), "unknown".to_string()),
+        ],
+        "the saved row is unchanged and the direct change adds one unknown row"
+    );
+}

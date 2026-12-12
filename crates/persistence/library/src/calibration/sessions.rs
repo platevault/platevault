@@ -1603,12 +1603,50 @@ pub async fn upgrade_history_actor(conn: &mut SqliteConnection) -> Result<()> {
         sqlx::query_scalar("SELECT name FROM pragma_table_info('session_calibration_history')")
             .fetch_all(&mut *conn)
             .await?;
-    if columns.is_empty() || columns.iter().any(|name| name == "actor") {
+    if columns.is_empty() {
         return Ok(());
+    }
+    if columns.iter().any(|name| name == "actor") {
+        return widen_actor_check(conn).await;
     }
     sqlx::query(
         "ALTER TABLE session_calibration_history ADD COLUMN actor TEXT NOT NULL \
          DEFAULT 'legacy' CHECK (actor IN ('user', 'system', 'legacy', 'unknown'))",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// A history table whose `actor` check predates "unknown" and "legacy"
+/// (#2354 at fe58c0c97) is rebuilt with the wider check, every row kept with
+/// its sequence, pins and actor; the schema recreates the index and triggers
+/// the drop removed. A table with the wider check is left as it is.
+async fn widen_actor_check(conn: &mut SqliteConnection) -> Result<()> {
+    let ddl: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_calibration_history'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if ddl.contains("'unknown'") {
+        return Ok(());
+    }
+    sqlx::raw_sql(
+        "CREATE TABLE session_calibration_history_widened (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+            before_pin TEXT NOT NULL,
+            after_pin TEXT NOT NULL,
+            actor TEXT NOT NULL CHECK (actor IN ('user', 'system', 'legacy', 'unknown')),
+            recorded_at TEXT NOT NULL
+        ) STRICT;
+        INSERT INTO session_calibration_history_widened
+            (sequence, session_id, kind, before_pin, after_pin, actor, recorded_at)
+            SELECT sequence, session_id, kind, before_pin, after_pin, actor, recorded_at
+            FROM session_calibration_history ORDER BY sequence;
+        DROP TABLE session_calibration_history;
+        ALTER TABLE session_calibration_history_widened RENAME TO session_calibration_history;",
     )
     .execute(&mut *conn)
     .await?;
