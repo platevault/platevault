@@ -357,8 +357,8 @@ fn lit<'a>(
 struct SessionFolders {
     group: Option<String>,
     night: String,
-    /// The flat folder's name: the light folder's without the exposure.
-    flat: Option<String>,
+    /// The light folder's filter part, which keys a Siril set.
+    filter: Option<String>,
     lights: PathBuf,
     flats: PathBuf,
     darks: (PathBuf, Placed),
@@ -400,7 +400,7 @@ fn session_folders(
         all.push(SessionFolders {
             group: group_folder,
             night,
-            flat: names.flat_folder(settings),
+            filter: names.filter(settings),
             lights,
             flats,
             darks: calibration(&dark_per_night, "Darks"),
@@ -434,12 +434,12 @@ pub struct SirilLink {
 }
 
 /// Siril's working sets (PREP-FR-17, PREP-AC-37): one per group and
-/// filter, with every exposure of its lights, and per night when the group
-/// and filter span several night folders, since each night has its own
-/// flats. A set is named by its group folder, then its night folder when
-/// needed, then its flat folder's name. Each calibration kind takes the pin
-/// of the set's first session that pins one, so a set mixing exposures
-/// takes the darks of one exposure. Kinds no session of the set pins are
+/// filter, with every exposure, gain and offset of its lights, and per night
+/// when the group and filter span several night folders, since each night
+/// has its own flats. A set is named by its group folder, then its night
+/// folder when needed, then its filter. Each calibration kind takes the pin
+/// of the set's first session that pins one, so a set mixing exposures or
+/// gains takes the darks and flats of one of them. Kinds no session of the set pins are
 /// left out; the installer links only files the applied View holds.
 ///
 /// # Errors
@@ -453,18 +453,18 @@ pub fn siril_sets(
     let mut nights: BTreeMap<(Option<&str>, Option<&str>), BTreeSet<&str>> = BTreeMap::new();
     for folders in &folders {
         nights
-            .entry((folders.group.as_deref(), folders.flat.as_deref()))
+            .entry((folders.group.as_deref(), folders.filter.as_deref()))
             .or_default()
             .insert(folders.night.as_str());
     }
     let mut sets: BTreeMap<String, SirilSet> = BTreeMap::new();
     for ((_, session, _), folders) in lit.iter().zip(&folders) {
-        let several = nights[&(folders.group.as_deref(), folders.flat.as_deref())].len() > 1;
+        let several = nights[&(folders.group.as_deref(), folders.filter.as_deref())].len() > 1;
         let mut parts: Vec<&str> = folders.group.iter().map(String::as_str).collect();
         if several {
             parts.push(&folders.night);
         }
-        parts.push(folders.flat.as_deref().unwrap_or("Lights"));
+        parts.push(folders.filter.as_deref().unwrap_or("Lights"));
         let key = parts.join("_");
         let set = sets
             .entry(key.clone())
@@ -1110,5 +1110,33 @@ mod tests {
         );
         let darks = found[0].1.iter().filter(|(kind, _)| *kind == "darks").count();
         assert_eq!(darks, 1, "the darks of one exposure: {found:#?}");
+    }
+
+    /// Review of PR 2242b, finding 2: gain and offset name View folders,
+    /// not Siril sets, so Ha lights at two gains in one group still give one
+    /// set with both lights and the darks of one of them.
+    #[test]
+    fn siril_takes_every_gain_of_a_filter_in_one_set() {
+        let night = date!(2026 - 10 - 14);
+        let long = session(1, night, &[10], raw(5, &[50], night), raw(70, &[700], night));
+        let mut short = session(2, night, &[11], raw(6, &[60], night), raw(71, &[710], night));
+        short.meta = CaptureMetadata { gain: Some(200.0), ..meta("Ha", 60.0, "ASI2600MM") };
+        let layout = layout(vec![("RedCat", vec![long, short])]);
+        let found = sets(&layout);
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Ha"], "{found:#?}");
+        let lights: Vec<&str> = found[0]
+            .1
+            .iter()
+            .filter(|(kind, _)| *kind == "lights")
+            .map(|(_, folder)| folder.as_str())
+            .collect();
+        assert_eq!(
+            lights,
+            ["NIGHT_2026-10-14/Lights/Ha_GAIN_100_300s", "NIGHT_2026-10-14/Lights/Ha_GAIN_200_60s"],
+            "{found:#?}"
+        );
+        let darks = found[0].1.iter().filter(|(kind, _)| *kind == "darks").count();
+        assert_eq!(darks, 1, "the darks of one setting: {found:#?}");
     }
 }

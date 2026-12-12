@@ -367,8 +367,8 @@ mod tests {
     }
 
     /// PREP-FR-17: Siril follows a set's links, and its output stays in the
-    /// set, never in `View/`, with one set holding both exposures of a
-    /// filter. On the folder-link layout (bafa93ea) this failed: `..` from
+    /// set, never in `View/`, with one set holding both exposures and
+    /// gains of a filter. On the folder-link layout (bafa93ea) this failed: `..` from
     /// inside `lights/` was the View folder. Needs `siril-cli` on PATH (with
     /// a display, such as `xvfb-run -a`), so it runs only when asked:
     /// `cargo test -p platevault_core --lib -- --ignored siril_follows`.
@@ -379,7 +379,7 @@ mod tests {
         let project = dir.path().join("NGC 7000");
         let night = "NIGHT_2026-10-14/Lights";
         let mut held = Vec::new();
-        for (exposure, value) in [("Ha_300s", 300), ("Ha_60s", 60)] {
+        for (exposure, value) in [("Ha_GAIN_100_300s", 300), ("Ha_GAIN_200_60s", 60)] {
             let folder = Path::new(night).join(exposure);
             fs::create_dir_all(project.join(VIEW_FOLDER).join(&folder)).unwrap();
             fs::write(project.join(VIEW_FOLDER).join(&folder).join("light_001.fits"), fits(value))
@@ -388,12 +388,16 @@ mod tests {
         }
         let before = tree(&project.join(VIEW_FOLDER));
         let lights = [
-            ("lights", "NIGHT_2026-10-14/Lights/Ha_300s"),
-            ("lights", "NIGHT_2026-10-14/Lights/Ha_60s"),
+            ("lights", "NIGHT_2026-10-14/Lights/Ha_GAIN_100_300s"),
+            ("lights", "NIGHT_2026-10-14/Lights/Ha_GAIN_200_60s"),
         ];
         install(&project, &[set("Ha", &lights)], &held).unwrap();
         let folder = root(&project).join("Ha");
-        assert_eq!(fs::read_dir(folder.join("lights")).unwrap().count(), 2, "both exposures");
+        assert_eq!(
+            fs::read_dir(folder.join("lights")).unwrap().count(),
+            2,
+            "both exposures and gains"
+        );
         // Siril's own preprocessing steps: convert from `lights/` into a
         // sibling folder, then stack from there.
         fs::write(
