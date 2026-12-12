@@ -28,6 +28,7 @@
  * archive shows above the tabs with Stop, and the next start resumes it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import { Square } from "lucide-react"
 import { Fragment, type ReactNode, useEffect, useState } from "react"
 import {
@@ -638,7 +639,18 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
       />
       {/* shortcut: the library always retires originals to the OS Trash; a keep option waits on astro_plan-zi72k.1. */}
       <SelectField label={m.wrapup_originals()} value="trash" options={[{ value: "trash", label: m.common_move_to_trash() }]} onChange={() => undefined} disabled />
-      {review ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
+      {destinations.length === 0 && locations.data ? (
+        <Notice
+          tone="warning"
+          title={m.wrapup_no_location_explain()}
+          actions={
+            <Link to="/settings/locations" className="text-sm underline underline-offset-2">
+              {m.wrapup_add_location()}
+            </Link>
+          }
+        />
+      ) : null}
+      {review && !offline && review.destinationCheck.identityMatches !== null ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {chosen !== "" ? (
         <Reviewed read={read}>

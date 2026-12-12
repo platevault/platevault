@@ -8423,6 +8423,8 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
   "wrapup_destination_not_online": "não está conectado",
+  "wrapup_no_location_explain": "O arquivamento precisa de um local para os arquivos. Adicione um local de arquivo ou feche sem arquivar.",
+  "wrapup_add_location": "Adicionar um local",
   "wrapup_volume": "Volume",
   "wrapup_volume_identity": "Identidade do volume",
   "wrapup_identity_matches": "Confere",
