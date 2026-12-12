@@ -5596,6 +5596,8 @@
   "stepflow_close_project": "Fechar projeto",
   "stepflow_close_project_title": "Fechar {name}?",
   "stepflow_finish_review": "Concluir revisão",
+  "stepflow_reopen_review": "Reabrir revisão",
+  "session_reopen_review_first": "Reabra a revisão antes",
   "stepflow_import": "Importar",
   "stepflow_finished_on": "Concluído em {date}",
   "stepflow_finish_calibration": "Concluir calibração",
