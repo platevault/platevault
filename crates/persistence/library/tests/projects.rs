@@ -232,6 +232,7 @@ async fn world() -> World {
     let session = world.session(RC_OIII).await;
     let assets = world.catalog.session(session.id).await.unwrap().assets;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -482,6 +483,7 @@ async fn agreeing_target_evidence_makes_a_project_candidate() {
     );
     let assets = catalog.session(oiii.id).await.unwrap().assets;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: oiii.id,
         grouping_revision: oiii.grouping_revision,
         kind: AssociationKind::Target,
@@ -489,7 +491,7 @@ async fn agreeing_target_evidence_makes_a_project_candidate() {
         subject_id: Some(world.ngc7000.candidate.id),
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assets.iter().map(|a| (a.id, a.fingerprint.clone())).collect(),

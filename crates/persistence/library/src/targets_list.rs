@@ -11,17 +11,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use platevault_model::{
-    counts_as_confirmed, validate_preset_name, AssociationState, Availability, ChannelIntegration,
-    EvidenceItem, LibraryError, MyTargetMarks, PresetFilters, ProjectBadge, Revision, SavedPreset,
-    TargetActivity, TargetCandidate, TargetsSearchAction,
+    validate_preset_name, Availability, ChannelIntegration, LibraryError, MyTargetMarks,
+    PresetFilters, ProjectBadge, Revision, SavedPreset, TargetActivity, TargetCandidate,
+    TargetsSearchAction,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
+use super::admission;
 use super::{
-    conflict, current_member_assets, db_revision, from_json, from_text, load_target, next_counter,
-    now, parse_uuid, require_revision, revision, to_json, upsert_target, validate_target, Catalog,
+    conflict, current_member_assets, db_revision, from_json, load_target, next_counter, now,
+    parse_uuid, require_revision, revision, to_json, upsert_target, validate_target, Catalog,
     Result,
 };
 
@@ -83,12 +84,15 @@ impl Catalog {
                 }
                 Err(error) => return Err(error),
             };
+            // No early `return`: it would leave `write_txn!` before its commit
+            // and roll back a restored Target.
             let marks = my_target_marks_in(conn).await?;
             if marks.contains(candidate.id) {
-                return Ok(TargetsSearchAction::Open { target: record });
+                Ok(TargetsSearchAction::Open { target: record })
+            } else {
+                insert_favourite(conn, candidate.id).await?;
+                Ok(TargetsSearchAction::Added { target: record })
             }
-            insert_favourite(conn, candidate.id).await?;
-            Ok(TargetsSearchAction::Added { target: record })
         })
     }
 
@@ -103,23 +107,13 @@ impl Catalog {
     pub async fn target_activity(&self) -> Result<BTreeMap<Uuid, TargetActivity>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let rows = sqlx::query(
-            "SELECT ta.target_id, s.id AS session_id, ta.state, ta.evidence FROM associations ta \
-             JOIN sessions s ON s.id = ta.session_id AND s.superseded_by IS NULL \
-             WHERE ta.kind = 'target' AND ta.target_id IS NOT NULL \
-             ORDER BY ta.target_id, s.id",
-        )
-        .fetch_all(&mut *snapshot)
-        .await?;
+        let targets = admission::CurrentTargets::read(&mut snapshot).await?;
+        let resolved = admission::current_session_targets(&mut snapshot, &targets).await?;
+        let mut by_target: Vec<(Uuid, Uuid)> =
+            resolved.into_iter().map(|(session, target)| (target, session)).collect();
+        by_target.sort_unstable();
         let mut totals: BTreeMap<Uuid, Tally> = BTreeMap::new();
-        for row in &rows {
-            let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-            let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
-            if !counts_as_confirmed(&state, &evidence) {
-                continue;
-            }
-            let target = parse_uuid(&row.try_get::<String, _>("target_id")?)?;
-            let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        for (target, session) in by_target {
             let assets = current_member_assets(&mut snapshot, session).await?;
             if assets.is_empty() {
                 continue;
@@ -263,23 +257,19 @@ pub async fn my_target_marks_in(conn: &mut SqliteConnection) -> Result<MyTargetM
         sqlx::query_scalar("SELECT target_id FROM target_favourites ORDER BY target_id")
             .fetch_all(&mut *conn)
             .await?;
-    let session_rows = sqlx::query(
-        "SELECT a.target_id, a.state, a.evidence FROM associations a \
-         JOIN sessions s ON s.id = a.session_id AND s.superseded_by IS NULL \
-         WHERE a.kind = 'target' AND a.target_id IS NOT NULL \
-         AND EXISTS (SELECT 1 FROM live_assets la WHERE la.session_id = s.id) \
-         ORDER BY a.target_id, s.id",
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut sessions = BTreeSet::new();
-    for row in &session_rows {
-        let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-        let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
-        if counts_as_confirmed(&state, &evidence) {
-            sessions.insert(parse_uuid(&row.try_get::<String, _>("target_id")?)?);
-        }
-    }
+    let with_frames: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT session_id FROM live_assets ORDER BY session_id")
+            .fetch_all(&mut *conn)
+            .await?;
+    let with_frames =
+        with_frames.iter().map(|id| parse_uuid(id)).collect::<Result<BTreeSet<_>>>()?;
+    let targets = admission::CurrentTargets::read(conn).await?;
+    let sessions: BTreeSet<Uuid> = admission::current_session_targets(conn, &targets)
+        .await?
+        .into_iter()
+        .filter(|(session, _)| with_frames.contains(session))
+        .map(|(_, target)| target)
+        .collect();
     let rows = sqlx::query(
         "SELECT s.target_id, p.id, p.name FROM project_subjects s \
          JOIN projects p ON p.id = s.project_id WHERE p.lifecycle = 'open' \

@@ -363,7 +363,7 @@ export const commands = {
 	 *  confirmed Target or rig; `Conflict` for a session changed since it was
 	 *  read; `NotFound` for an unknown session, Target or rig.
 	 */
-	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input })),
+	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput, targetId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input, targetId })),
 	/**
 	 *  What Add to Project would add for the session, with the note naming a rig
 	 *  it adds. Nothing is saved.
@@ -384,7 +384,7 @@ export const commands = {
 	 *  blocker, such as the calibration kinds to choose first, or for a session
 	 *  with no confirmed Target or rig or one the Project already holds.
 	 */
-	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision })),
+	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number, targetId: string, addsSubject: boolean) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision, targetId, addsSubject })),
 	/**
 	 *  Create an open Project at revision 1 with its subjects (the Target it was
 	 *  opened from first), rigs and goals. Writes only Project rows.
@@ -8314,6 +8314,8 @@ export type ProjectCandidate = {
 	decisionRevision: number,
 	dateBasis: string | null,
 	subjectId: string,
+	/**  The subject's Target, the session's current Target when read. */
+	targetId: string,
 	rigId: string,
 	/**  The session's frames outside the Trash, in id order. */
 	assetIds: string[],
@@ -8641,6 +8643,11 @@ export type ProjectSubject = {
 export type ProjectSuggestion = {
 	sessionId: string,
 	subjectId: string,
+	/**
+	 *  The subject's Target the session was suggested on; adding it names
+	 *  this Target, so a session that moved since is refused.
+	 */
+	targetId: string,
 	rigId: string,
 	basis: AdmissionBasis,
 	blockers: AdmissionBlocker[],
@@ -9969,11 +9976,13 @@ export type SessionSummary = {
 
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
- *  the current one).
+ *  the current one), on the Target the user saw it on: the add refuses it
+ *  with `StalePrefill` when the session's current Target is another.
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	targetId: string,
 };
 
 /**  `planning_open_notification_settings` result. */

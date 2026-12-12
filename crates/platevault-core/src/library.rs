@@ -214,6 +214,8 @@ impl Library {
     ) -> Result<Arc<Self>, LibraryError> {
         let catalog = Arc::new(Catalog::open(path).await?);
         let targets = blocking(TargetIndex::bundled).await?;
+        // Admission reads a saved Target's footprint as the scan does.
+        persistence_library::footprint::register_seed_extents(targets.seed_extents());
         let launch_endpoint = provider.is_some();
         let simbad = SimbadTargetResolver::simbad(&provider.cloned().unwrap_or_default())?;
         let sesame = SesameTargetResolver::sesame(sesame)?;
@@ -709,12 +711,19 @@ impl Library {
     }
 
     pub(crate) async fn saved_targets(&self) -> Result<Arc<Vec<TargetCandidate>>, LibraryError> {
+        Ok(self.saved_targets_at().await?.1)
+    }
+
+    /// The saved Targets with the `target_generation` they were read at.
+    pub(crate) async fn saved_targets_at(
+        &self,
+    ) -> Result<(u64, Arc<Vec<TargetCandidate>>), LibraryError> {
         const PAGE: u32 = 1000;
         let mut cached = self.saved_targets.lock().await;
         let generation = self.catalog.target_generation().await?;
         if let Some((recorded, candidates)) = &*cached {
             if *recorded == generation {
-                return Ok(Arc::clone(candidates));
+                return Ok((generation, Arc::clone(candidates)));
             }
         }
         for _ in 0..4 {
@@ -738,7 +747,7 @@ impl Library {
                 let candidates = Arc::new(saved);
                 *cached = Some((before, Arc::clone(&candidates)));
                 drop(cached);
-                return Ok(candidates);
+                return Ok((before, candidates));
             }
         }
         Err(LibraryError::PersistenceFailure(
@@ -929,7 +938,7 @@ impl Library {
     }
     /// others were attempted.
     async fn refresh_sessions(&self, outcome: &CorrectionOutcome) -> Result<(), LibraryError> {
-        let saved = self.saved_targets().await?;
+        let saved = self.saved_targets_at().await?;
         let mut sessions: Vec<Uuid> = outcome.sessions.iter().map(|session| session.id).collect();
         for successor in outcome.lineage.iter().flat_map(|lineage| &lineage.successors) {
             if !sessions.contains(successor) {
@@ -938,7 +947,7 @@ impl Library {
         }
         let mut failure = None;
         for session in sessions {
-            if let Err(error) = self.refresh_session_suggestion(session, &saved).await {
+            if let Err(error) = self.refresh_session_suggestion(session, saved.0, &saved.1).await {
                 failure.get_or_insert(error);
             }
         }
@@ -946,7 +955,7 @@ impl Library {
     }
 
     async fn refresh_target_suggestions(&self, location_id: Uuid) -> Result<(), LibraryError> {
-        let saved = self.saved_targets().await?;
+        let saved = self.saved_targets_at().await?;
         let mut offset = 0_u32;
         loop {
             // Only the ids: each session is read in full when it is assessed.
@@ -963,7 +972,7 @@ impl Library {
             let count = u32::try_from(ids.len())
                 .map_err(|_| LibraryError::PersistenceFailure("session page exceeds u32".into()))?;
             for id in ids {
-                match self.refresh_session_suggestion(id, &saved).await {
+                match self.refresh_session_suggestion(id, saved.0, &saved.1).await {
                     // Still conflicting after every re-read: the session is marked for
                     // review instead of keeping an assessment nobody recorded.
                     Err(LibraryError::Conflict { .. }) => {
@@ -989,6 +998,7 @@ impl Library {
     async fn refresh_session_suggestion(
         &self,
         session_id: Uuid,
+        generation: u64,
         saved: &[TargetCandidate],
     ) -> Result<(), LibraryError> {
         let mut queue = vec![session_id];
@@ -1006,7 +1016,7 @@ impl Library {
                     queue.extend(detail.summary.successors);
                     break;
                 }
-                match self.record_assessment(&detail, saved).await {
+                match self.record_assessment(&detail, generation, saved).await {
                     Ok(()) => break,
                     Err(LibraryError::Conflict { successors, .. }) if !successors.is_empty() => {
                         queue.extend(successors);
@@ -1027,6 +1037,7 @@ impl Library {
     async fn record_assessment(
         &self,
         detail: &SessionDetail,
+        generation: u64,
         saved: &[TargetCandidate],
     ) -> Result<(), LibraryError> {
         let session_id = detail.summary.session.id;
@@ -1040,14 +1051,17 @@ impl Library {
             .map(|asset| asset.effective.clone())
             .collect::<Vec<_>>();
         let assessments = self.targets.candidates_for_frames(&frames, saved);
+        // Only the library's own Targets associate or ask for a review; seed
+        // rows are offers to choose from and never change the session (J28 S13).
+        let library: Vec<&crate::targets::TargetAssessment> = assessments
+            .iter()
+            .filter(|assessment| saved.iter().any(|target| target.id == assessment.candidate.id))
+            .collect();
         let mut qualified =
-            assessments.iter().filter(|assessment| assessment.state == AssociationState::Suggested);
+            library.iter().filter(|assessment| assessment.state == AssociationState::Suggested);
         let first = qualified.next();
         let unique = first.filter(|_| qualified.next().is_none());
         let (subject_id, state, evidence, provenance) = if let Some(assessment) = unique {
-            if matches!(assessment.candidate.provenance, crate::Provenance::Seed { .. }) {
-                self.catalog.record_seed_target(&assessment.candidate).await?;
-            }
             (
                 Some(assessment.candidate.id),
                 AssociationState::Suggested,
@@ -1055,11 +1069,14 @@ impl Library {
                 assessment.provenance.clone(),
             )
         } else {
-            let state = if assessments.is_empty() {
-                AssociationState::Unresolved
-            } else {
-                AssociationState::NeedsReview
-            };
+            let review = library.iter().any(|assessment| {
+                matches!(
+                    assessment.state,
+                    AssociationState::Suggested | AssociationState::NeedsReview
+                )
+            });
+            let state =
+                if review { AssociationState::NeedsReview } else { AssociationState::Unresolved };
             (
                 None,
                 state,
@@ -1099,6 +1116,7 @@ impl Library {
                     .iter()
                     .map(|asset| (asset.id, asset.observation_revision))
                     .collect(),
+                expected_target_generation: Some(generation),
                 kind: AssociationKind::Target,
                 subject_id,
                 state,
@@ -1346,6 +1364,17 @@ mod tests {
             ("XPIXSZ", "3.76"),
         ];
         let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+        // Only library Targets associate from pointing (J28 S13): keep M 31.
+        let m31 = library
+            .targets
+            .search(
+                &crate::targets::TargetQuery { text: Some("M31".into()), cone: None, limit: 1 },
+                &[],
+            )
+            .unwrap()
+            .remove(0)
+            .candidate;
+        library.catalog.record_seed_target(&m31).await.unwrap();
         let mut locations = Vec::new();
         let mut originals = Vec::new();
         for name in roots {
@@ -1478,14 +1507,14 @@ mod tests {
             .await
             .unwrap();
 
-        let saved = library.saved_targets().await.unwrap();
-        let refused = library.record_assessment(&stale, &saved).await.unwrap_err();
+        let (generation, saved) = library.saved_targets_at().await.unwrap();
+        let refused = library.record_assessment(&stale, generation, &saved).await.unwrap_err();
         assert!(matches!(refused, LibraryError::Conflict { .. }), "{refused:?}");
         let skipped = library.catalog.session(session_id).await.unwrap();
         assert_eq!(target_basis(&skipped), target_basis(&stale), "nothing recorded");
         assert!(target_basis(&skipped)[&asset.id].content_sha256.is_none());
 
-        library.refresh_session_suggestion(session_id, &saved).await.unwrap();
+        library.refresh_session_suggestion(session_id, generation, &saved).await.unwrap();
         let refreshed = library.catalog.session(session_id).await.unwrap();
         let current = &refreshed.assets[0].fingerprint;
         assert!(current.content_sha256.is_some(), "the decision bound the reviewed bytes");
@@ -1500,7 +1529,7 @@ mod tests {
         assert_eq!(scan_to_end(&library, locations[0].id).await.state, ScanState::Completed);
         let session_id =
             library.catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.id;
-        let saved = library.saved_targets().await.unwrap();
+        let (generation, saved) = library.saved_targets_at().await.unwrap();
         let target_state = |detail: &SessionDetail| {
             detail
                 .associations
@@ -1511,14 +1540,15 @@ mod tests {
 
         // Two concurrent writers in a row: the third read records the assessment.
         library.forced_conflicts.store(ASSESSMENT_ATTEMPTS - 1, Ordering::Release);
-        library.refresh_session_suggestion(session_id, &saved).await.unwrap();
+        library.refresh_session_suggestion(session_id, generation, &saved).await.unwrap();
         assert_eq!(library.forced_conflicts.load(Ordering::Acquire), 0, "every attempt used");
         let recorded = library.catalog.session(session_id).await.unwrap();
         assert_eq!(target_state(&recorded).unwrap().0, AssociationState::Suggested);
 
         // Conflicting through every re-read: reported, never silently dropped.
         library.forced_conflicts.store(ASSESSMENT_ATTEMPTS, Ordering::Release);
-        let error = library.refresh_session_suggestion(session_id, &saved).await.unwrap_err();
+        let error =
+            library.refresh_session_suggestion(session_id, generation, &saved).await.unwrap_err();
         assert!(matches!(error, LibraryError::Conflict { .. }), "{error:?}");
         // The scan's final pass marks the session for review instead.
         library.forced_conflicts.store(ASSESSMENT_ATTEMPTS, Ordering::Release);

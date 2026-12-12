@@ -11,18 +11,21 @@
 //! rows. "Needs calibration" is a separate queue that holds any session whose
 //! calibration is unsettled, Ready or not: this contract only gates joining.
 
+use std::collections::BTreeMap;
+
 use platevault_model::{
-    admit_session, counts_as_confirmed, session_blockers, AdmissionBasis, ApplicableQuality, Asset,
-    AssociationKind, InputKind, LibraryError, PinState, ProjectLifecycle, SessionAdmission,
-    SessionCalibration, SessionIntake,
+    admit_session, session_blockers, AdmissionBasis, AngularSize, ApplicableQuality, Asset,
+    AssociationKind, AssociationState, CaptureMetadata, InputKind, LibraryError, PinState,
+    ProjectLifecycle, SessionAdmission, SessionCalibration, SessionIntake,
 };
 use sqlx::sqlite::SqliteConnection;
-use sqlx::Row;
+use sqlx::{Connection, Row};
+use target_match::skymath::Equatorial;
 use uuid::Uuid;
 
 use super::{
-    calibration, from_json, from_text, load_associations, load_session_row, parse_uuid, revision,
-    scoped_members, successors_of, CaptureView, Catalog, Members, Result,
+    calibration, footprint, from_json, from_text, load_associations, load_session_row, parse_uuid,
+    revision, scoped_members, successors_of, CaptureView, Catalog, Members, Result,
 };
 
 impl Catalog {
@@ -36,7 +39,7 @@ impl Catalog {
     /// record.
     pub async fn session_admission(&self, session_id: Uuid) -> Result<SessionAdmission> {
         let mut conn = self.reader().await?;
-        read_admission(&mut conn, session_id).await
+        admission_snapshot(&mut conn, session_id, || async {}).await
     }
 
     /// The full admission rule for adding `session_id` to `group_id` of
@@ -55,8 +58,32 @@ impl Catalog {
         expected: Option<&AdmissionBasis>,
     ) -> Result<AdmissionBasis> {
         let mut conn = self.reader().await?;
-        require_admission(&mut conn, project_id, group_id, session_id, expected).await
+        let mut snapshot = conn.begin().await?;
+        let basis =
+            require_admission(&mut snapshot, project_id, group_id, session_id, expected).await?;
+        snapshot.rollback().await?;
+        Ok(basis)
     }
+}
+
+/// [`read_admission`] in one read transaction of its own, so the Target set,
+/// rig, review and calibration it combines are one commit's. `between` runs
+/// after the intake is read; production passes a no-op.
+pub async fn admission_snapshot<F, Fut>(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    between: F,
+) -> Result<SessionAdmission>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut snapshot = conn.begin().await?;
+    let intake = read_intake(&mut snapshot, session_id).await?;
+    between().await;
+    let admission = admission_from(&mut snapshot, intake).await?;
+    snapshot.rollback().await?;
+    Ok(admission)
 }
 
 /// A session's readiness, calibration, pin health and blockers in the
@@ -70,7 +97,14 @@ pub async fn read_admission(
     session_id: Uuid,
 ) -> Result<SessionAdmission> {
     let intake = read_intake(conn, session_id).await?;
-    let calibration = read_calibration(conn, session_id).await?;
+    admission_from(conn, intake).await
+}
+
+async fn admission_from(
+    conn: &mut SqliteConnection,
+    intake: SessionIntake,
+) -> Result<SessionAdmission> {
+    let calibration = read_calibration(conn, intake.session_id).await?;
     let health = calibration::read_health(conn, &calibration).await?;
     let blockers = session_blockers(&intake, &calibration);
     Ok(SessionAdmission { intake, calibration, health, blockers })
@@ -135,12 +169,10 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
     let mut row = load_session_row(conn, session_id).await?;
     let grouping_revision = row.session.grouping_revision;
     let superseded = row.superseded_by.is_some();
-    // A Target associated by agreeing evidence counts as confirmed (D-W124).
-    let target_confirmed = load_associations(conn, session_id).await?.iter().any(|association| {
-        association.kind == AssociationKind::Target
-            && association.subject_id.is_some()
-            && counts_as_confirmed(&association.state, &association.evidence)
-    });
+    let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
+    let targets = CurrentTargets::read(conn).await?;
+    let target_confirmed =
+        lights_target(conn, session_id, &assets, &targets).await?.target().is_some();
     let rig_id = calibration::confirmed_equipment(conn, session_id).await?;
     let reviewed: Option<i64> =
         sqlx::query_scalar("SELECT grouping_revision FROM session_reviews WHERE session_id = ?1")
@@ -148,7 +180,6 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
             .fetch_optional(&mut *conn)
             .await?;
     let review_finished = reviewed.map(revision).transpose()? == Some(grouping_revision);
-    let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
     let view = CaptureView::read(conn, &[session_id], &assets).await?;
     let (mut unreviewed, mut changed) = (0_usize, 0_usize);
     for member in view.members(&assets) {
@@ -168,6 +199,181 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
         unreviewed_frames: u64::try_from(unreviewed).unwrap_or(u64::MAX),
         changed_frames: u64::try_from(changed).unwrap_or(u64::MAX),
     })
+}
+
+/// The Target a session's lights resolve to against the current library
+/// Targets (D-W124).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetMatch {
+    /// The user confirmed this Target; it stands whatever the geometry says.
+    Confirmed(Uuid),
+    /// The one current Target whose footprint holds every light's pointing.
+    One(Uuid),
+    /// Several current Targets hold every pointing; none is chosen.
+    Ambiguous(Vec<Uuid>),
+    /// No light, a light without a pointing, or no Target holding them all.
+    None,
+}
+
+impl TargetMatch {
+    /// The Target the session joins and prefills with: a confirmed one or the
+    /// one match. Ambiguous and none need a Target.
+    #[must_use]
+    pub fn target(&self) -> Option<Uuid> {
+        match self {
+            Self::Confirmed(id) | Self::One(id) => Some(*id),
+            Self::Ambiguous(_) | Self::None => None,
+        }
+    }
+}
+
+/// Every saved Target with a position and a footprint, read once: its stored
+/// extent, else the bundled seed's, as the scan reads it
+/// ([`footprint::effective_size`]).
+pub struct CurrentTargets(Vec<(Uuid, Equatorial, AngularSize)>);
+
+impl CurrentTargets {
+    /// The `targets` rows in the caller's snapshot.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for a corrupt row.
+    pub async fn read(conn: &mut SqliteConnection) -> Result<Self> {
+        let rows = sqlx::query(
+            "SELECT id, ra_deg, dec_deg, size_major_arcmin, size_minor_arcmin, size_pa_deg \
+             FROM targets WHERE frame = ?1",
+        )
+        .bind(footprint::ICRS_FRAME)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut targets = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+            let (Some(ra), Some(dec)) = (
+                row.try_get::<Option<f64>, _>("ra_deg")?,
+                row.try_get::<Option<f64>, _>("dec_deg")?,
+            ) else {
+                continue;
+            };
+            let Some(centre) = footprint::position(ra, dec) else { continue };
+            let stored = row.try_get::<Option<f64>, _>("size_major_arcmin")?.map(|major_arcmin| {
+                Ok::<_, sqlx::Error>(AngularSize {
+                    major_arcmin,
+                    minor_arcmin: row.try_get("size_minor_arcmin")?,
+                    pa_deg: row.try_get("size_pa_deg")?,
+                })
+            });
+            if let Some(size) = footprint::effective_size(id, stored.transpose()?) {
+                targets.push((id, centre, size));
+            }
+        }
+        Ok(Self(targets))
+    }
+}
+
+/// The one rule for which Target a session's lights belong to (D-W124):
+/// a user confirmation stands; otherwise the current Targets whose footprint
+/// holds every light's pointing decide. Only frames whose IMAGETYP is LIGHT
+/// take part: a calibration frame or one of unknown type never points a
+/// session at a Target, and a session without lights has none. A stored inferred association never
+/// gates or vetoes this. Admission, "Needs a Target" and Create Project's
+/// prefill read only this.
+#[must_use]
+pub fn current_target_association(
+    confirmed: Option<Uuid>,
+    lights: &[CaptureMetadata],
+    targets: &CurrentTargets,
+) -> TargetMatch {
+    if let Some(id) = confirmed {
+        return TargetMatch::Confirmed(id);
+    }
+    let pointings: Option<Vec<Equatorial>> = lights
+        .iter()
+        .filter(|frame| frame.is_light() == Some(true))
+        .map(|light| footprint::frame_pointing(light).map(|(_, _, pointing)| pointing))
+        .collect();
+    let Some(pointings) = pointings.filter(|pointings| !pointings.is_empty()) else {
+        return TargetMatch::None;
+    };
+    let mut holding: Vec<Uuid> = targets
+        .0
+        .iter()
+        .filter(|(_, centre, size)| {
+            pointings
+                .iter()
+                .all(|pointing| footprint::footprint_holds(*centre, size, *pointing) == Some(true))
+        })
+        .map(|(id, _, _)| *id)
+        .collect();
+    match holding.len() {
+        0 => TargetMatch::None,
+        1 => TargetMatch::One(holding.remove(0)),
+        _ => {
+            holding.sort_unstable();
+            TargetMatch::Ambiguous(holding)
+        }
+    }
+}
+
+/// [`current_target_association`] for a stored session: its user-confirmed
+/// Target and its live lights, in the caller's snapshot.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `PersistenceFailure` for a corrupt
+/// record.
+pub async fn session_target(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    targets: &CurrentTargets,
+) -> Result<TargetMatch> {
+    let mut row = load_session_row(conn, session_id).await?;
+    let assets: Vec<Asset> = scoped_members(conn, &mut row, Members::Live).await?;
+    lights_target(conn, session_id, &assets, targets).await
+}
+
+/// The current Target of every current session that has one
+/// ([`current_target_association`]), in the caller's snapshot. Coverage,
+/// Target activity and marks read sessions by Target through this, never
+/// through a stored inferred association.
+///
+/// shortcut: one association per current session on every call, O(sessions x
+/// Targets); index it when libraries grow past hobby size.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn current_session_targets(
+    conn: &mut SqliteConnection,
+    targets: &CurrentTargets,
+) -> Result<BTreeMap<Uuid, Uuid>> {
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE superseded_by IS NULL ORDER BY id")
+            .fetch_all(&mut *conn)
+            .await?;
+    let mut resolved = BTreeMap::new();
+    for id in ids {
+        let id = parse_uuid(&id)?;
+        if let Some(target) = session_target(conn, id, targets).await?.target() {
+            resolved.insert(id, target);
+        }
+    }
+    Ok(resolved)
+}
+
+async fn lights_target(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    assets: &[Asset],
+    targets: &CurrentTargets,
+) -> Result<TargetMatch> {
+    let confirmed = load_associations(conn, session_id)
+        .await?
+        .into_iter()
+        .find(|association| {
+            association.kind == AssociationKind::Target
+                && association.state == AssociationState::Confirmed
+        })
+        .and_then(|association| association.subject_id);
+    let lights: Vec<CaptureMetadata> = assets.iter().map(|asset| asset.effective.clone()).collect();
+    Ok(current_target_association(confirmed, &lights, targets))
 }
 
 /// The session's calibration record; a session without one reads every kind
@@ -203,4 +409,45 @@ pub async fn read_calibration(
         *slot = pin;
     }
     Ok(calibration)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(image_type: Option<&str>, pointing: Option<(f64, f64)>) -> CaptureMetadata {
+        CaptureMetadata {
+            image_type: image_type.map(Into::into),
+            ra_deg: pointing.map(|(ra, _)| ra),
+            dec_deg: pointing.map(|(_, dec)| dec),
+            ..CaptureMetadata::default()
+        }
+    }
+
+    fn one_target(id: Uuid) -> CurrentTargets {
+        let size = AngularSize { major_arcmin: 30.0, minor_arcmin: Some(30.0), pa_deg: None };
+        CurrentTargets(vec![(id, footprint::position(314.75, 44.33).unwrap(), size)])
+    }
+
+    /// D-W124: only LIGHT frames point a session at a Target. A dark or flat
+    /// with a pointing never associates, a session with no light has none,
+    /// and a non-light frame without a pointing never blocks the lights.
+    #[test]
+    fn only_lights_take_part_in_pointing_association() {
+        let id = Uuid::new_v4();
+        let targets = one_target(id);
+        let inside = Some((314.75, 44.33));
+        let darks = [frame(Some("DARK"), inside), frame(Some("FLAT"), inside)];
+        assert_eq!(current_target_association(None, &darks, &targets), TargetMatch::None);
+        let unknown = [frame(None, inside)];
+        assert_eq!(current_target_association(None, &unknown, &targets), TargetMatch::None);
+        let mixed = [frame(Some("LIGHT"), inside), frame(Some("DARK"), None), frame(None, None)];
+        assert_eq!(current_target_association(None, &mixed, &targets), TargetMatch::One(id));
+        let confirmed = Uuid::new_v4();
+        assert_eq!(
+            current_target_association(Some(confirmed), &darks, &targets),
+            TargetMatch::Confirmed(confirmed),
+            "a user confirmation stands"
+        );
+    }
 }

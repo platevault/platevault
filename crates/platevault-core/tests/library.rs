@@ -11,11 +11,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use persistence_library::{SessionMember, SessionQuery};
+use persistence_library::{SessionFilter, SessionMember, SessionQuery};
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::targets::TargetQuery;
 use platevault_core::*;
 use scan_support::{scan_to_end, ScanWatch, PATIENCE};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use sqlx::Connection;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -41,6 +43,7 @@ async fn real_composed_library_preserves_sources_quality_and_restart() {
     let originals = [support::digest(&fits), support::digest(&xisf)];
     let database = temp.path().join("library.sqlite");
     let library = Library::open(&database, None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -111,6 +114,7 @@ async fn real_composed_library_preserves_sources_quality_and_restart() {
     ));
     drop(library);
     let reopened = Library::open(&database, None).await.unwrap();
+    keep_m31(&reopened).await;
     assert_eq!(
         reopened.catalog().asset(first.id).await.unwrap().applicable_quality(),
         ApplicableQuality::Usable
@@ -139,6 +143,7 @@ async fn confirmed_object_correction_refreshes_the_stored_target_association() {
     support::xisf(&xisf, &fields).unwrap();
     let originals = [support::digest(&fits), support::digest(&xisf)];
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -157,7 +162,8 @@ async fn confirmed_object_correction_refreshes_the_stored_target_association() {
     let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
     assert_eq!(sessions.len(), 1);
     let before = library.catalog().session(sessions[0].session.id).await.unwrap();
-    assert_eq!(stored_target(&before).0, AssociationState::NeedsReview, "no OBJECT alias yet");
+    let (before_state, before_subject) = stored_target(&before);
+    assert_eq!(before_state, AssociationState::Suggested, "pointing alone associates (J28 S13)");
 
     let expected = before
         .assets
@@ -184,6 +190,7 @@ async fn confirmed_object_correction_refreshes_the_stored_target_association() {
     let after = library.catalog().session(confirmed.outcome.sessions[0].id).await.unwrap();
     let (state, subject) = stored_target(&after);
     assert_eq!(state, AssociationState::Suggested, "stored association refreshed on confirm");
+    assert_eq!(subject, before_subject, "an OBJECT label neither assigns nor moves it");
     let m31 = library.catalog().target(subject.unwrap()).await.unwrap();
     assert_eq!(m31.candidate.designation, "M 31");
     assert!(after.assets.iter().all(|asset| asset.observed.object.is_none()), "observed kept");
@@ -199,6 +206,7 @@ async fn retry_runs_a_real_scoped_worker_and_offline_scan_retains_observations()
     support::fits(&scope.join("light.fits"), &[("IMAGETYP", "'LIGHT'"), ("EXPTIME", "60")])
         .unwrap();
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -251,6 +259,7 @@ async fn malformed_headers_are_visible_file_issues_and_valid_siblings_commit() {
     let sources = [&valid, &zeroed, &empty, &truncated];
     let originals: Vec<String> = sources.iter().map(|path| support::digest(path)).collect();
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -302,6 +311,7 @@ async fn same_stat_replacement_leaves_usable_totals_until_the_reviewed_bytes_ret
     let reviewed_bytes = std::fs::read(&light).unwrap();
     let original = support::digest(&light);
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -412,6 +422,7 @@ async fn byte_identical_copies_in_two_locations_are_one_logical_capture() {
         originals.push((second.join(name), support::digest(&second.join(name))));
     }
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     for root in [&first, &second] {
         let location = library
@@ -553,6 +564,7 @@ async fn object_and_science_frames_count_toward_light_integration_like_light_fra
         originals.push((path.clone(), support::digest(&path)));
     }
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -587,6 +599,7 @@ async fn a_partial_filter_correction_refreshes_every_successor_session() {
         originals.push((path.clone(), support::digest(&path)));
     }
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
         .await
@@ -633,6 +646,7 @@ async fn a_partial_filter_correction_refreshes_every_successor_session() {
 /// the session confirmed as a user target.
 async fn copied_library(temp: &tempfile::TempDir) -> (Arc<Library>, Vec<Location>, Uuid) {
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     for name in ["T7", "NAS"] {
         let root = temp.path().join(name);
@@ -808,6 +822,7 @@ async fn a_replaced_copy_never_inherits_another_copy_decision() {
 async fn candidates_whose_digests_differ_are_conflicting_copies_counted_once() {
     let temp = tempfile::tempdir().unwrap();
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     let mut originals = Vec::new();
     for name in ["T7", "NAS"] {
@@ -862,6 +877,7 @@ async fn two_location_library(
     differ: &[usize],
 ) -> (Arc<Library>, Vec<Location>, Vec<(std::path::PathBuf, String)>) {
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let mut locations = Vec::new();
     let mut originals = Vec::new();
     for name in ["T7", "NAS"] {
@@ -967,6 +983,7 @@ async fn a_deleted_or_moved_root_never_blocks_an_unrelated_sibling() {
     write_frame(&darks.join("dark_1.fits"), "2026-09-18T21:00:00");
     write_frame(&captures.join("light_1.fits"), "2026-09-18T22:00:00");
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let register = |path: &Path, name: &str| {
         library.register_location(NativePath::from_path(path), name.into(), LocationRole::Captures)
     };
@@ -1141,6 +1158,7 @@ async fn retiring_an_offline_location_keeps_projects_and_counts_its_folder_once_
     write_frame(&frames[1], "2026-09-12T22:05:00");
     let originals = frames.clone().map(|path| support::digest(&path));
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let location = library
         .register_location(NativePath::from_path(&root), "Cold-1".into(), LocationRole::Captures)
         .await
@@ -1334,6 +1352,7 @@ async fn a_re_registered_retired_folder_starts_its_sessions_from_their_own_evide
     write_frame(&frames[1], "2026-09-12T22:05:00");
     let originals = frames.clone().map(|path| support::digest(&path));
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
     let catalog = library.catalog();
     let location = library
         .register_location(NativePath::from_path(&root), "Cold-1".into(), LocationRole::Captures)
@@ -1456,4 +1475,412 @@ async fn retire_reviews_name_session_pins_and_project_copies() {
     );
     let held: BTreeSet<Uuid> = reference.asset_ids.iter().copied().collect();
     assert_eq!(held, lights, "the held sessions' copies, not the unheld gain 0 light");
+}
+
+/// Keeps M 31 as a library Target, as a user who chose it once has: only the
+/// library's Targets associate from pointing, never the bundled seed (J28 S13).
+async fn keep_m31(library: &Library) {
+    let query = TargetQuery { text: Some("M31".into()), cone: None, limit: 1 };
+    let m31 = library.search_targets(&query).await.unwrap().remove(0).candidate;
+    library.catalog().record_seed_target(&m31).await.unwrap();
+}
+
+/// Light frames pointed at `ra`/`dec` with no `OBJECT`; `optics` adds a focal
+/// length and pixel size, without which the camera field is unknown.
+fn pointed_fields(
+    ra: &'static str,
+    dec: &'static str,
+    optics: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut fields = vec![
+        ("IMAGETYP", "'LIGHT'"),
+        ("FILTER", "'Ha'"),
+        ("EXPTIME", "300"),
+        ("DATE-OBS", "'2026-09-18T22:00:00Z'"),
+        ("RA", ra),
+        ("DEC", dec),
+    ];
+    if optics {
+        fields.extend([("FOCALLEN", "1"), ("XPIXSZ", "3.76")]);
+    }
+    fields
+}
+
+/// The stored Target association of the one session a scan of `fields` forms,
+/// after `prepare` filled the library and the library was reopened, so every
+/// saved Target is read back from the catalog.
+async fn scanned_target_state<F, Fut>(
+    fields: &[(&str, &str)],
+    prepare: F,
+) -> (AssociationState, Option<Uuid>)
+where
+    F: FnOnce(Arc<Library>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir(&root).unwrap();
+    support::fits(&root.join("light.fits"), fields).unwrap();
+    let database = temp.path().join("library.sqlite");
+    prepare(Library::open(&database, None).await.unwrap()).await;
+    let library = Library::open(&database, None).await.unwrap();
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    let detail = library.catalog().session(sessions[0].session.id).await.unwrap();
+    detail
+        .associations
+        .iter()
+        .find(|association| association.kind == AssociationKind::Target)
+        .map(|association| (association.state.clone(), association.subject_id))
+        .unwrap()
+}
+
+fn user_target_at(designation: &str, ra_deg: f64, dec_deg: f64) -> TargetCandidate {
+    platevault_core::targets::user_target(&platevault_core::targets::UserTargetInput {
+        designation: designation.into(),
+        aliases: Vec::new(),
+        common_name: None,
+        object_type: platevault_core::targets::ObjectType::EmissionNebula,
+        coordinates: Some(SkyCoordinates { ra_deg, dec_deg, frame: "icrs".into() }),
+    })
+    .unwrap()
+}
+
+const fn extent(major_arcmin: f64, minor_arcmin: f64) -> AngularSize {
+    AngularSize { major_arcmin, minor_arcmin: Some(minor_arcmin), pa_deg: None }
+}
+
+/// J28 S13: the bundled seed only offers Targets, so pointing at M 31 with no
+/// library Target leaves the session unresolved; so does a library Target of
+/// known extent whose centre is merely inside the camera field.
+#[tokio::test]
+async fn neither_a_seed_hit_nor_a_merely_framed_target_changes_the_session() {
+    let at_m31 = pointed_fields("10.684708", "41.26875", true);
+    let seed_only = scanned_target_state(&at_m31, |_| async {}).await;
+    assert_eq!(seed_only, (AssociationState::Unresolved, None), "seed hits are no candidates");
+
+    // M 32's centre is in the huge field around M 31, its footprint is not.
+    let framed = scanned_target_state(&at_m31, |library| async move {
+        let mut near = user_target_at("Near M 31", 10.674_25, 40.865_28);
+        near.angular_size = Some(extent(8.7, 6.5));
+        library.catalog().save_target(&near, None).await.unwrap();
+    })
+    .await;
+    assert_eq!(framed, (AssociationState::Unresolved, None), "known not to contain the pointing");
+}
+
+/// A library Target with no extent pointed at, with the camera field unknown:
+/// containment is unknown, so the session asks for a review.
+#[tokio::test]
+async fn a_library_target_of_unknown_extent_pointed_at_needs_review() {
+    let unknown_field = pointed_fields("120.0", "-10.0", false);
+    let state = scanned_target_state(&unknown_field, |library| async move {
+        let mine = user_target_at("My nebula", 120.0, -10.0);
+        library.catalog().save_target(&mine, None).await.unwrap();
+    })
+    .await;
+    assert_eq!(state, (AssociationState::NeedsReview, None));
+}
+
+/// A stored extent survives the save: a user Target's own extent associates
+/// after a reopen, and a saved size smaller than the seed's is the one used.
+#[tokio::test]
+async fn a_saved_targets_extent_survives_a_reopen_and_decides_containment() {
+    let off_centre = pointed_fields("120.1", "-10.0", true);
+    let mine = user_target_at("My nebula", 120.0, -10.0);
+    let id = mine.id;
+    let state = scanned_target_state(&off_centre, |library| async move {
+        let mut sized = mine;
+        sized.angular_size = Some(extent(30.0, 30.0));
+        library.catalog().save_target(&sized, None).await.unwrap();
+    })
+    .await;
+    assert_eq!(state, (AssociationState::Suggested, Some(id)), "its own extent holds the pointing");
+
+    // 10' east of M 31's centre: inside the seed's 199.5' x 70.8', outside 2'.
+    let near_m31 = pointed_fields("10.907", "41.26875", true);
+    let state = scanned_target_state(&near_m31, |library| async move {
+        let query = TargetQuery { text: Some("M31".into()), cone: None, limit: 1 };
+        let mut m31 = library.search_targets(&query).await.unwrap().remove(0).candidate;
+        assert!(m31.angular_size.is_some_and(|size| size.major_arcmin > 100.0));
+        m31.angular_size = Some(extent(2.0, 2.0));
+        library.catalog().record_seed_target(&m31).await.unwrap();
+    })
+    .await;
+    assert_eq!(state, (AssociationState::Unresolved, None), "the saved 2' extent, not the seed's");
+}
+
+/// D-W124: admission recomputes containment against the current library
+/// Targets instead of trusting the stored suggestion. A scan with only M 31
+/// saved suggests M 31 for frames pointed at M 32, inside both footprints.
+/// Adding M 32 afterwards, with no rescan, makes the pointing ambiguous:
+/// M 31 no longer counts as confirmed, though the stored row still names it.
+#[tokio::test]
+async fn a_target_added_after_the_scan_makes_the_pointing_ambiguous_at_admission() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir(&root).unwrap();
+    support::fits(&root.join("light.fits"), &pointed_fields("10.67427", "40.86517", true)).unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    keep_m31(&library).await;
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let stored_target = |detail: &persistence_library::SessionDetail| {
+        detail
+            .associations
+            .iter()
+            .find(|association| association.kind == AssociationKind::Target)
+            .map(|association| (association.state.clone(), association.subject_id))
+            .unwrap()
+    };
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let session = sessions[0].session.id;
+    let stored = library.catalog().session(session).await.unwrap();
+    let (state, subject) = stored_target(&stored);
+    assert_eq!(state, AssociationState::Suggested, "M 31 is the one saved match");
+    let confirmed = || async {
+        library.catalog().session_admission(session).await.unwrap().intake.target_confirmed
+    };
+    assert!(confirmed().await, "the sole containing Target counts as confirmed");
+
+    let query = TargetQuery { text: Some("M32".into()), cone: None, limit: 1 };
+    let m32 = library.search_targets(&query).await.unwrap().remove(0).candidate;
+    assert_eq!(m32.designation, "M 32");
+    library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
+
+    let stored = library.catalog().session(session).await.unwrap();
+    assert_eq!(stored_target(&stored), (state, subject), "no rescan: the row is unchanged");
+    assert!(!confirmed().await, "two containing Targets: M 31 no longer counts as confirmed");
+}
+
+/// Two lights at M 32's centre in one session, scanned with M 31 kept when
+/// `keep_m31` is set; the library, the session and the temp dir holding them.
+async fn scanned_at_m32(keep: bool) -> (tempfile::TempDir, Arc<Library>, Uuid) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir(&root).unwrap();
+    for (name, date) in
+        [("light_1.fits", "'2026-09-18T22:00:00Z'"), ("light_2.fits", "'2026-09-18T22:05:00Z'")]
+    {
+        let mut fields = pointed_fields("10.67427", "40.86517", true);
+        fields.retain(|(key, _)| *key != "DATE-OBS");
+        fields.push(("DATE-OBS", date));
+        support::fits(&root.join(name), &fields).unwrap();
+    }
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    if keep {
+        keep_m31(&library).await;
+    }
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    assert_eq!(sessions.len(), 1, "both lights form one session");
+    let session = sessions[0].session.id;
+    (temp, library, session)
+}
+
+async fn seed_target(library: &Library, text: &str) -> TargetCandidate {
+    let query = TargetQuery { text: Some(text.into()), cone: None, limit: 1 };
+    library.search_targets(&query).await.unwrap().remove(0).candidate
+}
+
+fn stored_target(detail: &persistence_library::SessionDetail) -> (AssociationState, Option<Uuid>) {
+    detail
+        .associations
+        .iter()
+        .find(|association| association.kind == AssociationKind::Target)
+        .map(|association| (association.state.clone(), association.subject_id))
+        .unwrap()
+}
+
+/// D-W124: the one current Target holding the pointing is the session's
+/// Target, whatever the stored suggestion names. After M 32 is added and
+/// M 31 shrinks to 2', only M 32 holds the lights: admission takes it and
+/// Create Project prefills it, with no rescan. Adding the first matching
+/// Target after a scan of an empty library does the same.
+#[tokio::test]
+async fn the_sole_current_match_is_the_target_after_a_shrink_or_a_first_add() {
+    let (_temp, library, session) = scanned_at_m32(true).await;
+    let m31 = seed_target(&library, "M31").await;
+    let stored = library.catalog().session(session).await.unwrap();
+    assert_eq!(stored_target(&stored), (AssociationState::Suggested, Some(m31.id)));
+    let m32 = seed_target(&library, "M32").await;
+    library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
+    let narrow = TargetCandidate { angular_size: Some(extent(2.0, 2.0)), ..m31.clone() };
+    library.catalog().record_seed_target(&narrow).await.unwrap();
+    let stored = library.catalog().session(session).await.unwrap();
+    assert_eq!(stored_target(&stored), (AssociationState::Suggested, Some(m31.id)), "no rescan");
+    let intake = library.catalog().session_admission(session).await.unwrap().intake;
+    assert!(intake.target_confirmed, "M 32 alone holds the lights");
+    let prefill = library.catalog().project_prefill(session).await.unwrap();
+    assert_eq!(prefill.subjects[0].target_id, m32.id, "the joined Target is M 32");
+    assert_eq!(prefill.name, "M 32");
+    assert_eq!(
+        library
+            .catalog()
+            .session_filter_counts(InventoryProbe::default())
+            .await
+            .unwrap()
+            .needs_target,
+        0
+    );
+
+    let (_temp, library, session) = scanned_at_m32(false).await;
+    let stored = library.catalog().session(session).await.unwrap();
+    assert_eq!(stored_target(&stored).1, None, "nothing was saved at the scan");
+    let m32 = seed_target(&library, "M32").await;
+    library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
+    let intake = library.catalog().session_admission(session).await.unwrap().intake;
+    assert!(intake.target_confirmed, "the first matching Target is the session's");
+    let prefill = library.catalog().project_prefill(session).await.unwrap();
+    assert_eq!(prefill.subjects[0].target_id, m32.id);
+}
+
+/// D-W124, review probe: every reader of a session's Target follows the
+/// current association, never the stored suggestion. Two 300 s lights scanned
+/// with only M 31 saved store M 31; adding M 32 and shrinking M 31 to 2', with
+/// no rescan, moves them to M 32. Archive naming, coverage, Target activity,
+/// My Targets marks and Project candidates all name M 32 and credit M 31
+/// nothing.
+#[tokio::test]
+async fn every_target_reader_follows_the_current_association_not_the_stored_row() {
+    let (_temp, library, session) = scanned_at_m32(true).await;
+    let catalog = library.catalog();
+    let m31 = seed_target(&library, "M31").await;
+    let m32 = seed_target(&library, "M32").await;
+    let rig = Equipment {
+        id: Uuid::new_v4(),
+        name: "Probe rig".into(),
+        camera: None,
+        telescope: None,
+        focal_length_mm: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
+        color_kind: None,
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    };
+    let rig = catalog.save_equipment(&rig, None).await.unwrap();
+    let current = catalog.session(session).await.unwrap().summary.session;
+    catalog.confirm_equipment(&[expected_session_of(&current)], rig.id).await.unwrap();
+    let project_on = |name: &'static str, target: Uuid| {
+        let input = ProjectInput {
+            name: name.into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target, name: None }],
+            rig_ids: vec![rig.id],
+            goals: Vec::new(),
+        };
+        async move { catalog.create_project(&input).await.unwrap() }
+    };
+    let on_m31 = project_on("On M 31", m31.id).await;
+    let sessions = BTreeSet::from([session]);
+    let captured = |coverage: TargetCoverage| -> f64 {
+        coverage.contributions.iter().map(|c| c.captured_seconds).sum()
+    };
+    let candidate_sessions = |project: Uuid| async move {
+        let found = catalog.project_candidates(project).await.unwrap();
+        found.into_iter().map(|candidate| candidate.session_id).collect::<Vec<_>>()
+    };
+
+    // Before: M 31 is the one current match, as stored.
+    let names = catalog.archive_assets(&sessions).await.unwrap();
+    assert!(names.iter().all(|a| a.target.as_deref() == Some("M 31")), "{names:?}");
+    assert!((captured(catalog.target_coverage(m31.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    assert_eq!(candidate_sessions(on_m31.id).await, [session]);
+
+    library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
+    let narrow = TargetCandidate { angular_size: Some(extent(2.0, 2.0)), ..m31.clone() };
+    catalog.record_seed_target(&narrow).await.unwrap();
+    let stored = catalog.session(session).await.unwrap();
+    assert_eq!(stored_target(&stored), (AssociationState::Suggested, Some(m31.id)), "no rescan");
+    let on_m32 = project_on("On M 32", m32.id).await;
+
+    let names = catalog.archive_assets(&sessions).await.unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(names.iter().all(|a| a.target.as_deref() == Some("M 32")), "{names:?}");
+    assert!(captured(catalog.target_coverage(m31.id).await.unwrap()).abs() < 1e-9);
+    assert!((captured(catalog.target_coverage(m32.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    let activity = catalog.target_activity().await.unwrap();
+    assert!(!activity.contains_key(&m31.id), "M 31 has no session now");
+    assert_eq!(activity.get(&m32.id).map(|a| a.sessions), Some(1));
+    let marks = catalog.my_target_marks().await.unwrap();
+    assert!(marks.sessions.contains(&m32.id) && !marks.sessions.contains(&m31.id));
+    assert_eq!(candidate_sessions(on_m31.id).await, Vec::<Uuid>::new());
+    assert_eq!(candidate_sessions(on_m32.id).await, [session]);
+}
+
+/// D-W124: a version 32 catalog's saved Targets have no stored extent after
+/// the upgrade (`upgrade_from_32`). Admission reads the bundled seed's extent
+/// for them, as the scan does, so a scan's sole match admits.
+#[tokio::test]
+async fn an_upgraded_target_without_a_stored_extent_admits_on_the_seed_extent() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("library.sqlite");
+    let options = SqliteConnectOptions::new().filename(&db).create_if_missing(true);
+    let mut raw = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(include_str!("../../persistence/library/tests/fixtures/catalog_v32.sql"))
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir(&root).unwrap();
+    support::fits(&root.join("light.fits"), &pointed_fields("10.907", "41.26875", true)).unwrap();
+    let library = Library::open(&db, None).await.unwrap();
+    keep_m31(&library).await;
+    let m31 = seed_target(&library, "M31").await;
+    // What the upgrade leaves on a Target saved before version 33.
+    sqlx::raw_sql(
+        "UPDATE targets SET size_major_arcmin = NULL, size_minor_arcmin = NULL, \
+         size_pa_deg = NULL; \
+         UPDATE catalog_meta SET value = value + 1 WHERE key = 'target_generation'",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    raw.close().await.unwrap();
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let session = sessions[0].session.id;
+    let stored = library.catalog().session(session).await.unwrap();
+    assert_eq!(stored_target(&stored), (AssociationState::Suggested, Some(m31.id)), "the scan");
+    let intake = library.catalog().session_admission(session).await.unwrap().intake;
+    assert!(intake.target_confirmed, "admission reads the same seed extent");
+}
+
+/// D-W124: with both M 31 and M 32 holding the lights, the session needs a
+/// Target: it is counted in "Needs a Target", not ready, and Create Project
+/// prefills no Target.
+#[tokio::test]
+async fn an_ambiguous_pointing_needs_a_target_in_the_filter_and_the_prefill() {
+    let (_temp, library, session) = scanned_at_m32(true).await;
+    let m32 = seed_target(&library, "M32").await;
+    library.catalog().act_on_target_search_result(&m32, true).await.unwrap();
+    let intake = library.catalog().session_admission(session).await.unwrap().intake;
+    assert!(!intake.target_confirmed);
+    let counts = library.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap();
+    assert_eq!((counts.needs_target, counts.not_in_any_project), (1, 0));
+    let query =
+        SessionQuery { filter: Some(SessionFilter::NeedsTarget), ..SessionQuery::default() };
+    let listed = library.catalog().list_sessions(&query).await.unwrap();
+    assert_eq!(listed.iter().map(|row| row.session.id).collect::<Vec<_>>(), [session]);
+    let prefill = library.catalog().project_prefill(session).await.unwrap_err();
+    assert!(matches!(prefill, LibraryError::InvalidInput(_)), "{prefill:?}");
 }

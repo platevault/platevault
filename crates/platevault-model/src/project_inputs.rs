@@ -614,6 +614,9 @@ impl ProjectDesired {
 pub struct ProjectSuggestion {
     pub session_id: Uuid,
     pub subject_id: Uuid,
+    /// The subject's Target the session was suggested on; adding it names
+    /// this Target, so a session that moved since is refused.
+    pub target_id: Uuid,
     pub rig_id: Uuid,
     pub basis: AdmissionBasis,
     pub blockers: Vec<AdmissionBlocker>,

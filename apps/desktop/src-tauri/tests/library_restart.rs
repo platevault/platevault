@@ -488,6 +488,7 @@ fn first_life(layout: &Layout) -> Value {
                     "groupingRevision": admission["intake"]["groupingRevision"],
                     "calibrationGeneration": admission["calibration"]["generation"],
                 },
+                "targetId": target,
             }],
             "groupId": null,
         }),

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use persistence_library::SessionQuery;
 use platevault_core::library::Library;
-use platevault_core::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
+use platevault_core::targets::{user_target, ObjectType, TargetQuery, UserTargetInput, ICRS_FRAME};
 use platevault_core::*;
 use scan_support::scan_to_end;
 use uuid::Uuid;
@@ -66,6 +66,11 @@ async fn a_confirmed_off_field_target_keeps_its_footprint_mismatch() {
     write_m31_light(&root.join("light_1.fits"), "2026-09-12T22:00:00");
     write_m31_light(&root.join("light_2.fits"), "2026-09-12T22:05:00");
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    // M 31 is in My targets: only a library Target associates (J28 S13).
+    let query = TargetQuery { text: Some("M31".into()), cone: None, limit: 5 };
+    let seed = library.search_targets(&query).await.unwrap();
+    let seed = seed.iter().find(|hit| hit.candidate.designation == "M 31").unwrap();
+    library.catalog().act_on_target_search_result(&seed.candidate, true).await.unwrap();
     let location = library
         .register_location(NativePath::from_path(&root), "Captures".into(), LocationRole::Captures)
         .await

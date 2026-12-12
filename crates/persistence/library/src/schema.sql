@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
     value INTEGER NOT NULL
 ) STRICT;
 
-INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 32);
+INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('schema_version', 33);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('grouping_revision', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('scan_sequence', 0);
 INSERT OR IGNORE INTO catalog_meta (key, value) VALUES ('target_generation', 0);
@@ -246,6 +246,11 @@ CREATE TABLE IF NOT EXISTS targets (
     provider_id TEXT,
     decision_revision INTEGER NOT NULL CHECK (decision_revision > 0),
     updated_at TEXT NOT NULL,
+    -- Angular size (version 33): the major axis, then the optional minor axis
+    -- and position angle; all NULL when the extent is unknown.
+    size_major_arcmin REAL,
+    size_minor_arcmin REAL,
+    size_pa_deg REAL,
     CHECK ((ra_deg IS NULL) = (dec_deg IS NULL) AND (ra_deg IS NULL) = (frame IS NULL))
 ) STRICT;
 

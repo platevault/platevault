@@ -16,8 +16,9 @@ use platevault_model::{
     AssociationKind, AssociationState, Availability, Band, BuiltinPreset, Catalogue,
     ChannelIntegration, Equipment, EvidenceItem, FieldPath, LibraryError, Location,
     MeasurementMethod, PresetFilters, ProjectBadge, ProjectInput, Provenance, ScanFile,
-    ScanObservation, ScanProgress, ScanState, Session, SubjectInput, TargetActivity, TargetRecord,
-    TargetsColumn, TargetsSearchAction, TargetsShow, TargetsSort, WrapUpOutcome, WrapUpStep,
+    ScanObservation, ScanProgress, ScanState, Session, SubjectInput, TargetActivity,
+    TargetCandidate, TargetRecord, TargetsColumn, TargetsSearchAction, TargetsShow, TargetsSort,
+    WrapUpOutcome, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -163,6 +164,7 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
     let qualified_session = session_of(&catalog, &location, "m31/OIII_1.fits").await;
     let qualified_detail = catalog.session(qualified_session.id).await.unwrap();
     let qualified_suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: qualified_session.id,
         grouping_revision: qualified_session.grouping_revision,
         kind: AssociationKind::Target,
@@ -170,7 +172,7 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ic 1396".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "test-qualified-pointing".into() },
         expected_observations: qualified_detail
@@ -194,6 +196,7 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
     let suggested_session = session_of(&catalog, &location, "m31/L_1.fits").await;
     let suggested_detail = catalog.session(suggested_session.id).await.unwrap();
     let suggestion_only = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: suggested_session.id,
         grouping_revision: suggested_session.grouping_revision,
         kind: AssociationKind::Target,
@@ -221,14 +224,15 @@ async fn my_targets_include_confirmed_sessions_but_not_unqualified_suggestions()
 
     let marks = catalog.my_target_marks().await.unwrap();
     assert!(marks.contains(confirmed_target.candidate.id), "confirmed indexed session");
-    assert!(marks.contains(qualified_target.candidate.id), "qualified pointing association");
+    // D-W124: a stored row never counts; these frames have no pointing.
+    assert!(
+        !marks.contains(qualified_target.candidate.id),
+        "a stored suggestion is not membership"
+    );
     assert!(!marks.contains(suggested_target.candidate.id), "suggestion alone is not membership");
     assert!(marks.favourites.is_empty(), "session membership does not favourite targets");
     assert!(marks.badges.is_empty(), "session membership adds no Project badge");
-    assert_eq!(
-        marks.sessions,
-        [confirmed_target.candidate.id, qualified_target.candidate.id].into()
-    );
+    assert_eq!(marks.sessions, [confirmed_target.candidate.id].into());
     assert_eq!(catalog.target_generation().await.unwrap(), generation);
     let saved = catalog.list_targets(0, 0).await.unwrap();
     assert_eq!(saved.len(), 3, "membership reads do not create Target records");
@@ -308,8 +312,27 @@ fn scan_file(fx: &Fixture, frame: &Frame) -> ScanFile {
 }
 
 async fn scan_frames(catalog: &Catalog, fx: &Fixture, location: &Location) {
+    scan_frames_at(catalog, fx, location, None).await;
+}
+
+/// [`scan_frames`] with every frame's header pointing at `pointing` (RA, Dec).
+async fn scan_frames_at(
+    catalog: &Catalog,
+    fx: &Fixture,
+    location: &Location,
+    pointing: Option<(f64, f64)>,
+) {
     use persistence_library::SourceProbe;
-    let files: Vec<ScanFile> = FRAMES.iter().map(|frame| scan_file(fx, frame)).collect();
+    let files: Vec<ScanFile> = FRAMES
+        .iter()
+        .map(|frame| {
+            let mut file = scan_file(fx, frame);
+            if let Some((ra, dec)) = pointing {
+                (file.metadata.ra_deg, file.metadata.dec_deg) = (Some(ra), Some(dec));
+            }
+            file
+        })
+        .collect();
     let operation = catalog.begin_scan(location.id, None).await.unwrap();
     let root = DiskProbe.root_identity(location).unwrap();
     let count = files.len() as u64;
@@ -420,7 +443,7 @@ async fn captured_excludes_trashed() {
 /// D-W124: target activity includes a Suggested Target only when its agreeing
 /// alias and qualified geometry make it count as confirmed.
 #[tokio::test]
-async fn target_activity_counts_evidence_qualified_suggested_target() {
+async fn target_activity_counts_the_current_target_not_a_stored_suggestion() {
     let fx = Fixture::new();
     for frame in &FRAMES {
         fx.write(frame.path, frame.path.as_bytes());
@@ -432,6 +455,7 @@ async fn target_activity_counts_evidence_qualified_suggested_target() {
     let session = session_of(&catalog, &location, "m31/OIII_1.fits").await;
     let detail = catalog.session(session.id).await.unwrap();
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -439,7 +463,7 @@ async fn target_activity_counts_evidence_qualified_suggested_target() {
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ic 1396".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "test-qualified-pointing".into() },
         expected_observations: detail
@@ -459,6 +483,10 @@ async fn target_activity_counts_evidence_qualified_suggested_target() {
             .collect(),
     };
     catalog.record_suggestions(&[suggestion]).await.unwrap();
+    // D-W124: a stored suggestion never counts; these frames have no pointing.
+    let activity = catalog.target_activity().await.unwrap();
+    assert!(!activity.contains_key(&target.candidate.id), "{activity:?}");
+    catalog.associate_target(&[expected_session(&session)], target.candidate.id).await.unwrap();
     let activity = catalog.target_activity().await.unwrap();
     assert_eq!(
         activity.get(&target.candidate.id).unwrap(),
@@ -522,4 +550,109 @@ async fn saved_presets_persist_rename_and_delete_at_their_revision() {
     let missing = catalog.delete_preset(created.id, 2).await.unwrap_err();
     assert!(matches!(missing, LibraryError::NotFound(_)), "{missing:?}");
     assert_eq!(catalog.saved_presets().await.unwrap(), [other]);
+}
+
+/// D-W124: admission recomputes containment from the current library Targets
+/// and never trusts a stored inferred association as it stands. With no new
+/// assessment, shrinking the Target off the pointing, or adding a second
+/// Target that also holds it, ends its admission; restoring the footprint
+/// restores it. An assessment from before an edit that lands after it is
+/// recorded as a review. A user's confirmation stands throughout.
+#[tokio::test]
+async fn admission_recomputes_containment_against_the_current_targets() {
+    let fx = Fixture::new();
+    for frame in &FRAMES {
+        fx.write(frame.path, frame.path.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    // 6' north of the Target's centre: inside a 30' circle, outside a 2' one.
+    scan_frames_at(&catalog, &fx, &location, Some((314.75, 44.43))).await;
+    let circle = |diameter: f64| {
+        Some(platevault_model::AngularSize {
+            major_arcmin: diameter,
+            minor_arcmin: Some(diameter),
+            pa_deg: None,
+        })
+    };
+    let sized = |designation: &str, diameter: f64| {
+        let mut candidate = target(designation, &designation.to_lowercase());
+        if let Some(coordinates) = candidate.coordinates.as_mut() {
+            coordinates.frame = "icrs".into();
+        }
+        candidate.angular_size = circle(diameter);
+        candidate
+    };
+    let wide = sized("My nebula", 30.0);
+    let saved = catalog.save_target(&wide, None).await.unwrap();
+    let confirmed = save(&catalog, "M 31").await;
+
+    let inferred = session_of(&catalog, &location, "m31/OIII_1.fits").await;
+    let user = session_of(&catalog, &location, "m31/Ha_1.fits").await;
+    catalog.associate_target(&[expected_session(&user)], confirmed.candidate.id).await.unwrap();
+    let suggest = |detail: &persistence_library::SessionDetail, generation| SuggestedAssociation {
+        expected_target_generation: Some(generation),
+        session_id: detail.summary.session.id,
+        grouping_revision: detail.summary.session.grouping_revision,
+        kind: AssociationKind::Target,
+        subject_id: Some(wide.id),
+        state: AssociationState::Suggested,
+        evidence: vec![EvidenceItem::Footprint { overlap: 1.0, qualified: true }],
+        provenance: Provenance::Inferred { rule: "test-pointing".into() },
+        expected_observations: detail
+            .assets
+            .iter()
+            .map(|asset| (asset.id, asset.fingerprint.clone()))
+            .collect(),
+        expected_decisions: detail
+            .assets
+            .iter()
+            .map(|asset| (asset.id, asset.decision_revision))
+            .collect(),
+        expected_observation_revisions: detail
+            .assets
+            .iter()
+            .map(|asset| (asset.id, asset.observation_revision))
+            .collect(),
+    };
+    let confirmed_now = |id| {
+        let catalog = &catalog;
+        async move { catalog.session_admission(id).await.unwrap().intake.target_confirmed }
+    };
+    let state = |detail: &persistence_library::SessionDetail| {
+        detail
+            .associations
+            .iter()
+            .find(|a| a.kind == AssociationKind::Target)
+            .map(|a| a.state.clone())
+    };
+    let detail = catalog.session(inferred.id).await.unwrap();
+    let generation = catalog.target_generation().await.unwrap();
+    catalog.record_suggestions(&[suggest(&detail, generation)]).await.unwrap();
+    assert!(confirmed_now(inferred.id).await, "the sole containing Target counts as confirmed");
+
+    // Shrink the footprint to 2': the stored row is untouched, yet the
+    // pointing now lies outside it.
+    let narrow = TargetCandidate { angular_size: circle(2.0), ..wide.clone() };
+    let saved = catalog.save_target(&narrow, Some(saved.decision_revision)).await.unwrap();
+    let unchanged = catalog.session(inferred.id).await.unwrap();
+    assert_eq!(state(&unchanged), Some(AssociationState::Suggested), "no new assessment");
+    assert!(!confirmed_now(inferred.id).await, "the shrunken footprint no longer holds it");
+    assert!(confirmed_now(user.id).await, "a user's confirmation stands");
+
+    // Restore the footprint: it holds the pointing again.
+    catalog.save_target(&wide, Some(saved.decision_revision)).await.unwrap();
+    assert!(confirmed_now(inferred.id).await, "the restored footprint holds it again");
+
+    // A second Target that also holds the pointing makes it ambiguous.
+    catalog.save_target(&sized("Big nebula", 60.0), None).await.unwrap();
+    assert!(!confirmed_now(inferred.id).await, "two containing Targets: none counts");
+    assert!(confirmed_now(user.id).await, "a user's confirmation stands");
+
+    // An assessment read before an edit lands after it: recorded as a review.
+    let before_edit = catalog.session(inferred.id).await.unwrap();
+    catalog.record_suggestions(&[suggest(&before_edit, generation)]).await.unwrap();
+    let late = catalog.session(inferred.id).await.unwrap();
+    assert_eq!(state(&late), Some(AssociationState::NeedsReview));
+    catalog.close().await.unwrap();
 }

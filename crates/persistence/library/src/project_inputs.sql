@@ -71,10 +71,15 @@ BEFORE INSERT ON project_sessions
 WHEN (SELECT superseded_by FROM sessions WHERE id = NEW.session_id) IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'a superseded session never joins a Project; add its successor'); END;
 
--- The Target counts as confirmed when the user confirmed it or it is
--- associated by agreeing evidence: Suggested with an agreeing alias, qualified
--- geometry and no conflict (D-W124). This restates the Rust rule
--- `platevault_model::counts_as_confirmed`; f4_schema.rs checks they agree.
+-- A session joins only Ready: its rig confirmed and its review finished at
+-- the current grouping. Its Target is decided in Rust in the same transaction
+-- (`admission::current_target_association`, D-W124): a user confirmation, or
+-- the one current Target whose footprint holds every light's pointing, read
+-- with the bundled seed's extent where a saved Target stores none. That
+-- geometry cannot be read here, and a stored inferred association never
+-- gates, so this trigger does not read the Target association.
+-- Version 33 replaced the version 32 trigger, which required an agreeing alias
+-- and took qualified coordinates as geometry (`project_inputs::upgrade_from_32`).
 CREATE TRIGGER IF NOT EXISTS project_sessions_admit_ready
 BEFORE INSERT ON project_sessions
 WHEN NOT EXISTS (
@@ -85,22 +90,6 @@ WHEN NOT EXISTS (
         AND held.project_id = NEW.project_id
     WHERE successor.session_id = NEW.session_id AND successor.role = 'successor'
 ) AND (NOT EXISTS (
-    SELECT 1 FROM associations a WHERE a.session_id = NEW.session_id AND a.kind = 'target'
-        AND a.target_id IS NOT NULL
-        AND (a.state = 'confirmed' OR (a.state = 'suggested'
-            AND EXISTS (
-                SELECT 1 FROM json_each(a.evidence) e
-                WHERE json_extract(e.value, '$.kind') = 'alias'
-                    AND json_extract(e.value, '$.agrees') = 1
-            ) AND EXISTS (
-                SELECT 1 FROM json_each(a.evidence) e
-                WHERE json_extract(e.value, '$.kind') IN ('coordinates', 'footprint')
-                    AND json_extract(e.value, '$.qualified') = 1
-            ) AND NOT EXISTS (
-                SELECT 1 FROM json_each(a.evidence) e
-                WHERE json_extract(e.value, '$.kind') = 'conflict'
-            )))
-) OR NOT EXISTS (
     SELECT 1 FROM associations WHERE session_id = NEW.session_id AND kind = 'equipment'
         AND state = 'confirmed'
 ) OR NOT EXISTS (
