@@ -202,10 +202,15 @@ export function useReviewWrites(sessionId: string) {
         queues.set(sessionId, run.catch(() => undefined))
         return run
       },
-      async finish(groupingRevision: number): Promise<ActionResult<number>> {
+      /** Finishes at the grouping revision the cached list holds when the call goes out, after any list read still under way answers; `shown` is the one the caller's render held. */
+      async finish(shown: number): Promise<ActionResult<number>> {
         await queues.get(sessionId)
+        // A read that began before a mark may be the one that carries the revision the mark moved: a retry must not send the old one.
+        if (client.isFetching({ queryKey: listsKey }) > 0) await client.refetchQueries({ queryKey: listsKey }, { cancelRefetch: false })
+        const groupingRevision = Math.max(shown, ...lists().flatMap(([, list]) => (list ? [list.groupingRevision] : [])))
         const result = await library.pixFinishReview(sessionId, groupingRevision)
-        if (result.ok) await refresh()
+        // A conflict means the list or grouping moved: re-read both before the action settles, so a retry names the new revision.
+        if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await refresh()
         return result
       },
       /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */

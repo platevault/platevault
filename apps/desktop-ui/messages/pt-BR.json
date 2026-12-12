@@ -4769,6 +4769,8 @@
   "review_note_samples_of": "{count} de {total}, região exibida",
   "review_mark_rest_changed": "Só {marked} de {count} quadros ainda estavam sem revisão, então só esses foram marcados como Utilizáveis.",
   "review_mark_rest_usable": "Marcar o resto como utilizável",
+  "review_finishing": "Concluindo a revisão",
+  "review_mark_saving": "Salvando",
   "review_mark_rest_none": "Nenhum frame não revisado",
   "review_mark_rest_title": [
     {

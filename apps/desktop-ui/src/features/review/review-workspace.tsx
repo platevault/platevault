@@ -135,6 +135,10 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const [threshold, setThreshold] = useState<PlotThreshold | null>(null)
   const gridCols = useRef(4)
   const markRuns = useRef(0)
+  // Frames whose mark has not answered yet (queued marks included), so their quality cell can say so; and Finish review's own flight.
+  const [saving, setSaving] = useState<readonly string[]>([])
+  const [finishing, setFinishing] = useState(false)
+  const finishFlight = useRef(false)
   // The frame the user chose, not the derived current one: that falls back to the first frame shown while a mark's
   // answers take the marked frame out of the filtered list, which is no move of the user's.
   const storedRef = useRef<string | null>(null)
@@ -143,7 +147,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const frameIds = useMemo(() => frames.map((f) => f.asset.id), [frames])
   const byId = useMemo(() => new Map(frames.map((f) => [f.asset.id, f])), [frames])
   const counts = review.data?.counts ?? { all: 0, picked: 0, rejected: 0, unreviewed: 0 }
-  const columns = useMemo(() => frameColumns(m), [m])
+  const columns = useMemo(() => frameColumns(m, new Set(saving)), [m, saving])
   const ordered = useMemo(() => sortRows(admitted(frames, filter), columns, sort), [frames, filter, columns, sort])
   const orderedIds = useMemo(() => ordered.map((f) => f.asset.id), [ordered])
   const shownIds = useMemo(() => new Set(orderedIds), [orderedIds])
@@ -190,7 +194,15 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
 
   async function mark(quality: Quality, list: readonly Frame[], always: boolean, rest?: { announce: (count: number) => string; changed: (said: { count: number; marked: number }) => string }) {
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
-    const { marked, result } = await writes.mark(list, quality, rest !== undefined)
+    const ids = list.map((f) => f.asset.id)
+    setSaving((was) => [...was, ...ids])
+    const { marked, result } = await writes.mark(list, quality, rest !== undefined).finally(() => {
+      setSaving((was) => {
+        const left = [...was]
+        for (const id of ids) left.splice(left.indexOf(id), 1)
+        return left
+      })
+    })
     if (result.ok && rest && marked < list.length) toast({ message: rest.changed({ count: list.length, marked }) })
     if (result.ok && rest && marked === 0) return result
     if (result.ok) {
@@ -299,15 +311,26 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     shortcut: `${MOD_LABEL}↩`,
     unavailable: readOnly
       ? { action: finishLabel, reason: readOnly.reason, blockers: [] }
-      : !review.data
+      : finishing
+        ? { action: finishLabel, reason: m.review_finishing(), blockers: [] }
+        : !review.data
         ? { action: finishLabel, reason: m.review_no_frame(), blockers: [] }
         : counts.unreviewed > 0
           ? { action: finishLabel, reason: m.flow_frames_unreviewed({ count: counts.unreviewed }), blockers: [] }
           : undefined,
     run: async () => {
-      const result = await writes.finish(review.data!.groupingRevision)
-      if (result.ok) onFinished()
-      return result
+      // Two clicks inside one render both see `finishing` false; the ref is the guard.
+      if (finishFlight.current) return
+      finishFlight.current = true
+      setFinishing(true)
+      try {
+        const result = await writes.finish(review.data!.groupingRevision)
+        if (result.ok) onFinished()
+        return result
+      } finally {
+        finishFlight.current = false
+        setFinishing(false)
+      }
     },
   }
 
@@ -632,7 +655,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
             id: f.asset.id,
             name: name(f),
             thumb: thumbOf.get(f.asset.id) ?? { state: "pending" },
-            status: <QualityLabel frame={f} short />,
+            status: <QualityLabel frame={f} short saving={saving.includes(f.asset.id)} />,
             statusText: qualityWord(m, f),
             dimmed: f.label === "rejected",
           }),
