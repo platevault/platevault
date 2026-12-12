@@ -16,10 +16,12 @@ use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
-use crate::{canonical_decimal, comparison_key, LibraryError, Revision};
+use crate::{canonical_decimal, comparison_key, ColorKind, LibraryError, Revision};
 
-/// One physical camera body.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// One physical camera body. Its Mono or OSC kind and sensor geometry belong
+/// to the camera, so a camera no rig mounts yet still has them (J15 S2,
+/// PLAN-EQ-FR-02/05); `None` while unknown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct Camera {
@@ -31,6 +33,14 @@ pub struct Camera {
     pub no_darks: bool,
     /// "Don't use bias": its sessions start settled as No bias.
     pub no_bias: bool,
+    #[serde(default)]
+    pub color_kind: Option<ColorKind>,
+    #[serde(default)]
+    pub pixel_size_um: Option<f64>,
+    #[serde(default)]
+    pub sensor_width_px: Option<u32>,
+    #[serde(default)]
+    pub sensor_height_px: Option<u32>,
     pub revision: Revision,
 }
 
@@ -61,6 +71,22 @@ impl Camera {
                 "alias",
                 format!("camera {}: the alias is blank", self.id),
             ));
+        }
+        if self.pixel_size_um.is_some_and(|um| !um.is_finite() || um <= 0.0) {
+            return Err(LibraryError::invalid_field(
+                "pixelSizeUm",
+                format!("camera {}: the pixel size is not a positive number", self.id),
+            ));
+        }
+        for (field, pixels) in
+            [("sensorWidthPx", self.sensor_width_px), ("sensorHeightPx", self.sensor_height_px)]
+        {
+            if pixels == Some(0) {
+                return Err(LibraryError::invalid_field(
+                    field,
+                    format!("camera {}: the sensor size in pixels is zero", self.id),
+                ));
+            }
         }
         Ok(())
     }

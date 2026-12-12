@@ -132,6 +132,7 @@ macro_rules! library_commands {
             ipc::library_list_sessions,
             ipc::library_trashed_assets,
             ipc::library_session,
+            ipc::library_session_update,
             ipc::library_preview_metadata,
             ipc::library_confirm_metadata,
             ipc::library_set_quality,

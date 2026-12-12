@@ -94,6 +94,18 @@ export const commands = {
 	 */
 	librarySession: (sessionId: string) => typedError<LibrarySession_Serialize, ErrorResponse>(__TAURI_INVOKE("library_session", { sessionId })),
 	/**
+	 *  Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
+	 *  name then reads as the derived label. Works whichever Project holds the
+	 *  session, a Closed or Archived one included; only a Trashed session is
+	 *  refused. The edit does not change the session's decision revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision or a superseded session; `NotFound` for an
+	 *  unknown session; `InvalidInput` for a Trashed session or a name or notes
+	 *  text past its limit.
+	 */
+	librarySessionUpdate: (sessionId: string, expectedDecisionRevision: number, name: string | null, notes: string | null) => typedError<Session, ErrorResponse>(__TAURI_INVOKE("library_session_update", { sessionId, expectedDecisionRevision, name, notes })),
+	/**
 	 *  Durable correction plan setting `field` to `value` on every expected asset;
 	 *  proposed sessions/lineage are computed without changing the catalog.
 	 * 
@@ -1687,14 +1699,14 @@ export const commands = {
 	 */
 	libraryListCameras: () => typedError<Camera[], ErrorResponse>(__TAURI_INVOKE("library_list_cameras")),
 	/**
-	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged. Its kind and sensor geometry are saved on the camera, mounted or not, and are what every rig whose latest version mounts it reads.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
+	librarySaveCamera: (input: CameraSaveInput_Deserialize, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -3877,7 +3889,11 @@ export type CalibrationSettings = {
 	oldMasterAfterDays: number,
 };
 
-/**  One physical camera body. */
+/**
+ *  One physical camera body. Its Mono or OSC kind and sensor geometry belong
+ *  to the camera, so a camera no rig mounts yet still has them (J15 S2,
+ *  PLAN-EQ-FR-02/05); `None` while unknown.
+ */
 export type Camera = {
 	id: string,
 	model: string,
@@ -3887,16 +3903,54 @@ export type Camera = {
 	noDarks: boolean,
 	/**  "Don't use bias": its sessions start settled as No bias. */
 	noBias: boolean,
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 	revision: number,
 };
 
 /**  Editable fields for one camera create or update. */
-export type CameraSaveInput = {
+export type CameraSaveInput = CameraSaveInput_Serialize | CameraSaveInput_Deserialize;
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Deserialize = {
 	id: string | null,
 	model: string,
 	alias: string | null,
 	noDarks: boolean,
 	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 35 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
+};
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Serialize = {
+	id: string | null,
+	model: string,
+	alias: string | null,
+	noDarks: boolean,
+	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 35 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 };
 
 /**  Any listed input, reusable or not. */
@@ -9682,6 +9736,10 @@ export type Session = {
 	dateBasis: string | null,
 	/**  The framing the session was split by at intake; `None` without pointing. */
 	framing?: SessionFraming | null,
+	/**  The user's name for the session (LIB-FR-28); `None` reads as the derived label. */
+	name?: string | null,
+	/**  The user's notes; `None` is no notes. */
+	notes?: string | null,
 };
 
 /**  A new-sessions row's one-click action (PRJ-FR-17 section 2, PRJ-FR-19). */

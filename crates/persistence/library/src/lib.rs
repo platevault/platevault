@@ -138,14 +138,20 @@ const SCHEMA: &str = schema_modules![
 /// plan. Version 33 replaces the `project_sessions_admit_ready` trigger: a
 /// Suggested Target counts as confirmed on qualified pointing alone, where
 /// version 32 also required an agreeing `OBJECT` alias (D-W124); a version 32
-/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Every schema
+/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Version 34
+/// adds the editable session name and notes (`sessions.name`, `sessions.notes`,
+/// LIB-FR-28, #2225); a version 33 catalog is upgraded to it
+/// (`session_edit::upgrade_from_33`), every name and note unset. Version 35
+/// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
+/// camera no rig mounts keeps them (J15 S2); a version 34 catalog is upgraded
+/// to it (`rigs::cameras::upgrade_from_34`). Every schema
 /// change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 35;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -246,6 +252,7 @@ macro_rules! asset_sql {
 mod naming;
 mod planning;
 mod rigs;
+mod session_edit;
 mod snapshot;
 mod submissions;
 pub use planning::{
@@ -653,9 +660,14 @@ struct SessionRow {
 }
 
 struct PriorSession {
+    name: Option<String>,
+    notes: Option<String>,
     key: CaptureKey,
     members: BTreeSet<Uuid>,
     framing: Option<SessionFraming>,
+    /// The session's first frame before this regroup's change, and its rank
+    /// in capture order among the other sessions' first frames.
+    first_frame: Option<(usize, Uuid)>,
 }
 
 #[derive(Default)]
@@ -1106,7 +1118,8 @@ impl Catalog {
         let changed = observe_batch(&mut txn, &op, &location, &files, &issues, &digests).await?;
         let recorded = load_operation_row(&mut txn, op.id).await?.progress;
         record_progress(&mut txn, op.id, &walked_progress(&recorded, &batch.progress)).await?;
-        regroup(&mut txn, &changed.regroup, &mut grouping, Cause::Scan(op.id)).await?;
+        regroup(&mut txn, &changed.regroup, &changed.before, &mut grouping, Cause::Scan(op.id))
+            .await?;
         invalidate_inferences(&mut txn, &changed.evidence).await?;
         mark_location_observed(&mut txn, location.id).await?;
         let status = load_operation(&mut txn, op.id).await?;
@@ -2883,6 +2896,8 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
         32 => project_inputs::upgrade_from_32(conn).await?,
+        33 => session_edit::upgrade_from_33(conn).await?,
+        34 => rigs::cameras::upgrade_from_34(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -3942,7 +3957,7 @@ where
         input.digests,
     )
     .await?;
-    regroup(conn, &changed.regroup, grouping, Cause::Scan(op.id)).await?;
+    regroup(conn, &changed.regroup, &changed.before, grouping, Cause::Scan(op.id)).await?;
     invalidate_inferences(conn, &changed.evidence).await?;
     mark_location_observed(conn, location.id).await?;
     let op = load_operation_row(conn, op.id).await?;
@@ -4082,8 +4097,9 @@ async fn observe_batch(
                         changed.evidence.insert(id);
                     }
                     Change::Refreshed { id, regroup } => {
-                        if regroup {
+                        if let Some(before) = regroup {
                             changed.regroup.insert(id);
+                            changed.before.insert(id, *before);
                         }
                         changed.evidence.insert(id);
                     }
@@ -4111,7 +4127,9 @@ enum Change {
     /// Recorded evidence (fingerprint, format or observed metadata) changed.
     Refreshed {
         id: Uuid,
-        regroup: bool,
+        /// The asset before the refresh, when its effective metadata changed
+        /// and it needs regrouping.
+        regroup: Option<Box<Asset>>,
     },
 }
 
@@ -4122,6 +4140,8 @@ enum Change {
 struct BatchChanges {
     regroup: BTreeSet<Uuid>,
     evidence: BTreeSet<Uuid>,
+    /// The `regroup` assets as they were before the batch.
+    before: BTreeMap<Uuid, Asset>,
 }
 
 async fn observe_file(
@@ -4239,7 +4259,7 @@ async fn observe_trashed(
     trash::close_episode(conn, stored.id, observed_at).await?;
     // The session holding the record regains a live member either way.
     match refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await? {
-        Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: false }),
+        Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: None }),
         changed => Ok(changed),
     }
 }
@@ -4377,7 +4397,8 @@ async fn refresh_asset(
     .await?;
     insert_observation(conn, stored.id, op.id, sequence, &fingerprint, file, observed_at).await?;
     clear_verified(conn, op.id, stored.id, &fingerprint, observed_at).await?;
-    Ok(Change::Refreshed { id: stored.id, regroup: effective != stored.effective })
+    let regroup = (effective != stored.effective).then(|| Box::new(stored.clone()));
+    Ok(Change::Refreshed { id: stored.id, regroup })
 }
 
 /// A content digest taken in this scan finishes the asset's pending rehash and
@@ -4973,6 +4994,16 @@ pub trait Grouping {
     /// Group `assets`. `standing` are the current sessions among them, each
     /// with its members whose evidence this regroup did not change.
     fn group(&mut self, assets: &[Asset], standing: &[StandingSession]) -> GroupingResult;
+
+    /// Indices of `assets` in capture order, the order `group` assigns frames
+    /// in. A session's name and notes follow its first frame in this order
+    /// (LIB-FR-28). The default, for a grouping with no capture order, is
+    /// ascending asset id.
+    fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..assets.len()).collect();
+        order.sort_by_key(|&index| assets[index].id);
+        order
+    }
 }
 
 impl<F> Grouping for F
@@ -4984,9 +5015,12 @@ where
     }
 }
 
+/// `before` holds the changed assets as they were before this change, so a
+/// session's first frame is the one it had when its name and notes were set.
 async fn regroup<G>(
     conn: &mut SqliteConnection,
     changed: &BTreeSet<Uuid>,
+    before: &BTreeMap<Uuid, Asset>,
     grouping: &mut G,
     cause: Cause,
 ) -> Result<Option<SessionLineage>>
@@ -5020,10 +5054,18 @@ where
         }
         prior.insert(
             *id,
-            PriorSession { key: row.session.key, members, framing: row.session.framing },
+            PriorSession {
+                name: row.session.name,
+                notes: row.session.notes,
+                key: row.session.key,
+                members,
+                framing: row.session.framing,
+                first_frame: None,
+            },
         );
     }
     let closure_assets = load_assets(conn, &closure).await?;
+    rank_first_frames(&mut prior, before, &closure_assets, grouping);
     let result = checked_grouping(grouping.group(&closure_assets, &standing), &closure)?;
     let old_session_of = current_session_of(conn, &closure).await?;
     let plan = plan_grouping(&prior, &old_session_of, result);
@@ -5096,6 +5138,36 @@ fn plan_grouping(
     }
     plan.superseded = prior.keys().filter(|id| !kept.contains(*id)).copied().collect();
     plan
+}
+
+/// Record each prior session's first frame, read from its members as they were
+/// before the change, and rank those frames in capture order.
+fn rank_first_frames<G: Grouping>(
+    prior: &mut BTreeMap<Uuid, PriorSession>,
+    before: &BTreeMap<Uuid, Asset>,
+    current: &[Asset],
+    grouping: &G,
+) {
+    let current: HashMap<Uuid, &Asset> = current.iter().map(|asset| (asset.id, asset)).collect();
+    let firsts: Vec<(Uuid, &Asset)> = prior
+        .iter()
+        .filter_map(|(id, session)| {
+            let members: Vec<&Asset> = session
+                .members
+                .iter()
+                .filter_map(|member| before.get(member).or_else(|| current.get(member).copied()))
+                .collect();
+            let first = *grouping.capture_order(&members).first()?;
+            Some((*id, members[first]))
+        })
+        .collect();
+    let frames: Vec<&Asset> = firsts.iter().map(|(_, frame)| *frame).collect();
+    for (rank, index) in grouping.capture_order(&frames).into_iter().enumerate() {
+        let (id, frame) = firsts[index];
+        if let Some(session) = prior.get_mut(&id) {
+            session.first_frame = Some((rank, frame.id));
+        }
+    }
 }
 
 struct GroupContext<'a> {
@@ -5189,6 +5261,7 @@ async fn commit_plan(
         let members: BTreeSet<Uuid> = candidate.asset_ids.iter().copied().collect();
         insert_session(conn, id, candidate, grouping_revision, &created_at).await?;
         attach_members(conn, id, &members).await?;
+        session_edit::carry_text(conn, id, &members, &plan.superseded, context).await?;
         let mut successor = false;
         for asset in &members {
             if let Some(old) = context.old_session_of.get(asset) {
@@ -5485,7 +5558,7 @@ async fn current_member_assets(
 async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<SessionRow> {
     let row = sqlx::query(
         "SELECT id, capture_key, grouping_revision, decision_revision, provisional, date_basis, \
-         framing, superseded_by FROM sessions WHERE id = ?1",
+         framing, name, notes, superseded_by FROM sessions WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -5513,6 +5586,8 @@ async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<Sessi
                 .as_deref()
                 .map(from_json)
                 .transpose()?,
+            name: row.try_get("name")?,
+            notes: row.try_get("notes")?,
         },
         superseded_by: row.try_get("superseded_by")?,
     })
@@ -6022,6 +6097,7 @@ where
         by_asset.entry(correction.asset_id).or_default().push((index, correction));
     }
     let mut changed = BTreeSet::new();
+    let mut before = BTreeMap::new();
     for (asset_id, items) in &by_asset {
         let asset = load_asset(conn, *asset_id).await?;
         let decision_revision = asset.decision_revision + 1;
@@ -6052,9 +6128,11 @@ where
             .await?;
         if effective != asset.effective {
             changed.insert(*asset_id);
+            before.insert(*asset_id, asset);
         }
     }
-    let lineage = regroup(conn, &changed, grouping, Cause::Correction(correction_id)).await?;
+    let lineage =
+        regroup(conn, &changed, &before, grouping, Cause::Correction(correction_id)).await?;
     invalidate_inferences(conn, &changed).await?;
     let ids: BTreeSet<Uuid> = by_asset.keys().copied().collect();
     let assets = load_assets(conn, &ids).await?;
@@ -6395,24 +6473,51 @@ fn validate_equipment(equipment: &Equipment) -> Result<()> {
     Ok(())
 }
 
+/// A rig whose latest version mounts a camera reads its kind and sensor from
+/// that camera, so its own value is a fallback the save keeps as stored, never
+/// read back: writing it must not change what the rig reads (§3.5).
+macro_rules! keep_if_mounted {
+    ($column:literal) => {
+        concat!(
+            "CASE WHEN (SELECT v.camera_id FROM rig_versions v \
+             WHERE v.equipment_id = excluded.id ORDER BY v.valid_from DESC LIMIT 1) \
+             IS NOT NULL THEN equipment.",
+            $column,
+            " ELSE excluded.",
+            $column,
+            " END"
+        )
+    };
+}
+
 async fn upsert_equipment(
     conn: &mut SqliteConnection,
     equipment: &Equipment,
     decision_revision: Revision,
 ) -> Result<()> {
-    sqlx::query(
+    sqlx::query(concat!(
         "INSERT INTO equipment (id, name, camera, telescope, focal_length_mm, pixel_size_um, \
          sensor_width_px, sensor_height_px, color_kind, state, provenance, decision_revision, \
          updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
          ON CONFLICT (id) DO UPDATE SET \
          name = excluded.name, camera = excluded.camera, telescope = excluded.telescope, \
-         focal_length_mm = excluded.focal_length_mm, pixel_size_um = excluded.pixel_size_um, \
-         sensor_width_px = excluded.sensor_width_px, sensor_height_px = excluded.sensor_height_px, \
-         color_kind = excluded.color_kind, \
+         focal_length_mm = excluded.focal_length_mm, \
+         pixel_size_um = ",
+        keep_if_mounted!("pixel_size_um"),
+        ", \
+         sensor_width_px = ",
+        keep_if_mounted!("sensor_width_px"),
+        ", \
+         sensor_height_px = ",
+        keep_if_mounted!("sensor_height_px"),
+        ", \
+         color_kind = ",
+        keep_if_mounted!("color_kind"),
+        ", \
          state = excluded.state, provenance = excluded.provenance, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
-    )
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at"
+    ))
     .bind(equipment.id.to_string())
     .bind(equipment.name.trim())
     .bind(equipment.camera.as_deref())
@@ -6431,8 +6536,21 @@ async fn upsert_equipment(
     Ok(())
 }
 
+/// A rig row with the camera its latest version mounts: the camera's kind and
+/// sensor geometry are the source, and the rig's own values stand only where
+/// the camera has none or no version mounts a camera (PLAN-EQ-FR-02/05).
+macro_rules! equipment_select {
+    () => {
+        "SELECT e.*, c.color_kind AS camera_color_kind, \
+         c.pixel_size_um AS camera_pixel_size_um, c.sensor_width_px AS camera_sensor_width_px, \
+         c.sensor_height_px AS camera_sensor_height_px FROM equipment e \
+         LEFT JOIN cameras c ON c.id = (SELECT v.camera_id FROM rig_versions v \
+         WHERE v.equipment_id = e.id ORDER BY v.valid_from DESC LIMIT 1)"
+    };
+}
+
 async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipment> {
-    let row = sqlx::query("SELECT * FROM equipment WHERE id = ?1")
+    let row = sqlx::query(concat!(equipment_select!(), " WHERE e.id = ?1"))
         .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await?
@@ -6442,8 +6560,9 @@ async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipme
 
 /// Every saved rig, by name and then id.
 async fn load_all_equipment(conn: &mut SqliteConnection) -> Result<Vec<Equipment>> {
-    let rows =
-        sqlx::query("SELECT * FROM equipment ORDER BY name, id").fetch_all(&mut *conn).await?;
+    let rows = sqlx::query(concat!(equipment_select!(), " ORDER BY e.name, e.id"))
+        .fetch_all(&mut *conn)
+        .await?;
     rows.iter().map(equipment_from_row).collect()
 }
 
@@ -6454,11 +6573,10 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         camera: row.try_get("camera")?,
         telescope: row.try_get("telescope")?,
         focal_length_mm: row.try_get("focal_length_mm")?,
-        pixel_size_um: row.try_get("pixel_size_um")?,
-        sensor_width_px: row.try_get("sensor_width_px")?,
-        sensor_height_px: row.try_get("sensor_height_px")?,
-        color_kind: row
-            .try_get::<Option<String>, _>("color_kind")?
+        pixel_size_um: camera_or_rig(row, "pixel_size_um")?,
+        sensor_width_px: camera_or_rig(row, "sensor_width_px")?,
+        sensor_height_px: camera_or_rig(row, "sensor_height_px")?,
+        color_kind: camera_or_rig::<String>(row, "color_kind")?
             .as_deref()
             .map(from_text)
             .transpose()?,
@@ -6466,6 +6584,19 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         state: from_text(&row.try_get::<String, _>("state")?)?,
         provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
     })
+}
+
+/// A rig field from `equipment_select!`: the mounted camera's value, else
+/// the rig's own.
+fn camera_or_rig<'r, T>(row: &'r SqliteRow, column: &str) -> Result<Option<T>>
+where
+    T: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    let camera: Option<T> = row.try_get(format!("camera_{column}").as_str())?;
+    match camera {
+        Some(value) => Ok(Some(value)),
+        None => Ok(row.try_get(column)?),
+    }
 }
 
 const fn kind_text(kind: AssociationKind) -> &'static str {
