@@ -1589,6 +1589,31 @@ async fn require_generation(
     Ok(calibration)
 }
 
+/// Version 33 to 37 (J11 S6): a catalog whose `session_calibration_history`
+/// predates the `actor` column gains it, each saved row marked "legacy" (its
+/// actor was never recorded) and kept as it is. The trigger that wrote rows
+/// without an actor is dropped. A catalog with no history table, or one
+/// that already has the column, is left to the schema.
+pub async fn upgrade_history_actor(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DROP TRIGGER IF EXISTS session_calibration_kinds_history")
+        .execute(&mut *conn)
+        .await?;
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('session_calibration_history')")
+            .fetch_all(&mut *conn)
+            .await?;
+    if columns.is_empty() || columns.iter().any(|name| name == "actor") {
+        return Ok(());
+    }
+    sqlx::query(
+        "ALTER TABLE session_calibration_history ADD COLUMN actor TEXT NOT NULL \
+         DEFAULT 'legacy' CHECK (actor IN ('user', 'system', 'legacy'))",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// Write one kind's state; the schema advances the session's generation.
 async fn write_kind(
     conn: &mut SqliteConnection,

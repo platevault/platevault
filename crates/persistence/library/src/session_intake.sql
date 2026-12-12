@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS session_calibration_history (
     kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
     before_pin TEXT NOT NULL,
     after_pin TEXT NOT NULL,
-    actor TEXT NOT NULL CHECK (actor IN ('user', 'system')),
+    actor TEXT NOT NULL CHECK (actor IN ('user', 'system', 'legacy')),
     recorded_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS session_calibration_history_session
@@ -120,6 +120,7 @@ CREATE INDEX IF NOT EXISTS session_calibration_history_session
 
 -- The history row is written with the change (`write_kind`), which knows the
 -- actor: "user" for a decision the user made, "system" for matching.
+-- "legacy" marks a row recorded before the actor was (version 37 upgrade).
 DROP TRIGGER IF EXISTS session_calibration_kinds_history;
 
 CREATE TRIGGER IF NOT EXISTS session_calibration_history_kept
