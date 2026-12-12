@@ -57,7 +57,7 @@ import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
@@ -133,6 +133,7 @@ export function TargetsPage() {
   const planQuery: PlanCalendarQuery_Deserialize | null =
     planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
   const plan = useQuery(libraryQueryWhen("planningReviewPlanCalendarExport", planQuery ? [planQuery] : null))
+  const savedPlan = useQuery(libraryQueryWhen("planningPlan", []))
   const presets = useQuery(presetsQuery(state.rigs))
   const equipment = useQuery(equipmentQuery())
   const results = useQuery(libraryQueryWhen("targetsSearch", searching ? [query] : null))
@@ -175,9 +176,7 @@ export function TargetsPage() {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
     const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
-    // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-    const plan: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
-    return [...open, fav, plan]
+    return [...open, fav, planAction(m, client, row.target.id, savedPlan.data)]
   }
 
   const facets: Facet[] = []
