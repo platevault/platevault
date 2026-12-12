@@ -9,8 +9,11 @@
 //! for the destination, keeps each session an open Project holds, and lists the
 //! kept-View links of Closed and Archived Projects the archive repoints; it
 //! writes and moves nothing. The archive runs as reviewed, refused when the
-//! review moved since (its digest), unattended like Close, and retires each
-//! verified original to the [`WrapUpTrash`] the shell manages. No Project
+//! review moved since (its digest), unattended like Close. The selection's
+//! `originals` choice decides each verified original: Trash (the default when
+//! omitted) retires it to the [`WrapUpTrash`] the shell manages; Keep leaves
+//! it where it is. Either way its catalog record and kept-View links move to
+//! the verified copy (D-W174). No Project
 //! closes or changes. Failures follow the library
 //! [`platevault_core::ErrorResponse`] conventions, naming the destination.
 

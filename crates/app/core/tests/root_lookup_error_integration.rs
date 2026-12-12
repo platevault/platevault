@@ -217,7 +217,7 @@ async fn seed_paused_cross_root_move(
     apply_repo::cas_approved_to_applying(pool, plan_id, &run_id, "tok", 1, 1)
         .await
         .expect("cas_approved_to_applying");
-    apply_repo::pause_run(pool, plan_id, &run_id, pause_reason, 0, 0, 0, 0, 1)
+    apply_repo::pause_run_with_counts(pool, plan_id, &run_id, pause_reason, 0, 0, 0, 0, 1)
         .await
         .expect("pause_run");
     (src, item_id, run_id)
@@ -304,7 +304,7 @@ async fn seed_paused_two_item_plan(
     .execute(pool)
     .await
     .expect("fail item 1");
-    apply_repo::pause_run(pool, plan_id, &run_id, pause_reason, 0, 1, 0, 0, 1)
+    apply_repo::pause_run_with_counts(pool, plan_id, &run_id, pause_reason, 0, 1, 0, 0, 1)
         .await
         .expect("pause_run");
     (ids, sources, run_id)

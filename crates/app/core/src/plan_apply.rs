@@ -49,7 +49,7 @@ use domain_core::lifecycle::data_asset::EntityType;
 use fs_executor::ops::cas_check::CasSnapshot;
 use fs_executor::run::{
     execute_plan, ApplyOutcome, CancellationToken, ExecutorCallbacks, ExecutorItem,
-    ExecutorItemAction, ItemProgressEvent, RetryQueue, SkipSet, TerminalCounts,
+    ExecutorItemAction, ItemProgressEvent, RetryQueue, SkipReservation, SkipSet, TerminalCounts,
 };
 use persistence_core::DbError;
 use persistence_lifecycle::repositories::first_run as first_run_repo;
@@ -133,6 +133,36 @@ static ACTIVE_RUNS: std::sync::OnceLock<Arc<DashMap<String, ActiveRun>>> =
 
 fn active_runs() -> Arc<DashMap<String, ActiveRun>> {
     ACTIVE_RUNS.get_or_init(|| Arc::new(DashMap::new())).clone()
+}
+
+/// Each plan's close barrier, kept while any queue segment or Retry of the
+/// plan still holds it (review 2119-9). The barrier belongs to the plan: a
+/// resumed segment's queue closes through the same barrier as the paused one,
+/// so a Retry still holding the paused segment's barrier holds off the
+/// resumed segment's final close too.
+static CLOSE_BARRIERS: std::sync::Mutex<
+    Option<std::collections::HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
+> = std::sync::Mutex::new(None);
+
+/// The close barrier of `plan_id`, shared with every queue segment and Retry
+/// of the plan that still holds it.
+fn plan_close_barrier(plan_id: &str) -> fs_executor::run::CloseBarrier {
+    let mut guard = CLOSE_BARRIERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let barriers = guard.get_or_insert_with(std::collections::HashMap::new);
+    // A dead entry means nothing of the plan holds its barrier any more.
+    barriers.retain(|_, barrier| barrier.strong_count() > 0);
+    let barrier = barriers.get(plan_id).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| {
+        let barrier = fs_executor::run::CloseBarrier::default();
+        barriers.insert(plan_id.to_owned(), Arc::downgrade(&barrier));
+        barrier
+    });
+    drop(guard);
+    barrier
+}
+
+/// A new queue segment for `plan_id`, closing through the plan's barrier.
+fn plan_retry_queue(plan_id: &str) -> RetryQueue {
+    RetryQueue::with_barrier(plan_close_barrier(plan_id))
 }
 
 struct ActiveRun {
@@ -284,7 +314,7 @@ pub(crate) use paths::resolve_root_path;
 pub use reconcile::{reconcile_crashed_plans, ReconcileReport};
 
 use apply::{spawn_executor_run, SpawnExecutorParams};
-use callbacks::{audit_item_cancelled, PlanApplyCallbacks};
+use callbacks::{audit_item_cancelled, log_item_cancelled, PlanApplyCallbacks};
 use finalizers::{
     finalize_archive_lifecycle, finalize_calibration_master_archive,
     finalize_calibration_master_restore, finalize_prepared_lifecycle,

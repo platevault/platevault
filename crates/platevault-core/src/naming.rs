@@ -135,9 +135,10 @@ impl Library {
     ) -> Result<NamingResolution, LibraryError> {
         match self.destination_naming(frame_type, metadata).await? {
             Rendered::Named(resolution) => Ok(resolution),
-            Rendered::Empty { omitted } => {
-                Err(LibraryError::InvalidInput(names_no_folder(frame_type, &omitted)))
-            }
+            Rendered::Empty { omitted } => Err(LibraryError::invalid_field(
+                "template.names_no_folder",
+                names_no_folder(frame_type, &omitted),
+            )),
         }
     }
 
@@ -209,8 +210,37 @@ fn template_of(
     }
 }
 
-fn invalid(frame_type: NamingFrameType, problem: impl std::fmt::Display) -> LibraryError {
-    LibraryError::InvalidInput(format!("naming template for {}: {problem}", frame_type.as_str()))
+/// An `InvalidInput` refusal of the template field. `reason` is the stable
+/// machine code the editor words from its catalogue (`template.<reason>`);
+/// `problem` is the English diagnostic, which never crosses IPC.
+fn invalid(
+    frame_type: NamingFrameType,
+    reason: &str,
+    problem: impl std::fmt::Display,
+) -> LibraryError {
+    LibraryError::invalid_field(
+        &format!("template.{reason}"),
+        format!("naming template for {}: {problem}", frame_type.as_str()),
+    )
+}
+
+fn pattern_reason(error: &patterns::PatternStrError) -> &'static str {
+    match error {
+        patterns::PatternStrError::Empty => "empty",
+        patterns::PatternStrError::UnknownToken { .. } => "unknown_token",
+    }
+}
+
+fn resolve_reason(error: &patterns::ResolveError) -> &'static str {
+    use patterns::ResolveError as E;
+    match error {
+        E::Empty => "empty",
+        E::UnknownToken { .. } => "unknown_token",
+        E::PathTraversal { .. } => "path_traversal",
+        E::ReservedName { .. } => "reserved_name",
+        E::PathTooLong { .. } => "path_too_long",
+        E::UnicodeConfusable { .. } | E::EmptySegment { .. } => "unsafe_value",
+    }
 }
 
 /// Structural checks on the template alone: non-empty, within the length cap,
@@ -220,25 +250,27 @@ fn invalid(frame_type: NamingFrameType, problem: impl std::fmt::Display) -> Libr
 /// frame that has a filter.
 fn check_template(frame_type: NamingFrameType, template: &str) -> Result<(), LibraryError> {
     if template.trim().is_empty() {
-        return Err(invalid(frame_type, "template is empty"));
+        return Err(invalid(frame_type, "empty", "template is empty"));
     }
     let chars = template.chars().count();
     if chars > MAX_TEMPLATE_CHARS {
         return Err(invalid(
             frame_type,
+            "too_long",
             format!("template length {chars} exceeds {MAX_TEMPLATE_CHARS} characters"),
         ));
     }
-    validate_pattern_str(template).map_err(|error| invalid(frame_type, error))?;
+    validate_pattern_str(template)
+        .map_err(|error| invalid(frame_type, pattern_reason(&error), error))?;
     let structural = resolve_pattern_str(template, &MetadataBundle::new())
-        .map_err(|error| invalid(frame_type, error))?;
+        .map_err(|error| invalid(frame_type, resolve_reason(&error), error))?;
     // A folder made only of separators (`-`, `_`, spaces) names nothing.
     if structural
         .relative_path
         .split('/')
         .all(|segment| segment.chars().all(|c| is_separator(c) || c.is_whitespace()))
     {
-        return Err(invalid(frame_type, "template names no folder"));
+        return Err(invalid(frame_type, "names_no_folder", "template names no folder"));
     }
     Ok(())
 }
@@ -271,7 +303,7 @@ fn render_template(
     let mut components: Vec<String> = Vec::new();
     for component in template.split('/') {
         let kept = leave_out_missing(component, &bundle, &mut omitted)
-            .map_err(|error| invalid(frame_type, error))?;
+            .map_err(|error| invalid(frame_type, resolve_reason(&error), error))?;
         // Only a dropped token shortens a component. One it left as edge
         // spaces only names nothing; a literal blank component stays, for the
         // resolver to refuse.
@@ -285,7 +317,7 @@ fn render_template(
         return Ok(Rendered::Empty { omitted });
     }
     let resolved = resolve_pattern_str(&components.join("/"), &bundle)
-        .map_err(|error| invalid(frame_type, error))?;
+        .map_err(|error| invalid(frame_type, resolve_reason(&error), error))?;
     Ok(Rendered::Named(NamingResolution {
         template: template.to_owned(),
         relative_path: resolved.relative_path,

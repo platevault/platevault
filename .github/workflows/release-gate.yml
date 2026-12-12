@@ -44,7 +44,8 @@ permissions:
 
 concurrency:
   group: release-gate-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a merge-queue run: each group has its own gh-readonly-queue ref.
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 env:
   # Per-check gating policy: "hard" fails the verdict, "soft" only warns.
