@@ -6755,6 +6755,27 @@
   "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas alterações ficam nesta caixa de diálogo até você fechá-la.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
+  "equipment_error_date": "Uma data, AAAA-MM-DD",
+  "equipment_error_version_date": "Este setup já tem uma versão a partir desta data",
+  "equipment_error_filter_gone": "Excluído em outro lugar: {names}. Desmarque para salvar.",
+  "equipment_fov_value": "{width} × {height}",
+  "equipment_used_by_rigs": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} setups",
+        "count=*, countPlural=one": "{count} setup",
+        "count=*, countPlural=*": "{count} setups"
+      }
+    }
+  ],
   "equipment_pixel_size_short": "Tamanho do pixel",
   "equipment_optics": "Óptica",
   "equipment_add_reducer": "Adicionar redutor",
@@ -6786,6 +6807,10 @@
   "equipment_unit_nights": "noites",
   "equipment_version_from": "As alterações valem a partir de",
   "equipment_version_from_help": "Depois de {night}",
+  "equipment_version_saved_from": "Uma versão de {night} foi salva. A data dela não muda.",
+  "equipment_rig_saved_without_version": "O setup foi salvo, mas a versão dele não. Salve para adicionar a versão ou cancele para restaurar o setup.",
+  "equipment_rig_kept_other_edits": "Outra pessoa alterou {fields} depois que esta janela salvou, então fica como ela salvou. As outras alterações desta janela foram desfeitas.",
+  "equipment_rig_closed_without_version": "{name} foi salvo sem a nova versão. Edite o setup e salve para adicionar a versão.",
   "equipment_version_since": "Versão desde",
   "equipment_version_current": "{night} · atual",
   "equipment_versions_of": "Versões de {name}",
