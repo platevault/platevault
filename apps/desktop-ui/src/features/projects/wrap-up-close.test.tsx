@@ -220,3 +220,16 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
     expect(sent("project_close")).toHaveLength(0)
   })
 })
+
+describe("Wrap up while an Apply runs (RES-AC-07)", { timeout: TEST_MS }, () => {
+  it("holds the step and names Apply as the running operation", async () => {
+    const user = userEvent.setup()
+    const running: WrapUpStatus = { ...atArchive, blocker: { blocker: "operation_running", kind: "apply" } }
+    host(running)
+    renderAt(`/projects/${P}`)
+    const dialog = await openWrapUp(user)
+    const proceed = await within(dialog).findByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await waitFor(() => expect(proceed).toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).getAllByText(/Apply is running on this Project/).length).toBeGreaterThan(0)
+  })
+})
