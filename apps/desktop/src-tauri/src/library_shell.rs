@@ -483,7 +483,7 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // the GUI is built: opening installs the schema and runs recovery, which a
     // launch that fails before then (no display, a refused bridge address or
     // frontend URL) must not do.
-    let app = builder.build(context)?;
+    let app = build_host(builder, context, launched, Updater::new)?;
     let catalog = data_dir.join(CATALOG_FILE);
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
@@ -495,11 +495,6 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     if probe.hold_after_catalog_open() {
         return Ok(());
     }
-    // Appearance (D-W166): PlateVault's per-user settings store, outside every
-    // library. It is managed before any window opens, and each window's first
-    // frame paints with it (`FirstFrame`).
-    let preferences = PreferenceStore::open(preferences_path(&app)?);
-    manage_preferences_and_updates(app.handle(), preferences, launched, Updater::new);
     app.manage(managed_data_directory(&data_dir));
     // Managed state holds the lock until the app exits.
     app.manage(owner);
@@ -605,20 +600,33 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Manage the settings store and start the updates, as `run` does at startup;
-/// `build` makes the updater (see [`crate::updater::register`]).
-pub fn manage_preferences_and_updates<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    preferences: PreferenceStore,
+/// Build the app from `builder` and `context`, then manage the settings store
+/// and start the updates; `run` gets its app only from here, and `build` makes
+/// the updater (see [`crate::updater::register`]).
+///
+/// # Errors
+///
+/// The Tauri runtime refuses to build, or the settings store's directory
+/// cannot be found.
+pub fn build_host<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    context: tauri::Context<R>,
     launched: LaunchedApp,
     build: impl FnOnce(
         UpdaterConfig,
         crate::updater::TauriHost<R>,
         ActiveLocale,
     ) -> Result<Updater, desktop_services::update::UpdateError>,
-) {
-    start_updates(app, preferences.view().preferences.language, launched, build);
+) -> Result<tauri::App<R>, Box<dyn Error>> {
+    let app = builder.build(context)?;
+    // Appearance (D-W166): PlateVault's per-user settings store, outside every
+    // library. It is managed before any window opens, and each window's first
+    // frame paints with it (`FirstFrame`). It is only read here; the catalog
+    // opens after.
+    let preferences = PreferenceStore::open(preferences_path(&app)?);
+    start_updates(app.handle(), preferences.view().preferences.language, launched, build);
     app.manage(Arc::new(preferences));
+    Ok(app)
 }
 
 /// Start the signed updater and its offer as the legacy shell does
@@ -863,7 +871,7 @@ pub fn managed_data_directory(path: &std::path::Path) -> DataDirectory {
 /// The settings store's file: beside the catalog when [`DATA_DIR_ENV`]
 /// isolates a run, else in the per-user config directory, which no library
 /// shares.
-fn preferences_path(app: &tauri::App) -> Result<PathBuf, Box<dyn Error>> {
+fn preferences_path<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<PathBuf, Box<dyn Error>> {
     let dir = match data_dir_override(std::env::var_os(DATA_DIR_ENV))? {
         Some(dir) => dir,
         None => app.path().app_config_dir()?,

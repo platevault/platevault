@@ -499,6 +499,9 @@ describe("navigation", () => {
     expect(options).toEqual(expect.arrayContaining([m.nav_home(), m.nav_sessions()]))
     expect(options).not.toContain(m.nav_projects())
     await closePalette(user)
+    // The palette hands the focus back to whatever held it before, and on a slow run that was the page's first field
+    // (the shell moves focus there once the page settles). A key typed into a field is text, not a shortcut, so leave it.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
 
     await user.keyboard("?")
     const help = await screen.findByRole("dialog", { name: m.shortcuts_title() })

@@ -7,6 +7,7 @@
  * restart.
  */
 import { useSyncExternalStore } from "react"
+import { DEFAULT_NAME_PRESET, isNamePreset, type NamePreset } from "./name-presets"
 
 export interface ReviewPrefs {
   autoAdvance: boolean
@@ -14,13 +15,15 @@ export interface ReviewPrefs {
   rowsHeightPx: number
   cornerFwhm: boolean
   cornerEccentricity: boolean
+  /** How the Name column reads (PIX-FR-16); the file name by default. */
+  namePreset: NamePreset
 }
 
 /** About 8 rows of the 26 px row token, plus the header row. */
 export const ROWS_DEFAULT_PX = 9 * 26
 
 const KEY = "platevault.review"
-const DEFAULTS: ReviewPrefs = { autoAdvance: true, rowsHeightPx: ROWS_DEFAULT_PX, cornerFwhm: true, cornerEccentricity: true }
+const DEFAULTS: ReviewPrefs = { autoAdvance: true, rowsHeightPx: ROWS_DEFAULT_PX, cornerFwhm: true, cornerEccentricity: true, namePreset: DEFAULT_NAME_PRESET }
 
 function read(): ReviewPrefs {
   try {
@@ -34,6 +37,7 @@ function read(): ReviewPrefs {
       rowsHeightPx: typeof px === "number" && Number.isFinite(px) && px > 0 ? px : DEFAULTS.rowsHeightPx,
       cornerFwhm: flag("cornerFwhm"),
       cornerEccentricity: flag("cornerEccentricity"),
+      namePreset: isNamePreset(stored.namePreset) ? stored.namePreset : DEFAULTS.namePreset,
     }
   } catch {
     return DEFAULTS
