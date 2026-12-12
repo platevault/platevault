@@ -125,6 +125,7 @@ use crate::commands::roots::{
 };
 use crate::commands::search::search_global;
 use crate::commands::sessions::groups::{
+    matching_settings_get, matching_settings_update, matching_settings_validate,
     mosaic_edge_list, mosaic_object_evidence_list, mosaic_panel_list, mosaic_query,
     panel_group_list, panel_group_membership_list, panel_group_query,
 };
@@ -255,6 +256,9 @@ macro_rules! app_commands {
             mosaic_edge_list,
             mosaic_panel_list,
             mosaic_object_evidence_list,
+            matching_settings_get,
+            matching_settings_validate,
+            matching_settings_update,
             // calibration (spec 029 stubs)
             calibration_masters_list,
             calibration_masters_get,

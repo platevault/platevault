@@ -528,6 +528,30 @@ pub enum ErrorCode {
     /// (062 contracts/sessions-groups-proposals.md `mosaic.revision_not_found`).
     #[serde(rename = "mosaic.revision_not_found")]
     MosaicRevisionNotFound,
+    /// A requested matching-settings revision does not exist
+    /// (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
+    #[serde(rename = "matching_settings.revision_not_found")]
+    MatchingSettingsRevisionNotFound,
+    /// A settings value violates its hard bounds
+    /// (062 contracts/matching-settings.md `matching_settings.out_of_bounds`).
+    #[serde(rename = "matching_settings.out_of_bounds")]
+    MatchingSettingsOutOfBounds,
+    /// A settings cross-field constraint fails
+    /// (062 contracts/matching-settings.md `matching_settings.cross_constraint`).
+    #[serde(rename = "matching_settings.cross_constraint")]
+    MatchingSettingsCrossConstraint,
+    /// A valid risky settings value lacks acknowledgement
+    /// (062 contracts/matching-settings.md `matching_settings.warning_unacknowledged`).
+    #[serde(rename = "matching_settings.warning_unacknowledged")]
+    MatchingSettingsWarningUnacknowledged,
+    /// An expected revision differs from the accepted revision
+    /// (062 contracts/README.md `concurrency.stale_revision`).
+    #[serde(rename = "concurrency.stale_revision")]
+    ConcurrencyStaleRevision,
+    /// A command ID was used with a different canonical payload
+    /// (062 contracts/README.md `idempotency.payload_mismatch`).
+    #[serde(rename = "idempotency.payload_mismatch")]
+    IdempotencyPayloadMismatch,
     /// A cursor does not match the query or cannot be decoded
     /// (062 contracts/README.md `pagination.cursor_invalid`).
     #[serde(rename = "pagination.cursor_invalid")]
@@ -568,6 +592,31 @@ mod tests {
         let s = wire(v);
         let back: ErrorCode = serde_json::from_str(&s).expect("deserialize");
         assert_eq!(back, v, "round-trip failed for {s}");
+    }
+
+    #[test]
+    fn exact_wire_strings_for_matching_settings() {
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsRevisionNotFound),
+            r#""matching_settings.revision_not_found""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsOutOfBounds),
+            r#""matching_settings.out_of_bounds""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsCrossConstraint),
+            r#""matching_settings.cross_constraint""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsWarningUnacknowledged),
+            r#""matching_settings.warning_unacknowledged""#
+        );
+        assert_eq!(wire(ErrorCode::ConcurrencyStaleRevision), r#""concurrency.stale_revision""#);
+        assert_eq!(
+            wire(ErrorCode::IdempotencyPayloadMismatch),
+            r#""idempotency.payload_mismatch""#
+        );
     }
 
     #[test]

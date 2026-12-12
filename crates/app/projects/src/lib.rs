@@ -15,6 +15,7 @@
 #![allow(clippy::doc_markdown)] // spec/domain terminology not appropriate for backticks
 
 pub mod group_queries;
+pub mod matching_settings;
 pub mod prepared_views;
 pub mod project_health;
 pub mod project_manifests;

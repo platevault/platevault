@@ -143,6 +143,30 @@ export const commands = {
 	 */
 	mosaicObjectEvidenceList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicObjectEvidenceListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_object_evidence_list", { request })),
 	/**
+	 *  `matching_settings.get`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_get`].
+	 */
+	matchingSettingsGet: (request: MatchingSettingsGetRequest_Deserialize) => typedError<MatchingSettings, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_get", { request })),
+	/**
+	 *  `matching_settings.validate`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_validate`].
+	 */
+	matchingSettingsValidate: (request: MatchingSettingsValidateRequest_Deserialize) => typedError<SettingsValidation, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_validate", { request })),
+	/**
+	 *  `matching_settings.update`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_update`].
+	 */
+	matchingSettingsUpdate: (request: MatchingSettingsUpdateRequest_Deserialize) => typedError<MatchingSettingsUpdateResponse, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_update", { request })),
+	/**
 	 *  `calibration.masters.list` — returns all calibration masters from real DB rows.
 	 * 
 	 *  Backed by `calibration_master_view` (migration 0033) which joins
@@ -2956,6 +2980,15 @@ export type CalendarSessionStub = {
 	filter: string,
 };
 
+export type CalibrationAgeKind = "dark" | "bias";
+
+export type CalibrationAgePolicy = {
+	cameraId: CanonicalId,
+	kind: CalibrationAgeKind,
+	freshThroughDays: number,
+	redAfterDays: number,
+};
+
 /**
  *  Sensor/optical fingerprint that determines calibration compatibility.
  * 
@@ -3345,6 +3378,8 @@ export type Camera = {
 };
 
 export type CanonicalId = string;
+
+export type CanonicalUuid = string;
 
 /**  Channel drift state embedded in project.get (FR-010). */
 export type ChannelDriftDto = {
@@ -3787,6 +3822,26 @@ export type CreateTelescope = {
 
 export type Cursor = string;
 
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch = DarkThermalPatch_Serialize | DarkThermalPatch_Deserialize;
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Deserialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Serialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
+export type DarkThermalThresholds = {
+	moderateDeg: FiniteDecimal,
+	severeDeg: FiniteDecimal,
+};
+
 export type DataSourceState = "active" | "missing" | "disabled" | "reconnect_required";
 
 export type DataSourceTransitionRequest = DataSourceTransitionRequest_Serialize | DataSourceTransitionRequest_Deserialize;
@@ -3982,6 +4037,8 @@ export type DevSchemaGetResponse_Serialize = {
 	/**  Pretty-printed JSON Schema content (two-space indent). Absent when `found` is false. */
 	content?: string | null,
 };
+
+export type Digest = string;
 
 /**  Request payload for `native.directory.pick`. */
 export type DirectoryPickRequest = DirectoryPickRequest_Serialize | DirectoryPickRequest_Deserialize;
@@ -4232,6 +4289,36 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  */
 "mosaic.revision_not_found" | 
 /**
+ *  A requested matching-settings revision does not exist
+ *  (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
+ */
+"matching_settings.revision_not_found" | 
+/**
+ *  A settings value violates its hard bounds
+ *  (062 contracts/matching-settings.md `matching_settings.out_of_bounds`).
+ */
+"matching_settings.out_of_bounds" | 
+/**
+ *  A settings cross-field constraint fails
+ *  (062 contracts/matching-settings.md `matching_settings.cross_constraint`).
+ */
+"matching_settings.cross_constraint" | 
+/**
+ *  A valid risky settings value lacks acknowledgement
+ *  (062 contracts/matching-settings.md `matching_settings.warning_unacknowledged`).
+ */
+"matching_settings.warning_unacknowledged" | 
+/**
+ *  An expected revision differs from the accepted revision
+ *  (062 contracts/README.md `concurrency.stale_revision`).
+ */
+"concurrency.stale_revision" | 
+/**
+ *  A command ID was used with a different canonical payload
+ *  (062 contracts/README.md `idempotency.payload_mismatch`).
+ */
+"idempotency.payload_mismatch" | 
+/**
  *  A cursor does not match the query or cannot be decoded
  *  (062 contracts/README.md `pagination.cursor_invalid`).
  */
@@ -4382,6 +4469,38 @@ export type FirstRunStateResponse_Deserialize = {
 export type FirstRunStateResponse_Serialize = {
 	completedAt?: string | null,
 	lastStep: string,
+};
+
+export type FixedMatchingRules = {
+	opticalProfileSameMaxPercent: number,
+	opticalProfileReviewMaxPercent: number,
+	opticalProfileEvidenceConflictPercent: number,
+	flatSameNightFreshMaxNights: number,
+	flatYellowStartsNights: number,
+};
+
+export type FlatAgeThresholds = {
+	redAfterNights: number,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch = FlatOrientationPatch_Serialize | FlatOrientationPatch_Deserialize;
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Deserialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Serialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
+};
+
+export type FlatOrientationThresholds = {
+	normalThroughDeg: FiniteDecimal,
+	redAboveDeg: FiniteDecimal,
 };
 
 /**
@@ -4739,6 +4858,26 @@ export type GenerationWarningCode =
 "capability_drift" | 
 /**  A destination path exceeds the Windows 260-char limit (FR-018). */
 "long_path";
+
+export type GeometryThresholdPatch = GeometryThresholdPatch_Serialize | GeometryThresholdPatch_Deserialize;
+
+export type GeometryThresholdPatch_Deserialize = {
+	coverageMinPercent?: FiniteDecimal | null,
+	centerSeparationMaxPercent?: FiniteDecimal | null,
+	rotationMaxDeg?: FiniteDecimal | null,
+};
+
+export type GeometryThresholdPatch_Serialize = {
+	coverageMinPercent?: FiniteDecimal | null,
+	centerSeparationMaxPercent?: FiniteDecimal | null,
+	rotationMaxDeg?: FiniteDecimal | null,
+};
+
+export type GeometryThresholds = {
+	coverageMinPercent: FiniteDecimal,
+	centerSeparationMaxPercent: FiniteDecimal,
+	rotationMaxDeg: FiniteDecimal,
+};
 
 /**  Response from `inbox.plan.apply_all` (spec 041, FR-003a). */
 export type InboxApplyAllResponse = {
@@ -7201,6 +7340,86 @@ export type MatchedDimDto_Serialize = {
 	delta?: number | null,
 };
 
+export type MatchingSettings = {
+	revision: number,
+	sameSession: GeometryThresholds,
+	sibling: GeometryThresholds,
+	mosaic: MosaicThresholds,
+	darkThermal: DarkThermalThresholds,
+	calibrationAge: BoundedList<CalibrationAgePolicy>,
+	flatOrientation: FlatOrientationThresholds,
+	flatAge: FlatAgeThresholds,
+	fixedRules: FixedMatchingRules,
+	updatedAt: Rfc3339Timestamp,
+	updatedBy: CanonicalId,
+};
+
+export type MatchingSettingsGetRequest = MatchingSettingsGetRequest_Serialize | MatchingSettingsGetRequest_Deserialize;
+
+export type MatchingSettingsGetRequest_Deserialize = {
+	revision?: number | null,
+};
+
+export type MatchingSettingsGetRequest_Serialize = {
+	revision?: number | null,
+};
+
+export type MatchingSettingsPatch = MatchingSettingsPatch_Serialize | MatchingSettingsPatch_Deserialize;
+
+export type MatchingSettingsPatch_Deserialize = {
+	sameSession?: GeometryThresholdPatch_Deserialize | null,
+	sibling?: GeometryThresholdPatch_Deserialize | null,
+	mosaic?: MosaicThresholdPatch_Deserialize | null,
+	darkThermal?: DarkThermalPatch_Deserialize | null,
+	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
+	flatOrientation?: FlatOrientationPatch_Deserialize | null,
+	flatAge?: FlatAgeThresholds | null,
+};
+
+export type MatchingSettingsPatch_Serialize = {
+	sameSession?: GeometryThresholdPatch_Serialize | null,
+	sibling?: GeometryThresholdPatch_Serialize | null,
+	mosaic?: MosaicThresholdPatch_Serialize | null,
+	darkThermal?: DarkThermalPatch_Serialize | null,
+	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
+	flatOrientation?: FlatOrientationPatch_Serialize | null,
+	flatAge?: FlatAgeThresholds | null,
+};
+
+export type MatchingSettingsUpdateRequest = MatchingSettingsUpdateRequest_Serialize | MatchingSettingsUpdateRequest_Deserialize;
+
+export type MatchingSettingsUpdateRequest_Deserialize = {
+	expectedRevision: number,
+	patch: MatchingSettingsPatch_Deserialize,
+	acknowledgedWarningCodes: BoundedList<SafeText>,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type MatchingSettingsUpdateRequest_Serialize = {
+	expectedRevision: number,
+	patch: MatchingSettingsPatch_Serialize,
+	acknowledgedWarningCodes: BoundedList<SafeText>,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type MatchingSettingsUpdateResponse = {
+	settings: MatchingSettings,
+	warnings: BoundedList<SettingsIssue>,
+	auditId: CanonicalId,
+};
+
+export type MatchingSettingsValidateRequest = MatchingSettingsValidateRequest_Serialize | MatchingSettingsValidateRequest_Deserialize;
+
+export type MatchingSettingsValidateRequest_Deserialize = {
+	baseRevision: number,
+	patch: MatchingSettingsPatch_Deserialize,
+};
+
+export type MatchingSettingsValidateRequest_Serialize = {
+	baseRevision: number,
+	patch: MatchingSettingsPatch_Serialize,
+};
+
 /**  A single metadata value with provenance and confidence tracking. */
 export type MetaValue = MetaValue_Serialize | MetaValue_Deserialize;
 
@@ -7527,6 +7746,43 @@ export type MosaicRevision_Serialize = {
 	decisionReason?: SafeText | null,
 	predecessorMosaicCount: number,
 	successorMosaicCount: number,
+};
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch = MosaicThresholdPatch_Serialize | MosaicThresholdPatch_Deserialize;
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Deserialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Serialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
+};
+
+export type MosaicThresholds = {
+	overlapMinPercent: FiniteDecimal,
+	overlapMaxPercent: FiniteDecimal,
+	residualSkyRotationCapDeg: FiniteDecimal,
+};
+
+export type MutationContext = MutationContext_Serialize | MutationContext_Deserialize;
+
+export type MutationContext_Deserialize = {
+	commandId: CanonicalUuid,
+	reason?: SafeText | null,
+	approvalDigest?: Digest | null,
+};
+
+export type MutationContext_Serialize = {
+	commandId: CanonicalUuid,
+	reason?: SafeText | null,
+	approvalDigest?: Digest | null,
 };
 
 /**  The visible text of every native menu entry, in one locale. */
@@ -10274,6 +10530,28 @@ export type SettingsData = {
 	scope: string,
 	values: unknown,
 };
+
+export type SettingsIssue = {
+	code: SafeText,
+	severity: SettingsSeverity,
+	fieldPaths: BoundedList<SafeText>,
+	values: BoundedList<SettingsValue>,
+	messageKey: SafeText,
+};
+
+export type SettingsScalar = { kind: "decimal"; value: FiniteDecimal } | { kind: "unsigned"; value: number };
+
+export type SettingsSeverity = "yellow" | "red";
+
+export type SettingsValidation = {
+	valid: boolean,
+	issues: BoundedList<SettingsIssue>,
+	effective: MatchingSettings,
+};
+
+export type SettingsValue = {
+	fieldPath: SafeText,
+} & SettingsScalar;
 
 /**  Visibility tier for the audit event (FR-008). */
 export type Severity = "workflow" | "diagnostic";
