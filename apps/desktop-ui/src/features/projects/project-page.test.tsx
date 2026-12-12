@@ -16,7 +16,7 @@ import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
 import { formatDateTime } from "@/lib/format"
-import { createShellRouter } from "@/routes"
+import { createAppRouter, createShellRouter } from "@/routes"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
@@ -617,15 +617,20 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
 })
 
 describe("Planner", { timeout: TEST_MS }, () => {
-  it("opens Targets scoped to the Project and its rigs", async () => {
+  it("opens the Planned view of Targets scoped to the Project and its rigs", async () => {
     const user = userEvent.setup()
     host()
-    const { history } = renderAt(`/projects/${P}`)
+    // The app's own routes, so the click lands on the real Targets page.
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}`] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
-    await user.click(screen.getByRole("button", { name: m.project_planner() }))
+    await user.click(screen.getByRole("button", { name: "Planner" }))
     await waitFor(() => expect(history.location.pathname).toBe("/targets"))
-    expect(new URLSearchParams(history.location.search).get("project")).toBe(P)
-    expect(new URLSearchParams(history.location.search).get("rig")).toBe("project")
+    const search = new URLSearchParams(history.location.search)
+    expect(search.get("project")).toBe(P)
+    expect(search.get("rig")).toBe("project")
+    expect(search.get("view")).toBe("planned")
+    expect(await screen.findByRole("tab", { name: "Planned", selected: true })).toBeInTheDocument()
   })
 
   it("is not offered on a closed Project", async () => {

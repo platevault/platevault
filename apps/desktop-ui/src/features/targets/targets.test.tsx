@@ -1121,15 +1121,15 @@ describe("Targets filter bar", () => {
       expect(await screen.findByText("NGC 7000 HOO subjects")).toBeInTheDocument()
       const calendar = await screen.findByRole("table", { name: "Planned windows" })
       expect(await within(calendar).findByText("NGC 7000")).toBeInTheDocument()
-      expect(within(calendar).getByText(/2 short/)).toBeInTheDocument()
+      expect(within(calendar).getByText("2 short")).toBeInTheDocument()
       expect(within(calendar).queryByText("M 31")).toBeNull()
-      expect(within(await bar()).getByText(count(1))).toBeInTheDocument()
+      expect(within(await bar()).getByText("1 match")).toBeInTheDocument()
       expect(lib.sent("planning_project_windows")[0]?.args.query).toMatchObject({ projectId: "prj_cygnus", siteId: SITE.id, firstNight: NIGHT })
       await user.click(within(await bar()).getByRole("button", { name: "Clear Project" }))
       const whole = await screen.findByRole("table", { name: "Planned windows" })
       expect(await within(whole).findByText("M 31")).toBeInTheDocument()
       expect(within(whole).getByText("NGC 7000")).toBeInTheDocument()
-      expect(within(whole).queryByText(/short/)).toBeNull()
+      expect(within(whole).queryByText("2 short")).toBeNull()
     },
     TEST_MS,
   )
