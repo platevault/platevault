@@ -1074,6 +1074,28 @@ describe("Home", () => {
   })
 })
 
+describe("Sessions › Clean up library (STO-FR-18)", () => {
+  it("opens the library clean-up review from the Sessions page and reads it only then", async () => {
+    const summary = librarySession().detail.summary
+    const reads: string[] = []
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "library_cleanup_review") {
+        reads.push(command)
+        return { digest: "dg", groups: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    expect(reads).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Clean up library…" }))
+    const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
+    expect(await within(dialog).findByRole("table", { name: "Move duplicate copies to Trash: none left" })).toBeInTheDocument()
+    expect(reads).toEqual(["library_cleanup_review"])
+  })
+})
+
 const archivePlace = (id: string, name: string) => ({
   id,
   name,

@@ -8035,5 +8035,10 @@
   "projects_wrap_up_close_without_archive": "Close without archive",
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
-  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "library_cleanup_title": "Clean up library",
+  "library_cleanup_review_changed": "The review changed. Check it again, then move.",
+  "library_cleanup_partial": "Other copies moved",
+  "library_cleanup_uncertain": "Location not proven",
+  "library_cleanup_unrecorded": "Moved, not recorded"
 }
