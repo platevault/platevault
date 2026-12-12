@@ -173,6 +173,7 @@ pub fn begin_stack(
         || process.import_staged.is_some()
         || process.import_installed.is_some()
         || process.import_linking
+        || process.import_copy.is_some()
     {
         return Err(refuse(
             "the last attempt still holds Import files; retry it or resolve it first",
@@ -189,6 +190,7 @@ pub fn begin_stack(
     process.import_staged = None;
     process.import_installed = None;
     process.import_linking = false;
+    process.import_copy = None;
     process.raws = None;
     process.steps.stack = StepRecord { state: StepState::Running, ..StepRecord::todo() };
     for step in [ProcessStep::Detect, ProcessStep::Import, ProcessStep::Register, ProcessStep::Raws]
@@ -445,6 +447,82 @@ pub mod pacing {
     }
 
     static REFUSE_READ: Mutex<Vec<(uuid::Uuid, &'static str)>> = Mutex::new(Vec::new());
+
+    static VOLUME_LACKS: Mutex<Vec<(std::path::PathBuf, u8)>> = Mutex::new(Vec::new());
+
+    /// Make every install folder below `root` lack what `level` names: 1 a
+    /// no-replace rename, 2 hard links too, so Import installs by a copy
+    /// (astro_plan-ih7r5); 0 clears. Keyed by folder, so parallel tests do
+    /// not meet each other's volumes.
+    pub fn set_volume_lacks(root: &Path, level: u8) {
+        let mut held = VOLUME_LACKS.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|(at, _)| at != root);
+        if level > 0 {
+            held.push((root.to_path_buf(), level));
+        }
+    }
+
+    #[cfg_attr(test, allow(dead_code))] // the unit tests use their own switch
+    pub(crate) fn volume_lacks(folder: &Path) -> u8 {
+        let held = VOLUME_LACKS.lock().unwrap_or_else(PoisonError::into_inner);
+        held.iter().find(|(root, _)| folder.starts_with(root)).map_or(0, |(_, level)| *level)
+    }
+
+    static COPY_STOPS: Mutex<Vec<(std::path::PathBuf, &'static str)>> = Mutex::new(Vec::new());
+    static STOPPED: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+    /// Stop the next copy install below `root` at `point`, once, as a crash
+    /// there would: the journal keeps its last commit and Import stays
+    /// Running. `"marked"` is before the claim, `"claimed"` after the claim's
+    /// commit, `"written"` after the bytes but before the permission bits,
+    /// `"filled"` before the receipt (astro_plan-ih7r5).
+    pub fn stop_copy_at(root: &Path, point: &'static str) {
+        COPY_STOPS.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_path_buf(), point));
+    }
+
+    /// Whether the copy installing `target` stops at `point` now.
+    pub(crate) fn copy_stop(target: &Path, point: &str) -> bool {
+        let mut held = COPY_STOPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(at) = held.iter().position(|(root, at)| target.starts_with(root) && *at == point)
+        else {
+            return false;
+        };
+        held.remove(at);
+        true
+    }
+
+    /// Record that a stop fired inside a worker, for its caller to see.
+    pub(crate) fn record_stop(target: &Path) {
+        STOPPED.lock().unwrap_or_else(PoisonError::into_inner).push(target.to_path_buf());
+    }
+
+    /// Whether a stop fired for `target` since the last call.
+    pub(crate) fn take_stopped(target: &Path) -> bool {
+        let mut held = STOPPED.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(at) = held.iter().position(|stopped| stopped == target) else {
+            return false;
+        };
+        held.remove(at);
+        drop(held);
+        true
+    }
+
+    type SharedHook = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+    static BEFORE_COPY_CHMOD: Mutex<Option<SharedHook>> = Mutex::new(None);
+
+    /// Run `hook` with the target each time a copy recovery is about to set
+    /// the claim's permission bits; `None` clears. The hook runs outside the
+    /// lock, so one that blocks never blocks another caller.
+    pub fn set_before_copy_chmod(hook: Option<SharedHook>) {
+        *BEFORE_COPY_CHMOD.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+    }
+
+    pub(crate) fn before_copy_chmod(target: &Path) {
+        let hook = BEFORE_COPY_CHMOD.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
+            hook(target);
+        }
+    }
 
     /// Fail the next catalog read named `what` (`"import locations"`,
     /// `"naming overrides"` or `"register locations"`) that a step of
