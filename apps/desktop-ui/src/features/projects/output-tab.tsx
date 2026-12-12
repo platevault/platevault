@@ -116,9 +116,9 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   }
   const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) client.setQueryData(libraryKey("projectOutputList", header.id), result.data); return result } }
   const columns: Column<OutputObservation_Serialize>[] = [
-    { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },
-    { id: "kind", header: m.project_col_kind(), cell: (f) => (locked ? outputKindText(m, f.kind) : kindCell(f)), sortValue: (f) => outputKindText(m, f.kind) },
-    { id: "channel", header: m.target_channel(), cell: (f) => (locked ? (f.channel ?? "–") : channelCell(f)), sortValue: (f) => f.channel ?? "" },
+    { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true, truncateMin: "name" },
+    { id: "kind", header: m.project_col_kind(), cell: (f) => (locked ? outputKindText(m, f.kind) : kindCell(f)), sortValue: (f) => outputKindText(m, f.kind), className: "max-w-32" },
+    { id: "channel", header: m.target_channel(), cell: (f) => (locked ? (f.channel ?? "–") : channelCell(f)), sortValue: (f) => f.channel ?? "", className: "max-w-32" },
     { id: "panel", header: m.common_mosaic_panel(), cell: (f) => groupName(f.panelGroupId), sortValue: (f) => groupName(f.panelGroupId), hideable: true },
     { id: "state", header: m.dialog_col_status(), cell: (f) => stateText(m, f), sortValue: (f) => f.state },
     { id: "origin", header: m.output_origin(), cell: (f) => (f.origin === "copied" ? m.output_origin_copied() : m.output_origin_observed()), sortValue: (f) => f.origin },
