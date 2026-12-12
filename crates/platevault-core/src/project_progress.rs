@@ -35,7 +35,22 @@ impl Library {
     /// `NotFound` for an unknown Project; `PersistenceFailure` when the
     /// catalog cannot be read.
     pub async fn project_progress(&self, id: Uuid) -> Result<ProjectProgress, LibraryError> {
+        self.project_progress_between(id, || async {}).await
+    }
+
+    // `between` runs after the progress basis is read; production passes a
+    // no-op.
+    pub(crate) async fn project_progress_between<F, Fut>(
+        &self,
+        id: Uuid,
+        between: F,
+    ) -> Result<ProjectProgress, LibraryError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         let basis = self.catalog().project_progress_basis(id, &progress_method()).await?;
+        between().await;
         let darks = self.catalog().project_dark_basis(id, &Rules).await?;
         let goals = match self.catalog().closed_snapshot(id).await? {
             Some(snapshot) => snapshot.goals,

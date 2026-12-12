@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use persistence_library::{SessionFilter, SessionQuery, SessionSummary};
+use persistence_library::{ProgressBasis, SessionFilter, SessionQuery, SessionSummary};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -157,8 +157,8 @@ impl Library {
         self.home_dashboard_between(tonight, || async {}).await
     }
 
-    // `between` runs after the Projects are read and before Tonight;
-    // production passes a no-op.
+    // `between` runs after the Projects' snapshot and before their other
+    // reads and Tonight; production passes a no-op.
     async fn home_dashboard_between<F, Fut>(
         &self,
         tonight: &TonightQuery,
@@ -179,11 +179,12 @@ impl Library {
             )
             .await?;
         let mut open = Vec::new();
-        for summary in self.every_open_project().await? {
-            let reads = self.project_reads(summary.id).await?;
+        let every = self.every_open_project().await?;
+        between().await;
+        for (summary, project, progress) in every {
+            let reads = self.project_reads_with(project, progress).await?;
             open.push((summary, reads));
         }
-        between().await;
         // Tonight reads its own goals, names and badges in one snapshot, so
         // a rename after the Projects above cannot give it two names.
         let tonight = if catalog.home_criteria_corrupt().await? {
@@ -278,12 +279,22 @@ impl Library {
             .collect())
     }
 
-    // Every open Project, every page in one read transaction, released
-    // before any Project's details are read: a rename committed between two
-    // pages cannot move a Project past the reader.
-    async fn every_open_project(&self) -> Result<Vec<ProjectSummary>, LibraryError> {
+    // Every open Project's summary, saved Project and progress basis, every
+    // page in one read transaction, released before any other detail is
+    // read: a rename committed between two pages cannot move a Project past
+    // the reader, and a row's deadline and goals are those of its revision.
+    async fn every_open_project(
+        &self,
+    ) -> Result<Vec<(ProjectSummary, Project, ProgressBasis)>, LibraryError> {
         let mut snapshot = self.catalog().read_snapshot().await?;
-        let all = snapshot.open_project_summaries().await?;
+        let summaries = snapshot.open_project_summaries().await?;
+        let method = progress_method();
+        let mut all = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let project = snapshot.project(summary.id).await?;
+            let progress = snapshot.project_progress_basis(summary.id, &method).await?;
+            all.push((summary, project, progress));
+        }
         snapshot.release().await?;
         Ok(all)
     }
@@ -307,6 +318,17 @@ impl Library {
         // The progress basis carries the suggestions it counted, so they are
         // derived once.
         let progress = catalog.project_progress_basis(id, &progress_method()).await?;
+        self.project_reads_with(project, progress).await
+    }
+
+    // The reads after `project` and `progress`, which the caller read.
+    async fn project_reads_with(
+        &self,
+        project: Project,
+        progress: ProgressBasis,
+    ) -> Result<ProjectReads, LibraryError> {
+        let catalog = self.catalog();
+        let id = project.id;
         let unreviewed = catalog.candidate_unreviewed_frames(id).await?;
         let pending_changes = count(catalog.project_pending_changes(id).await?.len());
         let latest_apply = catalog.latest_apply_journal(id).await?;
@@ -538,16 +560,14 @@ mod tests {
     use crate::tonight::TonightQuery;
     use crate::{
         AssociationState, ColorKind, Darkness, Equipment, GoalInput, GoalSpec, MoonCriterion,
-        PlanCriteria, ProjectInput, Provenance, SiteInput, SkyCoordinates, SubjectInput,
+        PlanCriteria, Project, ProjectInput, Provenance, SiteInput, SkyCoordinates,
+        SubjectDeadline, SubjectInput,
     };
 
-    /// Home's Tonight takes its goals' Project names and its windows' Project
-    /// badges from one snapshot: a rename from Old to New committed after
-    /// Home read its Projects shows New in both, never Old beside New.
-    #[tokio::test]
-    async fn homes_tonight_names_a_renamed_project_once() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    /// A Library with a default site, Home criteria and one open Project
+    /// "Old" whose subject has no deadline, at its first revision.
+    async fn open_project(dir: &std::path::Path) -> (std::sync::Arc<Library>, Project, Uuid) {
+        let library = Library::open(&dir.join("library.sqlite"), None).await.unwrap();
         let catalog = library.catalog();
         let site = SiteInput {
             name: "Backyard".into(),
@@ -614,6 +634,17 @@ mod tests {
             }],
         };
         let project = catalog.create_project(&input).await.unwrap();
+        (library, project, subject)
+    }
+
+    /// Home's Tonight takes its goals' Project names and its windows' Project
+    /// badges from one snapshot: a rename from Old to New committed after
+    /// Home read its Projects shows New in both, never Old beside New.
+    #[tokio::test]
+    async fn homes_tonight_names_a_renamed_project_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let (library, project, subject) = open_project(temp.path()).await;
+        let catalog = library.catalog();
         let query = TonightQuery { night: Some(date!(2026 - 11 - 09)) };
 
         let home = library
@@ -633,5 +664,70 @@ mod tests {
             .collect();
         assert!(!goals.is_empty() && !badges.is_empty(), "a goal and a window: {tonight:?}");
         assert_eq!((goals, badges), (vec!["New"], vec!["New"]), "one name for one Project");
+    }
+
+    /// An Open work row reads its revision, deadline and goals from one
+    /// snapshot: a deadline saved after Home read the Project's revision 1
+    /// leaves the row at revision 1 with no deadline, never revision 1 with
+    /// revision 2's deadline.
+    #[tokio::test]
+    async fn an_open_work_row_reads_one_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let (library, project, subject) = open_project(temp.path()).await;
+        let catalog = library.catalog();
+        let night = time::OffsetDateTime::now_utc().date() + time::Duration::days(30);
+        let deadline = SubjectDeadline::FinishBy { night };
+
+        let home = library
+            .home_dashboard_between(&TonightQuery::default(), || async {
+                catalog
+                    .set_subject_deadline(project.id, project.revision, subject, Some(deadline))
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+        let [row] = home.projects.as_slice() else { panic!("{:?}", home.projects) };
+        assert_eq!(
+            (row.project.revision, row.deadline, row.nights_left),
+            (project.revision, None, None),
+            "revision {} without a deadline",
+            project.revision
+        );
+        let saved = catalog.project(project.id).await.unwrap();
+        assert_eq!(
+            (saved.revision, saved.subjects[0].deadline),
+            (project.revision + 1, Some(deadline))
+        );
+    }
+
+    /// Project progress reads its revision and deadlines from one snapshot:
+    /// a deadline saved after the progress basis was read leaves the reply at
+    /// the basis's revision with no deadline.
+    #[tokio::test]
+    async fn project_progress_reads_one_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let (library, project, subject) = open_project(temp.path()).await;
+        let catalog = library.catalog();
+        let night = time::OffsetDateTime::now_utc().date() + time::Duration::days(30);
+        let deadline = SubjectDeadline::FinishBy { night };
+
+        let progress = library
+            .project_progress_between(project.id, || async {
+                catalog
+                    .set_subject_deadline(project.id, project.revision, subject, Some(deadline))
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            (progress.revision, progress.deadlines.len()),
+            (project.revision, 0),
+            "revision {} without a deadline",
+            project.revision
+        );
+        let saved = catalog.project(project.id).await.unwrap();
+        assert_eq!(saved.subjects[0].deadline, Some(deadline), "the deadline was saved");
     }
 }
