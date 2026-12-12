@@ -20,7 +20,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
-import { Fragment, useState } from "react"
+import { Fragment, type ReactNode, useState } from "react"
 import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -29,7 +29,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
@@ -41,14 +41,17 @@ import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
+import { defaultGroupName, defaultPanelName } from "./group-name"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
-function useRigNames(rigIds: readonly string[]): (rigId: string) => string {
+function useRigNames(rigIds: readonly string[]): { rigName: (rigId: string) => string; rigKnown: (rigId: string) => boolean } {
   const m = useMessages()
   const unique = [...new Set(rigIds)]
   const reads = useQueries({ queries: unique.map((id) => rigQuery(id)) })
-  return (rigId) => reads[unique.indexOf(rigId)]?.data?.equipment.name ?? m.project_col_rig()
+  // The column label stands in for display only; a saved name needs the real one (rigKnown).
+  const saved = (rigId: string) => reads[unique.indexOf(rigId)]?.data?.equipment.name
+  return { rigName: (rigId) => saved(rigId) ?? m.project_col_rig(), rigKnown: (rigId) => saved(rigId) !== undefined }
 }
 
 export function SessionsTab({ header, chrome }: ProjectTabProps) {
@@ -72,7 +75,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const groups = desired?.groups ?? []
   const members = desired?.sessions ?? []
   const suggestions = inputs?.suggestions ?? []
-  const rigName = useRigNames([...(record.state === "ready" ? record.project.rigIds : []), ...groups.map((g) => g.rigId), ...suggestions.map((s) => s.rigId)])
+  const { rigName, rigKnown } = useRigNames([...(record.state === "ready" ? record.project.rigIds : []), ...groups.map((g) => g.rigId), ...suggestions.map((s) => s.rigId)])
   const sessions = useSessionSummaries([...members.map((s) => s.sessionId), ...suggestions.map((s) => s.sessionId)])
   const sessionName = (id: string) => labelOf(m, sessions, id)
   const groupName = (id: string) => groups.find((g) => g.id === id)?.name ?? m.project_group_missing()
@@ -99,6 +102,15 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     })
   })
   const liveQuality: SectionContext["liveQuality"] = (sessionId) => liveBySession.get(sessionId)
+  // The first OBJECT a light of the group's sessions records, as the Library's `capture_name` reads it (projects.rs:416).
+  const captureName: SectionContext["captureName"] = (groupId) => {
+    for (const [i, s] of members.entries()) {
+      if (s.groupId !== groupId) continue
+      const object = details[i]?.data?.detail.assets.find((a) => a.effective.object)?.effective.object
+      if (object) return object
+    }
+    return null
+  }
   if (fallback || !inputs || !desired) {
     return (
       <>
@@ -107,13 +119,24 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
       </>
     )
   }
-  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, sessionName, groupName, writes, open: setDialog, liveQuality }
+  const progressNotes = progress.error ? (
+    <ActionError message={m.project_goals_read_failed()} onRetry={() => void progress.refetch()} />
+  ) : (
+    (progress.data?.warnings ?? []).map((w) => (
+      <Notice
+        key={`${w.subjectId}/${w.rigId}/${w.channel ?? ""}`}
+        tone="warning"
+        title={m.project_warning_exposure_mismatch({ subject: subjectName(w.subjectId), rig: rigName(w.rigId), channel: w.channel ?? "–", lights: w.lightExposures.join(", "), darks: w.darkExposures.join(", ") })}
+      />
+    ))
+  )
+  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, groupName, writes, open: setDialog, liveQuality, captureName }
 
   const sections: DetailSection[] = [
     groupsSection(ctx, inputs),
     heldSection(ctx),
     suggestionsSection(ctx, inputs.suggestions, subjectName),
-    goalsSection(ctx, progress.data?.goals ?? [], subjectName),
+    goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes),
     subjectsSection(ctx),
   ]
   if (record.state === "ready" && record.project.notes?.trim()) sections.unshift({ id: "notes", title: m.newproject_notes(), content: record.project.notes })
@@ -142,7 +165,7 @@ interface Writes {
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
   splitGroup: (groupId: string, sessions: string[], name: string | null) => Promise<ActionResult<unknown>>
   renameGroup: (groupId: string, name: string) => Promise<ActionResult<unknown>>
-  setPanel: (groupId: string, panel: boolean) => Promise<ActionResult<unknown>>
+  setPanel: (groupId: string, panel: boolean, name: string | null) => Promise<ActionResult<unknown>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
   setFrames: (captureKeys: string[], choice: "exclude" | "include" | "follow_library") => Promise<ActionResult<unknown>>
 }
@@ -158,13 +181,13 @@ function useWrites(projectId: string, revision: number): Writes {
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
-    setPanel: (groupId, panel) => write(() => library.projectSetGroupPanel(projectId, revision, groupId, panel, null)),
+    setPanel: (groupId, panel, name) => write(() => library.projectSetGroupPanel(projectId, revision, groupId, panel, name)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
     setFrames: (captureKeys, choice) => write(() => library.projectSetFrames(projectId, revision, captureKeys, choice)),
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "panel"; group: ProjectGroup } | { kind: "subjects" } | { kind: "goals" }
 
 interface SectionContext {
   m: Messages
@@ -175,12 +198,16 @@ interface SectionContext {
   locked: boolean
   record: ProjectRecord
   rigName: (rigId: string) => string
+  /** Whether the rig's saved name has been read: only then may it go into a group name. */
+  rigKnown: (rigId: string) => boolean
   sessionName: (sessionId: string) => string
   groupName: (groupId: string) => string
   writes: Writes
   open: (dialog: Dialog) => void
   /** The Library's live quality per light of one session, or undefined while that session's read has not arrived. */
   liveQuality: (sessionId: string) => ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined
+  /** The first OBJECT recorded by a light of the group's sessions, or null while unread or absent. */
+  captureName: (groupId: string) => string | null
 }
 
 function lockedReason(ctx: SectionContext, label: string): Action["unavailable"] {
@@ -214,8 +241,8 @@ function groupsSection(ctx: SectionContext, inputs: ProjectInputs_Serialize): De
     return [
       { id: "rename", label: m.project_group_rename(), icon: Pencil, opensDialog: true, run: () => ctx.open({ kind: "rename", group: g }) },
       g.panel
-        ? { id: "unmark-panel", label: m.project_group_unmark_panel(), icon: LayoutGrid, confirm: { title: m.project_group_unmark_title({ name: g.name }), summary: m.project_group_unmark_goals(), confirm: { label: m.project_group_unmark_panel() } }, run: () => ctx.writes.setPanel(g.id, false) }
-        : { id: "mark-panel", label: m.project_group_mark_panel(), icon: LayoutGrid, run: () => ctx.writes.setPanel(g.id, true) },
+        ? { id: "unmark-panel", label: m.project_group_unmark_panel(), icon: LayoutGrid, confirm: { title: m.project_group_unmark_title({ name: g.name }), summary: m.project_group_unmark_goals(), confirm: { label: m.project_group_unmark_panel() } }, run: () => ctx.writes.setPanel(g.id, false, null) }
+        : { id: "mark-panel", label: m.project_group_mark_panel(), icon: LayoutGrid, opensDialog: true, run: () => ctx.open({ kind: "panel", group: g }) },
       {
         id: "remove-group",
         label: removeLabel,
@@ -456,7 +483,7 @@ function goalLine(m: Messages, progress: GoalProgress): { goal: string; inProjec
   return { goal: formatCount(goal.goalFrames) + limit, inProject: formatCount(progress.inProject.frames), captured: formatCount(progress.captured.frames) }
 }
 
-function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string): DetailSection {
+function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string, notes: ReactNode): DetailSection {
   const { m } = ctx
   const rows = goals.map((g, i) => ({ ...g, id: g.goal.id ?? String(i), line: goalLine(m, g) }))
   const columns: Column<(typeof rows)[number]>[] = [
@@ -486,7 +513,12 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (
       },
     ],
     flush: true,
-    content: <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />,
+    content: (
+      <>
+        {notes}
+        <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />
+      </>
+    ),
   }
 }
 
@@ -537,13 +569,23 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 
 function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" }>; onClose: () => void }) {
   const { m } = ctx
-  const initial = dialog.kind === "rename" ? dialog.group.name : ""
-  const [name, setName] = useState(initial)
   const rigsOfSelection = dialog.kind === "new-group" ? [...new Set(ctx.desired.sessions.filter((s) => dialog.sessions.includes(s.sessionId)).map((s) => ctx.desired.groups.find((g) => g.id === s.groupId)?.rigId ?? ""))] : []
   const [rigId, setRigId] = useState(rigsOfSelection[0] ?? "")
+  // Untouched until the user types: the offered name follows the chosen rig (PRJ-FR-27).
+  const [typed, setTyped] = useState<string | null>(null)
+  const offerRigId = dialog.kind === "split" ? dialog.group.rigId : rigId
+  const taken = ctx.desired.groups.filter((g) => dialog.kind !== "panel" || g.id !== dialog.group.id).map((g) => g.name)
+  let offered: string
+  if (dialog.kind === "rename") offered = dialog.group.name
+  else if (dialog.kind === "panel") offered = defaultPanelName(ctx.captureName(dialog.group.id), taken, ctx.desired.groups.filter((g) => g.panel && g.id !== dialog.group.id).length)
+  // Until the rig's name is read, offer nothing: a split then goes unnamed and the Library names it.
+  else if (!ctx.rigKnown(offerRigId)) offered = ""
+  else offered = defaultGroupName(dialog.kind, ctx.rigName(offerRigId), ctx.desired.groups.filter((g) => g.rigId === offerRigId).length, taken)
+  const name = typed ?? offered
+  const setName = setTyped
   const blank = name.trim() === ""
-  const title = dialog.kind === "rename" ? m.common_rename_title({ name: dialog.group.name }) : dialog.kind === "split" ? m.project_label_split_group({ name: dialog.group.name }) : m.project_group_new()
-  const label = dialog.kind === "rename" ? m.project_group_rename() : dialog.kind === "split" ? m.project_split_confirm() : m.project_label_create_group({ name: name.trim() || m.project_group_new() })
+  const title = dialog.kind === "rename" ? m.common_rename_title({ name: dialog.group.name }) : dialog.kind === "panel" ? m.project_group_mark_panel_title({ name: dialog.group.name }) : dialog.kind === "split" ? m.project_label_split_group({ name: dialog.group.name }) : m.project_group_new()
+  const label = dialog.kind === "rename" ? m.project_group_rename() : dialog.kind === "panel" ? m.project_group_mark_panel() : dialog.kind === "split" ? m.project_split_confirm() : m.project_label_create_group({ name: name.trim() || m.project_group_new() })
   const confirm: Action = {
     id: `${dialog.kind}-confirm`,
     label,
@@ -552,6 +594,7 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
     unavailable: blank && dialog.kind !== "split" ? { action: m.actions_blocked({ action: label }), reason: m.project_name_required(), blockers: [] } : undefined,
     run: () => {
       if (dialog.kind === "rename") return ctx.writes.renameGroup(dialog.group.id, name.trim())
+      if (dialog.kind === "panel") return ctx.writes.setPanel(dialog.group.id, true, name.trim())
       if (dialog.kind === "split") return ctx.writes.splitGroup(dialog.group.id, dialog.sessions, blank ? null : name.trim())
       return ctx.writes.createGroup(rigId, name.trim(), dialog.sessions)
     },
