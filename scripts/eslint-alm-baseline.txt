@@ -38,7 +38,6 @@ src/features/onboarding/joyrideAdapter.tsx	214	alm/require-root-testid
 src/features/plans/PlanProtectionGate.tsx	116	alm/require-root-testid
 src/features/projects/BlockedBanner.tsx	157	alm/require-root-testid
 src/features/projects/CalibrationMatchPanel.tsx	127	alm/require-root-testid
-src/features/projects/ManifestsAccordion.tsx	125	alm/require-root-testid
 src/features/projects/ProjectBottomDetail.tsx	53	alm/require-root-testid
 src/features/projects/ProjectChannelsSection.tsx	36	alm/require-root-testid
 src/features/projects/ProjectDetail.tsx	143	alm/require-root-testid

@@ -18,11 +18,13 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { Section, Btn } from '@/ui';
+import { ConfirmModal } from '@/components/ConfirmModal';
 import { addToast } from '@/shared/toast';
 import {
   listManifests,
   getManifest,
   revealManifestInOs,
+  exportManifestCopy,
   manifestReasonLabel,
   formatManifestTimestamp,
 } from './manifests';
@@ -30,6 +32,15 @@ import type { ManifestSummaryDto } from './manifests';
 import type { ManifestBodyDto_Serialize as ManifestBodyDto } from '@/bindings/index';
 import { m } from '@/lib/i18n';
 import { revealLabel } from '@/lib/reveal-label';
+
+interface PendingExport {
+  manifest: ManifestSummaryDto;
+  folder: string;
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
 
 // ── Props ─────────────────────────────────────────────────────────────────────
 
@@ -52,6 +63,62 @@ export function ManifestsAccordion({
   const [bodyMap, setBodyMap] = useState<Record<string, ManifestBodyDto>>({});
   const [bodyLoading, setBodyLoading] = useState<string | null>(null);
   const [revealWorking, setRevealWorking] = useState<string | null>(null);
+
+  const [pendingExport, setPendingExport] = useState<PendingExport | null>(
+    null,
+  );
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // Step 1: pick a destination folder. Cancelling the picker writes nothing.
+  const handleExportStart = useCallback(
+    async (manifest: ManifestSummaryDto) => {
+      let folder: string | string[] | null = null;
+      try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        folder = await open({
+          directory: true,
+          multiple: false,
+          title: m.projects_manifests_export_pick_title(),
+        });
+      } catch {
+        folder = null;
+      }
+      if (typeof folder !== 'string' || folder === '') return;
+      setExportError(null);
+      setPendingExport({ manifest, folder });
+    },
+    [],
+  );
+
+  // Step 2: the user reviewed file name + destination and confirmed.
+  const handleExportConfirm = useCallback(async () => {
+    if (!pendingExport) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      const resp = await exportManifestCopy({
+        manifestId: pendingExport.manifest.id,
+        destinationDir: pendingExport.folder,
+      });
+      addToast({
+        message: m.projects_manifests_export_done({ path: resp.path }),
+        variant: 'success',
+      });
+      setPendingExport(null);
+    } catch (err: unknown) {
+      const e = err as { code?: string; message?: string } | string;
+      const code = typeof e === 'object' && e !== null ? e.code : undefined;
+      const msg = typeof e === 'string' ? e : (e?.message ?? 'unknown');
+      setExportError(
+        code === 'manifest.export_exists'
+          ? m.projects_manifests_export_exists()
+          : m.projects_manifests_export_failed({ error: msg }),
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [pendingExport]);
 
   // Load manifest list on mount / when projectId changes.
   useEffect(() => {
@@ -122,7 +189,11 @@ export function ManifestsAccordion({
 
   if (loading) {
     return (
-      <Section title={m.projects_manifests_title()} defaultOpen={defaultOpen}>
+      <Section
+        data-testid="manifests-accordion"
+        title={m.projects_manifests_title()}
+        defaultOpen={defaultOpen}
+      >
         <div data-testid="manifests-loading" className="pv-manifests__status">
           {m.common_loading()}
         </div>
@@ -132,7 +203,11 @@ export function ManifestsAccordion({
 
   if (fetchError) {
     return (
-      <Section title={m.projects_manifests_title()} defaultOpen={defaultOpen}>
+      <Section
+        data-testid="manifests-accordion"
+        title={m.projects_manifests_title()}
+        defaultOpen={defaultOpen}
+      >
         <div
           data-testid="manifests-error"
           className="pv-manifests__status--error"
@@ -145,6 +220,7 @@ export function ManifestsAccordion({
 
   return (
     <Section
+      data-testid="manifests-accordion"
       title={m.projects_manifests_title()}
       count={manifests.length}
       defaultOpen={defaultOpen}
@@ -181,6 +257,15 @@ export function ManifestsAccordion({
                   title={revealLabel()}
                 >
                   {m.projects_manifests_reveal_btn()}
+                </Btn>
+                <Btn
+                  size="sm"
+                  variant="ghost"
+                  disabled={exporting}
+                  onClick={() => void handleExportStart(manifest)}
+                  data-testid={`manifest-export-${manifest.id}`}
+                >
+                  {m.projects_manifests_export_btn()}
                 </Btn>
               </div>
 
@@ -225,6 +310,25 @@ export function ManifestsAccordion({
           ))}
         </div>
       )}
+      <ConfirmModal
+        open={pendingExport !== null}
+        onClose={() => setPendingExport(null)}
+        title={m.projects_manifests_export_title()}
+        message={
+          pendingExport
+            ? m.projects_manifests_export_message({
+                file: baseName(pendingExport.manifest.path),
+                folder: pendingExport.folder,
+              })
+            : ''
+        }
+        actionLabel={m.projects_manifests_export_confirm()}
+        actionVariant="danger"
+        busy={exporting}
+        error={exportError}
+        onConfirm={() => void handleExportConfirm()}
+        data-testid="manifest-export-confirm"
+      />
     </Section>
   );
 }
