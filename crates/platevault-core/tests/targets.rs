@@ -68,9 +68,9 @@ fn bundled_seed_reports_the_pinned_dataset_and_its_real_counts() {
     let provenance = index().provenance();
     assert_eq!(
         provenance.sha256,
-        "7e53eb625231e67888cc1d87d752672d35fc048a5780cff82a10dfeea22299fe"
+        "4dfb7d44437ef076a146892304bba5237b752e610d2bcf26acd9924570c9c198"
     );
-    assert_eq!(provenance.dataset, "bundled-seed/v2/sha256:7e53eb625231e678");
+    assert_eq!(provenance.dataset, "bundled-seed/v2/sha256:4dfb7d44437ef076");
     assert_eq!(provenance.version, 2);
     assert_eq!(provenance.generated_at, "2026-10-07T15:27:42.918477Z");
     assert!(provenance.source.starts_with("SIMBAD TAP (CDS"), "{}", provenance.source);

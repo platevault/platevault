@@ -1062,7 +1062,8 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
     world.catalog().confirm_equipment(&[expected_session(&waiting)], world.rig.id).await.unwrap();
     world.library.match_pending_calibration().await.unwrap();
     let waiting_flat = || async {
-        world.catalog().session_calibration(waiting.id).await.unwrap().calibration.flat
+        let session = world.catalog().session_calibration(waiting.id, InventoryProbe::default());
+        session.await.unwrap().calibration.flat
     };
     assert_eq!(
         suggested(&waiting_flat().await),
@@ -1108,8 +1109,10 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
         [(IssueKind::NeedsTarget, 2)],
         "restore clears the waiting count and adds no library count"
     );
-    assert_eq!(world.catalog().needs_calibration().await.unwrap(), [], "P is not waiting");
-    assert_eq!(world.catalog().session_filter_counts().await.unwrap().needs_calibration, 0);
+    let (catalog, probe) = (world.catalog(), InventoryProbe::default());
+    assert_eq!(catalog.needs_calibration(probe).await.unwrap(), [], "P is not waiting");
+    let counts = catalog.session_filter_counts(InventoryProbe::default()).await.unwrap();
+    assert_eq!(counts.needs_calibration, 0);
     assert!(
         restored
             .issues
