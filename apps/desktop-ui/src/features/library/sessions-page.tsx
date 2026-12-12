@@ -30,7 +30,8 @@ import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
-import { filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
+import { pendingSessionIds } from "./pending-work"
+import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -76,7 +77,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   }
 }
 
-type Search = { filter?: string; issues?: string; q?: string; group?: string }
+type Search = { filter?: string; issues?: string; q?: string; group?: string; pending?: string }
 
 export function SessionsPage() {
   const m = useMessages()
@@ -92,16 +93,24 @@ export function SessionsPage() {
   const reportNotice = useArchiveReport(report, () => setReport(null))
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
   const byNight = search.group === "night"
-  const sessions = useQuery(sessionsQuery(filter === "all" || filter === "needs-review" ? null : FILTERS[filter]))
+  const sessionFilter = filter === "all" || filter === "needs-review" ? null : FILTERS[filter]
+  const pending = String(search.pending) === "1"
+  // Pending work counts every session, so its list reads every page, not the first 500.
+  const sessions = useQuery(pending ? allSessionsQuery(sessionFilter) : sessionsQuery(sessionFilter))
   const queue = useReviewQueue(useQueryClient(), filter === "needs-review")
   const counts = useQuery(filterCountsQuery())
+  // `?pending=1`: exactly the sessions Home's Pending work counts (same function).
+  const dashboard = useQuery({ ...dashboardQuery(), enabled: pending })
+  const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
+  const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, calibration.data ?? []) : null
   const issues = useQuery({ ...issuesQuery(), enabled: withIssues })
+  const failed = [sessions, ...(pending ? [dashboard, calibration] : [])].find((q) => q.error)
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
 
   const withIssue = new Set((issues.data?.issues ?? []).flatMap((issue) => (issue.owner.kind === "session" ? [issue.owner.id] : [])))
   const needle = query.trim().toLowerCase()
-  const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
+  const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!pending || pendingIds?.has(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
   const count = (f: FilterParam): number | undefined => {
     const c = counts.data
     if (f === "needs-review") return filter === "needs-review" && !queue.pending && !queue.error ? queue.ids.length : undefined
@@ -134,7 +143,7 @@ export function SessionsPage() {
     },
     { id: "provisional", header: m.status_provisional(), hideable: true, defaultHidden: true, sortValue: (s) => (s.provisional ? 1 : 0), cell: (s) => (s.provisional ? m.status_provisional() : "") },
   ]
-  const filtered = needle !== "" || filter !== "all" || withIssues
+  const filtered = needle !== "" || filter !== "all" || withIssues || pending
   const emptyText = needle ? m.sessions_no_match_query({ query: query.trim() }) : withIssues ? m.issues_none() : emptyTitle(m, filter)
   const emptyAction = filtered ? null : <ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />
   const listed = filter === "needs-review" ? queue.sessions.length : (sessions.data?.length ?? 0)
@@ -143,7 +152,7 @@ export function SessionsPage() {
     <ListPage
       title={m.nav_sessions()}
       notice={reportNotice}
-      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? (listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
+      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? (!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
         rows,
@@ -167,7 +176,8 @@ export function SessionsPage() {
             }
           : undefined,
         loading: filter === "needs-review" ? queue.pending : sessions.isPending,
-        error: filter === "needs-review" && queue.error ? { message: readError(m, queue.error), onRetry: queue.refetch } : sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined,
+        // A failed page of any paged read (sessions, calibration, dashboard) is an error with Retry, never "No light sessions".
+        error: filter === "needs-review" && queue.error ? { message: readError(m, queue.error), onRetry: queue.refetch } : failed ? { message: readError(m, failed.error), onRetry: () => void failed.refetch() } : undefined,
         toolbar: {
           search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
           facets: {
