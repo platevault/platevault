@@ -13,8 +13,8 @@ use crate::calibration::Rules;
 use crate::library::{InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision,
-    SessionCalibration,
+    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, MatchOffer,
+    Revision, SessionCalibration,
 };
 
 impl Library {
@@ -92,6 +92,21 @@ impl Library {
     /// See [`persistence_library::Catalog::better_matches`].
     pub async fn better_matches(&self) -> Result<Vec<BetterMatch>, LibraryError> {
         self.catalog().better_matches(&Rules, InventoryProbe::default()).await
+    }
+
+    /// Every input matching offers one kind of a light session, best first,
+    /// with its evaluation and cautions: what Reassign offers. Read-only.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::calibration_candidates`].
+    pub async fn calibration_candidates(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+    ) -> Result<Vec<MatchOffer>, LibraryError> {
+        self.catalog()
+            .calibration_candidates(session_id, kind, &Rules, InventoryProbe::default())
+            .await
     }
 
     /// Hide an adopted master (CAL-FR-16) and match the sessions it released

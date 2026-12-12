@@ -1316,6 +1316,16 @@ export const commands = {
 	 */
 	calibrationBetterMatches: () => typedError<BetterMatch_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
 	/**
+	 *  Every input matching offers one kind of a light session, best first, with
+	 *  its evaluation and cautions (CAL-FR-05): what Reassign offers, the top one
+	 *  included. Read-only; no pin changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `InvalidInput` for one that is not a
+	 *  light session; `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationCandidates: (sessionId: string, kind: InputKind) => typedError<MatchOffer_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_candidates", { sessionId, kind })),
+	/**
 	 *  Restore a hidden master: sessions still waiting are matched again; no pin
 	 *  or No choice changes.
 	 * 
@@ -7548,26 +7558,36 @@ export type PinState = PinState_Serialize | PinState_Deserialize;
 /**  One kind's calibration state on a session. */
 export type PinState_Deserialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { origin?: never; target?: never } | 
+({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Deserialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin } | 
+({ state: "suggested"; target: PinTarget_Deserialize; 
+/**
+ *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
+ *  suggestion recorded before cautions were kept.
+ */
+cautions?: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin }) & { cautions?: never } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
 
 /**  One kind's calibration state on a session. */
 export type PinState_Serialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { origin?: never; target?: never } | 
+({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Serialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin } | 
+({ state: "suggested"; target: PinTarget_Serialize; 
+/**
+ *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
+ *  suggestion recorded before cautions were kept.
+ */
+cautions: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin }) & { cautions?: never } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
 
 /**
  *  What a pin or a suggestion names: a raw set or a master version, the

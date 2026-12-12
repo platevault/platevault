@@ -7,12 +7,12 @@
  * check is the library's, and a session whose pins are not read yet reads
  * as waiting, never as pinned.
  */
-import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, MatchCaution, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
 import { formatDate, formatNight } from "@/lib/format"
-import { type MessageRef, msg, verbatim } from "@/lib/i18n"
+import { type MessageRef, joinRefs, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
-import type { CalibrationSource, MatchCriterion, MatchCriterionName, MatchEvidence, PinHealth, PinKind } from "./calibration-model"
+import { CRITERION_NAME, type CalibrationSource, type MatchCriterion, type MatchCriterionName, type MatchEvidence, type PinHealth, type PinKind } from "./calibration-model"
 
 /** The kinds in the order a light set reads them. */
 const ORDER: readonly PinKind[] = ["flat", "dark", "bias"]
@@ -67,6 +67,26 @@ function daysApart(a: string, b: string): number | null {
 /** The place a pin or suggestion names: a master version, or a raw calibration session. */
 export function sourceOf(input: NonNullable<PinState_Serialize["target"]>["input"]): CalibrationSource {
   return input.form === "master" ? { type: "master", masterId: input.masterId, versionId: String(input.revision) } : { type: "raw", sessionId: input.sessionId }
+}
+
+/** Why matching only suggested a source, one caution each, as the library recorded it (CAL-AC-26). Flats count nights, darks and bias days. */
+export function cautionRefs(kind: PinKind, cautions: readonly MatchCaution[]): MessageRef[] {
+  return cautions.map((c): MessageRef => {
+    switch (c.caution) {
+      case "criterion_unknown":
+        return msg("calibration_caution_unknown", { checks: joinRefs(c.criteria.map((id) => CRITERION_NAME[CRITERION[id]]), ", ") })
+      case "outside_window":
+        return kind === "flat" ? msg("calibration_caution_outside_nights", { count: c.window }) : msg("calibration_caution_outside_days", { count: c.window })
+      case "age_unknown":
+        return msg("calibration_caution_age_unknown")
+      case "rotation_warning":
+        return msg("calibration_caution_rotation", { degrees: c.degrees })
+      case "unavailable":
+        return msg("calibration_caution_unavailable")
+      case "ranking_tie":
+        return msg("calibration_caution_tie")
+    }
+  })
 }
 
 /** Why this match, as the library recorded it with the pin or suggestion; `night` is the lights' observing night. */

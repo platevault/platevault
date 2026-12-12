@@ -28,8 +28,8 @@ use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputKind, InputRef,
-    LibraryError, LightRig, MatchCamera, ObservationFingerprint, PendingChange, PinHealth,
-    PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
+    LibraryError, LightRig, MatchCamera, MatchOffer, ObservationFingerprint, PendingChange,
+    PinHealth, PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
     ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
     SessionLight, SessionNeeds, WorkflowSettings,
 };
@@ -286,7 +286,7 @@ impl Catalog {
     ) -> Result<SessionCalibration> {
         let confirmed = write_txn!(self, |conn| {
             let calibration = require_generation(conn, session_id, expected).await?;
-            let PinState::Suggested { target } = calibration.kind(kind) else {
+            let PinState::Suggested { target, .. } = calibration.kind(kind) else {
                 return Err(LibraryError::InvalidInput(format!(
                     "session {session_id} has no {} suggestion to confirm",
                     kind.as_str()
@@ -474,6 +474,70 @@ impl Catalog {
         }
         found.retain(|better| !better.better.is_empty());
         Ok(found)
+    }
+
+    /// Every input matching offers one kind of a light session, best first,
+    /// each with its evaluation and cautions (CAL-FR-05): what Reassign
+    /// offers, the top one included. Read-only; no pin changes.
+    ///
+    /// Frames with no recorded digest are hashed for the read, not recorded;
+    /// an offer whose files can't be read can't be pinned and is left out.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `InvalidInput` for one that is not
+    /// a light session; `PersistenceFailure` for an unreadable catalog.
+    pub async fn calibration_candidates<R, P>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        rules: &R,
+        probe: P,
+    ) -> Result<Vec<MatchOffer>>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        let mut offers = self.candidates_with(session_id, kind, rules, &Digests::new()).await?;
+        let work = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let mut work = Vec::new();
+            let mut seen = BTreeSet::new();
+            for offer in &offers {
+                for frame in frames_to_hash(&mut snapshot, &offer.target).await? {
+                    if seen.insert(frame.asset_id) {
+                        work.push(frame);
+                    }
+                }
+            }
+            snapshot.rollback().await?;
+            work
+        };
+        if !work.is_empty() {
+            let digests = hash_frames(work, probe).await?;
+            offers = self.candidates_with(session_id, kind, rules, &digests).await?;
+        }
+        offers.retain(|offer| offer.target.validate().is_ok());
+        Ok(offers)
+    }
+
+    async fn candidates_with<R: CalibrationRules + ?Sized>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        rules: &R,
+        digests: &Digests,
+    ) -> Result<Vec<MatchOffer>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        load_session_row(&mut snapshot, session_id).await?;
+        let facts = Facts::read(&mut snapshot, rules, digests).await?;
+        let light =
+            session_light(&mut snapshot, session_id, &facts.cameras).await?.ok_or_else(|| {
+                LibraryError::InvalidInput(format!("session {session_id} is not a light session"))
+            })?;
+        snapshot.rollback().await?;
+        Ok(rules.match_session(kind, &light, &facts.inputs, &facts.settings).offers)
     }
 
     async fn better_matches_with<R: CalibrationRules + ?Sized>(

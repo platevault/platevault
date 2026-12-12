@@ -324,7 +324,7 @@ fn pinned(state: &PinState) -> Option<(InputRef, PinOrigin)> {
 
 fn suggested(state: &PinState) -> Option<InputRef> {
     match state {
-        PinState::Suggested { target } => Some(target.input),
+        PinState::Suggested { target, .. } => Some(target.input),
         _ => None,
     }
 }
@@ -443,6 +443,45 @@ async fn a_no_over_many_sessions_names_the_session_it_refuses_and_declines_none(
         "{refused}"
     );
     assert_eq!(world.status().await.calibration, before, "the known session took no No");
+}
+
+/// CAL-FR-05, CAL-AC-26: a suggestion keeps the cautions it was offered with
+/// after a reload, and the candidates read lists every input matching offers
+/// for the kind, best first, without changing any pin.
+#[tokio::test]
+async fn a_suggestion_keeps_its_cautions_and_candidates_list_every_offer() {
+    let world = world(false).await;
+    let mut all = calibration();
+    all.extend(frames(&FARTHER_DARKS, "DARK", None, 300.0, "2026-08-01"));
+    world.ingest(true, &all).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let PinState::Suggested { target, cautions } = &before.flat else {
+        panic!("the lights' rig is not confirmed: {:?}", before.flat);
+    };
+    assert!(!cautions.is_empty(), "a suggestion records why it is not pinned");
+
+    let World { _temp, db, library, .. } = world;
+    drop(library);
+    let reopened = Library::open(&db, None).await.unwrap();
+    let reloaded =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
+    assert_eq!(reloaded.calibration.flat, before.flat, "its cautions survive a reload");
+
+    let flats = reopened.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    assert_eq!(flats.first().map(|offer| &offer.target.input), Some(&target.input));
+    assert_eq!(flats[0].cautions, *cautions);
+    let darks = reopened.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert_eq!(darks.len(), 2, "the pinned dark and the farther one: {darks:#?}");
+    assert_eq!(Some(&darks[0].target.input), before.dark.target().map(|t| &t.input));
+    for offer in &darks {
+        offer.target.validate().expect("a candidate carries a target a pin could record");
+    }
+    let after =
+        reopened.catalog().session_calibration(light, InventoryProbe::default()).await.unwrap();
+    assert_eq!(after.calibration, reloaded.calibration, "reading changes no pin");
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { LibrarySession_Serialize, PinState_Serialize, SessionAdmission_Serialize } from "@/api/ipc"
@@ -58,7 +58,10 @@ const DARK: PinState_Serialize = {
 const FLAT: PinState_Serialize = {
   state: "suggested",
   target: { input: { form: "raw_set", sessionId: RAW_FLATS, groupingRevision: 2 }, captured: "2026-09-12", files: [], evaluation: evaluation([["rotation", "unknown", null, "91.2"]]) },
+  cautions: [{ caution: "rotation_warning", degrees: "4" }, { caution: "outside_window", days: 31, window: 30 }],
 } as PinState_Serialize
+
+const CLOSER_DARK = { input: { form: "master" as const, masterId: "master-dark-closer", revision: 1 }, captured: "2026-09-10", files: [], evaluation: evaluation([["gain", "compatible", "100", "100"]]) }
 
 function admission(): SessionAdmission_Serialize {
   return {
@@ -71,11 +74,19 @@ function admission(): SessionAdmission_Serialize {
 
 function renderSession() {
   const calls: string[] = []
+  const writes: { command: string; args: unknown }[] = []
   mockIPC((command, args) => {
     calls.push(command)
     const id = (args as { sessionId?: string } | undefined)?.sessionId
     if (command === "library_session") return id === RAW_FLATS ? session(RAW_FLATS, "capture-v1|type=flat|night=2026-09-12@date-loc-noon|filter=Ha") : session(LIGHTS, "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300")
     if (command === "pix_session_intake") return admission()
+    if (command === "calibration_candidates") return (args as { kind: string }).kind === "dark" ? [{ target: DARK.target, cautions: [] }, { target: CLOSER_DARK, cautions: [] }] : []
+    if (command === "calibration_better_matches") return [{ sessionId: LIGHTS, kind: "dark", pinned: DARK.target!.input, better: [{ target: CLOSER_DARK, cautions: [] }] }]
+    if (command.startsWith("calibration_")) {
+      writes.push({ command, args })
+      const written = { ...admission().calibration, generation: 6 }
+      return command === "calibration_decline" ? [written] : written
+    }
     return null
   })
   const root = createRootRoute()
@@ -86,7 +97,7 @@ function renderSession() {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
-  return { calls, user: userEvent.setup() }
+  return { calls, writes, user: userEvent.setup() }
 }
 
 const rowOf = (table: HTMLElement, name: string) => within(table).getByRole("rowheader", { name }).closest("tr") as HTMLElement
@@ -108,7 +119,7 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
-describe("Session › Calibration evidence (CAL-FR-03, CAL-FR-08)", () => {
+describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CAL-FR-08, CAL-FR-25)", () => {
   it("names each kind's source, a master version apart from a raw set, and keeps a changed pin pinned and visible", async () => {
     renderSession()
     const table = await screen.findByRole("table", { name: m.nav_calibration() })
@@ -143,18 +154,84 @@ describe("Session › Calibration evidence (CAL-FR-03, CAL-FR-08)", () => {
     expect(cells(m.settings_matching_check_readout())).toEqual(["High gain", "Low noise", m.status_incompatible()])
   })
 
-  it("is read only: no Confirm, Choose or No, and no calibration write", async () => {
-    const { calls, user } = renderSession()
+  it("confirms a suggestion at the generation it read, unknown checks and all (CAL-FR-05)", async () => {
+    const { writes, user } = renderSession()
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    await user.click(within(rowOf(table, say(m, KIND_NAME.flat))).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(writes).toEqual([{ command: "calibration_confirm", args: { sessionId: LIGHTS, kind: "flat", expectedGeneration: 5 } }]))
+  })
+
+  it("says No flats with no reason asked, at the generation it read", async () => {
+    const { writes, user } = renderSession()
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    const name = say(m, KIND_NAME.flat)
+    rowOf(table, name).focus()
+    await user.keyboard("{Shift>}{F10}{/Shift}")
+    const menu = await screen.findByRole("menu", { name })
+    await user.click(within(menu).getByRole("menuitem", { name: say(m, NO_KIND_NAME.flat) }))
+    await waitFor(() => expect(writes).toEqual([{ command: "calibration_decline", args: { sessions: [[LIGHTS, 5]], kind: "flat" } }]))
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("reassigns to another input matching offers, and hints a better match without repinning (CAL-FR-25)", async () => {
+    const { calls, writes, user } = renderSession()
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    const name = say(m, KIND_NAME.dark)
+    const dark = rowOf(table, name)
+    expect(await within(dark).findByText(m.calibration_better_match())).toBeInTheDocument()
+    expect(writes).toEqual([])
+    expect(calls).toContain("calibration_better_matches")
+    dark.focus()
+    await user.keyboard("{Shift>}{F10}{/Shift}")
+    const menu = await screen.findByRole("menu", { name })
+    const choose = within(menu).getByRole("menuitem", { name: m.verb_choose() })
+    // Each menu moves focus into itself after it renders: wait for that before stepping.
+    await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== choose; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(choose).toHaveFocus())
+    await user.keyboard("{ArrowRight}")
+    // The pinned master is left out; only the closer one is offered.
+    const closer = await screen.findByRole("menuitem", { name: m.calibrate_master_dated({ date: formatNight("2026-09-10", true), revision: 1 }) })
+    expect(screen.queryByRole("menuitem", { name: m.calibrate_master_dated({ date: formatNight("2026-09-02", true), revision: 3 }) })).toBeNull()
+    await waitFor(() => expect(closer.closest("[role=menu]")).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== closer; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(closer).toHaveFocus())
+    await user.keyboard("{Enter}")
+    await waitFor(() =>
+      expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "dark", input: { form: "master", masterId: "master-dark-closer", revision: 1 }, expectedGeneration: 5 } }]),
+    )
+  })
+
+  it("shows the cautions a suggestion was recorded with (CAL-AC-26)", async () => {
+    const { user } = renderSession()
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    const name = say(m, KIND_NAME.flat)
+    await user.click(within(rowOf(table, name)).getByRole("button", { name: m.table_row_details({ name }) }))
+    await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name }) })
+    expect(screen.getByText(m.calibration_choices_cautions())).toBeInTheDocument()
+    expect(screen.getByText(`${m.calibration_caution_rotation({ degrees: "4" })}; ${m.calibration_caution_outside_nights({ count: 30 })}`)).toBeInTheDocument()
+  })
+
+  it("offers no write on a superseded session; the evidence still opens", async () => {
+    const superseded = admission()
+    superseded.intake.superseded = true
+    const calls: string[] = []
+    mockIPC((command, args) => {
+      calls.push(command)
+      if (command === "library_session") return session((args as { sessionId: string }).sessionId, "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300")
+      if (command === "pix_session_intake") return superseded
+      return null
+    })
+    const root = createRootRoute()
+    const tree = root.addChildren([createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={() => null} /> })])
+    const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: [`/sessions/${LIGHTS}`] }) })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
     const table = await screen.findByRole("table", { name: m.nav_calibration() })
     expect(within(table).queryByRole("button", { name: m.verb_confirm() })).toBeNull()
-    const dark = say(m, KIND_NAME.dark)
-    await user.click(within(rowOf(table, dark)).getByRole("button", { name: m.table_row_details({ name: dark }) }))
-    await screen.findByRole("table", { name: m.calibration_choices_evidence_of({ name: dark }) })
-    const flat = rowOf(table, say(m, KIND_NAME.flat))
-    flat.focus()
-    await user.keyboard("{Shift>}{F10}{/Shift}")
-    expect(screen.queryByRole("menu")).toBeNull()
-    // Only the two reads, however often they run.
-    expect(new Set(calls)).toEqual(new Set(["library_session", "pix_session_intake"]))
+    expect(calls.filter((c) => c.startsWith("calibration_"))).toEqual([])
   })
 })

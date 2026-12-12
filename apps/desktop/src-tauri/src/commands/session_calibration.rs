@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
-    BetterMatch, InputKind, InputRef, Revision, SessionCalibration, SessionNeeds,
+    BetterMatch, InputKind, InputRef, MatchOffer, Revision, SessionCalibration, SessionNeeds,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -145,4 +145,21 @@ pub async fn calibration_better_matches(
     library: State<'_, Arc<Library>>,
 ) -> Reply<Vec<BetterMatch>> {
     library.better_matches().await.map_err(fail(None))
+}
+
+/// Every input matching offers one kind of a light session, best first, with
+/// its evaluation and cautions (CAL-FR-05): what Reassign offers, the top one
+/// included. Read-only; no pin changes.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `InvalidInput` for one that is not a
+/// light session; `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_candidates(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    kind: InputKind,
+) -> Reply<Vec<MatchOffer>> {
+    library.calibration_candidates(session_id, kind).await.map_err(fail(Some(session_id)))
 }

@@ -80,6 +80,8 @@ export interface CalibrationChoiceRow {
   health: PinHealth
   /** Other sources Choose ▸ offers; the pinned one is left out. */
   offers: CalibrationOffer[]
+  /** A passive note beside the source, such as "Better match available" (CAL-FR-25); choosing never follows from it. */
+  hint?: MessageRef | null
 }
 
 /** A row's id in the table and in the host's selection: `<sessionId>:<kind>`. */
@@ -150,6 +152,8 @@ function EvidenceDetail({ row, evidence, label }: { row: CalibrationChoiceRow; e
     { label: m.calibration_choices_apart(), value: say(m, apartRef(row.kind, evidence.apart)) },
     // An unknown difference is the Rotation check's own row; the fact names only a difference the host knows.
     ...(row.kind === "flat" && evidence.rotationDeltaDeg !== null ? [{ label: m.calibration_choices_rotation_delta(), value: formatDegrees(evidence.rotationDeltaDeg) }] : []),
+    // Why matching only suggested it, as the library recorded it with the suggestion.
+    ...(evidence.cautions && evidence.cautions.length > 0 ? [{ label: m.calibration_choices_cautions(), value: say(m, joinRefs(evidence.cautions, "; ")) }] : []),
   ]
   return (
     <div className="space-y-2 py-1">
@@ -210,7 +214,16 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
       id: "source",
       header: m.evidence_column_source(),
       truncate: true,
-      cell: (r) => (r.source ? (r.sourceLink ? <PlaceLink link={r.sourceLink}>{say(m, r.source)}</PlaceLink> : say(m, r.source)) : "–"),
+      cell: (r) => {
+        const source = r.source ? (r.sourceLink ? <PlaceLink link={r.sourceLink}>{say(m, r.source)}</PlaceLink> : say(m, r.source)) : "–"
+        if (!r.hint) return source
+        return (
+          <span className="inline-flex items-center gap-2">
+            {source}
+            <Pill tone="muted">{say(m, r.hint)}</Pill>
+          </span>
+        )
+      },
       sortValue: (r) => (r.source ? say(m, r.source) : null),
     },
     { id: "evidence", header: m.evidence_column_evidence(), truncate: true, cell: evidenceText, sortValue: evidenceText },
