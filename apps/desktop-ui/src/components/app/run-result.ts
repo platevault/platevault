@@ -76,6 +76,11 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   input_write_risk: (m) => m.action_failure_input_write_risk(),
 }
 
+/** A recorded reason in the reader's language when it is a library error code (an Activity refusal's `reasons`); null for any other text. */
+export function libraryCodeMessage(m: Messages, reason: string): string | null {
+  return Object.hasOwn(LIBRARY_FAILURE, reason) ? LIBRARY_FAILURE[reason as LibraryErrorCode](m) : null
+}
+
 /** The failure in the reader's language. An IPC failure's or a rejection's `detail` is a log diagnostic, never shown. */
 export function failureMessage(m: Messages, failure: RunFailure): string {
   return failure.source === "library" ? LIBRARY_FAILURE[failure.error.code](m) : m.action_failure_unreachable()

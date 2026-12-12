@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Settings saves and other refusals recorded for Activity (astro_plan-bsgbt,
-//! J10 S3, J12 S5, FR-130).
+//! J12 S5, J13 S6, FR-130, FR-133).
 //!
 //! In the library catalog Activity's one durable record of these is
 //! `activity_records` (refusals, failed saves and committed edits), read by
@@ -23,6 +23,7 @@ use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 use uuid::Uuid;
 
+use super::activity_feed::RECORD_ACTOR;
 use super::naming::{read_overrides, write_override};
 use super::{now, Catalog, Result};
 
@@ -191,8 +192,8 @@ pub async fn insert_settings_edit(
     let recorded_at = now()?;
     sqlx::query(
         "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
-         subject_label, reason, recorded_at, before_value, after_value) \
-         VALUES (?1, 'settings_edit', ?2, ?3, ?4, ?5, 'edited', ?6, ?7, ?8)",
+         subject_label, reason, recorded_at, before_value, after_value, actor) \
+         VALUES (?1, 'settings_edit', ?2, ?3, ?4, ?5, 'edited', ?6, ?7, ?8, ?9)",
     )
     .bind(id.to_string())
     .bind(action)
@@ -202,42 +203,81 @@ pub async fn insert_settings_edit(
     .bind(&recorded_at)
     .bind(&change.before)
     .bind(&change.after)
+    .bind(RECORD_ACTOR.as_str())
     .execute(&mut *conn)
     .await?;
-    Ok(ActivityOperation::from_settings_edit(id, action.into(), subject, change, recorded_at))
+    Ok(ActivityOperation::from_settings_edit(
+        id,
+        action.into(),
+        subject,
+        change,
+        RECORD_ACTOR,
+        recorded_at,
+    ))
 }
 
-/// Bring an `activity_records` made before `settings_edit` existed to this
-/// shape, keeping its rows and their order, and carry every committed edit
-/// a `settings_edits` table still holds into it as a `settings_edit` row,
+/// Bring an `activity_records` made before `settings_edit` or `actor` existed
+/// to this shape, keeping its rows and their order, and carry every committed
+/// edit a `settings_edits` table still holds into it as a `settings_edit` row,
 /// then drop that table. Idempotent and without a schema version: it acts
-/// only when the table's stored DDL lacks the new kind or `settings_edits`
-/// exists, so a current catalog is untouched. Runs on open, in the schema
-/// transaction, before the schema script.
+/// only when the table's stored DDL lacks the new kind or the actor column, or
+/// `settings_edits` exists, so a current catalog is untouched. Runs on open,
+/// in the schema transaction, before the schema script.
 pub async fn activity_records_upgrade(conn: &mut SqliteConnection) -> Result<()> {
     let ddl: Option<String> =
         sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'activity_records'")
             .fetch_optional(&mut *conn)
             .await?;
-    if ddl.is_some_and(|ddl| !ddl.contains("settings_edit")) {
+    if ddl.is_some_and(|ddl| !ddl.contains("settings_edit") || !ddl.contains("actor")) {
         rebuild_activity_records(conn).await?;
     }
     carry_settings_edits(conn).await
 }
 
+// Every column the old table had is copied as it was; a row from before
+// `actor` existed is the user's, as every writer then was a command the user
+// ran. A count mismatch fails the open, so the transaction keeps the old table.
 async fn rebuild_activity_records(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("ALTER TABLE activity_records RENAME TO activity_records_old")
         .execute(&mut *conn)
         .await?;
     sqlx::raw_sql(include_str!("activity.sql")).execute(&mut *conn).await?;
-    sqlx::query(
+    let old: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('activity_records_old')")
+            .fetch_all(&mut *conn)
+            .await?;
+    let has = |column: &str| old.iter().any(|name| name == column);
+    // The table had one of three shapes: refusals only, then settings edits
+    // with their values, then the actor.
+    let copy = if has("actor") {
         "INSERT INTO activity_records (sequence, id, kind, action, subject_kind, subject_id, \
-         subject_label, reason, retry_command, retry_payload, recorded_at) \
+         subject_label, reason, retry_command, retry_payload, recorded_at, before_value, \
+         after_value, actor) SELECT sequence, id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, retry_command, retry_payload, recorded_at, before_value, \
+         after_value, actor FROM activity_records_old ORDER BY sequence"
+    } else if has("before_value") {
+        "INSERT INTO activity_records (sequence, id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, retry_command, retry_payload, recorded_at, before_value, \
+         after_value, actor) SELECT sequence, id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, retry_command, retry_payload, recorded_at, before_value, \
+         after_value, ?1 FROM activity_records_old ORDER BY sequence"
+    } else {
+        "INSERT INTO activity_records (sequence, id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, retry_command, retry_payload, recorded_at, actor) \
          SELECT sequence, id, kind, action, subject_kind, subject_id, subject_label, reason, \
-         retry_command, retry_payload, recorded_at FROM activity_records_old ORDER BY sequence",
-    )
-    .execute(&mut *conn)
-    .await?;
+         retry_command, retry_payload, recorded_at, ?1 FROM activity_records_old \
+         ORDER BY sequence"
+    };
+    let source: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM activity_records_old")
+        .fetch_one(&mut *conn)
+        .await?;
+    let copied =
+        sqlx::query(copy).bind(RECORD_ACTOR.as_str()).execute(&mut *conn).await?.rows_affected();
+    if i64::try_from(copied).ok() != Some(source) {
+        return Err(LibraryError::PersistenceFailure(format!(
+            "activity_records upgrade copied {copied} of {source} rows"
+        )));
+    }
     sqlx::query("DROP TABLE activity_records_old").execute(&mut *conn).await?;
     Ok(())
 }
@@ -275,11 +315,12 @@ async fn carry_settings_edits(conn: &mut SqliteConnection) -> Result<()> {
     }
     let carried = sqlx::query(
         "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
-         subject_label, reason, recorded_at, before_value, after_value) \
+         subject_label, reason, recorded_at, before_value, after_value, actor) \
          SELECT id, 'settings_edit', action, ?1, subject_id, subject_label, 'edited', \
-         recorded_at, before_value, after_value FROM settings_edits ORDER BY sequence",
+         recorded_at, before_value, after_value, ?2 FROM settings_edits ORDER BY sequence",
     )
     .bind(SETTINGS_SUBJECT)
+    .bind(RECORD_ACTOR.as_str())
     .execute(&mut *conn)
     .await?
     .rows_affected();
