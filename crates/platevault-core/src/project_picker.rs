@@ -57,16 +57,24 @@ pub fn picker_rows(
 ) -> Result<Vec<PickerRow>, LibraryError> {
     let mut rows = Vec::with_capacity(sessions.len());
     let mut dates = BTreeMap::new();
+    let mut footprints = BTreeMap::new();
     for session in sessions {
         dates.insert(session.candidate.session_id, session.candidate.date_basis.clone());
+        let footprint = session
+            .framing
+            .as_ref()
+            .is_some_and(|framing| framing_footprint(Uuid::nil(), framing).is_some());
+        footprints.insert(session.candidate.session_id, footprint);
         rows.push(row(project, session, margins)?);
     }
     rows.sort_by(|left, right| {
-        order(left, right).then_with(|| {
-            dates[&left.session_id]
-                .cmp(&dates[&right.session_id])
-                .then(left.session_id.cmp(&right.session_id))
-        })
+        order(left, right, footprints[&left.session_id], footprints[&right.session_id]).then_with(
+            || {
+                dates[&left.session_id]
+                    .cmp(&dates[&right.session_id])
+                    .then(left.session_id.cmp(&right.session_id))
+            },
+        )
     });
     Ok(rows)
 }
@@ -98,10 +106,13 @@ fn row(
         (None, None) => unreachable!("a placement names an existing or a planned group"),
     };
     let overlap_percent = joined.and_then(|group| overlap(&group.framing?, framing.as_ref()?));
-    let fov = equipment_field
-        .map(|field| PickerFov { field, provenance: FovProvenance::Equipment })
+    // The exposure's own header field carries its pixel dimensions (a crop
+    // included) and capture-time optics; the rig's full-sensor field is the fallback.
+    let fov = framing
+        .and_then(|framing| framing.field)
+        .map(|field| PickerFov { field, provenance: FovProvenance::Header })
         .or_else(|| {
-            framing?.field.map(|field| PickerFov { field, provenance: FovProvenance::Header })
+            equipment_field.map(|field| PickerFov { field, provenance: FovProvenance::Equipment })
         });
     Ok(PickerRow {
         session_id: candidate.session_id,
@@ -156,10 +167,16 @@ fn overlap(group: &FramingEvidence, session: &FramingEvidence) -> Option<f64> {
 }
 
 /// Suggestions first; then more overlap, then less separation; unknown last.
-fn order(left: &PickerRow, right: &PickerRow) -> Ordering {
+fn order(
+    left: &PickerRow,
+    right: &PickerRow,
+    left_footprint: bool,
+    right_footprint: bool,
+) -> Ordering {
     right
         .suggested
         .cmp(&left.suggested)
+        .then_with(|| right_footprint.cmp(&left_footprint))
         .then_with(|| known_first(left.overlap_percent, right.overlap_percent, true))
         .then_with(|| known_first(left.separation_deg, right.separation_deg, false))
 }

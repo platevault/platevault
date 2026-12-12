@@ -90,9 +90,17 @@ async fn suggestions_come_first_and_a_session_without_pointing_has_no_distance()
     assert!(suggested.separation_deg.is_some_and(|degrees| degrees > 0.0 && degrees < 0.1));
     assert!(!suggested.joins.framing_unknown);
     assert_eq!(
-        suggested.fov.map(|fov| fov.provenance),
+        suggested.fov,
+        Some(PickerFov {
+            field: FieldOfView { width_deg: 3.0, height_deg: 2.0 },
+            provenance: FovProvenance::Header,
+        }),
+        "the exposure's own header field is the cropped field, not the full sensor"
+    );
+    assert_eq!(
+        other.fov.map(|fov| fov.provenance),
         Some(FovProvenance::Equipment),
-        "the rig's own sensor and optics give the field"
+        "without header evidence the rig's sensor and optics give the field"
     );
     assert!(!other.suggested && other.adds_rig && !other.adds_target);
     assert_eq!(other.rig_name, "Esprit 100");
@@ -106,4 +114,55 @@ async fn suggestions_come_first_and_a_session_without_pointing_has_no_distance()
     let after = world.library.project_session_picker(world.project).await.unwrap();
     let listed: Vec<Uuid> = after.rows.iter().map(|row| row.session_id).collect();
     assert_eq!(listed, vec![oiii.id], "a held session is not offered again");
+}
+
+async fn set_framing(world: &apply_support::World, session: Uuid, ra: f64, sky: Option<f64>) {
+    let framing = SessionFraming {
+        ordinal: 1,
+        anchor_asset_id: Uuid::new_v4(),
+        ra_deg: ra,
+        dec_deg: 44.33,
+        rotator_deg: None,
+        sky_angle_deg: sky,
+        field: Some(FieldOfView { width_deg: 1.0, height_deg: 1.0 }),
+        label: None,
+        split_limits: SplitLimits::default(),
+    };
+    world
+        .sql(
+            "UPDATE sessions SET framing = ?2 WHERE id = ?1",
+            &[&session.to_string(), &serde_json::to_string(&framing).unwrap()],
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_footprint_sorts_before_pointing_only_before_unknown_with_no_groups() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let footprint = world.admissible(HA[0]).await;
+    let pointing = world.admissible(OIII[0]).await;
+    let unknown = world.admissible(HA_GAIN_0).await;
+    // The footprint lies farther from the subject than the pointing-only session.
+    set_framing(&world, footprint.id, 316.0, Some(20.0)).await;
+    set_framing(&world, pointing.id, 314.8, None).await;
+
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+
+    let listed: Vec<Uuid> = picker.rows.iter().map(|row| row.session_id).collect();
+    assert_eq!(listed, vec![footprint.id, pointing.id, unknown.id]);
+}
+
+#[tokio::test]
+async fn a_cropped_frame_reads_its_own_field_not_the_full_sensor() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let ha = world.admissible(HA[0]).await;
+    set_framing(&world, ha.id, 314.8, None).await;
+
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+
+    let fov = picker.rows.iter().find(|row| row.session_id == ha.id).unwrap().fov.unwrap();
+    assert_eq!(fov.provenance, FovProvenance::Header);
+    assert_eq!(fov.field, FieldOfView { width_deg: 1.0, height_deg: 1.0 });
 }
