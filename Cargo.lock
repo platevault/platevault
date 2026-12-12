@@ -2128,6 +2128,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs_holders_windows"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fs_inventory"
 version = "0.1.0"
 dependencies = [
@@ -4908,6 +4916,7 @@ dependencies = [
  "csv",
  "fs4",
  "fs_file_handle_linux",
+ "fs_holders_windows",
  "fs_inventory",
  "fs_noreplace_windows",
  "fs_pathsafe",

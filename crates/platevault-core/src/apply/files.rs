@@ -1183,6 +1183,54 @@ pub fn held_by_a_tool(error: &io::Error) -> bool {
     windows || error.kind() == io::ErrorKind::ResourceBusy
 }
 
+/// The application holding a file open in the folder `held` (PREP-FR-18,
+/// provisional), as Windows Restart Manager names it: the first named
+/// holder of a file below `held`. Restart Manager takes files only (a
+/// directory fails `RmGetList` with error 5), so the files are asked about
+/// in batches of [`HOLDER_BATCH`] until one names a holder. `None` when
+/// none does, when asking fails, and on every other target.
+#[cfg(windows)]
+pub fn holder_of(held: &Path) -> Option<String> {
+    let files = files_below(held);
+    files.chunks(HOLDER_BATCH).find_map(|batch| match fs_holders_windows::holders(batch) {
+        Ok(holders) => holders.into_iter().map(|holder| holder.name).find(|name| !name.is_empty()),
+        Err(error) => {
+            tracing::debug!(held = %held.display(), %error, "Restart Manager named no holder");
+            None
+        }
+    })
+}
+
+/// See the Windows [`holder_of`]: only Windows names a holder.
+#[cfg(not(windows))]
+pub fn holder_of(_held: &Path) -> Option<String> {
+    None
+}
+
+/// How many files [`holder_of`] registers in one Restart Manager session.
+#[cfg(windows)]
+const HOLDER_BATCH: usize = 1024;
+
+/// The files below `root`, not following links: no directories, which
+/// Restart Manager refuses.
+#[cfg(windows)]
+fn files_below(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
 /// How moving the old View aside ended.
 #[derive(Debug)]
 pub enum Aside {

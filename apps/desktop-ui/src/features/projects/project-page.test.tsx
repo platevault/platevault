@@ -340,11 +340,11 @@ describe("Apply", { timeout: TEST_MS }, () => {
     const since = "2026-10-31T09:01:00Z"
     let canceled = false
     const { sent } = host({
-      project_apply: () => running({ phase: "build_verified", waiting: { held: view, since } }),
-      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, since } }, false)),
+      project_apply: () => running({ phase: "build_verified", waiting: { held: view, holder: null, since } }),
+      project_apply_status: () => (canceled ? settled({ outcome: "canceled", stop: { code: "canceled" } }) : running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, false)),
       project_apply_cancel: () => {
         canceled = true
-        return running({ phase: "build_verified", waiting: { held: view, since } }, true)
+        return running({ phase: "build_verified", waiting: { held: view, holder: null, since } }, true)
       },
     })
     const { client } = renderAt(`/projects/${P}?stage=view`)

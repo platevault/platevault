@@ -183,8 +183,10 @@ BEGIN SELECT RAISE(ABORT, 'a Closed Project is locked'); END;
 -- the `ApplyStop` JSON of a Failed or Canceled Apply, one of its codes with
 -- its count, and is `canceled` exactly when the outcome is. While Apply
 -- waits for a tool to release a file in View (PREP-FR-18), still
--- `build_verified`, `waiting_held` is the `NativePath` JSON of the folder a
--- tool holds and `waiting_since` when the wait began; the write that moves
+-- `build_verified`, `waiting_held` is the JSON of the folder a tool holds
+-- (`held`, a `NativePath`) and the application holding it (`holder`, or null;
+-- a bare `NativePath` from before it was recorded names none) and
+-- `waiting_since` when the wait began; the write that moves
 -- the phase on clears both. `report` is the `ApplyReport` JSON it settled
 -- with, written by the same write that settles it.
 CREATE TABLE IF NOT EXISTS apply_operations (
