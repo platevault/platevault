@@ -1107,7 +1107,7 @@ describe("Sessions › Clean up library (STO-FR-18)", () => {
         return { storageOperationId: "op-1", projectId: null, settled: true, moves: [{ seq: 1, sessionId: SESSION_ID, file, repointed: false, outcome: "blocked", reason: { code: "destination_occupied", detail: "x" } }], repointedLinks: [] }
       if (command === "library_cleanup_review")
         return { digest: "dg", groups: [{ group: "duplicate_copies", items: [{ id: "asset-c1", files: [moved], sizeBytes: 1000, kept: encode("/Cold/C-1.fit") }], sizeBytes: 1000, refused: [], preselected: false }] }
-      if (command === "library_cleanup") return { moved: [moved], refused: [], partial: [], uncertain: [], unrecorded: [] }
+      if (command === "library_cleanup") return { moved: [moved], refused: [], partial: [], uncertain: [], unrecorded: [], failed: [] }
       return emptyHome(command)
     })
     const { user, dialog } = await openArchive()

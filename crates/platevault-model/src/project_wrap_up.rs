@@ -539,4 +539,8 @@ pub struct LibraryCleanupReport {
     /// Copies that reached the OS Trash but whose reviewed record the
     /// catalog refused to mark Trashed, with its reason; a rescan settles them.
     pub unrecorded: Vec<TrashRefusal>,
+    /// Items where another entry took the path before the move and could not
+    /// be put back; the reason's detail names where that entry now is. The
+    /// clean-up stopped at the first one.
+    pub failed: Vec<TrashRefusal>,
 }

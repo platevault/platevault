@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::*;
 
 /// A stand-in OS Trash: it moves the entry itself, never a link's target,
@@ -47,7 +47,11 @@ impl OsTrash for ScopedTrash {
         TrashSupport::Supported
     }
 
-    fn move_to_trash(&self, entry: &Path, _reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), MoveRefused> {
         let name = entry.file_name().ok_or("an entry has a name")?.to_string_lossy();
         let n = self.next.fetch_add(1, Ordering::SeqCst);
         fs::rename(entry, self.bin.join(format!("{n:03}-{name}")))

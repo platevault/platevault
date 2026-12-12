@@ -175,6 +175,8 @@ export function reasonText(m: Messages, code: ReasonCode): string {
     protected: m.import_reason_protected,
     pinned_by_calibration: m.reason_pinned_by_calibration,
     in_project_view: m.reason_in_project_view,
+    put_back_failed: m.reason_put_back_failed,
+    stopped: m.reason_stopped,
   }
   return words[code]()
 }

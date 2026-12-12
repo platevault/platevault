@@ -23,7 +23,7 @@ use std::sync::Arc;
 use apply_support::{catalogued, world, World, DARKS, HA, HA_GAIN_0};
 use cleanup_support::ScopedTrash;
 use overview_support::{append, register};
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
 use platevault_core::*;
 use uuid::Uuid;
@@ -241,7 +241,7 @@ async fn a_copy_with_no_usable_trash_is_listed_refused() {
             &self,
             _entry: &Path,
             _reviewed: &dyn Fn(&Path) -> bool,
-        ) -> Result<(), String> {
+        ) -> Result<(), MoveRefused> {
             Err("never".into())
         }
     }
@@ -385,7 +385,11 @@ impl OsTrash for HookTrash {
         self.inner.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path, reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), MoveRefused> {
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n == self.hook_at {
             (self.hook)(entry);
@@ -436,6 +440,63 @@ async fn extra_copies(world: &World, path: &str, count: usize) -> Vec<Asset> {
         copies.push(copy);
     }
     copies
+}
+
+/// An OS Trash whose first move leaves an entry that took the path out of
+/// place, beside it at `stranded`, and that counts its moves.
+struct StrandingTrash {
+    stranded: PathBuf,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl OsTrash for StrandingTrash {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(MoveRefused::NotPutBack {
+            at: self.stranded.clone(),
+            detail: format!("another entry took {} and could not be put back", entry.display()),
+        })
+    }
+}
+
+/// STO-FR-18: an entry that took a copy's path and could not be put back is
+/// reported failed with where it is, never as stayed, and the clean-up
+/// stops: no later copy is asked to move.
+#[tokio::test]
+async fn a_failed_put_back_is_reported_failed_and_stops_the_clean_up() {
+    let world = copies().await;
+    let stranded = world.temp.path().join("Disk B/M31/.light_001.fits.staged");
+    let trash = Arc::new(StrandingTrash {
+        stranded: stranded.clone(),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let review = world.library.library_cleanup_review(trash.clone()).await.unwrap();
+    let picks = vec![
+        pick(TrashGroup::DuplicateCopies, world.assets[1]),
+        pick(TrashGroup::DuplicateCopies, world.assets[2]),
+    ];
+
+    let report =
+        world.library.library_cleanup(&request(&review, picks), trash.clone()).await.unwrap();
+
+    assert_eq!(trash.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{report:#?}");
+    assert!(report.moved.is_empty() && report.uncertain.is_empty(), "{report:#?}");
+    let [failed] = report.failed.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(failed.reason.code, ReasonCode::PutBackFailed);
+    assert_eq!(failed.reason.detail, stranded.display().to_string());
+    let [stopped] = report.refused.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(stopped.reason.code, ReasonCode::Stopped, "{}", stopped.reason.detail);
+    assert_ne!(stopped.path, failed.path);
+    assert!(world.paths.iter().all(|path| path.exists()));
+    assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
 }
 
 /// Finding 1: recovery runs only the journals a library clean-up owns. A

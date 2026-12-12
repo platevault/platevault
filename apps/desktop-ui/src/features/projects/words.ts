@@ -34,6 +34,8 @@ const REASON: Record<ReasonCode, (m: Messages) => string> = {
   protected: (m) => m.reason_protected(),
   pinned_by_calibration: (m) => m.reason_pinned_by_calibration(),
   in_project_view: (m) => m.reason_in_project_view(),
+  put_back_failed: (m) => m.reason_put_back_failed(),
+  stopped: (m) => m.reason_stopped(),
 }
 
 /** Why one item stayed where it is, from its reason code. */

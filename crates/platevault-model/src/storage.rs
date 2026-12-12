@@ -184,6 +184,13 @@ pub enum ReasonCode {
     PinnedByCalibration,
     /// The View of an open Project links or copies the copy (STO-FR-18).
     InProjectView,
+    /// Another entry took the source path before the move and could not be
+    /// put back: `detail` is the path where that entry now is, for the user
+    /// to recover by hand. The operation stopped at this item.
+    PutBackFailed,
+    /// An earlier item could not put an entry back, so the operation stopped
+    /// before this one; nothing of it moved.
+    Stopped,
 }
 
 impl ReasonCode {

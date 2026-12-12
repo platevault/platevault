@@ -34,7 +34,7 @@ use cleanup_support::ScopedTrash;
 use desktop_shell::commands::project_apply::APPLY_WAITING_EVENT;
 use desktop_shell::commands::project_wrap_up::WrapUpTrash;
 use platevault_core::apply::pacing::HeldFolder;
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
 use platevault_core::new_captures::CaptureWatch;
 use platevault_core::project_output::OutputWatch;
@@ -266,7 +266,11 @@ impl OsTrash for GatedTrash {
         self.bin.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path, reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), MoveRefused> {
         let gate = self.gate.lock().unwrap().take();
         if let Some((arrived, release)) = gate {
             arrived.send(()).unwrap();

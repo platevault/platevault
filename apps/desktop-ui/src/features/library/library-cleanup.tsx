@@ -188,16 +188,24 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
     ...report.refused.map(row(m.wrapup_refused())),
     ...report.partial.map(row(m.library_cleanup_partial())),
     ...report.uncertain.map(row(m.library_cleanup_uncertain())),
+    // The entry that took the path is out of place: its row names where it is now.
+    ...report.failed.map((r) => ({ key: pathKey(r.path), path: r.path.display, outcome: m.library_cleanup_not_put_back({ at: r.reason.detail }) })),
   ]
   const stayed = report.refused.length + report.partial.length
   const unproven = report.uncertain.length
+  const failed = report.failed.length
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
     { id: "outcome", header: m.dialog_col_status(), cell: (r) => r.outcome, sortValue: (r) => r.outcome, truncate: true },
   ]
-  const title = unproven > 0 ? m.library_cleanup_done_unproven({ moved: report.moved.length, refused: stayed, unproven }) : m.wrapup_trash_done({ moved: report.moved.length, refused: stayed })
+  const title =
+    failed > 0
+      ? m.library_cleanup_stopped({ failed, moved: report.moved.length, refused: stayed })
+      : unproven > 0
+        ? m.library_cleanup_done_unproven({ moved: report.moved.length, refused: stayed, unproven })
+        : m.wrapup_trash_done({ moved: report.moved.length, refused: stayed })
   return {
-    tone: stayed + unproven + unrecorded.size > 0 ? "warning" : "info",
+    tone: failed + stayed + unproven + unrecorded.size > 0 ? "warning" : "info",
     title,
     detail: <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => `${r.key}:${r.outcome}`} />,
     actions: <ActionButton action={{ id: "dismiss-cleanup-report", label: m.verb_close(), run: onDismiss }} />,

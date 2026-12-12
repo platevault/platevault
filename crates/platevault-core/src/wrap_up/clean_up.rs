@@ -27,6 +27,7 @@ use crate::custody::same_identity;
 use crate::custody::trash::{self, OsTrash, Retirement};
 use crate::layout::{VIEW_FOLDER, VIEW_PREVIOUS_FOLDER};
 use crate::library::{blocking, Library};
+use crate::project_output::OutputProtection;
 use crate::{
     inventory, CleanUpEntry, CleanUpEntryKind, CleanUpOutcome, CleanUpReference, CleanUpReport,
     CleanUpRequest, CleanUpResult, CleanUpReview, EntryEvidence, EntryKind, EntryPlacement,
@@ -134,8 +135,8 @@ impl Library {
         let mut previous_touched = false;
         for entry in review.entries.iter().filter(|entry| selected.contains(&entry.path)) {
             let absolute = project.join(entry.path.relative_path()?);
-            let outcome = if protection.protects(&absolute) {
-                kept(ReasonCode::Protected, format!("{} is protected Output", absolute.display()))
+            let outcome = if let Some(refused) = refusal(&results, &protection, &absolute) {
+                refused
             } else {
                 match &entry.kind {
                     CleanUpEntryKind::Placed { seq, .. } => {
@@ -238,6 +239,29 @@ impl Library {
     }
 }
 
+/// Why `absolute` stays before anything is asked of it: an earlier entry
+/// could not put back an entry that took its path, which stops the rest, or
+/// it is protected Output.
+fn refusal(
+    results: &[CleanUpResult],
+    protection: &OutputProtection,
+    absolute: &Path,
+) -> Option<CleanUpOutcome> {
+    let stopped = results.iter().any(|done| {
+        matches!(&done.outcome, CleanUpOutcome::Kept { reason }
+            if reason.code == ReasonCode::PutBackFailed)
+    });
+    if stopped {
+        return Some(kept(
+            ReasonCode::Stopped,
+            format!("{} stays: an earlier entry could not be put back", absolute.display()),
+        ));
+    }
+    protection
+        .protects(absolute)
+        .then(|| kept(ReasonCode::Protected, format!("{} is protected Output", absolute.display())))
+}
+
 fn kept(code: ReasonCode, detail: String) -> CleanUpOutcome {
     CleanUpOutcome::Kept { reason: ItemReason::new(code, detail) }
 }
@@ -247,7 +271,8 @@ fn retirement(retired: Retirement) -> CleanUpOutcome {
         Retirement::Moved => CleanUpOutcome::Trashed,
         Retirement::Unsupported(reason)
         | Retirement::Blocked(reason)
-        | Retirement::Uncertain(reason) => CleanUpOutcome::Kept { reason },
+        | Retirement::Uncertain(reason)
+        | Retirement::NotPutBack(reason) => CleanUpOutcome::Kept { reason },
     }
 }
 

@@ -6528,6 +6528,12 @@ export type LibraryCleanupReport = {
 	 *  catalog refused to mark Trashed, with its reason; a rescan settles them.
 	 */
 	unrecorded: TrashRefusal[],
+	/**
+	 *  Items where another entry took the path before the move and could not
+	 *  be put back; the reason's detail names where that entry now is. The
+	 *  clean-up stopped at the first one.
+	 */
+	failed: TrashRefusal[],
 };
 
 /**  The items the user ticked in a review. */
@@ -8800,7 +8806,18 @@ export type ReasonCode =
 /**  A session's calibration pin names the copy (STO-FR-18). */
 "pinned_by_calibration" | 
 /**  The View of an open Project links or copies the copy (STO-FR-18). */
-"in_project_view";
+"in_project_view" | 
+/**
+ *  Another entry took the source path before the move and could not be
+ *  put back: `detail` is the path where that entry now is, for the user
+ *  to recover by hand. The operation stopped at this item.
+ */
+"put_back_failed" | 
+/**
+ *  An earlier item could not put an entry back, so the operation stopped
+ *  before this one; nothing of it moved.
+ */
+"stopped";
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
