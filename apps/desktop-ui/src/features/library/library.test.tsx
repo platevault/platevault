@@ -596,6 +596,44 @@ describe("Import", () => {
   })
 })
 
+describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () => {
+  const withSummary = (over: object) => {
+    const base = librarySession()
+    return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, ...over } } } as LibrarySession_Serialize
+  }
+
+  it("labels an offline session's values as last observed, not verified", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "offline", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("Showing last-observed values")).toBeInTheDocument()
+    expect(screen.getByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.queryByText("The folder is readable now")).toBeNull()
+  })
+
+  it("labels a readable session's values as verified", async () => {
+    mockIPC((command) => (command === "library_session" ? librarySession() : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("The folder is readable now")).toBeInTheDocument()
+    expect(screen.queryByText("Showing last-observed values")).toBeNull()
+  })
+
+  it("never calls a Trashed session's folder readable now", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "trashed", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.queryByText("The folder is readable now")).toBeNull()
+  })
+
+  it("labels folder access, not quality, for an Available session with changed content", async () => {
+    mockIPC((command) => (command === "library_session" ? withSummary({ availability: "available" }) : command === "pix_session_intake" ? admission({ changedFrames: 2 }) : null))
+    renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByText("Folder access")).toBeInTheDocument()
+    expect(screen.getByText("The folder is readable now")).toBeInTheDocument()
+    expect(screen.queryByText("Metadata and quality")).toBeNull()
+    expect(screen.queryByText(/Verified/)).toBeNull()
+  })
+})
+
 describe("Session intake", () => {
   it("confirms the chosen Target at the session's revisions; a stale one is refused and the choice stays", async () => {
     const associated: unknown[] = []

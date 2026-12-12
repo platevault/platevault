@@ -26,7 +26,7 @@ import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { DetailPage } from "@/components/templates/detail-page"
-import { fileName, formatCount, formatExposure } from "@/lib/format"
+import { fileName, formatCount, formatDateTime, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
@@ -101,7 +101,12 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
     { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
     { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
   ]
+  // LIB-FR-07/09: an unreadable folder keeps its last-observed values; say so rather than let them pass as verified.
+  // A Trashed session is history too (064 inventory rule): never "readable now". The row labels folder access only; quality decisions stay history until reconfirmed (LIB-FR-09).
+  const observedOnly = summary.availability !== "available"
+  const basis = !observedOnly ? m.session_basis_verified() : summary.lastObservedAt ? m.session_basis_observed({ date: formatDateTime(summary.lastObservedAt) }) : m.session_basis_observed_unknown()
   const intakeItems = [
+    { label: m.session_basis_label(), value: basis },
     { label: m.sessions_column_target(), value: target ? target.designation : m.session_no_target() },
     { label: m.sessions_column_rig(), value: intake.rigId ? (rig.data?.equipment.name ?? "–") : m.session_no_rig() },
     {
@@ -131,7 +136,13 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
         menu={menu.length > 0 ? { label: m.session_label(), items: menu } : undefined}
         notice={supersededNotice(m, session, admission, follow) ?? (trashed ? { tone: "warning", title: m.session_in_os_trash() } : null)}
         sections={[
-          { id: "intake", title: m.session_intake(), actions: intakeActions, content: <KeyValueList items={intakeItems} columns={2} /> },
+          { id: "intake", title: m.session_intake(), actions: intakeActions, content: (
+              <>
+                {observedOnly ? <Notice tone="warning" title={m.session_observed_notice_title()}>{m.session_observed_notice_detail()}</Notice> : null}
+                <KeyValueList items={intakeItems} columns={2} />
+              </>
+            ),
+          },
           {
             id: "calibration",
             title: m.nav_calibration(),
