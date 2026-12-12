@@ -2,7 +2,7 @@
 id: J06
 title: Reclaim disk space from processing outputs and raw sub-frames without losing anything protected
 version: 7
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [cleanup, projects, sessions, plans]

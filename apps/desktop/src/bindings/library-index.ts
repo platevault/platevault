@@ -3176,6 +3176,23 @@ export type ArchiveDestinationCheck = {
 	writability: Writability,
 };
 
+/**
+ *  Why an archive review offers nothing to archive (J12 S2), checked in this
+ *  order.
+ */
+export type ArchiveEmptyReason = 
+/**  The Project, or the selection, holds no session. */
+{ kind: "no_sessions" } | 
+/**  No reviewed session has a file recorded at a registered location. */
+{ kind: "no_files" } | 
+/**  The destination refuses ([`ArchiveReview::destination_refusal`]). */
+{ kind: "destination_refused" } | 
+/**
+ *  Every session with files stays: `kept` are held by another open
+ *  Project, `held` by their own [`ArchiveSessionOffer::hold`].
+ */
+{ kind: "none_movable"; kept: number; held: number };
+
 /**  One file an archive moves: from its path to the templated one. */
 export type ArchiveFile = {
 	assetId: string,
@@ -3239,6 +3256,12 @@ export type ArchiveReview = {
 	destinationRefusal: ItemReason | null,
 	/**  SHA-256 of the review; archiving refuses one that no longer matches. */
 	digest: string,
+	/**
+	 *  Why no session can be selected, when none can (J12 S2); `None` while
+	 *  at least one can move. Derived from the fields above, so not part of
+	 *  `digest`.
+	 */
+	emptyReason: ArchiveEmptyReason | null,
 };
 
 /**  What the confirmed archive moves. */
@@ -3380,6 +3403,13 @@ export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
  *  when it leaves none.
  */
 export type BandGrade = "good" | "marginal" | "poor";
+
+/**  The least Moon separation a band's curve asks on the planned night. */
+export type BandSeparation = {
+	band: Band,
+	/**  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon. */
+	requiredSeparationDeg: number | null,
+};
 
 /**
  *  One band of the Filters strip graded for the night under its
@@ -6564,6 +6594,16 @@ export type LibrarySession_Serialize = {
 	targetAssessments: TargetAssessment[],
 };
 
+/**  One lifecycle move from a Project's current state. */
+export type LifecycleTransition = {
+	from: ProjectLifecycle,
+	to: ProjectLifecycle,
+	/**  What carries the move out; `None` for a forbidden one. */
+	trigger: TransitionTrigger | null,
+	/**  Why it can't happen now; `None` when it can. */
+	refusal: TransitionRefusal | null,
+};
+
 export type Location = {
 	id: string,
 	name: string,
@@ -7143,6 +7183,11 @@ export type NightMoon_Deserialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -7157,6 +7202,11 @@ export type NightMoon_Serialize = {
 	/**  Illuminated fraction of the disk, 0 to 1. */
 	illumination: number | null,
 	phase: MoonPhase,
+	/**
+	 *  Days from full Moon at the night's midpoint: 0 at full, about 14.77 at
+	 *  new. The age every band's Moon-avoidance curve is read at.
+	 */
+	ageDays: number | null,
 	riseUtc: string | null,
 	setUtc: string | null,
 };
@@ -7188,7 +7238,7 @@ export type NightPlan_Serialize = {
 };
 
 /**  Why a night has no window. */
-export type NoWindowReason = "never_dark" | "target_never_above" | "moon_excluded" | "shorter_than_minimum" | "no_overlap";
+export type NoWindowReason = "never_dark" | "target_never_above" | "moon_excluded" | "shorter_than_minimum" | "no_overlap" | "below_minimum_altitude";
 
 /**  The strings [`serialize`] writes for NaN and the infinities. */
 export type NonFinite = "NaN" | "Infinity" | "-Infinity";
@@ -10569,6 +10619,11 @@ export type TargetsPage_Deserialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**
@@ -10602,6 +10657,11 @@ export type TargetsPage_Serialize = {
 	 *  bands the selected rigs capture, in [`Band`] order.
 	 */
 	bands: Band[],
+	/**
+	 *  The Moon separation each Filters-strip band's saved curve asks at the
+	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
+	 */
+	bandSeparations: BandSeparation[],
 };
 
 /**  The built-ins, then the saved presets by name. */
@@ -11036,6 +11096,35 @@ export type ToolOutput_Serialize = {
 	 */
 	processId?: string | null,
 };
+
+/**
+ *  Why a lifecycle move can't happen now (J12 S1). A `Forbidden` move is
+ *  never offered as a control; every other refusal is shown with its reason.
+ */
+export type TransitionRefusal = 
+/**  Not a move of the lifecycle. */
+{ kind: "forbidden" } | 
+/**  Reopen exists, but [`ClosePolicy::reopen`] is off. */
+{ kind: "reopen_off" } | 
+/**  Wrap up doesn't open: changes are pending or an operation runs. */
+{ kind: "wrap_up_blocked"; blocker: WrapUpBlocker } | 
+/**  Wrap up must record `step` before Archive's Close project…. */
+{ kind: "step_outstanding"; step: WrapUpStep };
+
+/**  What carries out a lifecycle move. */
+export type TransitionTrigger = 
+/**
+ *  Archive's Proceed, Close project…: Open to Closing, or to Closed
+ *  when nothing is archived.
+ */
+"close_project" | 
+/**
+ *  The archive transfer settling: Closing to Archived, or Closed when
+ *  nothing moved. No control offers it.
+ */
+"archive_run" | 
+/**  Reopen of a Closed or Archived Project, off under [`ClosePolicy`]. */
+"reopen";
 
 /**  One item a Trash row moves under its approval. */
 export type TrashCandidate = {
@@ -11522,6 +11611,12 @@ export type WrapUpStatus = {
 	records: WrapUpRecord[],
 	/**  The first step not recorded yet, while Wrap up is open. */
 	current: WrapUpStep | null,
+	/**
+	 *  Every lifecycle move from `lifecycle`, each with what triggers it and
+	 *  why it can't happen now (J12 S1); see
+	 *  [`ProjectLifecycle::transitions`].
+	 */
+	transitions: LifecycleTransition[],
 };
 
 /**  Wrap up's steps, in their fixed order. */

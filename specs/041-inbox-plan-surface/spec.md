@@ -1,5 +1,7 @@
 # Feature Specification: Inbox Confirmation & Reviewable Plan Surface
 
+> **Status: Superseded** by spec 063 D-W33 and D-W24 (Inbox dropped) (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **AMENDED (2026-07-14) by the Q27 framing-layer iteration on
 > [Spec 008 — Project Create, Onboard, And Edit](../008-project-create-onboard-edit/spec.md).**
 > Q27 extends this spec's **confirm contract additively** in both directions:
