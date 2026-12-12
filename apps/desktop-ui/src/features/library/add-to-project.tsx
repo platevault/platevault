@@ -126,7 +126,7 @@ export function AddSessionsToProjectDialog({ sessionIds, newProject: NewProject,
         kind: "primary",
         opensDialog: isNew,
         unavailable: projects.isError
-          ? { action: m.actions_blocked({ action: label }), reason: readError(m, projects.error), blockers: [] }
+          ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
           : projects.isPending
             ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
             : undefined,

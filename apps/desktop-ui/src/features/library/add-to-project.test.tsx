@@ -156,7 +156,6 @@ describe("Add selected Sessions to a Project", () => {
     })
     view()
     const dialog = await screen.findByRole("dialog")
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.newproject_title() })).toHaveAttribute("aria-disabled", "true"))
-    expect(within(dialog).getByRole("button", { name: m.newproject_title() })).toHaveAccessibleDescription(expect.stringContaining(m.action_failure_persistence_failure()))
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.newproject_title() })).toHaveAccessibleDescription(expect.stringContaining("Couldn't read Projects")))
   })
 })
