@@ -704,6 +704,19 @@ describe("Review marks in flight", () => {
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     expect(toasts).toHaveBeenCalledWith({ message: "Could not mark M42_Ha_300s_0002.fits. 1 of 6 frames are marked." })
   })
+
+  it("counts a frame that was already marked once when a later frame of the selection is refused", async () => {
+    // Frame 1 is already marked, five are unreviewed.
+    await renderReview({ marked: 1 })
+    press(" ")
+    press("j")
+    press(" ")
+    // Another window marked frame 2 since this list was read.
+    host.frames[1] = { ...host.frames[1]!, asset: { ...host.frames[1]!.asset, decisionRevision: 9 } }
+    press("x")
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(toasts).toHaveBeenCalledWith({ message: "Could not mark M42_Ha_300s_0002.fits. 1 of 6 frames are marked." })
+  })
 })
 
 describe("Review batch marks under a filter", () => {

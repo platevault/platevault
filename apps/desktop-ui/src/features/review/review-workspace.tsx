@@ -190,7 +190,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
 
   async function mark(quality: Quality, list: readonly Frame[], always: boolean, rest?: { announce: (count: number) => string; changed: (said: { count: number; marked: number }) => string }) {
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
-    const { marked, failed, result } = await writes.mark(list, quality, rest !== undefined)
+    const { marked, failed, saved: held, result } = await writes.mark(list, quality, rest !== undefined)
     if (result.ok && rest && marked < list.length) toast({ message: rest.changed({ count: list.length, marked }) })
     if (result.ok && rest && marked === 0) return result
     if (result.ok) {
@@ -200,7 +200,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       if (next !== null && storedRef.current === before.stored) select(next)
     } else if (failed) {
       // The footer's own error is generic: this names the frame the library refused and what did save.
-      const saved = frames.filter((f) => f.label !== "unreviewed").length + marked
+      // The list read again after the refusal, not the one this mark started from: a frame already marked then would count twice.
+      const saved = held ?? frames.filter((f) => f.label !== "unreviewed").length + marked
       toast({ message: m.review_mark_refused({ name: name(failed), saved: formatCount(saved), total: formatCount(frames.length) }) })
     }
     return result
