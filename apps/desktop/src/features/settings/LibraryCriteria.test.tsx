@@ -182,6 +182,57 @@ describe('LibraryCriteria', () => {
     expect(input).toHaveValue(45);
   });
 
+  it.each([
+    ['criteria-minAltitudeDeg', '90', 89.99],
+    ['criteria-minDurationMinutes', '75', 75],
+    ['criteria-moon-widthDays-Ha', '99', 30],
+  ])(
+    'keeps %s retyped to the submitted text while its save waits',
+    async (testId, text, savedValue) => {
+      let release: (v: unknown) => void = () => {};
+      save.mockImplementationOnce(() => new Promise((r) => (release = r)));
+      render(<LibraryCriteria />);
+      const input = await screen.findByTestId(testId);
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+      fireEvent.change(input, { target: { value: text.slice(0, 1) } });
+      fireEvent.change(input, { target: { value: text } });
+      const s = stored(4);
+      s.criteria.minAltitudeDeg = testId.endsWith('AltitudeDeg')
+        ? savedValue
+        : 30;
+      release(s);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(input).toHaveValue(Number(text));
+    },
+  );
+
+  it.each(['criteria-minAltitudeDeg', 'criteria-moon-distanceDeg-OIII'])(
+    'keeps %s retyped to its old text while a restore waits',
+    async (testId) => {
+      let releaseSave: (v: unknown) => void = () => {};
+      let releaseReset: (v: unknown) => void = () => {};
+      save.mockImplementationOnce(() => new Promise((r) => (releaseSave = r)));
+      reset.mockImplementationOnce(
+        () => new Promise((r) => (releaseReset = r)),
+      );
+      render(<LibraryCriteria />);
+      const input = await screen.findByTestId(testId);
+      fireEvent.change(input, { target: { value: '55' } });
+      fireEvent.blur(input);
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByTestId('restore-defaults-btn'));
+      releaseSave(stored(4, 55));
+      await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
+      fireEvent.change(input, { target: { value: '5' } });
+      fireEvent.change(input, { target: { value: '55' } });
+      releaseReset(stored(6, 20));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(input).toHaveValue(55);
+    },
+  );
+
   it.each([false, true])(
     'keeps 89.995 exactly (edited: %s)',
     async (edited) => {

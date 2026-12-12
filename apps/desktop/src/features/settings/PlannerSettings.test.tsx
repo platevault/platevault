@@ -144,6 +144,46 @@ describe('PlannerSettings — moon avoidance (spec 047 T015)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(input).toHaveValue(95);
   });
+  it.each([
+    ['guidance-width-Ha', '99'],
+    ['guidance-distance-OIII', '95'],
+  ])(
+    'keeps %s retyped to the submitted text while its save waits',
+    async (testId, text) => {
+      let release: (v: unknown) => void = () => {};
+      settingsUpdate.mockImplementationOnce(
+        () => new Promise((r) => (release = r)),
+      );
+      render(<PlannerSettings />);
+      const input = screen.getByTestId(testId);
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.change(input, { target: { value: text.slice(0, 1) } });
+      fireEvent.change(input, { target: { value: text } });
+      release(null);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(input).toHaveValue(Number(text));
+    },
+  );
+
+  it.each(['guidance-distance-Ha', 'guidance-width-L'])(
+    'keeps %s retyped to its old text while a restore waits',
+    async (testId) => {
+      let release: (v: unknown) => void = () => {};
+      settingsRestoreDefaults.mockImplementationOnce(
+        () => new Promise((r) => (release = r)),
+      );
+      render(<PlannerSettings />);
+      const input = screen.getByTestId(testId);
+      fireEvent.change(input, { target: { value: '25' } });
+      fireEvent.click(screen.getByText('Restore defaults'));
+      fireEvent.change(input, { target: { value: '2' } });
+      fireEvent.change(input, { target: { value: '25' } });
+      release({ restored: ['plannerMoonAvoidance'] });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(input).toHaveValue(25);
+    },
+  );
 });
 
 describe('PlannerSettings — usable altitude threshold (#823)', () => {

@@ -13,6 +13,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFieldDrafts } from './useFieldDrafts';
 import { commands } from '@/bindings/library-index';
 import type {
   Darkness,
@@ -53,7 +54,8 @@ export function LibraryCriteria() {
   const [stored, setStored] = useState<LibraryPlanCriteria | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Per-field text drafts, keyed `minAltitudeDeg`, `moon:L:distanceDeg`, ...
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const fd = useFieldDrafts();
+  const drafts = fd.drafts;
 
   // Latest stored value + a queue so edits apply one after another, each
   // against the revision the previous one returned.
@@ -83,27 +85,21 @@ export function LibraryCriteria() {
     void load();
   }, [load]);
 
-  // With `only`, clear the draft just when it still holds the submitted text,
-  // so a slow save never erases newer typing.
-  const clearDraft = (key: string, only?: string) =>
-    setDrafts((prev) => {
-      if (only !== undefined && prev[key] !== only) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-
   function save(
     mutate: (c: PlanCriteriaValues) => PlanCriteriaValues,
     draftKey?: string,
-    submitted?: string,
   ) {
+    // The field's edit counter at submit; a reply drops only that edit.
+    const mark = draftKey ? fd.mark(draftKey) : 0;
+    const done = () => {
+      if (draftKey) fd.clearIfUnedited(draftKey, mark);
+    };
     return enqueue(async () => {
       const cur = storedRef.current;
       if (cur === null) return;
       const next = mutate(cur.criteria);
       if (JSON.stringify(next) === JSON.stringify(cur.criteria)) {
-        if (draftKey) clearDraft(draftKey, submitted);
+        done();
         return;
       }
       try {
@@ -117,13 +113,13 @@ export function LibraryCriteria() {
         setError(errMessage(e));
         await load(true);
       }
-      if (draftKey) clearDraft(draftKey, submitted);
+      done();
     });
   }
 
   function restore() {
-    // Drafts present at the click; typing after it survives the reset.
-    const before = drafts;
+    // Edit counters at the click; any edit after it survives the reset.
+    const marks = fd.markAll();
     return enqueue(async () => {
       const cur = storedRef.current;
       if (cur === null) return;
@@ -137,11 +133,7 @@ export function LibraryCriteria() {
         await load(true);
         throw e;
       }
-      setDrafts((prev) =>
-        Object.fromEntries(
-          Object.entries(prev).filter(([k, v]) => before[k] !== v),
-        ),
-      );
+      fd.clearAllUnedited(marks);
     });
   }
 
@@ -162,7 +154,7 @@ export function LibraryCriteria() {
     const commit = (raw: string) => {
       const n = Number(raw);
       if (raw.trim() === '' || !Number.isFinite(n)) {
-        clearDraft(key);
+        fd.clear(key);
         return;
       }
       // The model accepts any altitude in [0, 90): only 90 and above clamp.
@@ -172,7 +164,7 @@ export function LibraryCriteria() {
             ? hi
             : Math.max(lo, n)
           : Math.max(lo, Math.min(hi, int ? Math.round(n) : n));
-      void save((cur) => ({ ...cur, [key]: clamped }), key, raw);
+      void save((cur) => ({ ...cur, [key]: clamped }), key);
     };
     return (
       <input
@@ -184,7 +176,7 @@ export function LibraryCriteria() {
         step={1}
         aria-label={label}
         data-testid={`criteria-${key}`}
-        onChange={(e) => setDrafts((p) => ({ ...p, [key]: e.target.value }))}
+        onChange={(e) => fd.edit(key, e.target.value)}
         onBlur={(e) => commit(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit((e.target as HTMLInputElement).value);
@@ -203,7 +195,7 @@ export function LibraryCriteria() {
     const commit = (raw: string) => {
       const n = Number(raw);
       if (raw.trim() === '' || !Number.isFinite(n)) {
-        clearDraft(key);
+        fd.clear(key);
         return;
       }
       const clamped = Math.max(lo, Math.min(hi, n));
@@ -216,7 +208,6 @@ export function LibraryCriteria() {
           },
         }),
         key,
-        raw,
       );
     };
     return (
@@ -233,7 +224,7 @@ export function LibraryCriteria() {
             : m.settings_planner_moon_avoidance_width_aria({ band })
         }
         data-testid={`criteria-moon-${field}-${band}`}
-        onChange={(e) => setDrafts((p) => ({ ...p, [key]: e.target.value }))}
+        onChange={(e) => fd.edit(key, e.target.value)}
         onBlur={(e) => commit(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit((e.target as HTMLInputElement).value);
