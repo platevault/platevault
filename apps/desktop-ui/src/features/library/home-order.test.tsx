@@ -258,6 +258,16 @@ describe("Home's grid for any order", () => {
     expectFullRows()
     // Left column first, right column second; the i-th of each share a row.
     const row = (id: HomeSectionId) => Number(boxOf(id).style.getPropertyValue("--detail-row"))
-    if (order[2] !== "home-open") for (let i = 0; i < 3; i++) expect(row(order[i]!)).toBe(row(order[i + 3]!))
+    for (let i = 0; i < 3; i++) expect(row(order[i]!)).toBe(row(order[i + 3]!))
+    // Neither Open work nor the calendar spans both columns (PRJ-FR-17).
+    for (const id of order) expect(boxOf(id).style.getPropertyValue("--detail-col")).not.toBe("1 / -1")
+  })
+  it("puts Open work in the left column and the calendar in the right by default", async () => {
+    localStorage.setItem(keyOf(LIBRARY_A), JSON.stringify([...HOME_SECTIONS]))
+    renderHome(LIBRARY_A)
+    await waitForOrder([...HOME_SECTIONS])
+    expect(boxOf("home-open").style.getPropertyValue("--detail-col")).toBe("1")
+    expect(boxOf("home-calendar").style.getPropertyValue("--detail-col")).toBe("2")
+    expect(boxOf("home-tonight").style.getPropertyValue("--detail-col")).toBe("2")
   })
 })

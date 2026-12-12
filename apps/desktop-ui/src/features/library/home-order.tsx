@@ -25,8 +25,6 @@ export type HomeSectionId = (typeof HOME_SECTIONS)[number]
 
 const DEFAULT_ORDER: readonly HomeSectionId[] = HOME_SECTIONS
 const KEY_PREFIX = "platevault.home-order:"
-/** The section that spans both columns, while it ends the left column. */
-const WIDE: HomeSectionId = "home-open"
 const LEFT = 3
 
 /** A library's identity: its data location's native encoding and bytes, which tell apart folders that display alike. */
@@ -133,7 +131,7 @@ export function useHomeArrangement(all: DetailSection[]): { sections: DetailSect
           ...(isDefaultOrder(order) ? [] : [{ separator: true as const }, { id: `${id}-reset-order`, label: m.home_reset_order(), run: () => reset(id) }]),
         ]
       : []
-    return [{ ...section, wide: id === WIDE && i === LEFT - 1, more: [...(section.more ?? []), ...more] }]
+    return [{ ...section, more: [...(section.more ?? []), ...more] }]
   })
   return { sections: placed.slice(0, LEFT), aside: placed.slice(LEFT) }
 }
