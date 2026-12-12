@@ -886,6 +886,8 @@
   "sessions_column_rig": "Setup",
   "sessions_rig_needs_review": "Setup precisa de revisão",
   "sessions_column_frames": "Frames",
+  "sessions_scope": "Em {locations}",
+  "sessions_provisional_count": "{count} Provisórias",
   "sessions_no_project": "Sem Projeto",
   "sessions_light_count": [
     {

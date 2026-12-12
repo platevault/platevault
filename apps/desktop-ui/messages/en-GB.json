@@ -834,6 +834,8 @@
   "sessions_column_rig": "Rig",
   "sessions_rig_needs_review": "Rig needs review",
   "sessions_column_frames": "Frames",
+  "sessions_scope": "In {locations}",
+  "sessions_provisional_count": "{count} Provisional",
   "sessions_no_project": "No Project",
   "sessions_light_count": [
     {
