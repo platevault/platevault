@@ -33,7 +33,7 @@ const read = (project: boolean): ProjectPlanCriteria => ({
 
 const summary: ProjectSummary = { id: P, name: "NGC 7000 HOO", lifecycle: "open", revision: 4, subjects: [], rigCount: 0, goalCount: 0 }
 
-function host(project: boolean, opts: { lifecycle?: ProjectSummary["lifecycle"]; afterSave?: () => ProjectPlanCriteria } = {}) {
+function host(project: boolean, opts: { lifecycle?: ProjectSummary["lifecycle"]; afterSave?: () => ProjectPlanCriteria | Promise<ProjectPlanCriteria> } = {}) {
   let saved = false
   const calls: { command: string; args: Record<string, unknown> }[] = []
   mockIPC((command, args) => {
@@ -154,6 +154,27 @@ describe("Planning box criteria override", { timeout: 30_000 }, () => {
     await user.clear(duration)
     await user.type(duration, "90")
     await user.click(within(within(group).getByRole("row", { name: /Minimum altitude/ })).getByRole("button", { name: "Use library default" }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(await criteriaGroup()).getByRole("spinbutton", { name: /Minimum altitude/ })).toHaveValue(30)
+    expect(within(await criteriaGroup()).getByRole("spinbutton", { name: /Shortest window/ })).toHaveValue(90)
+  })
+
+  it("keeps an edit typed while the reset's new values load", async () => {
+    const user = userEvent.setup()
+    const after = { ...read(false), revision: 3, effective: { ...read(false).effective, overrideRevision: 3, libraryRevision: 1 } }
+    let open: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    host(true, { afterSave: () => held.then(() => after) })
+    renderAt(`/projects/${P}`)
+    const group = await criteriaGroup()
+    await user.click(within(within(group).getByRole("row", { name: /Minimum altitude/ })).getByRole("button", { name: "Use library default" }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    const duration = within(await criteriaGroup()).getByRole("spinbutton", { name: /Shortest window/ })
+    await user.clear(duration)
+    await user.type(duration, "90")
+    open()
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
     expect(within(await criteriaGroup()).getByRole("spinbutton", { name: /Minimum altitude/ })).toHaveValue(30)
     expect(within(await criteriaGroup()).getByRole("spinbutton", { name: /Shortest window/ })).toHaveValue(90)

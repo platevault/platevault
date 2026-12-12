@@ -7,7 +7,7 @@
  * following the library.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { type Darkness, failureOf, library, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -47,10 +47,26 @@ function readFailure(m: Messages, error: unknown): string {
   return failure ? failureMessage(m, failure) : m.action_failure_unreachable()
 }
 
+/** A reset in flight: the values it started from, the field it clears, and the draft as last edited (edits typed while the new values load count). */
+interface Carry {
+  base: PlanCriteriaValues
+  field: Scalar | Band
+  draft: PlanCriteriaValues
+}
+
+/** What the draft changed from `base`, leaving out the field a reset clears. */
+function editsOf(base: PlanCriteriaValues, draft: PlanCriteriaValues, field: Scalar | Band): Partial<PlanCriteriaValues> {
+  const kept: Partial<PlanCriteriaValues> = {}
+  const moon: Partial<PlanCriteriaValues["moon"]> = {}
+  for (const key of ["minAltitudeDeg", "darkness", "minDurationMinutes"] as const) if (key !== field && draft[key] !== base[key]) Object.assign(kept, { [key]: draft[key] })
+  for (const band of MOON_BANDS) if (band !== field && JSON.stringify(draft.moon[band]) !== JSON.stringify(base.moon[band])) moon[band] = draft.moon[band]
+  return { ...kept, moon: moon as PlanCriteriaValues["moon"] }
+}
+
 export function PlanCriteriaOverrides({ projectId, locked = false }: { projectId: string; locked?: boolean }) {
   const m = useMessages()
   /** Unsaved edits that survive a reset: the reset save re-keys the form, which would otherwise start them over. */
-  const carry = useRef<Partial<PlanCriteriaValues> | null>(null)
+  const carry = useRef<Carry | null>(null)
   const read = useQuery(libraryQuery("projectPlanCriteria", projectId))
   if (read.error) return <ActionError message={readFailure(m, read.error)} onRetry={() => void read.refetch()} />
   if (!read.data) return null
@@ -58,15 +74,19 @@ export function PlanCriteriaOverrides({ projectId, locked = false }: { projectId
   return <CriteriaForm key={`${read.data.revision}:${read.data.effective.libraryRevision}`} read={read.data} locked={locked} carry={carry} />
 }
 
-function CriteriaForm({ read, locked, carry }: { read: ProjectPlanCriteria; locked: boolean; carry: { current: Partial<PlanCriteriaValues> | null } }) {
+function CriteriaForm({ read, locked, carry }: { read: ProjectPlanCriteria; locked: boolean; carry: { current: Carry | null } }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, sources } = read.effective
   const [draft, setDraft] = useState<PlanCriteriaValues>(() => {
-    const kept = carry.current
+    const pending = carry.current
     carry.current = null
+    const kept = pending && editsOf(pending.base, pending.draft, pending.field)
     return kept ? { ...values, ...kept, moon: { ...values.moon, ...kept.moon } } : values
   })
+  useEffect(() => {
+    if (carry.current) carry.current.draft = draft
+  }, [draft, carry])
   const save = (override: PlanCriteriaOverride) => async () => {
     const result = await library.projectSavePlanCriteria(read.projectId, override, read.revision)
     if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict"))
@@ -89,11 +109,7 @@ function CriteriaForm({ read, locked, carry }: { read: ProjectPlanCriteria; lock
     id,
     label: m.plan_criteria_reset(),
     run: async () => {
-      const kept: Partial<PlanCriteriaValues> = {}
-      const moon: Partial<PlanCriteriaValues["moon"]> = {}
-      for (const key of ["minAltitudeDeg", "darkness", "minDurationMinutes"] as const) if (key !== field && draft[key] !== values[key]) Object.assign(kept, { [key]: draft[key] })
-      for (const band of MOON_BANDS) if (band !== field && JSON.stringify(draft.moon[band]) !== JSON.stringify(values.moon[band])) moon[band] = draft.moon[band]
-      carry.current = { ...kept, moon: moon as PlanCriteriaValues["moon"] }
+      carry.current = { base: values, field, draft }
       const result = await save(clear(read.override))()
       if (!result.ok) carry.current = null
       return result
