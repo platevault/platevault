@@ -74,7 +74,7 @@ impl Library {
             RigSelection::None => error,
         })?;
         let (rigs, strip) = rigs;
-        let stored = self.planning_criteria(None).await?;
+        let stored = self.planning_criteria(context.project_id).await?;
         let planning =
             self.targets_planning(context.site_id, stored).await.map_err(|error| match context
                 .site_id
@@ -85,7 +85,7 @@ impl Library {
         let planning_unavailable = planning.as_ref().err().copied();
         let marks = self.catalog().my_target_marks().await?;
         let activity = self.catalog().target_activity().await?;
-        let avoidance = self.effective_moon(None).await?;
+        let avoidance = self.effective_moon(context.project_id).await?;
         let curves: Vec<(Band, MoonAvoidanceCurve)> =
             strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
         let night = context.night;

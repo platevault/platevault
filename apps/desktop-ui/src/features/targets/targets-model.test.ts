@@ -52,8 +52,9 @@ describe("the Targets URL", () => {
   })
 
   it("reads a Target page's planning context from its list's site, night and rig, and nothing else", () => {
-    expect(targetContext({ site: "s2", night: "2026-11-01", rig: "r1", fav: "yes", good: "Ha" })).toEqual({ siteId: "s2", night: "2026-11-01", rigs: { kind: "rig", equipmentId: "r1" } })
-    expect(targetContext({})).toEqual({ siteId: null, night: null, rigs: { kind: "none" } })
+    expect(targetContext({ site: "s2", night: "2026-11-01", rig: "r1", fav: "yes", good: "Ha" })).toEqual({ siteId: "s2", night: "2026-11-01", rigs: { kind: "rig", equipmentId: "r1" }, projectId: null })
+    expect(targetContext({})).toEqual({ siteId: null, night: null, rigs: { kind: "none" }, projectId: null })
+    expect(targetContext({ project: "p1" }).projectId).toBe("p1")
   })
 
   it("reads the rig selector: this Project's rigs needs the Project, else one rig, else none", () => {
