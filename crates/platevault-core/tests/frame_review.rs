@@ -13,6 +13,8 @@
     clippy::float_cmp
 )]
 
+#[path = "support/membership.rs"]
+mod membership_support;
 #[path = "support/scan.rs"]
 mod scan_support;
 mod support;
@@ -32,8 +34,6 @@ use platevault_pixels::fixtures::{
     SyntheticStar, XisfImage,
 };
 use platevault_pixels::{SampleFormat as StoredFormat, Scaling as StoredScaling, StoredSamples};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection, SqliteConnection};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -482,11 +482,12 @@ async fn mark(indexed: &Indexed, asset: Uuid, quality: Quality) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn measuring_a_project_draft_leaves_it_unchanged_and_the_sessions_filter_reads_states_only() {
     let indexed = Indexed::new(|root| write_frames(root, FRAMES)).await;
+    let library = indexed.library();
     let review = indexed.review();
-    let catalog = indexed.library().catalog();
+    let catalog = library.catalog();
     let assets = indexed.assets();
 
-    // A real Project draft holding every session of the 208 frames.
+    // A real Project, then every session held whole through the library.
     let target = catalog
         .save_target(
             &TargetCandidate {
@@ -543,34 +544,16 @@ async fn measuring_a_project_draft_leaves_it_unchanged_and_the_sessions_filter_r
         .map(|summary| summary.session.id)
         .collect();
     assert_eq!(sessions.len(), 4);
-    // The Project holds every session whole, as the membership writer leaves
-    // it; the synthetic frames have no calibration, so the rows are written
-    // directly (as `support/apply.rs` does), then read back as the draft.
-    let mut conn =
-        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&indexed.database))
-            .await
-            .unwrap();
-    let group = Uuid::new_v4().to_string();
-    let project_id = project.id.to_string();
-    let at = "2026-10-12T20:00:00Z";
-    sqlx::query(
-        "INSERT INTO project_groups (id, project_id, rig_id, name, name_key, panel, origin, \
-         optics, position, created_at) VALUES (?1, ?2, ?3, 'RedCat', 'redcat', 0, 'framing', \
-         '{\"cameraId\":null,\"focalLengthMm\":\"250\",\"reducer\":null}', 0, ?4)",
-    )
-    .bind(&group)
-    .bind(&project_id)
-    .bind(rig.id.to_string())
-    .bind(at)
-    .execute(&mut conn)
-    .await
-    .unwrap();
+    // Review marks decide quality, never the draft: one frame is Unusable in
+    // the Library before its session joins (the join marks the rest Usable).
+    let unusable = assets[60];
+    mark(&indexed, unusable, Quality::Unusable).await;
     for id in &sessions {
-        let session = catalog.session(*id).await.unwrap();
+        let session = catalog.session(*id).await.unwrap().summary.session;
         let expected = ExpectedSession {
             session_id: *id,
-            grouping_revision: session.summary.session.grouping_revision,
-            decision_revision: session.summary.session.decision_revision,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
         };
         catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
         let session = catalog.session(*id).await.unwrap().summary.session;
@@ -580,118 +563,46 @@ async fn measuring_a_project_draft_leaves_it_unchanged_and_the_sessions_filter_r
             decision_revision: session.decision_revision,
         };
         catalog.confirm_equipment(&[expected], rig.id).await.unwrap();
-        sqlx::query(
-            "INSERT INTO session_reviews (session_id, grouping_revision, finished_at) \
-             SELECT id, grouping_revision, ?2 FROM sessions WHERE id = ?1",
-        )
-        .bind(id.to_string())
-        .bind(at)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-        let declined = PinState::Declined { origin: DeclineOrigin::User };
-        for kind in ["flat", "dark", "bias"] {
-            sqlx::query(
-                "UPDATE session_calibration_kinds SET state = ?3, pin = ?4, decided_at = ?5 \
-                 WHERE session_id = ?1 AND kind = ?2",
-            )
-            .bind(id.to_string())
-            .bind(kind)
-            .bind(declined.name())
-            .bind(serde_json::to_string(&declined).unwrap())
-            .bind(at)
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        }
-        for statement in [
-            "INSERT INTO session_calibration (session_id, generation, matching_pending, updated_at) \
-             VALUES (?1, 1, 0, ?2) ON CONFLICT (session_id) DO UPDATE SET matching_pending = 0",
-            "INSERT INTO project_sessions (project_id, session_id, group_id, placement, \
-             target_id, grouping_revision, calibration_generation, added_at) \
-             SELECT ?3, s.id, ?4, 'framing', (SELECT target_id FROM associations \
-             WHERE session_id = s.id AND kind = 'target'), s.grouping_revision, \
-             (SELECT generation FROM session_calibration WHERE session_id = s.id), ?2 \
-             FROM sessions s WHERE s.id = ?1",
-        ] {
-            sqlx::query(statement)
-                .bind(id.to_string())
-                .bind(at)
-                .bind(&project_id)
-                .bind(&group)
-                .execute(&mut conn)
-                .await
-                .unwrap_or_else(|error| panic!("{statement}: {error}"));
-        }
-        for asset in catalog.session(*id).await.unwrap().assets {
-            sqlx::query(
-                "INSERT INTO project_captures (project_id, capture_key, session_id, inclusion, \
-                 basis, quality_when_added, updated_at) VALUES (?1, ?2, ?3, 'included', \
-                 'usable', '\"usable\"', ?4)",
-            )
-            .bind(&project_id)
-            .bind(asset.id.to_string())
-            .bind(id.to_string())
-            .bind(at)
-            .execute(&mut conn)
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO project_capture_copies (project_id, capture_key, asset_id, \
-                 decision_revision, fingerprint) VALUES (?1, ?2, ?2, CAST(?3 AS INTEGER), ?4)",
-            )
-            .bind(&project_id)
-            .bind(asset.id.to_string())
-            .bind(asset.decision_revision.to_string())
-            .bind(serde_json::to_string(&asset.fingerprint).unwrap())
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        }
+        membership_support::hold(library, project.id, *id).await;
     }
-    sqlx::query("UPDATE projects SET revision = revision + 1 WHERE id = ?1")
-        .bind(&project_id)
-        .execute(&mut conn)
+
+    // The user's choices through the Project API: two Usable frames out, the
+    // Unusable one in. Both choices are in the draft before any measuring.
+    let excluded = [assets[0], assets[1]];
+    let revision = catalog.project_desired(project.id).await.unwrap().revision;
+    catalog
+        .set_project_frames(project.id, revision, &excluded, FrameChoice::Exclude)
         .await
         .unwrap();
-    drop(conn);
-    let draft = catalog.project_desired(project.id).await.unwrap();
-    let held: BTreeSet<Uuid> = draft
+    let revision = catalog.project_desired(project.id).await.unwrap().revision;
+    catalog
+        .set_project_frames(project.id, revision, &[unusable], FrameChoice::Include)
+        .await
+        .unwrap();
+    let before = catalog.project_desired(project.id).await.unwrap();
+    let held: BTreeSet<Uuid> = before
         .captures
         .iter()
         .flat_map(|capture| capture.copies.iter().map(|c| c.asset_id))
         .collect();
     assert_eq!(held, assets.iter().copied().collect::<BTreeSet<_>>(), "the draft holds 208 frames");
+    let out: BTreeSet<Uuid> = before
+        .captures
+        .iter()
+        .filter(|capture| !capture.inclusion.is_included())
+        .map(|capture| capture.capture_key)
+        .collect();
+    assert_eq!(
+        out,
+        excluded.into_iter().collect::<BTreeSet<_>>(),
+        "exactly the two chosen are out"
+    );
+    let kept = before.captures.iter().find(|capture| capture.capture_key == unusable).unwrap();
+    assert!(kept.inclusion.is_included(), "the Unusable frame is included by choice");
+    assert_eq!(before.captures.len(), 208);
 
-    // Review marks come first: they decide quality, never the draft.
-    for asset in &assets[..3] {
-        mark(&indexed, *asset, Quality::Usable).await;
-    }
-    mark(&indexed, assets[60], Quality::Unusable).await;
-    let draft = catalog.project_desired(project.id).await.unwrap();
-    let before = draft.clone();
-
-    // Start over the draft's frame ids, cancel, start again and finish.
-    let draft_assets: Vec<Uuid> = held.iter().copied().collect();
-    let run = review.start_measurement(&draft_assets, &[]).await.unwrap();
-    assert_eq!(run.counters.requested, 208);
-    let mut progress = review.subscribe_measurement_progress();
-    settled_frame(&mut progress, run.operation_id).await;
-    drop(progress);
-    match review.cancel_measurement(run.operation_id).await {
-        Ok(_) | Err(LibraryError::Conflict { .. }) => {}
-        Err(error) => panic!("cancel: {error:?}"),
-    }
-    let ended = finished(review, run.operation_id).await;
-    assert!(matches!(ended.state, RunState::Canceled | RunState::Completed), "{:?}", ended.state);
-    indexed.measure_all().await;
-    let after = catalog.project_desired(project.id).await.unwrap();
-    assert_eq!(after, before, "selection, inclusions, exclusions and revision are unchanged");
-    assert_eq!(after.revision, before.revision);
-
-    // PIX-AC-06: the quality filter and measurement columns read states and
-    // start no run.
-    let runs = review.list_runs(0, 50).await.unwrap().len();
+    // PIX-AC-06, before any run exists: the quality filter and measurement
+    // columns read frame states and start no run.
     let browse = |quality| SessionBrowseQuery {
         location_id: None,
         include_superseded: false,
@@ -705,23 +616,73 @@ async fn measuring_a_project_draft_leaves_it_unchanged_and_the_sessions_filter_r
         offset: 0,
         limit: 50,
     };
+    assert_eq!(review.list_runs(0, 50).await.unwrap().len(), 0, "no run before the first start");
+    let cold = catalog.sessions_browse(&browse(Some(Quality::Usable))).await.unwrap();
+    assert_eq!(cold.rows.len(), 4);
+    let cold_unusable = catalog.sessions_browse(&browse(Some(Quality::Unusable))).await.unwrap();
+    assert_eq!(cold_unusable.rows.len(), 1);
+    for row in cold.rows.iter().chain(&cold_unusable.rows) {
+        assert_eq!(row.measurements.stars.frames, 0, "nothing is measured yet");
+    }
+    assert_eq!(review.list_runs(0, 50).await.unwrap().len(), 0, "browsing starts no run");
+    assert_eq!(catalog.project_desired(project.id).await.unwrap(), before);
+
+    // Subscribe, start over every frame the draft holds and cancel while work
+    // is still pending: the run must end Canceled and leave the draft as is.
+    let draft_assets: Vec<Uuid> = held.iter().copied().collect();
+    let mut progress = review.subscribe_measurement_progress();
+    let run = review.start_measurement(&draft_assets, &[]).await.unwrap();
+    assert_eq!(run.counters.requested, 208);
+    let acknowledged = review.cancel_measurement(run.operation_id).await.unwrap();
+    assert_eq!(acknowledged.operation_id, run.operation_id);
+    let ended = finished(review, run.operation_id).await;
+    assert_eq!(ended.state, RunState::Canceled, "{ended:?}");
+    assert!(ended.counters.measured < 208, "work was still pending at the cancel: {ended:?}");
+    let mut settled = 0;
+    while let Ok(event) = progress.try_recv() {
+        if event.operation_id == run.operation_id && event.asset_id.is_some() {
+            settled += 1;
+        }
+    }
+    assert_eq!(settled, ended.counters.measured, "progress reported each settled frame");
+    assert_eq!(
+        catalog.project_desired(project.id).await.unwrap(),
+        before,
+        "a canceled run leaves the draft as it was"
+    );
+
+    // Start again over the rest and finish: the draft is still as it was.
+    let restart = review.start_measurement(&draft_assets, &[]).await.unwrap();
+    assert_eq!(restart.counters.already_cached, ended.counters.measured);
+    let restart = finished(review, restart.operation_id).await;
+    assert_eq!(restart.state, RunState::Completed, "{restart:?}");
+    let after = catalog.project_desired(project.id).await.unwrap();
+    assert_eq!(after, before, "selection, inclusions, exclusions and revision are unchanged");
+    assert_eq!(after.revision, before.revision);
+
+    // PIX-AC-06 once measured: literal counts and medians, no further run.
+    let runs = review.list_runs(0, 50).await.unwrap().len();
+    assert_eq!(runs, 2);
     let all = catalog.sessions_browse(&browse(None)).await.unwrap();
     assert_eq!(all.total, 4);
-    assert_eq!(all.facets.quality.usable, 1);
+    assert_eq!(all.facets.quality.usable, 4);
     assert_eq!(all.facets.quality.unusable, 1);
-    assert_eq!(all.facets.quality.unreviewed, 4);
+    assert_eq!(all.facets.quality.unreviewed, 0);
     for row in &all.rows {
         assert_eq!(row.measurements.stars.frames, 52, "every frame is measured");
         assert_eq!(row.measurements.stars.median, Some(2.0));
     }
     let usable = catalog.sessions_browse(&browse(Some(Quality::Usable))).await.unwrap();
-    assert_eq!(usable.rows.len(), 1);
-    let counts = usable.rows[0].quality_counts;
-    assert_eq!((counts.unreviewed, counts.usable, counts.unusable), (49, 3, 0));
-    let unusable = catalog.sessions_browse(&browse(Some(Quality::Unusable))).await.unwrap();
-    assert_eq!(unusable.rows.len(), 1);
-    let counts = unusable.rows[0].quality_counts;
-    assert_eq!((counts.unreviewed, counts.usable, counts.unusable), (51, 0, 1));
+    assert_eq!(usable.rows.len(), 4);
+    let totals = usable.rows.iter().fold((0, 0, 0), |sum, row| {
+        let counts = row.quality_counts;
+        (sum.0 + counts.unreviewed, sum.1 + counts.usable, sum.2 + counts.unusable)
+    });
+    assert_eq!(totals, (0, 207, 1));
+    let unusable_rows = catalog.sessions_browse(&browse(Some(Quality::Unusable))).await.unwrap();
+    assert_eq!(unusable_rows.rows.len(), 1);
+    let counts = unusable_rows.rows[0].quality_counts;
+    assert_eq!((counts.unreviewed, counts.usable, counts.unusable), (0, 51, 1));
     assert_eq!(review.list_runs(0, 50).await.unwrap().len(), runs, "browsing starts no run");
     assert_eq!(catalog.project_desired(project.id).await.unwrap(), before);
     indexed.assert_manifest();
