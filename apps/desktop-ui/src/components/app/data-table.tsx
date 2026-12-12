@@ -956,7 +956,7 @@ export function DataTable<T>({
             </TableHead>
           ) : null}
           {columns.map((column, columnIndex) => {
-            const sortable = !column.static && column.sortValue !== undefined
+            const sortable = !column.static && column.sortValue !== undefined && sorted.length > 1
             const active = sortable && sort?.columnId === column.id
             const ariaSort = active ? (sort.direction === "asc" ? "ascending" : "descending") : sortable ? "none" : undefined
             return (

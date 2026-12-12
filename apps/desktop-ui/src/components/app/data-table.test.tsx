@@ -81,6 +81,20 @@ describe("DataTable", () => {
     expect(rowOrder()).toEqual(["Vega", "Altair", "Deneb"])
   })
 
+  it.each([0, 1])("renders plain column headers with %i rows", (count) => {
+    render(<DataTable label="Frames" rows={ROWS.slice(0, count)} columns={COLUMNS} getRowId={(row) => row.id} />)
+    for (const name of ["Name", "Size"]) {
+      expect(header(name)).not.toHaveAttribute("aria-sort")
+      expect(within(header(name)).queryByRole("button")).not.toBeInTheDocument()
+    }
+  })
+
+  it("keeps sorting at two rows", () => {
+    render(<DataTable label="Frames" rows={ROWS.slice(0, 2)} columns={COLUMNS} getRowId={(row) => row.id} />)
+    expect(header("Name")).toHaveAttribute("aria-sort", "none")
+    expect(within(header("Name")).getByRole("button", { name: "Name" })).toBeInTheDocument()
+  })
+
   it("toggles aria-sort and the row order on the active column only", async () => {
     const user = userEvent.setup()
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
