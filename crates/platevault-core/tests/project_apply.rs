@@ -381,6 +381,23 @@ async fn two_pins_that_shrink_differently_leave_the_kept_folder_as_installed() {
         assert!(own.iter().any(|path| path == to), "{to}: {own:#?}");
         assert!(to.starts_with("Darks/GAIN_100_300s_") && to.ends_with(name.as_str()), "{to}");
     }
+
+    // Review of PR 2358 round 6: applying again unchanged keeps both saved
+    // paths of the kept folder and every link.
+    let darks: Vec<String> =
+        tree.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    world.bump().await;
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    let again = World::tree(&world.view());
+    let darks_again: Vec<String> =
+        again.iter().filter(|path| path.starts_with("Darks/")).cloned().collect();
+    assert_eq!(darks_again, darks, "{again:#?}");
+    for path in &old {
+        assert!(world.view().join(path).exists(), "{path} no longer resolves");
+    }
+    assert_eq!(siril_dark_links(&world), links);
+    assert_eq!(library_darks(&world), library);
 }
 
 /// PREP-FR-19, PREP-AC-38: when one of two lights sharing a kept dark

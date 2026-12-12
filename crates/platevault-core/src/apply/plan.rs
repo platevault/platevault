@@ -748,10 +748,15 @@ struct DarkPlan {
 ///   its pin exactly, else some file of its pin, else a dark of an input its
 ///   pin uses, the first in that order on a tie. That folder, else its
 ///   current name, is its first choice.
+/// - An installed folder no reader reads first, that a reader left for one
+///   holding its pin exactly and that readers who disagree still name,
+///   stays exactly as installed (see
+///   [`left_by_moved_readers`]), so a repeat Apply keeps its saved paths.
 /// - The readers whose first choice is one installed folder all keep it,
-///   rebuilt to hold their pins, when all their pins agree. Otherwise it
-///   stays exactly as installed, kept by the readers whose pin it holds
-///   exactly.
+///   rebuilt to hold their pins, when all their pins agree and it does not
+///   already hold each pin exactly. Otherwise it stays exactly as
+///   installed, kept by the readers whose pin it holds exactly, so a repeat
+///   Apply keeps every path the last one saved.
 /// - Every other reader with a pin shares its current folder with the
 ///   others there when all their pins agree and no installed folder was
 ///   decided there; otherwise it takes [`pin_folder`].
@@ -774,7 +779,10 @@ fn dark_folders(
         let Some(held) = installed.get(folder) else { continue };
         decided.insert(folder.clone());
         let agreed = all_agree(readers, group);
-        if !agreed {
+        let all_exact = group
+            .iter()
+            .all(|&index| readers[index].pin.as_ref().is_some_and(|pin| holds_exactly(held, pin)));
+        if !agreed || all_exact {
             preserved.insert(folder.clone());
         }
         for &index in group {
@@ -783,6 +791,11 @@ fn dark_folders(
                 folders[index].clone_from(folder);
                 placed[index] = true;
             }
+        }
+    }
+    for folder in left_by_moved_readers(installed, readers) {
+        if decided.insert(folder.clone()) {
+            preserved.insert(folder);
         }
     }
     let mut rest: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
@@ -802,6 +815,43 @@ fn dark_folders(
         }
     }
     DarkPlan { folders, links, preserved }
+}
+
+/// The installed folders a reader's current or earlier name gives, other
+/// than the one it reads, when that one holds its pin exactly, and that
+/// readers whose pins disagree still name: an earlier Apply moved them out
+/// and kept the folder as installed.
+///
+/// shortcut: such a folder stays while those readers name it, even when no
+/// saved path uses it any more; drop it once Apply records which folders it
+/// keeps for saved paths.
+fn left_by_moved_readers(
+    installed: &HashMap<PathBuf, HashSet<EntrySource>>,
+    readers: &[DarkSession],
+) -> BTreeSet<PathBuf> {
+    let mut kept = BTreeSet::new();
+    for reader in readers {
+        let Some(pin) = &reader.pin else { continue };
+        let own = first_choice(installed, reader, pin);
+        if !installed.get(&own).is_some_and(|held| holds_exactly(held, pin)) {
+            continue;
+        }
+        for folder in [&reader.target, &reader.earlier] {
+            if *folder != own && installed.contains_key(folder) {
+                kept.insert(folder.clone());
+            }
+        }
+    }
+    kept.retain(|folder| {
+        let naming: Vec<usize> = (0..readers.len())
+            .filter(|&index| {
+                let reader = &readers[index];
+                reader.pin.is_some() && (reader.target == *folder || reader.earlier == *folder)
+            })
+            .collect();
+        !all_agree(readers, &naming)
+    });
+    kept
 }
 
 /// The folder `reader`, pinning `pin`, reads first: as [`dark_folders`]
@@ -1724,42 +1774,124 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
 
-        /// Review of PR 2358 round 5, PREP-FR-17/19: for 1-4 readers with any
-        /// pins, gains and exposures, fresh or over an installed View in
-        /// either layout, every reader links exactly its own pin, all of
-        /// which the View holds, readers share a folder only when their pins
-        /// agree, and applying again moves no linked dark.
+        /// Review of PR 2358 rounds 5 and 6, PREP-FR-17/19: for 1-4 readers
+        /// with any pins, gains and exposures, fresh or over an installed View
+        /// in either layout, every reader links exactly its own pin, all of
+        /// which the View holds, and readers share a folder only when their
+        /// pins agree. Applying again, twice, and again after the first
+        /// reader changes its pin, moves no saved or linked dark.
         #[test]
         fn every_reader_links_exactly_its_own_dark_pin(
             readers in proptest::collection::vec(reader(), 1..=4),
             installed in proptest::option::of(proptest::prelude::any::<bool>()),
+            change in proptest::option::of((
+                proptest::prelude::prop_oneof![
+                    proptest::prelude::Just(7_u128),
+                    proptest::prelude::Just(8_u128)
+                ],
+                1_u8..8,
+            )),
         ) {
             let installed = installed.map(|before| installed_view(&drawn(&readers, false), before));
             let after = drawn(&readers, true);
             let built = build(&after, installed.as_ref());
             let linked = links_in(&after, installed.as_ref(), &built);
-            let mut sharing: BTreeMap<PathBuf, Vec<Vec<u128>>> = BTreeMap::new();
-            for (reader, filter) in readers.iter().zip(FILTERS) {
-                let expected = pin_files(reader.after);
-                let (folders, darks) = linked[filter].clone();
-                proptest::prop_assert_eq!(&darks, &expected, "{} links", filter);
-                for folder in folders {
-                    sharing.entry(folder).or_default().push(expected.clone());
-                }
-            }
-            for (folder, pins) in &sharing {
-                for a in pins {
-                    for b in pins {
-                        proptest::prop_assert!(pins_agree(a, b), "{:?} shared by {:?}", folder, pins);
-                    }
-                }
-            }
-            let again = manifest_of(&after, built, false);
-            let rebuilt = build(&after, Some(&again));
-            proptest::prop_assert_eq!(
-                &links_in(&after, Some(&again), &rebuilt), &linked, "applying again moves a linked dark"
-            );
+            assert_exact_links(&readers, &linked)?;
+            let built = assert_repeat_is_stable(&after, built, &linked)?;
+            let built = assert_repeat_is_stable(&after, built, &linked)?;
+            let mut changed = readers;
+            changed[0].after = change;
+            let later = drawn(&changed, true);
+            let applied = manifest_of(&after, built, false);
+            let built = build(&later, Some(&applied));
+            let linked = links_in(&later, Some(&applied), &built);
+            assert_exact_links(&changed, &linked)?;
+            assert_repeat_is_stable(&later, built, &linked)?;
         }
+    }
+
+    type Linked = BTreeMap<String, (Vec<PathBuf>, Vec<u128>)>;
+
+    /// Every reader links exactly its pin, and readers sharing a folder
+    /// agree.
+    fn assert_exact_links(
+        readers: &[Drawn],
+        linked: &Linked,
+    ) -> Result<(), proptest::test_runner::TestCaseError> {
+        let mut sharing: BTreeMap<PathBuf, Vec<Vec<u128>>> = BTreeMap::new();
+        for (reader, filter) in readers.iter().zip(FILTERS) {
+            let expected = pin_files(reader.after);
+            let (folders, darks) = linked[filter].clone();
+            proptest::prop_assert_eq!(&darks, &expected, "{} links", filter);
+            for folder in folders {
+                sharing.entry(folder).or_default().push(expected.clone());
+            }
+        }
+        for (folder, pins) in &sharing {
+            for a in pins {
+                for b in pins {
+                    proptest::prop_assert!(pins_agree(a, b), "{:?} shared by {:?}", folder, pins);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Installs `built`, applies `layout` again, and checks that every
+    /// saved dark keeps its path and every set keeps its links; returns the
+    /// repeat's build.
+    fn assert_repeat_is_stable(
+        layout: &Layout,
+        built: Plan,
+        linked: &Linked,
+    ) -> Result<Plan, proptest::test_runner::TestCaseError> {
+        let saved = dark_entries(&built);
+        let view = manifest_of(layout, built, false);
+        let rebuilt = build(layout, Some(&view));
+        proptest::prop_assert_eq!(
+            dark_entries(&rebuilt),
+            saved,
+            "a repeat Apply moves a saved dark"
+        );
+        proptest::prop_assert_eq!(
+            &links_in(layout, Some(&view), &rebuilt),
+            linked,
+            "a repeat Apply moves a linked dark"
+        );
+        Ok(rebuilt)
+    }
+
+    /// Each dark `built` places, by path and asset.
+    fn dark_entries(built: &Plan) -> BTreeSet<(PathBuf, u128)> {
+        built
+            .entries
+            .iter()
+            .filter(|entry| entry.source.calibration_kind() == Some(InputKind::Dark))
+            .map(|entry| (entry.path.clone(), entry.source_id.as_u128()))
+            .collect()
+    }
+
+    /// Review of PR 2358 round 6, PREP-FR-19: Ha and OIII share both darks
+    /// of `Darks/GAIN_100/`, then pin one each. The Apply that splits them
+    /// keeps the folder as installed; applying again unchanged keeps it
+    /// too, so both saved paths still resolve to their files.
+    #[test]
+    fn a_repeat_apply_keeps_the_folder_two_split_pins_left() {
+        const BEFORE: &str = "Darks/GAIN_100";
+        let (a, b) = (70, 71);
+        let installed = installed_view(&readers(&[a, b], &[a, b]), true);
+        let after = readers(&[a], &[b]);
+        let split = build(&after, Some(&installed));
+        assert_eq!(held_in(&after, Some(&installed), BEFORE), [a, b]);
+        let applied = manifest_of(&after, split.clone(), false);
+        assert_eq!(held_in(&after, Some(&applied), BEFORE), [a, b], "second Apply");
+        assert_eq!(dark_entries(&build(&after, Some(&applied))), dark_entries(&split));
+        let expected = BTreeMap::from([
+            ("Ha".to_owned(), vec![a]),
+            ("OIII".to_owned(), vec![b]),
+            ("SII".to_owned(), vec![80]),
+        ]);
+        assert_eq!(linked_darks(&after, Some(&applied)), expected);
     }
 
     /// Review of PR 2358 round 5, one gain and offset: every light keeps
