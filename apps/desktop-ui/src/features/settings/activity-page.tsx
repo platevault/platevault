@@ -60,6 +60,7 @@ const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) 
   submitted: (m) => m.activity_reminder_submitted(),
   failed: (m) => m.status_failed(),
   uncertain: (m) => m.status_uncertain(),
+  missed: (m) => m.activity_reminder_missed(),
 }
 
 function reminderEntries(m: Messages, deliveries: ReminderDelivery_Serialize[]): Entry[] {

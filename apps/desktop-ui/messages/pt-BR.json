@@ -2000,6 +2000,7 @@
   "activity_reminder_missed": "Lembrete perdido",
   "activity_item_counts": "{done} concluídos · {failed} com falha · {skipped} ignorados",
   "activity_reminder": "Lembrete",
+  "activity_reminder_missed": "Perdido enquanto o PlateVault estava fechado",
   "activity_reminder_sending": "Enviando",
   "activity_reminder_submitted": "Enviado ao sistema",
   "activity_transfer": "Transferência",
