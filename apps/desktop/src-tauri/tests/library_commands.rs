@@ -111,11 +111,14 @@ impl Shell {
                 desktop_shell::commands::frame_review::pix_reopen_review,
                 desktop_shell::commands::session_calibration::calibration_needs,
                 desktop_shell::commands::session_calibration::calibration_reassign,
+                desktop_shell::commands::session_calibration::calibration_unassign,
                 desktop_shell::commands::session_calibration::calibration_confirm,
                 desktop_shell::commands::session_calibration::calibration_decline,
                 desktop_shell::commands::session_calibration::calibration_hide_master,
                 desktop_shell::commands::session_calibration::calibration_better_matches,
                 desktop_shell::commands::session_calibration::calibration_restore_master,
+                desktop_shell::commands::session_calibration::calibration_add_master_version,
+                desktop_shell::commands::session_calibration::calibration_master_versions,
                 desktop_shell::commands::project_inputs::project_remove_group,
                 desktop_shell::commands::project_inputs::project_set_view_settings,
                 desktop_shell::commands::project_wrap_up::project_reopen_wrap_up_step,
@@ -555,6 +558,12 @@ fn calibration_family_lists_the_queue_and_takes_reassign_arguments() {
         NOT_FOUND,
         session,
     );
+    shell.refuses(
+        "calibration_unassign",
+        &json!({ "sessionId": session, "kind": "dark", "expectedGeneration": 1 }),
+        NOT_FOUND,
+        session,
+    );
 }
 
 #[test]
@@ -635,6 +644,19 @@ fn hiding_and_restoring_a_master_name_the_master_they_refuse() {
     let master = Uuid::new_v4();
     shell.refuses("calibration_hide_master", &json!({ "masterId": master }), NOT_FOUND, master);
     shell.refuses("calibration_restore_master", &json!({ "masterId": master }), NOT_FOUND, master);
+}
+
+#[test]
+fn master_versions_name_the_master_they_refuse() {
+    let shell = Shell::new();
+    let (master, version) = (Uuid::new_v4(), Uuid::new_v4());
+    shell.refuses("calibration_master_versions", &json!({ "masterId": master }), NOT_FOUND, master);
+    shell.refuses(
+        "calibration_add_master_version",
+        &json!({ "masterId": master, "versionId": version }),
+        NOT_FOUND,
+        version,
+    );
 }
 
 #[test]

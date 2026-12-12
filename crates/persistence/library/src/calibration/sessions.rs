@@ -39,6 +39,7 @@ use time::Date;
 use uuid::Uuid;
 
 use super::inventory::{self, Listed};
+use super::versions::{record_of, record_versions};
 use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
 use crate::project_output::require_open;
@@ -293,7 +294,7 @@ impl Catalog {
                 )));
             };
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
-            write_kind(conn, session_id, kind, &state, &now()?).await?;
+            write_kind_as(conn, session_id, kind, &state, &now()?, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(confirmed)
@@ -381,10 +382,54 @@ impl Catalog {
             let at = now()?;
             record_digests(conn, &target, &at).await?;
             let state = PinState::Pinned { target, origin: PinOrigin::Reassigned };
-            write_kind(conn, session_id, kind, &state, &at).await?;
+            write_kind_as(conn, session_id, kind, &state, &at, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(reassigned)
+    }
+
+    /// Remove a kind's pin outright (J11 S6): the kind returns to no input
+    /// assigned and the session needs calibration again. No file is touched.
+    /// Refused for a session in a Project, which keeps only settled sessions
+    /// (PRJ-FR-09): reassign it there instead.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `Conflict` (with successors for a
+    /// superseded session) for a generation other than `expected`;
+    /// `InvalidInput` when the kind is not pinned, or the session is in a
+    /// Project (the Projects are named).
+    pub async fn unassign_calibration(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+    ) -> Result<SessionCalibration> {
+        let unassigned = write_txn!(self, |conn| {
+            let calibration = require_generation(conn, session_id, expected).await?;
+            if !matches!(calibration.kind(kind), PinState::Pinned { .. }) {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} has no {} pin to remove",
+                    kind.as_str()
+                )));
+            }
+            let projects: Vec<String> = sqlx::query_scalar(
+                "SELECT p.name FROM projects p JOIN project_sessions ps ON ps.project_id = p.id \
+                 WHERE ps.session_id = ?1 ORDER BY p.name, p.id",
+            )
+            .bind(session_id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+            if !projects.is_empty() {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} is in the Project(s) {}; reassign its {} instead",
+                    projects.join(", "),
+                    kind.as_str()
+                )));
+            }
+            write_kind_as(conn, session_id, kind, &PinState::Unresolved, &now()?, "user").await?;
+            read_calibration(conn, session_id).await?
+        });
+        Ok(unassigned)
     }
 
     /// The calibration changes the sessions of an open Project have since
@@ -405,14 +450,16 @@ impl Catalog {
 
     /// Who uses a master or raw set (CAL-FR-16/17, provisional): the Projects
     /// of any lifecycle that hold a session pinned to it or recorded it in
-    /// their Closed snapshot, and the sessions pinned to it. Read-only.
+    /// their Closed snapshot, and the sessions pinned to it. For a master,
+    /// every version of its library master counts: the set Hide refuses on
+    /// and releases. Read-only.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn calibration_input_use(&self, input: &InputRef) -> Result<CalibrationInputUse> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let used = input_use(&mut snapshot, input).await?;
+        let used = record_input_use(&mut snapshot, input).await?;
         snapshot.rollback().await?;
         Ok(used)
     }
@@ -548,10 +595,11 @@ impl Catalog {
         Ok(found)
     }
 
-    /// Hide an adopted master (CAL-FR-16): refused while a Project uses it;
-    /// otherwise every session pinned to it, or offered it as a suggestion,
-    /// needs calibration again and is matched again, without it. The file and
-    /// its adoption stay. Returns those sessions.
+    /// Hide an adopted master with all its versions (CAL-FR-16): refused
+    /// while a Project uses any of them; otherwise every session pinned to
+    /// one, or offered one as a suggestion, needs calibration again and is
+    /// matched again, without it. The files and their adoption stay. Returns
+    /// those sessions.
     ///
     /// # Errors
     /// `NotFound` for an unknown master; `InvalidInput` for a hidden master
@@ -564,21 +612,37 @@ impl Catalog {
                     "master {master_id} is already hidden"
                 )));
             }
+            let record = record_of(conn, master_id).await?;
             let input = InputRef::Master { master_id, revision: master.revision };
-            let released = release_input(conn, &input).await?;
-            sqlx::query("UPDATE adopted_masters SET hidden_at = ?2 WHERE id = ?1")
-                .bind(master_id.to_string())
-                .bind(now()?)
-                .execute(&mut *conn)
-                .await?;
-            released
+            let used = record_input_use(conn, &input).await?;
+            if !used.projects.is_empty() {
+                let names: Vec<&str> =
+                    used.projects.iter().map(|project| project.name.as_str()).collect();
+                return Err(LibraryError::InvalidInput(format!(
+                    "master {master_id} is used by the Project(s) {}",
+                    names.join(", ")
+                )));
+            }
+            let versions = record_versions(conn, record).await?;
+            let at = now()?;
+            let mut released = BTreeSet::new();
+            for version in versions {
+                let input = InputRef::Master { master_id: version.id, revision: version.revision };
+                released.extend(release_input(conn, &input).await?);
+                sqlx::query("UPDATE adopted_masters SET hidden_at = ?2 WHERE id = ?1")
+                    .bind(version.id.to_string())
+                    .bind(&at)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            released.into_iter().collect::<Vec<_>>()
         });
         Ok(released)
     }
 
-    /// Restore a hidden master (CAL-FR-16): sessions still waiting for a
-    /// calibration are matched again. Pins and No choices are never touched,
-    /// so a restored master replaces no pin.
+    /// Restore a hidden master with all its versions (CAL-FR-16): sessions
+    /// still waiting for a calibration are matched again. Pins and No choices
+    /// are never touched, so a restored master replaces no pin.
     ///
     /// # Errors
     /// `NotFound` for an unknown master; `InvalidInput` for one not hidden.
@@ -590,10 +654,14 @@ impl Catalog {
                     "master {master_id} is not hidden"
                 )));
             }
-            sqlx::query("UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1")
-                .bind(master_id.to_string())
-                .execute(&mut *conn)
-                .await?;
+            let record = record_of(conn, master_id).await?;
+            sqlx::query(
+                "UPDATE adopted_masters SET hidden_at = NULL WHERE id = ?1 OR id IN \
+                 (SELECT version_id FROM adopted_master_versions WHERE master_id = ?1)",
+            )
+            .bind(record.to_string())
+            .execute(&mut *conn)
+            .await?;
             calibration_arrived(conn).await?;
         });
         Ok(())
@@ -1454,29 +1522,18 @@ async fn master_side(
     cameras: &[Camera],
 ) -> Result<InputSide> {
     let master = load_master(conn, master_id).await?;
-    let row = sqlx::query(
-        "SELECT content_sha256, camera_id, camera_basis FROM adopted_masters WHERE id = ?1",
-    )
-    .bind(master_id.to_string())
-    .fetch_one(&mut *conn)
-    .await?;
-    let sha256: String = row.try_get("content_sha256")?;
-    let link = match (
-        row.try_get::<Option<String>, _>("camera_id")?,
-        row.try_get::<Option<String>, _>("camera_basis")?,
-    ) {
-        (Some(camera_id), Some(basis)) => {
-            Some(CameraLink { camera_id: parse_uuid(&camera_id)?, basis: from_text(&basis)? })
-        }
-        _ => None,
-    };
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
     let observed = &master.observed;
     let mut fingerprint = master.fingerprint.clone();
     fingerprint.content_sha256 = Some(sha256.clone());
     Ok(InputSide {
         captured: header_date(observed.date_obs.as_deref())
             .or_else(|| header_date(observed.date_local.as_deref())),
-        camera: match_camera(cameras, link, observed.camera.as_deref()),
+        camera: master_camera(conn, master_id, cameras).await?,
         rig_version_id: None,
         rotator_deg: vec![observed.mechanical_rotation_deg],
         files: vec![PinnedFile { asset_id: None, sha256, fingerprint }],
@@ -1540,6 +1597,26 @@ async fn write_kind(
     state: &PinState,
     at: &str,
 ) -> Result<()> {
+    write_kind_as(conn, session_id, kind, state, at, "system").await
+}
+
+/// `write_kind` for a change `actor` ("user" or "system") made, recorded in
+/// the session's calibration history when the pin changes (J11 S6).
+async fn write_kind_as(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    kind: InputKind,
+    state: &PinState,
+    at: &str,
+    actor: &str,
+) -> Result<()> {
+    let before: Option<String> = sqlx::query_scalar(
+        "SELECT pin FROM session_calibration_kinds WHERE session_id = ?1 AND kind = ?2",
+    )
+    .bind(session_id.to_string())
+    .bind(to_text(&kind)?)
+    .fetch_optional(&mut *conn)
+    .await?;
     if let Some(target) = state.target() {
         target.validate()?;
     }
@@ -1567,6 +1644,22 @@ async fn write_kind(
     .bind(at)
     .execute(&mut *conn)
     .await?;
+    let after = to_json(state)?;
+    if let Some(before) = before.filter(|before| *before != after) {
+        sqlx::query(
+            "INSERT INTO session_calibration_history \
+             (session_id, kind, before_pin, after_pin, actor, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(session_id.to_string())
+        .bind(to_text(&kind)?)
+        .bind(before)
+        .bind(after)
+        .bind(actor)
+        .bind(at)
+        .execute(&mut *conn)
+        .await?;
+    }
     sqlx::query("UPDATE session_calibration SET updated_at = ?2 WHERE session_id = ?1")
         .bind(session_id.to_string())
         .bind(at)
@@ -1798,6 +1891,64 @@ async fn input_use(conn: &mut SqliteConnection, input: &InputRef) -> Result<Cali
         projects,
         sessions: sessions.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?,
     })
+}
+
+/// Who uses `input`; for a master, every version of its library master
+/// (CAL-FR-16), so Hide's confirmation lists each Project it refuses on and
+/// each pin it releases. An unknown master reads as unused.
+async fn record_input_use(
+    conn: &mut SqliteConnection,
+    input: &InputRef,
+) -> Result<CalibrationInputUse> {
+    let InputRef::Master { master_id, .. } = input else {
+        return input_use(conn, input).await;
+    };
+    let record: Option<String> =
+        sqlx::query_scalar("SELECT master_id FROM adopted_master_versions WHERE version_id = ?1")
+            .bind(master_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    let record = record.map(|id| parse_uuid(&id)).transpose()?.unwrap_or(*master_id);
+    let versions = record_versions(conn, record).await?;
+    if versions.is_empty() {
+        return input_use(conn, input).await;
+    }
+    let mut projects = BTreeMap::new();
+    let mut sessions = BTreeSet::new();
+    for version in versions {
+        let input = InputRef::Master { master_id: version.id, revision: version.revision };
+        let used = input_use(conn, &input).await?;
+        for project in used.projects {
+            projects.entry(project.project_id).or_insert(project);
+        }
+        sessions.extend(used.sessions);
+    }
+    let mut projects: Vec<_> = projects.into_values().collect();
+    projects.sort_by(|a, b| (&a.name, a.project_id).cmp(&(&b.name, b.project_id)));
+    Ok(CalibrationInputUse { projects, sessions: sessions.into_iter().collect() })
+}
+
+/// The camera a master names (LIB-FR-26), resolved as matching resolves it.
+pub(super) async fn master_camera(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    cameras: &[Camera],
+) -> Result<MatchCamera> {
+    let master = load_master(conn, master_id).await?;
+    let row = sqlx::query("SELECT camera_id, camera_basis FROM adopted_masters WHERE id = ?1")
+        .bind(master_id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    let link = match (
+        row.try_get::<Option<String>, _>("camera_id")?,
+        row.try_get::<Option<String>, _>("camera_basis")?,
+    ) {
+        (Some(camera_id), Some(basis)) => {
+            Some(CameraLink { camera_id: parse_uuid(&camera_id)?, basis: from_text(&basis)? })
+        }
+        _ => None,
+    };
+    Ok(match_camera(cameras, link, master.observed.camera.as_deref()))
 }
 
 async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<Vec<Uuid>> {

@@ -12,9 +12,9 @@ use uuid::Uuid;
 use crate::calibration::Rules;
 use crate::library::{InventoryProbe, Library};
 use crate::{
-    AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision,
-    SessionCalibration,
+    AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
+    AdoptionState, BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError,
+    Revision, SessionCalibration,
 };
 
 impl Library {
@@ -121,6 +121,31 @@ impl Library {
             .await?;
         log_matching(matched);
         Ok(())
+    }
+
+    /// Add an adopted master as a dated version of a library master
+    /// (CAL-FR-14, CAL-AC-16). No pin moves: each version was already
+    /// matched on its own. Returns the record's versions in capture order.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::add_master_version`].
+    pub async fn add_master_version(
+        &self,
+        master_id: Uuid,
+        version_id: Uuid,
+    ) -> Result<Vec<AdoptedMaster>, LibraryError> {
+        self.catalog().add_master_version(master_id, version_id).await
+    }
+
+    /// The dated versions of a library master, in capture order (CAL-FR-14).
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::master_versions`].
+    pub async fn master_versions(
+        &self,
+        master_id: Uuid,
+    ) -> Result<Vec<AdoptedMaster>, LibraryError> {
+        self.catalog().master_versions(master_id).await
     }
 
     /// Match the calibration of every session whose matching is pending

@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
-    BetterMatch, InputKind, InputRef, Revision, SessionCalibration, SessionNeeds,
+    AdoptedMaster, BetterMatch, InputKind, InputRef, Revision, SessionCalibration, SessionNeeds,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -57,6 +57,28 @@ pub async fn calibration_reassign(
 ) -> Reply<SessionCalibration> {
     library
         .reassign_calibration(session_id, kind, input, expected_generation)
+        .await
+        .map_err(fail(Some(session_id)))
+}
+
+/// Remove the session's `kind` pin outright at the calibration generation the
+/// user saw: the kind returns to no input assigned (J11 S6). No file changes.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `Conflict` (with successors for a
+/// superseded session) for another generation than `expected_generation`;
+/// `InvalidInput` when the kind is not pinned or the session is in a Project.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_unassign(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    kind: InputKind,
+    expected_generation: Revision,
+) -> Reply<SessionCalibration> {
+    library
+        .catalog()
+        .unassign_calibration(session_id, kind, expected_generation)
         .await
         .map_err(fail(Some(session_id)))
 }
@@ -130,6 +152,36 @@ pub async fn calibration_restore_master(
     master_id: Uuid,
 ) -> Reply<()> {
     library.restore_master(master_id).await.map_err(fail(Some(master_id)))
+}
+
+/// Add an adopted master as a dated version of a library master (CAL-FR-14,
+/// CAL-AC-16). No pin moves. Returns the record's versions in capture order.
+///
+/// # Errors
+/// `NotFound` for an unknown master; `InvalidInput` naming why the file
+/// cannot be a version (kind, camera or settings differ, a duplicate, a
+/// hidden master, or one that already has or is a version).
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_add_master_version(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+    version_id: Uuid,
+) -> Reply<Vec<AdoptedMaster>> {
+    library.add_master_version(master_id, version_id).await.map_err(fail(Some(version_id)))
+}
+
+/// The dated versions of a library master, in capture order (CAL-FR-14).
+///
+/// # Errors
+/// `NotFound` for an unknown master.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_master_versions(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+) -> Reply<Vec<AdoptedMaster>> {
+    library.master_versions(master_id).await.map_err(fail(Some(master_id)))
 }
 
 /// Inputs the ranking places strictly above a session's pin, per session and

@@ -101,3 +101,27 @@ CREATE TRIGGER IF NOT EXISTS session_calibration_generation_forward
 BEFORE UPDATE OF generation ON session_calibration
 WHEN NEW.generation < OLD.generation
 BEGIN SELECT RAISE(ABORT, 'a calibration generation only advances'); END;
+
+-- Every change of a session's calibration kind, the state before and after,
+-- in order (J11 S6): a reassignment or a removal leaves the pin it replaced
+-- here. Rows are never rewritten.
+-- Additive and idempotent, so a catalog of this schema version gains it on open.
+CREATE TABLE IF NOT EXISTS session_calibration_history (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
+    before_pin TEXT NOT NULL,
+    after_pin TEXT NOT NULL,
+    actor TEXT NOT NULL CHECK (actor IN ('user', 'system')),
+    recorded_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS session_calibration_history_session
+    ON session_calibration_history (session_id, sequence);
+
+-- The history row is written with the change (`write_kind`), which knows the
+-- actor: "user" for a decision the user made, "system" for matching.
+DROP TRIGGER IF EXISTS session_calibration_kinds_history;
+
+CREATE TRIGGER IF NOT EXISTS session_calibration_history_kept
+BEFORE UPDATE ON session_calibration_history
+BEGIN SELECT RAISE(ABORT, 'calibration history is never rewritten'); END;

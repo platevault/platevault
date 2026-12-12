@@ -137,6 +137,7 @@ export const ROUTE_SEARCH = {
   "/projects/$projectId": { stage: oneOf(PROJECT_STAGE_VALUES), duplicate: opened, apply: opened, issues, site: text },
   "/targets": TARGETS_SEARCH,
   "/targets/$targetId": TARGETS_SEARCH,
+  "/calibration": { master: text },
   "/activity": { issues },
   "/settings": {},
   "/settings/appearance": {},

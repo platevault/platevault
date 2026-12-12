@@ -309,6 +309,20 @@ impl World {
             .unwrap()
     }
 
+    /// The flat pin state of `session`.
+    async fn flat_of(&self, session: Uuid) -> PinState {
+        let status = self.catalog().session_calibration(session, InventoryProbe::default());
+        status.await.unwrap().calibration.flat
+    }
+
+    /// The light sessions waiting in Needs calibration, and their filter count.
+    async fn waiting(&self) -> (Vec<SessionNeeds>, u64) {
+        let catalog = self.catalog();
+        let queue = catalog.needs_calibration(InventoryProbe::default()).await.unwrap();
+        let counts = catalog.session_filter_counts(InventoryProbe::default()).await.unwrap();
+        (queue, counts.needs_calibration)
+    }
+
     async fn confirm_rig(&self) {
         let session = self.light().await;
         self.catalog().confirm_equipment(&[expected_session(&session)], self.rig.id).await.unwrap();
@@ -549,6 +563,120 @@ async fn confirm_no_and_reassign_check_the_generation_the_user_saw() {
     assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)), "over a No too");
 }
 
+/// The (before, after) pin states recorded for `kind` of `session`, in order.
+async fn history(world: &World, session: Uuid, kind: InputKind) -> Vec<(PinState, PinState)> {
+    use sqlx::Connection as _;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT before_pin, after_pin FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY sequence",
+    )
+    .bind(session.to_string())
+    .bind(kind.as_str())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    rows.iter()
+        .map(|(before, after)| {
+            (serde_json::from_str(before).unwrap(), serde_json::from_str(after).unwrap())
+        })
+        .collect()
+}
+
+/// Who made each recorded change to `kind` of `session`, in order.
+async fn actors(world: &World, session: Uuid, kind: InputKind) -> Vec<String> {
+    use sqlx::Connection as _;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "SELECT actor FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY sequence",
+    )
+    .bind(session.to_string())
+    .bind(kind.as_str())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+}
+
+/// J11 S6: a mis-assigned pin is replaced or removed outright. Removal returns
+/// the kind to no input assigned, the session needs calibration again, the
+/// history keeps the replaced and the removed pin, and no file changes.
+#[tokio::test]
+async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pin() {
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let files = || {
+        DARKS
+            .iter()
+            .chain(&CLOSER_DARKS)
+            .map(|path| std::fs::read(world.calibration.1.join(path)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let bytes = files();
+    let seen = world.status().await.calibration;
+    let wrong = world.raw_set(DARKS[0]).await;
+    let right = world.raw_set(CLOSER_DARKS[0]).await;
+    let first = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, wrong, seen.generation)
+        .await
+        .unwrap();
+    let replaced = world
+        .library
+        .reassign_calibration(light, InputKind::Dark, right, first.generation)
+        .await
+        .unwrap();
+    assert_eq!(pinned(&replaced.dark), Some((right, PinOrigin::Reassigned)));
+
+    let catalog = world.catalog();
+    let stale = catalog.unassign_calibration(light, InputKind::Dark, first.generation).await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+    let removed =
+        catalog.unassign_calibration(light, InputKind::Dark, replaced.generation).await.unwrap();
+    assert_eq!(removed.dark, PinState::Unresolved, "no dark is assigned");
+    assert!(removed.generation > replaced.generation);
+    let again = catalog.unassign_calibration(light, InputKind::Dark, removed.generation).await;
+    assert!(matches!(again, Err(LibraryError::InvalidInput(_))), "{again:?}");
+    let (queue, _) = world.waiting().await;
+    assert!(queue.iter().any(|needs| needs.session_id == light), "{queue:?}");
+
+    let changes = history(&world, light, InputKind::Dark).await;
+    let tail: Vec<(Option<InputRef>, Option<InputRef>)> = changes[changes.len() - 3..]
+        .iter()
+        .map(|(before, after)| (before.target().map(|t| t.input), after.target().map(|t| t.input)))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            (seen.dark.target().map(|t| t.input), Some(wrong)),
+            (Some(wrong), Some(right)),
+            (Some(right), None),
+        ],
+        "each change records the pin it replaced and the new one"
+    );
+    assert_eq!(changes.last().unwrap().1, PinState::Unresolved);
+    let actors = actors(&world, light, InputKind::Dark).await;
+    assert_eq!(
+        actors[actors.len() - 3..],
+        ["user", "user", "user"],
+        "an assign, a replacement and a removal are each the user's"
+    );
+    assert_eq!(files(), bytes, "no calibration file changes");
+}
+
 #[tokio::test]
 async fn a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration() {
     let world = world(false).await;
@@ -710,6 +838,30 @@ async fn a_reassignment_shows_on_the_applied_project_and_writes_nothing_into_it(
     );
     assert_eq!(changes[0].source(), ChangeSource::Library);
     assert_eq!(revision().await, desired, "nothing is written into the Project");
+}
+
+/// A Project keeps only settled sessions (PRJ-FR-09), so a pin of one of its
+/// sessions is reassigned, never removed.
+#[tokio::test]
+async fn a_pin_of_a_session_in_a_project_is_not_removed() {
+    let world = apply_support::world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let catalog = world.catalog();
+    let ha = world.session_of(&world.captures, apply_support::HA[0]).await.id;
+    let before =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
+    let kind = [InputKind::Dark, InputKind::Flat, InputKind::Bias]
+        .into_iter()
+        .find(|kind| matches!(before.kind(*kind), PinState::Pinned { .. }))
+        .expect("the applied session has a pin");
+    let refused = catalog.unassign_calibration(ha, kind, before.generation).await;
+    assert!(
+        matches!(&refused, Err(LibraryError::InvalidInput(reason)) if reason.contains("Project")),
+        "{refused:?}"
+    );
+    let after =
+        catalog.session_calibration(ha, InventoryProbe::default()).await.unwrap().calibration;
+    assert_eq!(after, before, "the refusal changes nothing");
 }
 
 #[tokio::test]
@@ -941,7 +1093,7 @@ const MASTER_SOURCE: &str = "stacks/master_flat_Ha.fits";
 const MASTER_DESTINATION: &str = "masters/MasterFlat_Ha.fits";
 
 // Master adoption is refused off unix (`persistence_library` `require_supported`), so the
-// adoption helper and its test exist on unix only.
+// adoption helpers and their tests exist on unix only.
 #[cfg(unix)]
 /// Adopt a stacked Ha master flat of 2026-10-02 from a Results location into
 /// Calibration and index its copy there: a night from the lights of 1 and 3
@@ -949,6 +1101,16 @@ const MASTER_DESTINATION: &str = "masters/MasterFlat_Ha.fits";
 async fn adopt_flat_master(world: &World) -> Uuid {
     let mut master_meta = meta("FLAT", Some("Ha"), 2.0, "2026-10-02");
     master_meta.stack_count = Some(30);
+    Box::pin(adopt_masters(world, &[(MASTER_SOURCE, MASTER_DESTINATION, master_meta)]))
+        .await
+        .remove(0)
+}
+
+#[cfg(unix)]
+/// Adopt each `(source, destination, metadata)` master from a Results
+/// location into Calibration, in order, and index the copies there. Returns
+/// the masters' ids in the same order.
+async fn adopt_masters(world: &World, masters: &[(&str, &str, CaptureMetadata)]) -> Vec<Uuid> {
     let stacks = world.captures.1.parent().unwrap().join("Stacks");
     std::fs::create_dir_all(&stacks).unwrap();
     let stacks = std::fs::canonicalize(stacks).unwrap();
@@ -957,50 +1119,56 @@ async fn adopt_flat_master(world: &World) -> Uuid {
         .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Results)
         .await
         .unwrap();
-    std::fs::create_dir_all(stacks.join("stacks")).unwrap();
-    std::fs::write(stacks.join(MASTER_SOURCE), format!("{MASTER_SOURCE}{}", " ".repeat(64)))
-        .unwrap();
-    let source_frames = [(MASTER_SOURCE.to_owned(), master_meta.clone())];
+    let mut source_frames = Vec::new();
+    for (source, _, master_meta) in masters {
+        let path = stacks.join(source);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{source}{}", " ".repeat(64))).unwrap();
+        source_frames.push(((*source).to_owned(), master_meta.clone()));
+    }
     index(&world.library, &results, &stacks, &source_frames, group_by_night).await;
-    let source = world
-        .catalog()
-        .location_assets(results.id)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|asset| asset.relative_path.display() == MASTER_SOURCE)
-        .unwrap();
-    std::fs::create_dir_all(world.calibration.1.join("masters")).unwrap();
-    let review = world
-        .library
-        .calibration_review_adoption(
-            &AdoptionSource::Asset {
-                asset_id: source.id,
-                expected: ExpectedAsset {
+    let assets = world.catalog().location_assets(results.id).await.unwrap();
+    let mut ids = Vec::new();
+    for (source, destination, _) in masters {
+        let source = assets.iter().find(|asset| asset.relative_path.display() == *source).unwrap();
+        let folder = world.calibration.1.join(Path::new(destination).parent().unwrap());
+        std::fs::create_dir_all(folder).unwrap();
+        let review = world
+            .library
+            .calibration_review_adoption(
+                &AdoptionSource::Asset {
                     asset_id: source.id,
-                    decision_revision: source.decision_revision,
-                    fingerprint: source.fingerprint.clone(),
+                    expected: ExpectedAsset {
+                        asset_id: source.id,
+                        decision_revision: source.decision_revision,
+                        fingerprint: source.fingerprint.clone(),
+                    },
                 },
-            },
-            &AdoptionDestination {
-                location_id: world.calibration.0.id,
-                relative_path: NativePath::from_path(Path::new(MASTER_DESTINATION)),
-            },
-        )
-        .await
-        .unwrap();
-    let master = world
-        .library
-        .calibration_adopt(review.id, review.revision)
-        .await
-        .unwrap()
-        .master_id
-        .expect("the adoption completed");
+                &AdoptionDestination {
+                    location_id: world.calibration.0.id,
+                    relative_path: NativePath::from_path(Path::new(destination)),
+                },
+            )
+            .await
+            .unwrap();
+        let master = world
+            .library
+            .calibration_adopt(review.id, review.revision)
+            .await
+            .unwrap()
+            .master_id
+            .expect("the adoption completed");
+        ids.push(master);
+    }
     let mut indexed = calibration();
-    indexed.push((MASTER_DESTINATION.into(), master_meta));
+    indexed.extend(
+        masters
+            .iter()
+            .map(|(_, destination, master_meta)| ((*destination).to_owned(), master_meta.clone())),
+    );
     index(&world.library, &world.calibration.0, &world.calibration.1, &indexed, group_by_night)
         .await;
-    master
+    ids
 }
 
 /// Every library-owned issue as its kind and count, in the order listed.
@@ -1061,15 +1229,7 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
         .unwrap();
     world.catalog().confirm_equipment(&[expected_session(&waiting)], world.rig.id).await.unwrap();
     world.library.match_pending_calibration().await.unwrap();
-    let waiting_flat = || async {
-        world
-            .catalog()
-            .session_calibration(waiting.id, InventoryProbe::default())
-            .await
-            .unwrap()
-            .calibration
-            .flat
-    };
+    let waiting_flat = || world.flat_of(waiting.id);
     assert_eq!(
         suggested(&waiting_flat().await),
         Some(raw_flats),
@@ -1114,20 +1274,7 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
         [(IssueKind::NeedsTarget, 2)],
         "restore clears the waiting count and adds no library count"
     );
-    assert_eq!(
-        world.catalog().needs_calibration(InventoryProbe::default()).await.unwrap(),
-        [],
-        "P is not waiting"
-    );
-    assert_eq!(
-        world
-            .catalog()
-            .session_filter_counts(InventoryProbe::default())
-            .await
-            .unwrap()
-            .needs_calibration,
-        0
-    );
+    assert_eq!(world.waiting().await, (Vec::new(), 0), "P is not waiting");
     assert!(
         restored
             .issues
@@ -1147,5 +1294,270 @@ async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned
         world.library.issues().await.unwrap(),
         hidden,
         "hiding again restores the issue view exactly as it was while hidden"
+    );
+}
+
+#[cfg(unix)]
+/// The session holding the light frame at `path`, with its rig confirmed.
+async fn confirmed_session(world: &World, path: &str) -> Session {
+    let asset = world.asset(false, path).await.id;
+    let session = world
+        .catalog()
+        .list_sessions(&SessionQuery::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|summary| summary.session)
+        .find(|session| session.asset_ids.contains(&asset))
+        .unwrap();
+    world.catalog().confirm_equipment(&[expected_session(&session)], world.rig.id).await.unwrap();
+    session
+}
+
+#[cfg(unix)]
+fn pinned_master(state: &PinState) -> Option<Uuid> {
+    match pinned(state) {
+        Some((InputRef::Master { master_id, .. }, _)) => Some(master_id),
+        _ => None,
+    }
+}
+
+/// CAL-FR-14, CAL-AC-16, CAL-FR-16 (astro-plan-1dhpb): Add version on a master
+/// flat lists both dated versions with no Latest and moves no pin; a session
+/// ingested later pins the version closest to it; a dark takes versions too;
+/// a master of another kind, channel, optical train or temperature is
+/// refused; Hide and Restore act on every version.
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn adding_a_dated_version_moves_no_pin_and_hide_takes_the_whole_master() {
+    const EARLY: &str = "2026-10-03/Ha_001.fits";
+    const LATE: &str = "2026-10-06/Ha_001.fits";
+
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let raw_pin = world.status().await.calibration.flat;
+
+    let mut v1_meta = meta("FLAT", Some("Ha"), 2.0, "2026-10-02");
+    v1_meta.stack_count = Some(30);
+    let mut v2_meta = meta("FLAT", Some("Ha"), 2.0, "2026-10-06");
+    v2_meta.stack_count = Some(30);
+    let mut oiii_meta = meta("FLAT", Some("OIII"), 2.0, "2026-10-06");
+    oiii_meta.stack_count = Some(30);
+    let mut other_train = meta("FLAT", Some("Ha"), 2.0, "2026-10-06");
+    other_train.stack_count = Some(30);
+    other_train.focal_length_mm = Some(500.0);
+    let dark_meta = |temperature: f64, day: &str| {
+        let mut dark = meta("DARK", None, 300.0, &format!("2026-{day}"));
+        dark.stack_count = Some(30);
+        dark.set_temperature_c = Some(temperature);
+        dark
+    };
+    let ids = Box::pin(adopt_masters(
+        &world,
+        &[
+            ("stacks/v1/MasterFlat_Ha.fits", "masters/v1/MasterFlat_Ha.fits", v1_meta),
+            ("stacks/v2/MasterFlat_Ha.fits", "masters/v2/MasterFlat_Ha.fits", v2_meta),
+            ("stacks/v3/MasterFlat_OIII.fits", "masters/v3/MasterFlat_OIII.fits", oiii_meta),
+            ("stacks/v4/MasterFlat_Ha.fits", "masters/v4/MasterFlat_Ha.fits", other_train),
+            ("stacks/d1/MasterDark.fits", "masters/d1/MasterDark.fits", dark_meta(-10.0, "09-20")),
+            ("stacks/d2/MasterDark.fits", "masters/d2/MasterDark.fits", dark_meta(-10.0, "10-05")),
+            ("stacks/d3/MasterDark.fits", "masters/d3/MasterDark.fits", dark_meta(-5.0, "10-05")),
+        ],
+    ))
+    .await;
+    let (v1, v2, oiii, train) = (ids[0], ids[1], ids[2], ids[3]);
+    let (d1, d2, warm) = (ids[4], ids[5], ids[6]);
+
+    let darks = world.library.add_master_version(d1, d2).await.unwrap();
+    let darks: Vec<_> = darks.iter().map(|version| version.id).collect();
+    assert_eq!(darks, [d1, d2], "a dark master takes a dated version too");
+    let refused = world.library.add_master_version(d1, warm).await.unwrap_err();
+    assert!(
+        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("temperature")),
+        "a dark of another set temperature is a new master: {refused:?}"
+    );
+
+    let mut early_lights = lights();
+    early_lights.push((EARLY.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-03")));
+    world.ingest(false, &early_lights).await;
+    let early = confirmed_session(&world, EARLY).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let early_flat = || world.flat_of(early.id);
+    assert_eq!(pinned_master(&early_flat().await), Some(v1), "3 Oct takes the 2 Oct master");
+    let early_pin = early_flat().await;
+
+    let versions = world.library.add_master_version(v1, v2).await.unwrap();
+    let v1_ref = InputRef::Master { master_id: v1, revision: versions[0].revision };
+    let listed: Vec<_> = versions.iter().map(|version| (version.id, version.version_of)).collect();
+    assert_eq!(listed, [(v1, None), (v2, Some(v1))], "both dated versions, in capture order");
+    assert_eq!(
+        world.library.master_versions(v2).await.unwrap(),
+        versions,
+        "a version lists the record it belongs to"
+    );
+    assert_eq!(early_flat().await, early_pin, "adding a version moves no pin");
+    assert_eq!(world.status().await.calibration.flat, raw_pin, "nor the raw-flat pin");
+
+    let mut late_lights = early_lights.clone();
+    late_lights.push((LATE.into(), meta("LIGHT", Some("Ha"), 300.0, "2026-10-06")));
+    world.ingest(false, &late_lights).await;
+    let late = confirmed_session(&world, LATE).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let late_flat = world.flat_of(late.id).await;
+    assert_eq!(pinned_master(&late_flat), Some(v2), "6 Oct takes the version of 6 Oct");
+    assert_eq!(early_flat().await, early_pin, "the earlier session keeps v1");
+
+    for (master, version, reason) in [
+        (v1, oiii, "filter"),
+        (v1, train, "optical train"),
+        (v1, warm, "kind"),
+        (v1, v2, "already belongs"),
+        (v2, oiii, "is a version of"),
+        (v1, v1, "itself"),
+    ] {
+        let refused = world.library.add_master_version(master, version).await.unwrap_err();
+        assert!(
+            matches!(&refused, LibraryError::InvalidInput(message) if message.contains(reason)),
+            "{master} + {version}: {refused:?}"
+        );
+    }
+
+    let preview = world.catalog().calibration_input_use(&v1_ref).await.unwrap();
+    assert_eq!(
+        preview.sessions.iter().copied().collect::<std::collections::BTreeSet<_>>(),
+        [early.id, late.id].into_iter().collect(),
+        "the confirmation for v1 lists the pin on v2 that Hide releases"
+    );
+    let released = world.library.hide_master(v2).await.unwrap();
+    assert_eq!(
+        released.iter().copied().collect::<std::collections::BTreeSet<_>>(),
+        [early.id, late.id].into_iter().collect(),
+        "Hide on a version hides the whole master and releases both sessions"
+    );
+    let hidden: Vec<_> =
+        world.library.master_versions(v1).await.unwrap().iter().map(|v| v.hidden).collect();
+    assert_eq!(hidden, [true, true], "every version is hidden");
+    world.library.restore_master(v1).await.unwrap();
+    let hidden: Vec<_> =
+        world.library.master_versions(v1).await.unwrap().iter().map(|v| v.hidden).collect();
+    assert_eq!(hidden, [false, false], "Restore brings every version back");
+    assert_eq!(pinned_master(&early_flat().await), Some(v1), "3 Oct matches v1 again");
+
+    assert_eq!(pinned_master(&world.flat_of(late.id).await), Some(v2), "6 Oct takes v2 again");
+    hide_names_a_project_on_another_version(&world, &v1_ref, v2).await;
+}
+
+/// A Project whose recorded snapshot names only `other`, a version of
+/// `record`'s master: the confirmation for `record` names it and Hide refuses.
+#[cfg(unix)]
+async fn hide_names_a_project_on_another_version(world: &World, record: &InputRef, other: Uuid) {
+    use sqlx::Connection as _;
+    // A Project whose recorded snapshot names only `other`.
+    let project = Uuid::new_v4();
+    let snapshot = serde_json::json!({
+        "projectId": project,
+        "appliedGeneration": null,
+        "sessions": [{ "flat": { "masterId": other } }],
+    });
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, name, revision, created_at, updated_at) \
+         VALUES (?1, 'Late Ha', 1, '2026-10-20', '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+         VALUES (?1, NULL, ?2, '2026-10-20')",
+    )
+    .bind(project.to_string())
+    .bind(snapshot.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let preview = world.catalog().calibration_input_use(record).await.unwrap();
+    let names: Vec<_> = preview.projects.iter().map(|used| used.name.as_str()).collect();
+    assert_eq!(names, ["Late Ha"], "the confirmation names the Project on another version");
+    let refused = world.library.hide_master(record.id()).await.unwrap_err();
+    assert!(
+        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("Late Ha")),
+        "{refused:?}"
+    );
+}
+
+/// CAL-FR-14, LIB-FR-26 (astro-plan-1dhpb review): Add version refuses
+/// settings neither master records (gain on darks, the optical train on
+/// flats) and two masters whose camera model names several cameras.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_version_needs_known_settings_and_one_camera() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    let stacked = |kind: &str, filter: Option<&str>, exposure: f64, night: &str| {
+        let mut master = meta(kind, filter, exposure, night);
+        master.stack_count = Some(30);
+        master
+    };
+    let no_gain =
+        |night: &str| CaptureMetadata { gain: None, ..stacked("DARK", None, 300.0, night) };
+    let no_train = |night: &str| CaptureMetadata {
+        telescope: None,
+        focal_length_mm: None,
+        ..stacked("FLAT", Some("Ha"), 2.0, night)
+    };
+    let ids = Box::pin(adopt_masters(
+        &world,
+        &[
+            ("stacks/g1/MasterDark.fits", "masters/g1/MasterDark.fits", no_gain("2026-09-20")),
+            ("stacks/g2/MasterDark.fits", "masters/g2/MasterDark.fits", no_gain("2026-10-05")),
+            ("stacks/t1/MasterFlat.fits", "masters/t1/MasterFlat.fits", no_train("2026-09-20")),
+            ("stacks/t2/MasterFlat.fits", "masters/t2/MasterFlat.fits", no_train("2026-10-05")),
+            (
+                "stacks/c1/MasterDark.fits",
+                "masters/c1/MasterDark.fits",
+                stacked("DARK", None, 300.0, "2026-09-20"),
+            ),
+            (
+                "stacks/c2/MasterDark.fits",
+                "masters/c2/MasterDark.fits",
+                stacked("DARK", None, 300.0, "2026-10-05"),
+            ),
+        ],
+    ))
+    .await;
+    for (master, version, reason) in [(ids[0], ids[1], "gain"), (ids[2], ids[3], "optical train")] {
+        let refused = world.library.add_master_version(master, version).await.unwrap_err();
+        assert!(
+            matches!(&refused, LibraryError::InvalidInput(message) if message.contains(reason)),
+            "a missing {reason} is unknown, not a match: {refused:?}"
+        );
+    }
+
+    // A second rig camera of the same model: neither master names its camera.
+    let twin = Camera {
+        id: Uuid::new_v4(),
+        model: "ASI2600MM".into(),
+        alias: Some("Second rig".into()),
+        no_darks: false,
+        no_bias: false,
+        revision: 0,
+    };
+    let mut first = world.catalog().cameras().await.unwrap().remove(0);
+    first.alias = Some("First rig".into());
+    world.catalog().save_cameras(&[first, twin]).await.unwrap();
+    let refused = world.library.add_master_version(ids[4], ids[5]).await.unwrap_err();
+    assert!(
+        matches!(&refused, LibraryError::InvalidInput(message) if message.contains("several cameras")),
+        "two cameras of one model are not one master: {refused:?}"
     );
 }
