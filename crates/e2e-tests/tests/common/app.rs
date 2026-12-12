@@ -967,15 +967,19 @@ impl E2eApp {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut last = String::new();
         loop {
-            self.driver.goto(&url).await.with_context(|| format!("goto {url} failed"))?;
+            self.driver
+                .goto(&url)
+                .await
+                .with_context(|| format!("goto {url} failed\n{}", self.proc_log.dump()))?;
             self.wait_document_ready(Duration::from_secs(10)).await?;
 
             // Wait for the URL to land on the target, then confirm it STAYS
             // there (a late-resolving redirect can still yank it away).
             if self.wait_url_contains(path, Duration::from_secs(3)).await.is_ok() {
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                let current =
-                    self.driver.current_url().await.context("failed to read current_url")?;
+                let current = self.driver.current_url().await.with_context(|| {
+                    format!("failed to read current_url\n{}", self.proc_log.dump())
+                })?;
                 last = current.to_string();
                 if last.contains(path) {
                     return Ok(());
@@ -1017,7 +1021,9 @@ impl E2eApp {
                 .driver
                 .execute("return document.readyState", vec![])
                 .await
-                .context("failed to read document.readyState")?
+                .with_context(|| {
+                    format!("failed to read document.readyState\n{}", self.proc_log.dump())
+                })?
                 .convert()
                 .context("failed to deserialise document.readyState")?;
             if state == "complete" {
@@ -1041,7 +1047,10 @@ impl E2eApp {
     pub async fn wait_url_contains(&self, needle: &str, timeout: Duration) -> Result<String> {
         let deadline = Instant::now() + timeout;
         loop {
-            let url = self.driver.current_url().await.context("failed to read current_url")?;
+            let url =
+                self.driver.current_url().await.with_context(|| {
+                    format!("failed to read current_url\n{}", self.proc_log.dump())
+                })?;
             let current = url.to_string();
             if current.contains(needle) {
                 return Ok(current);
