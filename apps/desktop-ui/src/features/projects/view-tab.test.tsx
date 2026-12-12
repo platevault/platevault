@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { ApplyPreview_Serialize, NativePathWire, Profile, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
+import type { ApplyPreview_Serialize, NativePathWire, PreviousItem_Serialize, Profile, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
@@ -902,5 +902,40 @@ describe("Apply sheet: the changes it applies (J21 S9, J25 S5)", { timeout: TEST
     const dialog = await screen.findByRole("dialog")
     expect(await within(dialog).findByText(m.project_change_session_moved({ session: "–", from: "Rig · Framing 1", to: "Rig · 2" }))).toBeInTheDocument()
     expect(within(dialog).queryByText(new RegExp(m.project_group_missing()))).not.toBeInTheDocument()
+  })
+})
+
+// 071 STO-FR-10, STO-AC-26: the View (previous) table names why each leftover is there, and a kept one is not asked again.
+describe("View (previous) review", { timeout: TEST_MS }, () => {
+  const evidence = { path: path("/p/Cygnus HOO/View (previous)/notes.txt"), root: null, kind: { kind: "file" as const }, fingerprint: { identity: { volume: { filesystem: "apfs", stableId: null, fileIdsStable: true, case: "sensitive" as const, normalization: "sensitive" as const }, fileId: null }, sizeBytes: 1, modifiedNs: "0", contentSha256: null }, sha256: "ab" }
+  const item = (name: string, reason: PreviousItem_Serialize["reason"], review: PreviousItem_Serialize["review"]): PreviousItem_Serialize => ({ path: path(`View (previous)/${name}`), reason, evidence, review })
+
+  it("names each reason a leftover is held, including an unverified link", async () => {
+    host({
+      project_previous_items: () => [
+        item("a.fits", "changed_copy", "pending"),
+        item("b.fits", "unverified_copy", "pending"),
+        item("c.txt", "unticked_file", "pending"),
+        item("d.fits", "unverified_link", "pending"),
+      ],
+    })
+    renderView()
+    const reasonOf = async (name: string) => (await screen.findByRole("row", { name: new RegExp(name) })).textContent
+    expect(await reasonOf("a.fits")).toContain(m.project_previous_changed())
+    expect(await reasonOf("b.fits")).toContain(m.project_previous_unverified())
+    expect(await reasonOf("c.txt")).toContain(m.project_previous_unplaced())
+    expect(await reasonOf("d.fits")).toContain(m.view_previous_unverified_link())
+  })
+
+  it("shows a kept leftover as kept and does not offer Keep again", async () => {
+    const user = userEvent.setup()
+    host({ project_previous_items: () => [item("a.fits", "changed_copy", "kept")] })
+    renderView()
+    const row = await screen.findByRole("row", { name: /a\.fits/ })
+    expect(row.textContent).toContain(m.project_previous_kept())
+    expect(row.textContent).not.toContain(m.project_previous_changed())
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "View (previous)/a.fits" }) }))
+    expect(await screen.findByRole("menuitem", { name: m.project_previous_move() })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: m.status_keep() })).toBeNull()
   })
 })
