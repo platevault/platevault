@@ -38,6 +38,10 @@ pub struct ViewLaunch {
     /// One entry per launch argument, `{view}` already replaced.
     pub args: Vec<String>,
     pub view: PathBuf,
+    /// The folder the application starts in: Siril's working sets in
+    /// `Processing/Siril/`, so it never writes into `View/` (PREP-FR-07);
+    /// the View for every other application.
+    pub working: PathBuf,
 }
 
 /// The OS launch the shells supply; tests supply a fake.
@@ -192,7 +196,7 @@ impl Library {
             ))
             .concerning(profile.id));
         }
-        let view = layout::project_folder(
+        let project = layout::project_folder(
             &inputs
                 .parent
                 .as_ref()
@@ -201,8 +205,13 @@ impl Library {
                 })?
                 .to_path_buf()?,
             &inputs.name,
-        )?
-        .join(VIEW_FOLDER);
+        )?;
+        let view = project.join(VIEW_FOLDER);
+        let working = if profile.kind == ProfileKind::Siril {
+            crate::apply::siril::root(&project)
+        } else {
+            view.clone()
+        };
         handed_over_safely(project_id, &profile, &view, inputs.installed_view.as_ref()).await?;
         let status = executable_status(profile.executable.as_ref());
         let Some(executable) =
@@ -251,7 +260,7 @@ impl Library {
             .concerning(project_id));
         }
         let args = view_args(&profile, &view).map_err(|error| error.concerning(project_id))?;
-        Ok((ViewLaunch { profile_id: profile.id, executable, args, view }, stamp))
+        Ok((ViewLaunch { profile_id: profile.id, executable, args, view, working }, stamp))
     }
 
     /// Verify the applied View, then hand it to the profile's application.

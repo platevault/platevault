@@ -303,33 +303,11 @@ struct Draft {
 /// [`ApplyBlocker::EntryNameRefused`] for an original whose file name is no
 /// entry name on every platform.
 pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
-    let basis = input.basis;
-    let lit: Vec<(&BasisGroup, &BasisSession, Settings)> = basis
-        .groups
-        .iter()
-        .flat_map(|group| group.sessions.iter().map(move |session| (group, session)))
-        .filter(|(_, session)| session.captures.iter().any(|capture| capture.included))
-        .map(|(group, session)| {
-            (group, session, Settings::of(input.metadata.get(&session.session_id)))
-        })
-        .collect();
-    let names = Names::new(basis, &lit, input.metadata)?;
-    let flat_index = flat_nights(&names, &lit);
-    let per_night = |kind: InputKind| per_night_calibration(&names, &lit, kind);
-    let (dark_per_night, bias_per_night) = (per_night(InputKind::Dark), per_night(InputKind::Bias));
+    let lit = lit(input.basis, input.metadata);
+    let folders = session_folders(input.basis, input.metadata, &lit)?;
 
     let mut drafts: Vec<Draft> = Vec::new();
-    for (index, (group, session, settings)) in lit.iter().enumerate() {
-        let group_root: PathBuf = names
-            .group_folders
-            .get(&group.id)
-            .cloned()
-            .flatten()
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let night_dir = group_root.join(night_folder(session.night, flat_index[index]));
-        let mut lights = night_dir.join("Lights");
-        lights.extend(names.light_folder(settings));
+    for ((group, session, _), folders) in lit.iter().zip(&folders) {
         for capture in session.captures.iter().filter(|capture| capture.included) {
             let Some(asset_id) = input.chosen.get(&capture.capture_key).copied() else {
                 continue;
@@ -338,7 +316,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
                 continue;
             };
             drafts.push(Draft {
-                folder: lights.clone(),
+                folder: folders.lights.clone(),
                 group_id: Some(group.id),
                 night: session.night,
                 source: EntrySource::Light { capture_key: capture.capture_key, asset_id },
@@ -349,13 +327,66 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
             });
         }
         let in_night = Placed { group_id: Some(group.id), night: session.night };
+        let flat = &session.calibration.flat;
+        place_pin(&mut drafts, flat, InputKind::Flat, &folders.flats, in_night);
+        for (kind, (target, placed)) in
+            [(InputKind::Dark, &folders.darks), (InputKind::Bias, &folders.bias)]
+        {
+            place_pin(&mut drafts, session.calibration.kind(kind), kind, target, *placed);
+        }
+    }
+    finish(input, drafts)
+}
+
+/// The sessions with an included light, with the settings their folders
+/// are named by.
+fn lit<'a>(
+    basis: &'a ProjectBasis,
+    metadata: &BTreeMap<Uuid, CaptureMetadata>,
+) -> Vec<(&'a BasisGroup, &'a BasisSession, Settings)> {
+    basis
+        .groups
+        .iter()
+        .flat_map(|group| group.sessions.iter().map(move |session| (group, session)))
+        .filter(|(_, session)| session.captures.iter().any(|capture| capture.included))
+        .map(|(group, session)| (group, session, Settings::of(metadata.get(&session.session_id))))
+        .collect()
+}
+
+/// Where one lit session's inputs go, relative to `View/`.
+struct SessionFolders {
+    group: Option<String>,
+    night: String,
+    /// The light folder's filter part, which keys a Siril set.
+    filter: Option<String>,
+    lights: PathBuf,
+    flats: PathBuf,
+    darks: (PathBuf, Placed),
+    bias: (PathBuf, Placed),
+}
+
+/// Each lit session's folders, in `lit` order.
+fn session_folders(
+    basis: &ProjectBasis,
+    metadata: &BTreeMap<Uuid, CaptureMetadata>,
+    lit: &[(&BasisGroup, &BasisSession, Settings)],
+) -> Result<Vec<SessionFolders>, ApplyBlocker> {
+    let names = Names::new(basis, lit, metadata)?;
+    let flat_index = flat_nights(&names, lit);
+    let per_night = |kind: InputKind| per_night_calibration(&names, lit, kind);
+    let (dark_per_night, bias_per_night) = (per_night(InputKind::Dark), per_night(InputKind::Bias));
+    let mut all = Vec::with_capacity(lit.len());
+    for (index, (group, session, settings)) in lit.iter().enumerate() {
+        let group_folder = names.group_folders.get(&group.id).cloned().flatten();
+        let group_root: PathBuf = group_folder.clone().map(PathBuf::from).unwrap_or_default();
+        let night = night_folder(session.night, flat_index[index]);
+        let night_dir = group_root.join(&night);
+        let mut lights = night_dir.join("Lights");
+        lights.extend(names.light_folder(settings));
+        let in_night = Placed { group_id: Some(group.id), night: session.night };
         let mut flats = night_dir.join("Flats");
         flats.extend(names.flat_folder(settings));
-        place_pin(&mut drafts, &session.calibration.flat, InputKind::Flat, &flats, in_night);
-        for (kind, per_night, folder) in [
-            (InputKind::Dark, &dark_per_night, "Darks"),
-            (InputKind::Bias, &bias_per_night, "Bias"),
-        ] {
+        let calibration = |per_night: &BTreeSet<usize>, folder: &str| {
             let (mut target, placed) = if per_night.contains(&index) {
                 (night_dir.join(folder), in_night)
             } else if names.calibration_in_groups {
@@ -364,10 +395,108 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
                 (PathBuf::from(folder), Placed { group_id: None, night: None })
             };
             target.extend(names.calibration_folder(settings));
-            place_pin(&mut drafts, session.calibration.kind(kind), kind, &target, placed);
+            (target, placed)
+        };
+        all.push(SessionFolders {
+            group: group_folder,
+            night,
+            filter: names.filter(settings),
+            lights,
+            flats,
+            darks: calibration(&dark_per_night, "Darks"),
+            bias: calibration(&bias_per_night, "Bias"),
+        });
+    }
+    Ok(all)
+}
+
+/// One Siril working set (PREP-FR-17): a folder of
+/// `Processing/Siril/` whose `lights/`, `flats/`, `darks/` and `biases/`
+/// hold a link per View file of its lights and their calibration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SirilSet {
+    /// One path component.
+    pub name: String,
+    /// What each Siril folder links; a kind the lights take nothing of is
+    /// absent, and `lights` may name several View folders.
+    pub links: Vec<SirilLink>,
+}
+
+/// The View files one Siril folder of a set links.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SirilLink {
+    /// `lights`, `flats`, `darks` or `biases`.
+    pub kind: &'static str,
+    /// Relative to `View/`.
+    pub folder: PathBuf,
+    /// Only the folder's files of this master or raw set; `None` for all.
+    pub input: Option<Uuid>,
+}
+
+/// Siril's working sets (PREP-FR-17, PREP-AC-37): one per group and
+/// filter, with every exposure, gain and offset of its lights, and per night
+/// when the group and filter span several night folders, since each night
+/// has its own flats. A set is named by its group folder, then its night
+/// folder when needed, then its filter. Each calibration kind takes the pin
+/// of the set's first session that pins one, so a set mixing exposures or
+/// gains takes the darks and flats of one of them. Kinds no session of the set pins are
+/// left out; the installer links only files the applied View holds.
+///
+/// # Errors
+/// As [`plan`] for folder names.
+pub fn siril_sets(
+    basis: &ProjectBasis,
+    metadata: &BTreeMap<Uuid, CaptureMetadata>,
+) -> Result<Vec<SirilSet>, ApplyBlocker> {
+    let lit = lit(basis, metadata);
+    let folders = session_folders(basis, metadata, &lit)?;
+    let mut nights: BTreeMap<(Option<&str>, Option<&str>), BTreeSet<&str>> = BTreeMap::new();
+    for folders in &folders {
+        nights
+            .entry((folders.group.as_deref(), folders.filter.as_deref()))
+            .or_default()
+            .insert(folders.night.as_str());
+    }
+    let mut sets: BTreeMap<String, SirilSet> = BTreeMap::new();
+    for ((_, session, _), folders) in lit.iter().zip(&folders) {
+        let several = nights[&(folders.group.as_deref(), folders.filter.as_deref())].len() > 1;
+        let mut parts: Vec<&str> = folders.group.iter().map(String::as_str).collect();
+        if several {
+            parts.push(&folders.night);
+        }
+        parts.push(folders.filter.as_deref().unwrap_or("Lights"));
+        let key = parts.join("_");
+        let set = sets
+            .entry(key.clone())
+            .or_insert_with(|| SirilSet { name: layout::fitted(&key), links: Vec::new() });
+        if !set.links.iter().any(|link| link.kind == "lights" && link.folder == folders.lights) {
+            set.links.push(SirilLink {
+                kind: "lights",
+                folder: folders.lights.clone(),
+                input: None,
+            });
+        }
+        for (kind, siril, folder) in [
+            (InputKind::Flat, "flats", &folders.flats),
+            (InputKind::Dark, "darks", &folders.darks.0),
+            (InputKind::Bias, "biases", &folders.bias.0),
+        ] {
+            let Some(target) = session.calibration.kind(kind).target() else { continue };
+            if !set.links.iter().any(|link| link.kind == siril) {
+                let input = Some(target.input.id());
+                set.links.push(SirilLink { kind: siril, folder: folder.clone(), input });
+            }
         }
     }
-    finish(input, drafts)
+    for set in sets.values_mut() {
+        set.links.sort_by_key(|link| {
+            (
+                ["lights", "flats", "darks", "biases"].iter().position(|kind| *kind == link.kind),
+                link.folder.clone(),
+            )
+        });
+    }
+    Ok(sets.into_values().collect())
 }
 
 /// Each lit session's night index: 0 for the first flat set of its group,
@@ -875,5 +1004,139 @@ mod tests {
             .collect();
         assert_eq!(lights.len(), 2, "{paths:#?}");
         assert!(lights.contains("H_300s"));
+    }
+
+    fn sets(layout: &Layout) -> Vec<(String, Vec<(&'static str, String)>)> {
+        siril_sets(&layout.basis, &layout.metadata)
+            .unwrap()
+            .into_iter()
+            .map(|set| {
+                let links = set
+                    .links
+                    .into_iter()
+                    .map(|link| (link.kind, link.folder.to_string_lossy().into_owned()))
+                    .collect();
+                (set.name, links)
+            })
+            .collect()
+    }
+
+    /// PREP-AC-37: two groups with Ha and OIII lights give one Siril set
+    /// per group and filter, each linking the View folders its lights and
+    /// their calibration sit in.
+    #[test]
+    fn siril_takes_one_set_per_group_and_filter() {
+        let night = date!(2026 - 10 - 14);
+        let in_group = |first: u128| {
+            let dark = || raw(70, &[700], night);
+            let ha = session(
+                first,
+                night,
+                &[first * 10],
+                raw(first + 50, &[first * 100], night),
+                dark(),
+            );
+            let mut oiii = session(
+                first + 1,
+                night,
+                &[first * 10 + 1],
+                raw(first + 60, &[first * 100 + 2], night),
+                dark(),
+            );
+            oiii.meta = meta("OIII", 300.0, "ASI2600MM");
+            vec![ha, oiii]
+        };
+        let layout = layout(vec![("RedCat", in_group(1)), ("Esprit", in_group(3))]);
+        let found = sets(&layout);
+        let night = "NIGHT_2026-10-14";
+        let expected: Vec<(String, Vec<(&str, String)>)> = ["Esprit", "RedCat"]
+            .iter()
+            .flat_map(|group| {
+                ["Ha", "OIII"].map(|filter| {
+                    let root = format!("GROUP_{group}/{night}");
+                    (
+                        format!("GROUP_{group}_{filter}"),
+                        vec![
+                            ("lights", format!("{root}/Lights/{filter}_300s")),
+                            ("flats", format!("{root}/Flats/{filter}")),
+                            ("darks", "Darks".to_owned()),
+                        ],
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(found, expected);
+    }
+
+    /// A folder link reaches one night folder, so a group and filter over
+    /// two nights takes a set per night.
+    #[test]
+    fn siril_takes_a_set_per_night_when_a_filter_spans_nights() {
+        let (first, second) = (date!(2026 - 10 - 12), date!(2026 - 10 - 13));
+        let layout = layout(vec![(
+            "RedCat",
+            vec![
+                session(1, first, &[10], raw(5, &[50], first), SettledPin::Declined),
+                session(2, second, &[11], raw(6, &[60], second), SettledPin::Declined),
+            ],
+        )]);
+        let names: Vec<String> = sets(&layout).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["NIGHT_2026-10-12_Ha", "NIGHT_2026-10-13_Ha"]);
+    }
+
+    /// Review of PR 2242, finding 2 (PREP-FR-17): one set per group and
+    /// filter takes every exposure of its lights, and the darks of one
+    /// exposure.
+    #[test]
+    fn siril_takes_every_exposure_of_a_filter_in_one_set() {
+        let night = date!(2026 - 10 - 14);
+        let long = session(1, night, &[10], raw(5, &[50], night), raw(70, &[700], night));
+        let mut short = session(2, night, &[11], raw(5, &[50], night), raw(71, &[710], night));
+        short.meta = meta("Ha", 60.0, "ASI2600MM");
+        let layout = layout(vec![("RedCat", vec![long, short])]);
+        let found = sets(&layout);
+        let lights: Vec<&str> = found
+            .iter()
+            .flat_map(|(_, links)| links.iter())
+            .filter(|(kind, _)| *kind == "lights")
+            .map(|(_, folder)| folder.as_str())
+            .collect();
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Ha"], "{found:#?}");
+        assert_eq!(
+            lights,
+            ["NIGHT_2026-10-14/Lights/Ha_300s", "NIGHT_2026-10-14/Lights/Ha_60s"],
+            "{found:#?}"
+        );
+        let darks = found[0].1.iter().filter(|(kind, _)| *kind == "darks").count();
+        assert_eq!(darks, 1, "the darks of one exposure: {found:#?}");
+    }
+
+    /// Review of PR 2242b, finding 2: gain and offset name View folders,
+    /// not Siril sets, so Ha lights at two gains in one group still give one
+    /// set with both lights and the darks of one of them.
+    #[test]
+    fn siril_takes_every_gain_of_a_filter_in_one_set() {
+        let night = date!(2026 - 10 - 14);
+        let long = session(1, night, &[10], raw(5, &[50], night), raw(70, &[700], night));
+        let mut short = session(2, night, &[11], raw(6, &[60], night), raw(71, &[710], night));
+        short.meta = CaptureMetadata { gain: Some(200.0), ..meta("Ha", 60.0, "ASI2600MM") };
+        let layout = layout(vec![("RedCat", vec![long, short])]);
+        let found = sets(&layout);
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Ha"], "{found:#?}");
+        let lights: Vec<&str> = found[0]
+            .1
+            .iter()
+            .filter(|(kind, _)| *kind == "lights")
+            .map(|(_, folder)| folder.as_str())
+            .collect();
+        assert_eq!(
+            lights,
+            ["NIGHT_2026-10-14/Lights/Ha_GAIN_100_300s", "NIGHT_2026-10-14/Lights/Ha_GAIN_200_60s"],
+            "{found:#?}"
+        );
+        let darks = found[0].1.iter().filter(|(kind, _)| *kind == "darks").count();
+        assert_eq!(darks, 1, "the darks of one setting: {found:#?}");
     }
 }
