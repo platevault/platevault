@@ -36,7 +36,7 @@ import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, FlowStep, StepFlow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError } from "@/components/app/feedback"
+import { ActionError, Notice } from "@/components/app/feedback"
 import { ComboboxField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { type TargetOption, TargetPicker } from "@/components/app/pickers"
@@ -216,6 +216,10 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
     { source: "catalogue" as const, items: hits.filter((h) => h.candidate.provenance.source === "seed").map((h) => option(h.candidate)) },
   ]
   type Row = (typeof session.targetAssessments)[number]
+  // D-W153: the confirmed Target stays confirmed, but the library found its field no longer holds the session's pointing.
+  // The library sends coordinates (qualified: false) for that; unknown geometry also leaves it unqualified, so it is no mismatch.
+  const confirmedId = confirmedTarget(session)?.id
+  const mismatch = session.targetAssessments.find((a) => a.candidate.id === confirmedId && a.evidence.some((e) => (e.kind === "coordinates" || e.kind === "footprint") && !e.qualified) && !a.evidence.some((e) => e.kind === "unknown" && (e.field === "pointing" || e.field === "field_of_view")))
   const columns: Column<Row>[] = [
     { id: "target", header: m.sessions_column_target(), rowHeader: true, truncate: true, sortValue: (r) => r.candidate.designation, cell: (r) => r.candidate.designation },
     {
@@ -230,6 +234,11 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
     <>
       <Section title={m.session_chosen_target()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
         <KeyValueList items={[{ label: m.sessions_column_target(), value: target ? target.designation : m.session_no_target_chosen() }]} />
+        {mismatch ? (
+          <Notice tone="warning" title={m.session_pointing_mismatch()}>
+            {m.session_pointing_mismatch_detail({ name: mismatch.candidate.designation })}
+          </Notice>
+        ) : null}
       </Section>
       <TargetPicker
         label={m.session_choose_a_target()}
