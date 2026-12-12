@@ -10,6 +10,7 @@
  * page names that gap instead of listing any.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useSearch } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 import { useRefreshOnEvent } from "@/api/events"
 import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
@@ -21,8 +22,9 @@ import { StatusBadge, type StatusValue } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { jobId, workTitle } from "@/components/domain/running-work"
 import { readError } from "./parts"
-import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
+import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, dashboardQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
 
 type Outcome = StatusValue<"operation">
 
@@ -34,7 +36,7 @@ interface Entry {
   outcomeText?: string
   /** Per-item counts of an archive or transfer, empty for the rest. */
   detail?: string
-  startedAt: string
+  startedAt: string | null
   finishedAt: string | null
 }
 
@@ -90,7 +92,7 @@ export function activityEntries(
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
     ...adoptions.map((a) => ({ id: `adopt:${a.id}`, what: m.activity_adopt_master(), outcome: ADOPTION_OUTCOME[a.state], startedAt: a.startedAt, finishedAt: a.finishedAt })),
   ]
-  return entries.sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+  return entries.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
 }
 
 function columns(m: Messages): Column<Entry>[] {
@@ -98,7 +100,7 @@ function columns(m: Messages): Column<Entry>[] {
     { id: "what", header: m.activity_what(), rowHeader: true, truncate: true, sortValue: (e) => e.what, cell: (e) => e.what },
     { id: "outcome", header: m.activity_outcome(), sortValue: (e) => e.outcome ?? e.outcomeText ?? null, cell: (e) => (e.outcome ? <StatusBadge kind="operation" value={e.outcome} /> : e.outcomeText) },
     { id: "detail", header: m.activity_detail(), truncate: true, sortValue: (e) => e.detail ?? null, cell: (e) => e.detail ?? "–" },
-    { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => <DateText at={e.startedAt} /> },
+    { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => (e.startedAt ? <DateText at={e.startedAt} /> : "–") },
     { id: "finished", header: m.status_finished(), truncateMin: "date", sortValue: (e) => e.finishedAt, cell: (e) => (e.finishedAt ? <DateText at={e.finishedAt} /> : "–") },
   ]
 }
@@ -123,10 +125,15 @@ export function ActivityPage() {
   const reminders = useQuery(reminderStatusQuery())
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
-  const reads = [scans, runs, adoptions, locations, feed, running, reminders]
+  // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
+  const runningOnly = String((useSearch({ strict: false }) as { running?: unknown }).running) === "1"
+  const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
+  const reads = runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
-  const rows = scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
+  const rows: Entry[] = runningOnly
+    ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
+    : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
   const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
   // astro-plan-wre19.24: the library records no refusals or failed saves yet.
   return (
