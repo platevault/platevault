@@ -214,6 +214,7 @@ function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined
 
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
   const m = useMessages()
+  const [selected, setSelected] = useState<string[]>([])
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
@@ -238,7 +239,30 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
         : { id: "exclude", label: m.import_leave_out(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, true)) },
     ]
   }
+  // One Type as for the selection: each write names the revision the last one returned, so the chain is not refused as stale.
+  const typeAll = async (ids: string[], type: NamingFrameType) => {
+    let revision = op.revision
+    let result: Awaited<ReturnType<Write>> | undefined
+    for (const id of ids) {
+      result = await write(() => library.importSetType(op.id, revision, Number(id), type))
+      if (!result.ok) return result
+      revision = (result.data as ImportOperation_Serialize).revision
+    }
+    setSelected([])
+    return result
+  }
   return (
-<DataTable label={m.import_column_files()} rows={op.items} columns={columns} getRowId={(i) => String(i.seq)} rowLabel={(i) => fileName(i.relativePath.display)} rowActions={rowActions} scroll="frame" empty={m.import_nothing_to_import()} />
+    <DataTable
+      label={m.import_column_files()}
+      rows={op.items}
+      columns={columns}
+      getRowId={(i) => String(i.seq)}
+      rowLabel={(i) => fileName(i.relativePath.display)}
+      rowActions={rowActions}
+      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
+      batchActions={(ids) => [{ submenu: m.import_type_as(), items: TYPES.map((t) => ({ id: `batch-type-${t}`, label: frameTypeText(m, t), run: () => typeAll(ids, t) })) }]}
+      scroll="frame"
+      empty={m.import_nothing_to_import()}
+    />
   )
 }
