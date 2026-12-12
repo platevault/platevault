@@ -530,80 +530,73 @@ impl Catalog {
         Ok(saved)
     }
 
-    /// A night's plan; empty at revision 0 when none was written.
+    /// The saved plan; empty at revision 0 when none was written.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn night_plan(&self, night: Date) -> Result<PlanRecord> {
+    pub async fn plan(&self) -> Result<PlanRecord> {
         let mut conn = self.reader().await?;
-        read_night_plan(&mut conn, night, || async {}).await
+        read_plan(&mut conn, || async {}).await
     }
 
-    /// Add a saved Target to a night's plan, after its other Targets, or
-    /// remove it, at the expected plan revision. Adding a Target already in
-    /// the plan, or removing one not in it, keeps the order and still moves
-    /// the revision. The Target record and its decision revision stay
-    /// unchanged.
+    /// Add a saved Target to the plan, after its other Targets, or remove it,
+    /// at the expected plan revision. Adding a Target already in the plan, or
+    /// removing one not in it, keeps the order and still moves the revision.
+    /// The Target record and its decision revision stay unchanged.
     ///
     /// # Errors
-    /// `NotFound` for an unknown Target; `Conflict` naming [`night_plan_id`]
-    /// with the current plan revision for a stale one.
-    pub async fn set_night_planned(
+    /// `NotFound` for an unknown Target; `Conflict` naming [`plan_id`] with
+    /// the current plan revision for a stale one.
+    pub async fn set_planned(
         &self,
         target: Uuid,
-        night: Date,
         planned: bool,
         expected: Revision,
     ) -> Result<PlanRecord> {
         let plan = write_txn!(self, |conn| {
             load_target(conn, target).await?;
-            let current = bump_night_plan(conn, night, expected).await?;
-            let key = night_text(night)?;
+            let current = bump_plan(conn, expected).await?;
             if !planned {
-                sqlx::query("DELETE FROM night_plan_targets WHERE night = ?1 AND target_id = ?2")
-                    .bind(&key)
+                sqlx::query("DELETE FROM target_plan_members WHERE target_id = ?1")
                     .bind(target.to_string())
                     .execute(&mut *conn)
                     .await?;
             } else if !current.targets.contains(&target) {
                 sqlx::query(
-                    "INSERT INTO night_plan_targets (night, target_id, position) VALUES (?1, ?2, \
-                     (SELECT COALESCE(MAX(position) + 1, 0) FROM night_plan_targets WHERE night = ?1))",
+                    "INSERT INTO target_plan_members (target_id, position) VALUES (?1, \
+                     (SELECT COALESCE(MAX(position) + 1, 0) FROM target_plan_members))",
                 )
-                .bind(&key)
                 .bind(target.to_string())
                 .execute(&mut *conn)
                 .await?;
             }
-            load_night_plan(conn, night).await?
+            load_plan(conn).await?
         });
         Ok(plan)
     }
 
-    /// Clear a night's plan at the expected plan revision. The plan keeps its
-    /// moved revision, so no revision is reused.
+    /// Clear the plan at the expected plan revision. The plan keeps its moved
+    /// revision, so no revision is reused.
     ///
     /// # Errors
-    /// `Conflict` naming [`night_plan_id`] with the current plan revision for
-    /// a stale one.
-    pub async fn delete_night_plan(&self, night: Date, expected: Revision) -> Result<PlanRecord> {
+    /// `Conflict` naming [`plan_id`] with the current plan revision for a
+    /// stale one.
+    pub async fn delete_plan(&self, expected: Revision) -> Result<PlanRecord> {
         let plan = write_txn!(self, |conn| {
-            bump_night_plan(conn, night, expected).await?;
-            sqlx::query("DELETE FROM night_plan_targets WHERE night = ?1")
-                .bind(night_text(night)?)
-                .execute(&mut *conn)
-                .await?;
-            load_night_plan(conn, night).await?
+            bump_plan(conn, expected).await?;
+            sqlx::query("DELETE FROM target_plan_members").execute(&mut *conn).await?;
+            load_plan(conn).await?
         });
         Ok(plan)
     }
 
-    /// The Targets in each night's plan from `first` to `last`, inclusive,
-    /// in schedule order; nights with an empty plan are left out.
+    /// The planned Targets for each night from `first` to `last`, inclusive:
+    /// the plan is the same on every night (PLAN-TGT-FR-18), in schedule
+    /// order; nothing is returned while the plan is empty.
     ///
     /// # Errors
-    /// `PersistenceFailure` when the catalog cannot be read or a stored night
-    /// or Target id is corrupt.
+    /// `PersistenceFailure` when the catalog cannot be read or a stored
+    /// Target id is corrupt.
     pub async fn planned_targets(
         &self,
         first: Date,
@@ -950,28 +943,23 @@ pub async fn load_default_site(conn: &mut SqliteConnection) -> Result<Option<Obs
     }
 }
 
-/// The Targets in each night's plan from `first` to `last`, in one ordered
-/// SELECT; nights with an empty plan are left out.
+/// The plan's Targets repeated for each night from `first` to `last`; no
+/// night is listed while the plan is empty.
 async fn load_planned_targets(
     conn: &mut SqliteConnection,
     first: Date,
     last: Date,
 ) -> Result<BTreeMap<Date, Vec<Uuid>>> {
-    let rows = sqlx::query(
-        "SELECT night, target_id FROM night_plan_targets WHERE night BETWEEN ?1 AND ?2 \
-         ORDER BY night, position",
-    )
-    .bind(night_text(first)?)
-    .bind(night_text(last)?)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut planned: BTreeMap<Date, Vec<Uuid>> = BTreeMap::new();
-    for row in rows {
-        let night = parse_night(&row.try_get::<String, _>("night")?)?;
-        planned
-            .entry(night)
-            .or_default()
-            .push(parse_uuid(&row.try_get::<String, _>("target_id")?)?);
+    let targets = load_plan(conn).await?.targets;
+    let mut planned = BTreeMap::new();
+    if targets.is_empty() {
+        return Ok(planned);
+    }
+    let mut night = first;
+    while night <= last {
+        planned.insert(night, targets.clone());
+        let Some(next) = night.next_day() else { break };
+        night = next;
     }
     Ok(planned)
 }
@@ -1027,13 +1015,50 @@ async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> 
 
 /// Upgrade a version 31 catalog to version 32, in the schema transaction:
 /// retire the per-Target `target_plans` mark. It names no night, so it is not
-/// carried into any night's plan (D-W151); `planning.sql` then creates
-/// `night_plans` and `night_plan_targets` empty.
+/// carried into any night's plan (D-W151); the per-night tables version 32
+/// introduced are created here, empty, for [`upgrade_from_36`] to read.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be written.
 pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("DROP TABLE IF EXISTS target_plans").execute(&mut *conn).await?;
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS night_plans (night TEXT PRIMARY KEY NOT NULL, revision \
+         INTEGER NOT NULL, updated_at TEXT NOT NULL) STRICT; \
+         CREATE TABLE IF NOT EXISTS night_plan_targets (night TEXT NOT NULL, target_id TEXT NOT \
+         NULL, position INTEGER NOT NULL, PRIMARY KEY (night, target_id)) STRICT;",
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Upgrade a version 36 catalog to version 37, in the schema transaction:
+/// the plan is global (PLAN-TGT-FR-18), so every Target in any night's plan
+/// joins it, in the order of its earliest night and position, and the
+/// per-night tables go. No Target a user planned is lost.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be written.
+pub async fn upgrade_from_36(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::raw_sql(include_str!("target_plan.sql")).execute(&mut *conn).await?;
+    let moved = sqlx::query(
+        "INSERT INTO target_plan_members (target_id, position) \
+         SELECT target_id, ROW_NUMBER() OVER (ORDER BY MIN(night), MIN(position), target_id) - 1 \
+         FROM night_plan_targets GROUP BY target_id",
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if moved > 0 {
+        sqlx::query("INSERT INTO target_plan (id, revision, updated_at) VALUES (1, 1, ?1)")
+            .bind(now()?)
+            .execute(&mut *conn)
+            .await?;
+    }
+    sqlx::raw_sql("DROP TABLE night_plan_targets; DROP TABLE night_plans;")
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -1068,30 +1093,24 @@ async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime>
     Ok(ReminderLeadTime { lead_minutes, revision: revision(row.try_get("revision")?)? })
 }
 
-/// The identity a Conflict on a night's plan names: fixed per night.
+/// The identity a Conflict on the plan names.
 #[must_use]
-pub fn night_plan_id(night: Date) -> Uuid {
-    let day = u128::from(night.to_julian_day().unsigned_abs());
-    Uuid::from_u128(0x7a3c_51e0_0072_5001_8000_0000_0000_0000 | day)
+pub const fn plan_id() -> Uuid {
+    Uuid::from_u128(0x7a3c_51e0_0072_5001_8000_0000_0000_0001)
 }
 
 /// Check the plan's revision and move it by one, creating the plan's row on
 /// its first write; returns the plan as it was before.
-async fn bump_night_plan(
-    conn: &mut SqliteConnection,
-    night: Date,
-    expected: Revision,
-) -> Result<PlanRecord> {
-    let current = load_night_plan(conn, night).await?;
+async fn bump_plan(conn: &mut SqliteConnection, expected: Revision) -> Result<PlanRecord> {
+    let current = load_plan(conn).await?;
     if current.revision != expected {
-        return Err(conflict(night_plan_id(night), current.revision));
+        return Err(conflict(plan_id(), current.revision));
     }
     sqlx::query(
-        "INSERT INTO night_plans (night, revision, updated_at) VALUES (?1, ?2, ?3) \
-         ON CONFLICT (night) DO UPDATE SET revision = excluded.revision, \
+        "INSERT INTO target_plan (id, revision, updated_at) VALUES (1, ?1, ?2) \
+         ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, \
          updated_at = excluded.updated_at",
     )
-    .bind(night_text(night)?)
     .bind(db_revision(current.revision + 1)?)
     .bind(now()?)
     .execute(&mut *conn)
@@ -1099,8 +1118,8 @@ async fn bump_night_plan(
     Ok(current)
 }
 
-async fn load_night_plan(conn: &mut SqliteConnection, night: Date) -> Result<PlanRecord> {
-    let header = load_plan_header(conn, night).await?;
+async fn load_plan(conn: &mut SqliteConnection) -> Result<PlanRecord> {
+    let header = load_plan_header(conn).await?;
     load_plan_targets(conn, header).await
 }
 
@@ -1127,54 +1146,44 @@ where
     })
 }
 
-// A night's plan revision and Targets in one read transaction, so a write
+// The plan's revision and Targets in one read transaction, so a write
 // that commits between the two reads cannot show a plan that never existed.
 // `between` runs after the revision is read; production passes a no-op.
-async fn read_night_plan<F, Fut>(
-    conn: &mut SqliteConnection,
-    night: Date,
-    between: F,
-) -> Result<PlanRecord>
+async fn read_plan<F, Fut>(conn: &mut SqliteConnection, between: F) -> Result<PlanRecord>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let mut tx = conn.begin().await?;
-    let header = load_plan_header(&mut tx, night).await?;
+    let header = load_plan_header(&mut tx).await?;
     between().await;
     let plan = load_plan_targets(&mut tx, header).await?;
     tx.commit().await?;
     Ok(plan)
 }
-
-/// A night's plan without its Targets: revision 0 when none was written.
-async fn load_plan_header(conn: &mut SqliteConnection, night: Date) -> Result<PlanRecord> {
-    let row = sqlx::query("SELECT revision, updated_at FROM night_plans WHERE night = ?1")
-        .bind(night_text(night)?)
+/// The plan without its Targets: revision 0 when none was written.
+async fn load_plan_header(conn: &mut SqliteConnection) -> Result<PlanRecord> {
+    let row = sqlx::query("SELECT revision, updated_at FROM target_plan WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
     let Some(row) = row else {
-        return Ok(PlanRecord { night, targets: Vec::new(), revision: 0, updated_at: None });
+        return Ok(PlanRecord { targets: Vec::new(), revision: 0, updated_at: None });
     };
     Ok(PlanRecord {
-        night,
         targets: Vec::new(),
         revision: revision(row.try_get("revision")?)?,
         updated_at: Some(row.try_get("updated_at")?),
     })
 }
-
 /// Fill a written plan's Targets, in schedule order; an unwritten plan has none.
 async fn load_plan_targets(conn: &mut SqliteConnection, plan: PlanRecord) -> Result<PlanRecord> {
     if plan.revision == 0 {
         return Ok(plan);
     }
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT target_id FROM night_plan_targets WHERE night = ?1 ORDER BY position",
-    )
-    .bind(night_text(plan.night)?)
-    .fetch_all(&mut *conn)
-    .await?;
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT target_id FROM target_plan_members ORDER BY position")
+            .fetch_all(&mut *conn)
+            .await?;
     let targets = ids.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?;
     Ok(PlanRecord { targets, ..plan })
 }
@@ -1406,17 +1415,16 @@ mod tests {
     /// before the clear, revision 1 with its Target, or after it, revision 2
     /// and empty; never revision 1 and empty, a plan that never existed.
     #[tokio::test]
-    async fn a_night_plan_reads_its_revision_and_targets_from_one_snapshot() {
+    async fn the_plan_reads_its_revision_and_targets_from_one_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
-        let night = date!(2026 - 10 - 24);
         let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
-        let planned = catalog.set_night_planned(target, night, true, 0).await.unwrap();
+        let planned = catalog.set_planned(target, true, 0).await.unwrap();
         assert_eq!((planned.revision, planned.targets.clone()), (1, vec![target]));
 
         let mut conn = catalog.reader().await.unwrap();
-        let read = read_night_plan(&mut conn, night, || async {
-            let cleared = catalog.delete_night_plan(night, 1).await.unwrap();
+        let read = read_plan(&mut conn, || async {
+            let cleared = catalog.delete_plan(1).await.unwrap();
             assert_eq!((cleared.revision, cleared.targets), (2, Vec::new()));
         })
         .await
@@ -1428,11 +1436,9 @@ mod tests {
             "read a plan that never existed: {read:?}"
         );
         // An empty written plan stays distinct from an absent one.
-        let cleared = catalog.night_plan(night).await.unwrap();
+        let cleared = catalog.plan().await.unwrap();
         assert_eq!((cleared.revision, cleared.targets.len()), (2, 0));
         assert!(cleared.updated_at.is_some());
-        let absent = catalog.night_plan(date!(2026 - 10 - 25)).await.unwrap();
-        assert_eq!((absent.revision, absent.updated_at), (0, None));
         catalog.close().await.unwrap();
     }
 
@@ -1453,7 +1459,7 @@ mod tests {
         let mut tx = conn.begin().await.unwrap();
         let read = calendar_inputs_in(&mut tx, night, night, || async {
             catalog.set_default_site(Some(b.id), 1).await.unwrap();
-            catalog.set_night_planned(target, night, true, 0).await.unwrap();
+            catalog.set_planned(target, true, 0).await.unwrap();
         })
         .await
         .unwrap();

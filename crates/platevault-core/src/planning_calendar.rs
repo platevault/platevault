@@ -314,7 +314,7 @@ mod tests {
 
         let read = library
             .planning_calendar_between(&query, || async {
-                catalog.set_night_planned(planned, night, true, 0).await.unwrap();
+                catalog.set_planned(planned, true, 0).await.unwrap();
                 catalog.update_project(project.id, project.revision, "New", None).await.unwrap();
             })
             .await

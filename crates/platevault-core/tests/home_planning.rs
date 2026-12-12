@@ -16,7 +16,7 @@ use platevault_core::goal_grades::{
     GoalGrade, HomePlanningUnavailable, NextGoodNight, Ungraded, NEXT_GOOD_NIGHT_SEARCH,
 };
 use platevault_core::library::Library;
-use platevault_core::planning::{self, curve_criterion, NightContext};
+use platevault_core::planning::{curve_criterion, NightContext};
 use platevault_core::planning_calendar::{CalendarQuery, PlanningCalendar};
 use platevault_core::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
 use platevault_core::tonight::{Tonight, TonightQuery};
@@ -583,11 +583,10 @@ async fn calendar_lists_each_night_under_home_criteria() {
     assert_eq!(channels(&full.moon_ruled_out_goals), [Some("OIII".to_owned())]);
 }
 
-/// PLAN-FR-12, D-W151: each calendar night lists the Targets in its own
-/// plan, in schedule order; a night with no plan, or a cleared one, lists
-/// none.
+/// PLAN-FR-12, PLAN-TGT-FR-18: every calendar night lists the same plan, in
+/// schedule order, whatever the night; a cleared plan lists none.
 #[tokio::test]
-async fn calendar_lists_the_targets_in_each_nights_plan() {
+async fn calendar_lists_the_saved_plan_on_every_night() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     home_site(&library).await;
@@ -595,43 +594,17 @@ async fn calendar_lists_the_targets_in_each_nights_plan() {
     let m31 = saved(&library, "M 31", Some((10.68, 41.27))).await;
     let first = FULL - Duration::days(1);
     let catalog = library.catalog();
-    catalog.set_night_planned(m31, FULL, true, 0).await.unwrap();
-    catalog.set_night_planned(ngc, FULL, true, 1).await.unwrap();
-    let next = FULL + Duration::days(1);
-    let plan = catalog.set_night_planned(ngc, next, true, 0).await.unwrap();
-    catalog.delete_night_plan(next, plan.revision).await.unwrap();
+    catalog.set_planned(m31, true, 0).await.unwrap();
+    catalog.set_planned(ngc, true, 1).await.unwrap();
 
-    let calendar = calendar(&library, first, 3).await;
+    let listed = calendar(&library, first, 3).await;
     let planned: Vec<Vec<Uuid>> =
-        calendar.nights.iter().map(|night| night.planned_targets.clone()).collect();
-    assert_eq!(planned, [vec![], vec![m31, ngc], vec![]]);
-}
+        listed.nights.iter().map(|night| night.planned_targets.clone()).collect();
+    assert_eq!(planned, [vec![m31, ngc], vec![m31, ngc], vec![m31, ngc]]);
 
-/// D-W151: a plan added at 01:30 site-local time belongs to the evening
-/// before (`night_of` maps times before local noon to the previous date),
-/// and the calendar lists it on that night, not on the calendar date.
-#[tokio::test]
-async fn calendar_lists_an_after_midnight_plan_on_the_evening_before() {
-    let temp = tempfile::tempdir().unwrap();
-    let library = open(&temp.path().join("library.sqlite")).await;
-    let site = home_site(&library).await;
-    let ngc = ngc7000(&library).await;
-    // 01:30 CET on 2026-10-27 in Amsterdam.
-    let instant = time::macros::datetime!(2026-10-27 00:30 UTC);
-    let night = planning::night_of(instant, &site).unwrap();
-    assert_eq!(night, FULL);
-    let catalog = library.catalog();
-    catalog.set_night_planned(ngc, night, true, 0).await.unwrap();
-    let calendar_date = catalog.night_plan(FULL + Duration::days(1)).await.unwrap();
-    assert_eq!((calendar_date.revision, calendar_date.targets.len()), (0, 0));
-
-    let calendar = calendar(&library, night, 2).await;
-    let planned: Vec<(Date, Vec<Uuid>)> = calendar
-        .nights
-        .iter()
-        .map(|listed| (listed.night, listed.planned_targets.clone()))
-        .collect();
-    assert_eq!(planned, [(FULL, vec![ngc]), (FULL + Duration::days(1), vec![])]);
+    catalog.delete_plan(2).await.unwrap();
+    let cleared = calendar(&library, first, 3).await;
+    assert!(cleared.nights.iter().all(|night| night.planned_targets.is_empty()));
 }
 
 /// Tonight, the calendar and a Target's Project gaps read every open

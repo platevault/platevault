@@ -261,18 +261,15 @@ pub struct SiteRemoved {
     pub needs_reconfirmation: Vec<Uuid>,
 }
 
-/// A night's plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on
-/// that site-local evening date, in schedule order, under the plan's own
-/// revision. A night with no stored plan reads empty at revision 0, and a
+/// The plan (D-W151, PLAN-TGT-FR-18): the Targets Add to plan put on it, in
+/// schedule order, under the plan's own revision. A Target is planned or not,
+/// whatever the night. An unwritten plan reads empty at revision 0, and a
 /// plan keeps its revision after its last Target leaves. Writing it never
 /// changes a Target record.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct PlanRecord {
-    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
-    #[serde(with = "iso_date")]
-    pub night: Date,
     pub targets: Vec<Uuid>,
     pub revision: Revision,
     pub updated_at: Option<String>,
