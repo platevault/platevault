@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { CHOICE_ROWS, CHOICE_SESSIONS, ONE_SESSION_ROWS, READ_ONLY_ROWS } from "@/app/catalogue/fixtures/calibration"
-import { SUCCEEDED } from "@/app/catalogue/fixtures/results"
+import { libraryFailure, SUCCEEDED } from "@/app/catalogue/fixtures/results"
 import { m, say } from "@/lib/i18n"
 import { CalibrationChoices, type CalibrationChoiceRow } from "./calibration-choices"
 import { CHOICE_STATE_NAME, KIND_NAME, NO_KIND_NAME } from "./calibration-model"
@@ -120,7 +120,7 @@ describe("CalibrationChoices", () => {
     for (let i = 0; i < 10 && document.activeElement !== item; i++) await user.keyboard("{ArrowDown}")
     await waitFor(() => expect(item).toHaveFocus())
     await user.keyboard("{Enter}")
-    await waitFor(() => expect(calls.onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision }))
+    await waitFor(() => expect(calls.onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key }))
   })
 
   it("a cautioned pick shows Why this match and pins only on Confirm; Cancel leaves the pin unchanged", async () => {
@@ -157,12 +157,25 @@ describe("CalibrationChoices", () => {
     await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     expect(calls.onPick).not.toHaveBeenCalled()
+    // Focus goes back to the row it was chosen on, not to the menu that is gone.
+    await waitFor(() => expect(rowOf(flatName)).toHaveFocus())
 
-    // Confirm pins it, once, at the row's revision.
+    // A refused Confirm keeps the review open with the error; nothing closes on its own.
+    calls.onPick.mockImplementationOnce(() => libraryFailure("conflict", "review", "calibrationReassign") as never)
     dialog = await choose()
     await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(calls.onPick).toHaveBeenCalledTimes(1))
-    expect(calls.onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision })
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+
+    // Confirm pins exactly the offer reviewed, at the row's revision, then closes and returns to the row.
+    dialog = await choose()
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(calls.onPick).toHaveBeenCalledTimes(2))
+    expect(calls.onPick).toHaveBeenLastCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key })
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    await waitFor(() => expect(rowOf(flatName)).toHaveFocus())
   })
 
   it("not changeable: no row actions, the evidence still opens", async () => {

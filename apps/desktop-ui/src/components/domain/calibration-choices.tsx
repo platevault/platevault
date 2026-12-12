@@ -175,8 +175,8 @@ export interface CalibrationChoicesProps {
   changeable?: boolean
   /** Confirm: the suggestions become the user's pins. */
   onConfirm: (picks: SessionKind[]) => RunOutcome
-  /** Choose ▸: the session pins this source; `expectRevision` lets the library refuse a stale pick. */
-  onPick: (pick: SessionKind & { source: CalibrationSource; expectRevision: number }) => RunOutcome
+  /** Choose ▸: the session pins this source; `expectRevision` lets the library refuse a stale pick; `offerKey` names the exact offer chosen. */
+  onPick: (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string }) => RunOutcome
   /** No darks, No flats or No bias, no reason asked. */
   onNo: (picks: SessionKind[]) => RunOutcome
   /** Provisional "Add flats…": opens Import for the files the user picks. Omitted, the action is not offered. */
@@ -210,10 +210,12 @@ interface Reviewing {
  */
 function ReviewPick({ reviewing, name, onClose, onPick }: { reviewing: Reviewing | null; name: (r: CalibrationChoiceRow) => string; onClose: () => void; onPick: CalibrationChoicesProps["onPick"] }) {
   const m = useMessages()
-  const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit({ open: reviewing !== null, onOpenChange: (open) => (open ? undefined : onClose()) })
+  // Back to the row it was chosen on: the menu item that opened the review is gone once the menu closes.
+  const toRow = () => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(reviewing ? choiceRowId(reviewing.row) : "")}"]`)
+  const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit({ open: reviewing !== null, onOpenChange: (open) => (open ? undefined : onClose()), focusAfterConfirm: toRow, focusAfterCancel: toRow })
   if (!reviewing) return null
   const { row, offer } = reviewing
-  const run = () => onPick({ sessionId: row.sessionId, kind: row.kind, source: offer.source, expectRevision: row.revision })
+  const run = () => onPick({ sessionId: row.sessionId, kind: row.kind, source: offer.source, expectRevision: row.revision, offerKey: offer.key })
   const action: Action = { id: "confirm-pick", label: m.verb_confirm(), icon: Check, kind: "primary", run }
   return (
     <AlertDialog open={isOpen} onOpenChange={setOpen}>
@@ -279,7 +281,7 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
                 // Every check pins it: one click. A caution or an unknown check: review first, pin on Confirm.
                 label: offer.verdict === "pin" ? say(m, offer.label) : m.calibration_choices_offer_suggested({ source: say(m, offer.label) }),
                 ...(offer.verdict === "pin"
-                  ? { run: () => onPick({ ...pick(r), source: offer.source, expectRevision: r.revision }) }
+                  ? { run: () => onPick({ ...pick(r), source: offer.source, expectRevision: r.revision, offerKey: offer.key }) }
                   : { opensDialog: true, run: () => setReviewing({ row: r, offer }) }),
               })),
             },
