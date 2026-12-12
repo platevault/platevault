@@ -966,6 +966,9 @@ impl E2eApp {
         let url = format!("{}/#{path}", app_url());
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut last = String::new();
+        // First driver error (a failed URL read), kept so the deadline reports
+        // it instead of a redirect nobody observed.
+        let mut first_err: Option<anyhow::Error> = None;
         loop {
             self.driver
                 .goto(&url)
@@ -975,7 +978,13 @@ impl E2eApp {
 
             // Wait for the URL to land on the target, then confirm it STAYS
             // there (a late-resolving redirect can still yank it away).
-            if self.wait_url_contains(path, Duration::from_secs(3)).await.is_ok() {
+            let waited = self.wait_url_contains(path, Duration::from_secs(3)).await;
+            if let Err(e) = &waited {
+                if !e.is::<UrlNeverContained>() && first_err.is_none() {
+                    first_err = waited.as_ref().err().map(|e| anyhow!("{e:#}"));
+                }
+            }
+            if waited.is_ok() {
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 let current = self.driver.current_url().await.with_context(|| {
                     format!("failed to read current_url\n{}", self.proc_log.dump())
@@ -984,15 +993,22 @@ impl E2eApp {
                 if last.contains(path) {
                     return Ok(());
                 }
-            } else if let Ok(current) = self.driver.current_url().await {
-                last = current.to_string();
+            } else {
+                match self.driver.current_url().await {
+                    Ok(current) => last = current.to_string(),
+                    Err(e) if first_err.is_none() => {
+                        first_err = Some(anyhow!("failed to read current_url: {e}"));
+                    }
+                    Err(_) => {}
+                }
             }
 
             if Instant::now() >= deadline {
-                return Err(anyhow!(
-                    "route {path} did not stick within 20s — the app kept redirecting \
-                     away (last URL: {last}); is the first-run gate complete \
-                     (E2eApp::complete_first_run_gate)?"
+                return Err(route_deadline_error(
+                    path,
+                    &last,
+                    first_err.as_ref(),
+                    &self.proc_log.dump(),
                 ));
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1056,9 +1072,9 @@ impl E2eApp {
                 return Ok(current);
             }
             if Instant::now() >= deadline {
-                return Err(anyhow!(
+                return Err(anyhow::Error::new(UrlNeverContained(format!(
                     "URL never contained {needle:?} within {timeout:?} (last: {current})"
-                ));
+                ))));
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
@@ -2574,9 +2590,61 @@ async fn exit_or(ctx: &AttemptCtx<'_>, timeout: anyhow::Error) -> anyhow::Error 
     }
 }
 
+/// `wait_url_contains` timed out on a URL it could read: a route mismatch,
+/// as opposed to a driver error reading the URL.
+#[derive(Debug)]
+struct UrlNeverContained(String);
+
+impl fmt::Display for UrlNeverContained {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UrlNeverContained {}
+
+/// The `goto_route` deadline error. A driver error seen along the way is the
+/// cause (first one wins, with the app log); with none, the page really kept
+/// redirecting.
+fn route_deadline_error(
+    path: &str,
+    last: &str,
+    first_err: Option<&anyhow::Error>,
+    log: &str,
+) -> anyhow::Error {
+    match first_err {
+        Some(e) => anyhow!(
+            "route {path} did not stick within 20s — the driver failed first: {e:#} \
+             (last URL read: {last:?})\n{log}"
+        ),
+        None => anyhow!(
+            "route {path} did not stick within 20s — the app kept redirecting \
+             away (last URL: {last}); is the first-run gate complete \
+             (E2eApp::complete_first_run_gate)?"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    #[test]
+    fn route_deadline_keeps_the_driver_error_and_log() {
+        let first = anyhow!("failed to read current_url: boom");
+        let err = route_deadline_error("/inbox", "", Some(&first), "APP LOG LINE");
+        let text = format!("{err:#}");
+        assert!(text.contains("boom") && text.contains("APP LOG LINE"), "{text}");
+        assert!(!text.contains("kept redirecting"), "{text}");
+    }
+
+    #[test]
+    fn route_deadline_without_a_driver_error_reports_the_redirect() {
+        let err = route_deadline_error("/inbox", "http://x/#/setup", None, "LOG");
+        let text = format!("{err:#}");
+        assert!(text.contains("kept redirecting") && text.contains("/setup"), "{text}");
+        assert!(!text.contains("LOG"), "{text}");
+    }
 
     /// An exit recorded by the time the deadline passes is the app's end,
     /// never a timeout, and reporting it waits no longer than the deadline.
