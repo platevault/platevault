@@ -2558,9 +2558,9 @@ fn check_transfer(
     }
 }
 
-/// A Project's held copies as text: equal text is equal totals.
-async fn held_of(world: &World, project: Uuid) -> String {
-    format!("{:#?}", world.library.project_inputs(project).await.unwrap().held_frames)
+/// A Project's held copies: equal lists are equal totals.
+async fn held_of(world: &World, project: Uuid) -> Vec<HeldFrame> {
+    world.library.project_inputs(project).await.unwrap().held_frames
 }
 
 /// A Project's desired state as text, minus nothing: equal text is equal state.
@@ -2613,7 +2613,7 @@ async fn archive_moves_suggested_and_archived_held_sessions_and_leaves_the_open_
     let e_before = desired_of(&world, e.project).await;
 
     let b_held = held_of(&world, b.project).await;
-    assert!(!b_held.is_empty(), "B holds frames");
+    assert_eq!(b_held.len(), 2, "B starts holding both S2 frames: {b_held:#?}");
     let c_inputs = world.library.project_inputs(c.project).await.unwrap();
     assert!(
         c_inputs.suggestions.iter().any(|suggestion| suggestion.session_id == s3),
@@ -2718,6 +2718,9 @@ async fn an_archive_taken_offline_keeps_membership_and_its_duplicate_lists_offli
     assert_eq!(archived.availability, Availability::Offline, "the archived inputs read Offline");
     let assets = world.catalog().location_assets(archive.id).await.unwrap();
     assert_eq!(assets.len(), 4, "the archive's records stay: {assets:#?}");
+    for asset in &assets {
+        assert_eq!(asset.availability, Availability::Offline, "offline file: {asset:#?}");
+    }
     let after = world.library.project_inputs(world.project).await.unwrap();
     assert_eq!(members(&after), members(&before), "membership is unchanged");
     assert_eq!(after.held_frames, before.held_frames, "totals are unchanged");
