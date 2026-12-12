@@ -622,6 +622,43 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   }
 
   it(
+    "lists each session of the Target as a dated row with its filter, rig and frames, Offline only on the offline one",
+    async () => {
+      const RIGS: Record<string, { subjectId: string; state: string }[]> = {
+        "s-ha": [{ subjectId: "rig-red", state: "confirmed" }],
+        "s-ha-2": [{ subjectId: "rig-esp", state: "confirmed" }],
+        "s-mix": [{ subjectId: "rig-esp", state: "suggested" }],
+      }
+      const FRAMES: Record<string, number> = { "s-ha": 6, "s-ha-2": 7, "s-mix": 9 }
+      const withRig = (args: Record<string, unknown>) => {
+        const read = librarySession(args) as ReturnType<typeof librarySession>
+        const id = String(args.sessionId ?? args.id)
+        const associations = (RIGS[id] ?? []).map((a) => ({ kind: "equipment", ...a }))
+        return { ...read, detail: { ...read.detail, summary: { ...read.detail.summary, captureCount: FRAMES[id] }, associations } }
+      }
+      const equipment = ["rig-red", "rig-esp"].map((id) => ({ id, name: id === "rig-red" ? "RedCat" : "Esprit", state: "confirmed" }))
+      host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }, { sessionId: "s-mix", channel: "SII", availability: "offline" }),
+        library_session: withRig,
+        library_list_equipment: () => equipment,
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      const rowOf = (date: string) => within(table).getByText(formatNight(date, true)).closest("tr") as HTMLElement
+      const cells = (date: string) => within(rowOf(date)).getAllByRole("cell").map((c) => c.textContent)
+      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "RedCat", "6"]))
+      expect(cells("2026-09-18")).toEqual(["Ha", "Esprit", "7"])
+      // A suggested rig is not a confirmed one: left unnamed.
+      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "–", "9"])
+      expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)
+      expect(within(table).getAllByRole("row")).toHaveLength(4)
+    },
+    TEST_MS,
+  )
+
+  it(
     "names each session by its night, channel and exposure, and adds the picked one at the revisions the preview read",
     async () => {
       const user = userEvent.setup()
@@ -719,7 +756,11 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await user.keyboard("{ArrowDown}")
       await user.click(await screen.findByRole("option", { name: "Other Project" }))
       await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(4))
-      await user.click(sessionBoxes(dialog)[0]!)
+      // A new project starts with nothing picked (the saved list is cleared): pick all three.
+      expect(sessionBoxes(dialog)[1]).not.toBeChecked()
+      await user.click(sessionBoxes(dialog)[1]!)
+      await user.click(sessionBoxes(dialog)[2]!)
+      await user.click(sessionBoxes(dialog)[3]!)
       const before = lib.sent("project_add_session").length
       expect(trigger).toHaveTextContent("Other Project")
       const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
