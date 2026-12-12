@@ -225,12 +225,16 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     await user.keyboard("{ArrowRight}")
     const dated = m.calibrate_master_dated({ date: formatNight("2026-09-11", true), revision: 1 })
     const plain = await screen.findByRole("menuitem", { name: `${dated} · aaaaaaaa` })
-    const cautioned = screen.getByRole("menuitem", { name: m.calibration_choices_offer_suggested({ source: `${dated} · bbbbbbbb · ${m.calibration_caution_rotation({ degrees: "4" })}` }) })
+    const cautioned = screen.getByRole("menuitem", { name: `${m.calibration_choices_offer_suggested({ source: `${dated} · bbbbbbbb · ${m.calibration_caution_rotation({ degrees: "4" })}` })}…` })
     expect(plain).not.toBe(cautioned)
     await waitFor(() => expect(cautioned.closest("[role=menu]")).toContainElement(document.activeElement as HTMLElement))
     for (let i = 0; i < 10 && document.activeElement !== cautioned; i++) await user.keyboard("{ArrowDown}")
     await waitFor(() => expect(cautioned).toHaveFocus())
     await user.keyboard("{Enter}")
+    // A cautioned pick opens Why this match and pins only on Confirm.
+    const review = await screen.findByRole("alertdialog")
+    expect(writes).toEqual([])
+    await user.click(within(review).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "flat", input: TWIN_B.target.input, expectedGeneration: 5 } }]))
   })
 

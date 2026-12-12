@@ -6697,6 +6697,7 @@
   "calibration_better_match": "Better match available",
   "calibration_choices_no_match": "No match found yet",
   "calibration_choices_offer_suggested": "{source} (needs confirming)",
+  "calibration_choices_review_title": "Pin {source} for {kind}?",
   "calibration_choices_evidence_of": "Evidence for {name}",
   "calibration_choices_none_suggested": "No suggestions",
   "calibration_choices_set_no_action": "No calibration",

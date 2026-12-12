@@ -7165,6 +7165,7 @@
   "calibration_better_match": "Há uma correspondência melhor",
   "calibration_choices_no_match": "Nenhuma correspondência encontrada ainda",
   "calibration_choices_offer_suggested": "{source} (precisa de confirmação)",
+  "calibration_choices_review_title": "Fixar {source} para {kind}?",
   "calibration_choices_evidence_of": "Evidências de {name}",
   "calibration_choices_none_suggested": "Nenhuma sugestão",
   "calibration_choices_set_no_action": "Sem calibração",
