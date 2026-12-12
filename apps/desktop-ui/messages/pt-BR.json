@@ -8557,6 +8557,8 @@
   "equipment_show": "Mostrar",
   "targets_planned_empty": "Nada planejado",
   "targets_planned_windows": "Janelas planejadas",
+  "targets_planned_band_none": "Sem janela",
+  "targets_planned_night_total": "Imagem {time}",
   "targets_planned_none_in_project": "Nenhum objeto de {name} tem uma janela planejada nesta semana",
   "targets_export_plan_title": "Exportar o calendário do plano",
   "targets_plan_notifications_title": "Avisar sobre as janelas de todos os Alvos planejados",

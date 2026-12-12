@@ -3393,6 +3393,45 @@ export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
  */
 export type BandGrade = "good" | "marginal" | "poor";
 
+/**
+ *  One band's windows on one night (PLAN-FR-02): the windows its saved
+ *  Moon-avoidance curve leaves at that night's Moon age, whatever any other
+ *  band's curve asks, and their total minutes.
+ */
+export type BandNight = BandNight_Serialize | BandNight_Deserialize;
+
+/**
+ *  One band's windows on one night (PLAN-FR-02): the windows its saved
+ *  Moon-avoidance curve leaves at that night's Moon age, whatever any other
+ *  band's curve asks, and their total minutes.
+ */
+export type BandNight_Deserialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+	/**  The band's grade that night under its curve (PLAN-FR-02, J29 S2). */
+	grade: BandGrade,
+	/**  In time order. */
+	windows: ObservingWindow_Deserialize[],
+	clearMinutes: number,
+};
+
+/**
+ *  One band's windows on one night (PLAN-FR-02): the windows its saved
+ *  Moon-avoidance curve leaves at that night's Moon age, whatever any other
+ *  band's curve asks, and their total minutes.
+ */
+export type BandNight_Serialize = {
+	night: string,
+	band: Band,
+	moon: MoonCriterion,
+	/**  The band's grade that night under its curve (PLAN-FR-02, J29 S2). */
+	grade: BandGrade,
+	/**  In time order. */
+	windows: ObservingWindow_Serialize[],
+	clearMinutes: number,
+};
+
 /**  The least Moon separation a band's curve asks on the planned night. */
 export type BandSeparation = {
 	band: Band,
@@ -7734,6 +7773,11 @@ export type PlanCalendarReview_Deserialize = {
 	nights: PlanNight_Deserialize[],
 	/**  Each window's separation from the Moon at its midpoint, by key. */
 	moonSeparations: WindowMoonSeparation[],
+	/**
+	 *  Each Planned Target's per-band windows on the nights whose plan holds
+	 *  it, with `moonCurves`; none without. In `planned` order.
+	 */
+	bands?: PlannedBands_Deserialize[],
 };
 
 /**
@@ -7755,6 +7799,11 @@ export type PlanCalendarReview_Serialize = {
 	nights: PlanNight_Serialize[],
 	/**  Each window's separation from the Moon at its midpoint, by key. */
 	moonSeparations: WindowMoonSeparation[],
+	/**
+	 *  Each Planned Target's per-band windows on the nights whose plan holds
+	 *  it, with `moonCurves`; none without. In `planned` order.
+	 */
+	bands: PlannedBands_Serialize[],
 };
 
 /**  Explicit astronomical criteria; every field is required and none defaults. */
@@ -7849,6 +7898,30 @@ export type PlaneSummary = {
 	 *  A display stretch never changes it (PIX-FR-03).
 	 */
 	histogram: number[],
+};
+
+/**
+ *  A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+ *  night, in night then strip order.
+ */
+export type PlannedBands = PlannedBands_Serialize | PlannedBands_Deserialize;
+
+/**
+ *  A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+ *  night, in night then strip order.
+ */
+export type PlannedBands_Deserialize = {
+	targetId: string,
+	nights: BandNight_Deserialize[],
+};
+
+/**
+ *  A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+ *  night, in night then strip order.
+ */
+export type PlannedBands_Serialize = {
+	targetId: string,
+	nights: BandNight_Serialize[],
 };
 
 /**  A Planned Target by id and designation. */
