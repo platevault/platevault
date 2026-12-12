@@ -654,12 +654,16 @@ pub struct GoalProgress {
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum ProjectWarning {
-    /// The Project's light sessions on the subject on `rig_id` in `channel`
-    /// find darks that differ from them only in exposure: every dark not
-    /// incompatible on another criterion has another exposure. Exposures are
-    /// canonical decimal seconds, ascending.
+    /// The Project's light sessions joined on `target_id` on `rig_id` in
+    /// `channel` find darks that differ from them only in exposure: every
+    /// dark not incompatible on another criterion has another exposure.
+    /// `subject_id` is that Target's subject, `None` once it is no longer a
+    /// subject: a held session keeps counting after its subject or rig is
+    /// removed or re-pointed (PRJ-FR-02). Exposures are canonical decimal
+    /// seconds, ascending.
     ExposureMismatch {
-        subject_id: Uuid,
+        target_id: Uuid,
+        subject_id: Option<Uuid>,
         rig_id: Uuid,
         channel: Option<String>,
         light_exposures: Vec<String>,
