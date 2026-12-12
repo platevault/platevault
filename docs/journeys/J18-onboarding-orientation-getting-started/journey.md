@@ -97,7 +97,7 @@ first Apply builds the Project's View from the original sessions.
 ### S7 — Read Home's pending and open work {#S7}
 
 - **Do:** Read Pending ingestions, Pending work and Open work on Home.
-- **Expect:** With `Empty/Captures` registered and indexed (S1) and no session or Project, Pending ingestions reads **Everything is imported.**; Pending work reads **Import captures to start sorting them.** and offers **Import…**; Open work reads **No Projects in progress.** and offers **New Project…**. Each section opens the page that owns its rows.
+- **Expect:** With `Empty/Captures` registered and indexed (S1) and no session or Project, Pending ingestions reads **Everything is imported.**; Pending work reads **Nothing to sort or review.** and offers **Import…**; Open work reads **No Projects in progress.** and offers **New Project…**. Each section opens the page that owns its rows.
 - **Expect (negative):** Home has no first-run checklist or Project summary line above its sections.
 - **Trace:** PRJ-FR-17, PRJ-FR-19, PRJ-FR-22 · D-W89
 
