@@ -64,10 +64,10 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
-import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
+import { formatCount, formatDateTime, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
-import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
+import { channelCoverageText, coverageByChannel, coverageCopies } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
@@ -398,20 +398,24 @@ function angularText(size: AngularSize): string | null {
 }
 
 interface SessionRow {
+  rowId: string
   sessionId: string
+  locationId: string
   channels: string[]
   available: boolean
+  lastObservedAt: string
 }
 
-/** Each session the coverage names, once, with the channels it contributed to. */
-function sessionRowsOf(coverage: Parameters<typeof coverageSessions>[0]): SessionRow[] {
-  const channels = coverageByChannel(coverage)
-  return coverageSessions(coverage).map((s) => ({ ...s, channels: channels.filter((c) => c.sessionIds.includes(s.sessionId)).map((c) => c.channel ?? "–") }))
+/** Each session and location the coverage names, once, with the channels it contributed to. */
+function sessionRowsOf(coverage: Parameters<typeof coverageCopies>[0]): SessionRow[] {
+  return coverageCopies(coverage).map((c) => ({ ...c, rowId: `${c.sessionId}|${c.locationId}` }))
 }
 
 /** The Target's sessions by night, filter, rig and frames; a session or rig not read yet shows a dash. */
 function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRow[]; summaries: ReadonlyMap<string, SessionSummary> }) {
   const equipment = useQuery(equipmentQuery())
+  const locations = useQuery(libraryQuery("libraryListLocations"))
+  const locationName = (r: SessionRow) => locations.data?.find((l) => l.location.id === r.locationId)?.location.name ?? "–"
   // Same keys as useSessionSummaries, so these read the cache; only the confirmed rig association is kept.
   const ids = [...new Set(rows.map((r) => r.sessionId))]
   const reads = useQueries({ queries: ids.map((id) => libraryQuery("librarySession", id)) })
@@ -429,8 +433,15 @@ function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRo
   const columns: Column<SessionRow>[] = [
     { id: "night", header: m.session_observing_night(), rowHeader: true, sortValue: night, cell: (r) => (night(r) ? formatNight(night(r)!, true) : "–") },
     { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channels.join(", "), cell: (r) => [formatList(r.channels), ...(r.available ? [] : [m.status_offline()])].join(" · ") },
+    { id: "location", header: m.home_column_location(), sortValue: locationName, cell: locationName },
+    {
+      id: "observed",
+      header: m.target_column_last_observed(),
+      sortValue: (r) => (r.available ? "" : r.lastObservedAt),
+      cell: (r) => (r.available ? "–" : formatDateTime(r.lastObservedAt)),
+    },
     { id: "rig", header: m.sessions_column_rig(), sortValue: (r) => rigName(r) ?? "", cell: (r) => rigName(r) ?? "–" },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.captureCount ?? null, cell: (r) => (summaries.has(r.sessionId) ? formatCount(summaries.get(r.sessionId)!.captureCount) : "–") },
   ]
-  return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.sessionId} empty={m.target_no_sessions()} />
+  return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.rowId} empty={m.target_no_sessions()} />
 }
