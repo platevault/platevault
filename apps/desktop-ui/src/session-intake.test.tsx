@@ -105,6 +105,12 @@ describe("Reopen review on a Ready session", () => {
     const review = install(true)
     openReviewStep()
     await waitFor(() => expect(caption()).toContain("M42_Ha_300s_0001.fits"), { timeout: TEST_MS })
+    // Before reopen the workspace is read-only: U sends no mark.
+    press("u")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    })
+    expect(commandsSent(review, "pix_session_review_mark")).toEqual([])
     fireEvent.click(await screen.findByRole("button", { name: "Reopen review" }))
     await waitFor(() => expect(commandsSent(review, "pix_reopen_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID }]), { timeout: TEST_MS })
     // The library now reads the session as needing review: the offer is gone.
@@ -134,10 +140,17 @@ describe("Reopen review on a Ready session", () => {
     await waitFor(() => expect(commandsSent(review, "pix_finish_review")).toHaveLength(1), { timeout: TEST_MS })
   }, 4 * TEST_MS)
 
-  it("offers no Reopen review while the session still needs review", async () => {
-    install(false)
-    openReviewStep()
+  it("offers Reopen review again when a session finished from Needs review is revisited", async () => {
+    const review = install(false)
+    const router = createAppRouter(createMemoryHistory({ initialEntries: [`/sessions/${SESSION_ID}?step=review`] }))
+    render(<AppRoot router={router} client={createQueryClient()} />)
     await waitFor(() => expect(caption()).toContain("M42_Ha_300s_0001.fits"), { timeout: TEST_MS })
     expect(screen.queryByRole("button", { name: "Reopen review" })).toBeNull()
-  })
+    press("Enter", { mod: true })
+    await waitFor(() => expect(commandsSent(review, "pix_finish_review")).toHaveLength(1), { timeout: TEST_MS })
+    await act(async () => {
+      await router.navigate({ to: "/sessions/$sessionId", params: { sessionId: SESSION_ID }, search: { step: "review" } })
+    })
+    expect(await screen.findByRole("button", { name: "Reopen review" }, { timeout: TEST_MS })).toBeTruthy()
+  }, 4 * TEST_MS)
 })

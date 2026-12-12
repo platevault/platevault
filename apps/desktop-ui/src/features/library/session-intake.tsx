@@ -179,7 +179,8 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     label: m.stepflow_reopen_review(),
     run: () => homeWrite(client, () => library.pixReopenReview(sessionId)),
   }
-  const reviewReadOnly = current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
+  // Marks and Finish stay read-only until Reopen review succeeds: a Ready session has no open review to write to.
+  const reviewReadOnly = current === null ? { reason: m.session_reopen_review_first() } : current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
   const body =
     viewing === "target" ? (
       <TargetStep session={session} target={target} onTarget={setTarget} change={current !== "target" ? confirmTarget : null} />
