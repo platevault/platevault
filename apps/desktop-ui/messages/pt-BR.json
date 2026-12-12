@@ -1619,7 +1619,7 @@
       }
     }
   ],
-  "wrapup_refused": "recusado",
+  "wrapup_refused": "Recusado",
   "wrapup_archive_title": "Arquivar",
   "wrapup_archive_confirm_title": "Arquivar {name}?",
   "wrapup_archive_change": [

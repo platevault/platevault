@@ -45,9 +45,19 @@ function property(object, name) {
 }
 
 export function actionLabelKeys(fileName, source) {
+  return sourceKeys(fileName, source).labels
+}
+
+/** Message keys a production file passes as a table column's `header`. */
+export function headerKeys(fileName, source) {
+  return sourceKeys(fileName, source).headers
+}
+
+function sourceKeys(fileName, source) {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const consts = new Map()
   const labels = []
+  const headers = []
   const visit = (node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isVariableDeclarationList(node.parent) && node.parent.flags & ts.NodeFlags.Const) {
       consts.set(node.name.text, [...(consts.get(node.name.text) ?? []), node.initializer])
@@ -57,21 +67,28 @@ export function actionLabelKeys(fileName, source) {
       if (label && ts.isPropertyAssignment(label)) labels.push(label.initializer)
       if (label && ts.isShorthandPropertyAssignment(label)) labels.push(label.name)
     }
+    if (ts.isObjectLiteralExpression(node) && property(node, "cell")) {
+      const header = property(node, "header")
+      if (header && ts.isPropertyAssignment(header)) headers.push(header.initializer)
+    }
     ts.forEachChild(node, visit)
   }
   visit(file)
-  return new Set(labels.flatMap((label) => calledKeys(label, consts)))
+  return { labels: new Set(labels.flatMap((label) => calledKeys(label, consts))), headers: new Set(headers.flatMap((header) => calledKeys(header, consts))) }
 }
 
 function sourceActionLabelKeys() {
   const src = path.join(APP_ROOT, "src")
   const keys = new Set()
+  const headers = new Set()
   for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
     const relative = file.split(path.sep).join("/")
     if (!/\.tsx?$/.test(relative) || relative.endsWith(".d.ts") || NOT_SCANNED.test(relative)) continue
-    for (const key of actionLabelKeys(relative, readFileSync(path.join(src, file), "utf8"))) keys.add(key)
+    const found = sourceKeys(relative, readFileSync(path.join(src, file), "utf8"))
+    for (const key of found.labels) keys.add(key)
+    for (const key of found.headers) headers.add(key)
   }
-  return keys
+  return { keys, headers }
 }
 
 const FUNCTION_WORDS = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "per", "the", "to", "via", "vs", "with"])
@@ -108,9 +125,11 @@ const CHECKS = {
   "label-period": (key, text) => LABEL_KEY.test(key) && /[^.]\.$/.test(text.trim()),
   "button-length": (key, text, button) => button && !Object.hasOwn(SPEC_LONG_BUTTONS, key) && words(text.replace(/[…·▸]/g, "")).length > 3,
   ellipsis: (key, text) => !DIALOG_KEY.test(key) && /(…|\.\.\.)$/.test(text.trim()),
+  // A table column's header starts with a capital, as every other header does (Trash step "refused").
+  "header-case": (_key, text, _button, header) => header && /^\p{Ll}/u.test(text.trim()),
 }
 
-export function copyFindings(catalog, actionKeys) {
+export function copyFindings(catalog, actionKeys, headerKeys = new Set()) {
   const findings = Object.fromEntries([...Object.keys(CHECKS), "prototype-prefix"].map((name) => [name, []]))
   for (const [key, value] of Object.entries(catalog)) {
     if (key === "$schema") continue
@@ -118,7 +137,7 @@ export function copyFindings(catalog, actionKeys) {
     const variants = texts(value)
     const button = BUTTON_KEY.test(key) || actionKeys.has(key)
     for (const [name, check] of Object.entries(CHECKS)) {
-      if (variants.some((text) => check(key, text, button))) findings[name].push(key)
+      if (variants.some((text) => check(key, text, button, headerKeys.has(key)))) findings[name].push(key)
     }
   }
   return findings
@@ -128,7 +147,8 @@ function main() {
   const { baseLocale, catalogPath } = inlangProject()
   const catalog = readJson(catalogPath(baseLocale), "base catalogue")
   const messages = Object.keys(catalog).filter((key) => key !== "$schema").length
-  const findings = copyFindings(catalog, sourceActionLabelKeys())
+  const source = sourceActionLabelKeys()
+  const findings = copyFindings(catalog, source.keys, source.headers)
   const counts = Object.fromEntries(Object.entries(findings).map(([name, keys]) => [name, keys.length]))
 
   const listIndex = process.argv.indexOf("--list")

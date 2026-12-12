@@ -2,7 +2,7 @@
 // fixtures. Run: pnpm test:lint-rules.
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { actionLabelKeys, copyFindings, SPEC_LONG_BUTTONS } from "../../scripts/check-copy.mjs"
+import { actionLabelKeys, copyFindings, headerKeys, SPEC_LONG_BUTTONS } from "../../scripts/check-copy.mjs"
 
 const SOURCE = `
 const m = useMessages()
@@ -38,6 +38,25 @@ describe("check-copy Action labels (W2)", () => {
     assert.deepEqual(findings["button-length"], ["fixture_review_new_frames"])
     assert.deepEqual(findings["title-case"], ["equipment_add_value_to_rig"])
     for (const [key, decision] of Object.entries(SPEC_LONG_BUTTONS)) assert.match(decision, /^D-W\d+$/, key)
+  })
+})
+
+const COLUMNS = `
+const sizeHeader = m.fixture_col_size()
+const columns: Column<Row>[] = [
+  { id: "kind", header: m.fixture_col_kind(), cell: (r) => r.kind },
+  { id: "size", header: sizeHeader, cell: (r) => r.size, align: "right" },
+]
+const field = { id: "note", header: m.fixture_not_a_column() }
+`
+
+describe("check-copy column headers", () => {
+  it("finds the keys a column takes as its header, direct or through a const", () => {
+    assert.deepEqual([...headerKeys("fixture.tsx", COLUMNS)].sort(), ["fixture_col_kind", "fixture_col_size"])
+  })
+  it("fails a column header that starts in lower case, and only a header", () => {
+    const catalog = { fixture_col_kind: "refused", fixture_col_size: "Size", fixture_not_a_column: "lower case is fine here" }
+    assert.deepEqual(copyFindings(catalog, new Set(), headerKeys("fixture.tsx", COLUMNS))["header-case"], ["fixture_col_kind"])
   })
 })
 
