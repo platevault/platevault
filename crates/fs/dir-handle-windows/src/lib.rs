@@ -17,7 +17,10 @@
 //!
 //! No call follows a link: an entry that is a reparse point (a symbolic link
 //! or a junction) is refused by [`Dir::open`] and [`Dir::open_dir`], and
-//! [`Dir::rename_noreplace`] renames the link itself.
+//! [`Dir::rename_noreplace`] renames the link itself. [`Dir::create_dir`] and
+//! [`Dir::create_file`] pass `FILE_OPEN_REPARSE_POINT` with `FILE_CREATE`, so
+//! a link at the name, even a dangling one, is found as the taken name and
+//! refused: creation is never redirected to where the link points.
 //!
 //! The crate allows `unsafe` at its FFI calls, so `platevault_core` keeps the
 //! workspace `forbid`. On every other target it is empty.
@@ -97,34 +100,39 @@ impl Dir {
         Self::plain_folder(File::from(handle))
     }
 
-    /// Make the folder `name` in this one.
+    /// Make the folder `name` in this one. A link or junction at `name`,
+    /// dangling or not, is refused as taken, never followed.
     ///
     /// # Errors
-    /// `AlreadyExists` when anything holds `name`, `InvalidInput` for a name
-    /// that is not one plain entry, otherwise what `NtCreateFile` reports.
+    /// `AlreadyExists` when anything holds `name`, a link included,
+    /// `InvalidInput` for a name that is not one plain entry, otherwise what
+    /// `NtCreateFile` reports.
     pub fn create_dir(&self, name: &OsStr) -> io::Result<()> {
         self.nt_create(
             name,
             FILE_LIST_DIRECTORY | SYNCHRONIZE,
             FILE_ATTRIBUTE_NORMAL,
             FILE_CREATE,
-            FILE_DIRECTORY_FILE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
         )
         .map(drop)
     }
 
     /// Create the file `name` new in this one, open for reading and writing.
+    /// A link or junction at `name`, dangling or not, is refused as taken,
+    /// never followed.
     ///
     /// # Errors
-    /// `AlreadyExists` when anything holds `name`, `InvalidInput` for a name
-    /// that is not one plain entry, otherwise what `NtCreateFile` reports.
+    /// `AlreadyExists` when anything holds `name`, a link included,
+    /// `InvalidInput` for a name that is not one plain entry, otherwise what
+    /// `NtCreateFile` reports.
     pub fn create_file(&self, name: &OsStr) -> io::Result<File> {
         self.nt_create(
             name,
             FILE_GENERIC_READ | FILE_GENERIC_WRITE,
             FILE_ATTRIBUTE_NORMAL,
             FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
         )
         .map(File::from)
     }
@@ -211,6 +219,9 @@ impl Dir {
         // buffer it points to) is only read, `status_block` is written. The
         // root is `self.file`'s handle, open for the whole call. No
         // allocation size and no extended attributes are passed (null, 0).
+        // Every caller passes `FILE_OPEN_REPARSE_POINT`, so a link at `name`
+        // is opened (or, with `FILE_CREATE`, refused as a collision) as
+        // itself and the call never reaches an entry outside this folder.
         #[allow(unsafe_code)]
         let status = unsafe {
             NtCreateFile(
@@ -402,22 +413,67 @@ mod tests {
         assert!(temp.path().join("master.fits").is_file());
     }
 
-    #[test]
-    fn a_junction_is_not_followed() {
-        let temp = tempfile::tempdir().unwrap();
-        let (target, junction) = (temp.path().join("target"), temp.path().join("junction"));
-        fs::create_dir(&target).unwrap();
+    /// Make a junction at `link` pointing to `target`, which need not exist.
+    fn junction(link: &Path, target: &Path) {
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(&junction)
-            .arg(&target)
+            .arg(link)
+            .arg(target)
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
+    }
+
+    /// A dangling junction at the name must refuse creation, not redirect it
+    /// to the missing target outside the held folder.
+    #[test]
+    fn a_dangling_junction_refuses_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let (inside, outside) = (temp.path().join("inside"), temp.path().join("outside"));
+        fs::create_dir(&inside).unwrap();
+        let target = outside.join("target");
+        junction(&inside.join("link"), &target);
+        let root = Dir::open(&inside).unwrap();
+        let error = root.create_dir(name("link")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "create_dir: {error}");
+        let error = root.create_file(name("link")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "create_file: {error}");
+        assert!(!target.exists(), "nothing is created at the link target");
+        assert!(!outside.exists(), "nothing is created outside the folder");
+        assert_eq!(fs::read_dir(&inside).unwrap().count(), 1, "only the link is inside");
+    }
+
+    /// A dangling symbolic link at the name refuses creation too.
+    #[test]
+    fn a_dangling_symlink_refuses_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let (inside, outside) = (temp.path().join("inside"), temp.path().join("outside"));
+        fs::create_dir(&inside).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let (dir_target, file_target) = (outside.join("dir"), outside.join("file.fits"));
+        std::os::windows::fs::symlink_dir(&dir_target, inside.join("dir_link")).unwrap();
+        std::os::windows::fs::symlink_file(&file_target, inside.join("file_link")).unwrap();
+        let root = Dir::open(&inside).unwrap();
+        for link in ["dir_link", "file_link"] {
+            let error = root.create_dir(name(link)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "create_dir {link}: {error}");
+            let error = root.create_file(name(link)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "create_file {link}: {error}");
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing is created outside");
+        assert_eq!(fs::read_dir(&inside).unwrap().count(), 2, "only the links are inside");
+    }
+
+    #[test]
+    fn a_junction_is_not_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let (target, junction_path) = (temp.path().join("target"), temp.path().join("junction"));
+        fs::create_dir(&target).unwrap();
+        junction(&junction_path, &target);
         let root = Dir::open(temp.path()).unwrap();
         let error = root.open_dir(name("junction")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
-        let error = Dir::open(&junction).unwrap_err();
+        let error = Dir::open(&junction_path).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
     }
 
