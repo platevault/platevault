@@ -18,7 +18,7 @@
  * The footer's Start scan stays disabled until a Captures location is
  * registered (LIB-FR-01), with only a short hover note. The criteria stay
  * required (D-W170), but they never disable it: pressed while one is missing
- * or invalid, it marks each such field invalid, with no message, focuses the
+ * or invalid, it marks each such field invalid with its reason, focuses the
  * first and scans nothing. With whole, valid criteria it saves them
  * (`planning_save_home_criteria`) and then scans every location not scanned
  * yet. Once the criteria are stored and every location was scanned,
@@ -236,7 +236,7 @@ export function SetupPage() {
             {onWindows() ? <DeveloperModeCheck rows={active} /> : null}
             <Section id="setup-scan" title={m.setup_scan_title()}>
               {record ? (
-                <PlanCriteriaFields moon={false} values={values} set={set} errorOf={(field) => shown(errors, field)} quiet />
+                <PlanCriteriaFields moon={false} values={values} set={set} errorOf={(field) => shown(errors, field)} />
               ) : stored.isError ? (
                 <ActionError message={readError(m, stored.error)} onRetry={() => void stored.refetch()} />
               ) : null}

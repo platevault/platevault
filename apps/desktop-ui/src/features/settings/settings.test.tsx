@@ -2174,6 +2174,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
 })
 
 describe.each(LOCALES)("First-run setup in %s", (locale) => {
+  const reason = (en: string, pt: string) => (locale === "pt-BR" ? pt : en)
   beforeEach(() => {
     act(() => setLocale(locale))
   })
@@ -2611,7 +2612,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "marks every missing criterion invalid on Start scan, with no message, focuses the first and starts no scan (astro_plan-iwp5e)",
+    "marks every missing criterion invalid on Start scan, with its reason, focuses the first and starts no scan (astro_plan-iwp5e)",
     async () => {
       const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
       const { user } = renderAt("/setup")
@@ -2627,8 +2628,10 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(duration).toHaveAttribute("aria-invalid", "true")
       expect(within(criteria).getAllByRole("combobox").every((c) => c.getAttribute("aria-invalid") === "true")).toBe(true)
       expect(altitude).toHaveFocus()
-      expect(within(criteria).queryByText(m.criteria_error_altitude())).toBeNull()
-      expect(within(criteria).queryByText(m.criteria_error_choose())).toBeNull()
+      expect(within(criteria).getByText(reason("Enter an altitude from 0° to below 90°.", "Informe uma altitude de 0° até menos de 90°."))).toBeInTheDocument()
+      expect(within(criteria).getByText(reason("Choose one.", "Escolha uma opção."))).toBeInTheDocument()
+      expect(within(criteria).getByText(reason("Enter whole minutes from 1 to 1440.", "Informe minutos inteiros de 1 a 1440."))).toBeInTheDocument()
+      expect(altitude.getAttribute("aria-describedby")).toContain(within(criteria).getByText(reason("Enter an altitude from 0° to below 90°.", "Informe uma altitude de 0° até menos de 90°.")).closest("div")?.id)
       expect(host.sent("library_start_scan")).toEqual([])
       expect(host.sent("planning_save_home_criteria")).toEqual([])
     },
@@ -2653,7 +2656,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(duration).toHaveAttribute("aria-invalid", "true")
       expect(altitude).not.toHaveAttribute("aria-invalid")
       expect(within(criteria).getAllByRole("combobox").some((c) => c.getAttribute("aria-invalid") === "true")).toBe(false)
-      expect(within(criteria).queryByText(m.criteria_error_duration())).toBeNull()
+      expect(within(criteria).getByText(reason("Enter whole minutes from 1 to 1440.", "Informe minutos inteiros de 1 a 1440."))).toBeInTheDocument()
       expect(host.sent("library_start_scan")).toEqual([])
       expect(host.sent("planning_save_home_criteria")).toEqual([])
     },
@@ -2719,7 +2722,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
 
       await waitFor(() => expect(duration).toHaveFocus())
       expect(duration).toHaveAttribute("aria-invalid", "true")
-      expect(within(criteria).queryByText(m.criteria_error_duration())).toBeNull()
+      expect(within(criteria).getByText(reason("Enter whole minutes from 1 to 1440.", "Informe minutos inteiros de 1 a 1440."))).toBeInTheDocument()
       expect(history.location.pathname).toBe("/setup")
       expect(host.sent("library_leave_setup")).toEqual([])
       expect(host.sent("planning_save_home_criteria")).toEqual([])
