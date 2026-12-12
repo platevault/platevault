@@ -1,5 +1,7 @@
 # Feature Specification: Settings Configuration Model
 
+> **Status: Partly superseded** by D-W86 (FR-006) and D-W84 (FR-008); the other FRs stand (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **⚠ Partial supersession (2026-06-18)**: any catalog settings here (manifest URL / signing key /
 > downloaded-catalog files) are superseded by [Spec 035 — SIMBAD Target Resolution](../035-simbad-target-resolution/spec.md);
 > the catalog settings surface becomes the SIMBAD resolver settings (endpoint, enable/disable, cache).

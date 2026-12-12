@@ -3,10 +3,10 @@
 
 //! Invariants for the pre-1.0 database reset.
 //!
-//! Before 1.0 the schema is a single editable 0001 baseline: schema changes are
-//! made in place there instead of appended as new migrations, and each such edit
-//! requires every existing development database to be recreated. These tests
-//! verify the database the baseline produces; there is no chain to replay.
+//! The schema is the 0001 baseline plus additive migrations. Version 1 shipped
+//! in the public v0.7.0 release candidates, so 0001 is frozen and later changes
+//! are new numbered files (see `docs/development/database-baseline-and-migrations.md`).
+//! These tests verify the database the full migration set produces.
 
 use std::collections::HashSet;
 
@@ -45,7 +45,8 @@ async fn baseline_schema_and_seed_match_oracle_counts() {
     let pool = db.pool();
 
     // Oracle excludes SQLite internals and _sqlx_migrations: 309 application
-    // tables, indexes, and views are present in the candidate baseline.
+    // tables, indexes, and views come from 0001, and 0002 adds 4 tables and
+    // 4 unique indexes for the relation evidence envelope.
     // (The rtree virtual table for frame footprints contributes 4 entries: the
     // virtual table itself plus 3 shadow tables created automatically.)
     assert_eq!(
@@ -55,7 +56,7 @@ async fn baseline_schema_and_seed_match_oracle_counts() {
              AND name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations'",
         )
         .await,
-        309
+        317
     );
 
     for (table, expected) in [
