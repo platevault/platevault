@@ -1,4 +1,4 @@
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router"
+import { createMemoryHistory, createRoute, createRootRoute, Outlet, createRouter, RouterProvider } from "@tanstack/react-router"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -14,10 +14,13 @@ async function renderBell() {
     component: () => (
       <QueryClientProvider client={client}>
         <NotificationBell />
+        <Outlet />
       </QueryClientProvider>
     ),
   })
-  render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) })} />)
+  const session = createRoute({ getParentRoute: () => root, path: "/sessions/s1", component: () => <h1>Session s1</h1> })
+  const router = createRouter({ routeTree: root.addChildren([session]), history: createMemoryHistory({ initialEntries: ["/"] }) })
+  render(<RouterProvider router={router} />)
   await screen.findByRole("button", { name: /^Notifications/ })
 }
 
@@ -77,8 +80,9 @@ describe("Notification history (J38 S12)", () => {
     })
     await user.click(screen.getByRole("button", { name: "Notifications: 2 unread" }))
     const panel = await screen.findByRole("dialog", { name: "Notifications" })
-    expect(within(panel).getByRole("link", { name: "Import finished · 12 frames" }).getAttribute("href")).toBe("/sessions/s1")
     expect(within(panel).queryByRole("link", { name: "Scan finished" })).toBeNull()
+    await user.click(within(panel).getByRole("link", { name: "Import finished · 12 frames" }))
+    expect((await screen.findByRole("heading", { name: "Session s1" })).textContent).toBe("Session s1")
   })
 
   it("keeps the latest 12 entries, newest first", async () => {
@@ -87,7 +91,7 @@ describe("Notification history (J38 S12)", () => {
     act(() => {
       for (let n = 1; n <= 13; n++) recordNotification(`Note ${n}`)
     })
-    await user.click(screen.getByRole("button", { name: "Notifications: 12 unread" }))
+    await user.click(screen.getByRole("button", { name: /^Notifications/ }))
     const panel = await screen.findByRole("dialog", { name: "Notifications" })
     const rows = within(panel).getAllByRole("listitem").map((row) => row.textContent?.replace(/\d\d:\d\d$/, ""))
     expect(rows).toHaveLength(12)
