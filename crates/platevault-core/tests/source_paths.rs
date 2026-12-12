@@ -190,6 +190,7 @@ async fn archive_refuses_a_session_whose_indexed_folder_became_a_link() {
             destination: archive.id,
             sessions,
             digest: review.digest,
+            originals: ArchiveOriginals::Trash,
         }),
     };
     let _ = world.library.close_project(&request, trash.dyn_trash(), &Unattended).await;

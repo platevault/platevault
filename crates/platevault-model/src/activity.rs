@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState, RunState,
-    ScanOperation, ScanProgress, ScanState,
+    ArchiveRefused, NativePath, ProjectOperation, ProjectOperationKind, ProjectOperationState,
+    ReasonCode, RunState, ScanOperation, ScanProgress, ScanState,
 };
 
 /// What one recorded scan issue is. The catalog stores it beside the issue
@@ -168,6 +168,24 @@ pub struct LandCounts {
     /// A Move whose copy verified but whose source removal has no proven
     /// outcome: the copy landed, the source step is unknown.
     pub source_uncertain: u64,
+    /// An archive that keeps originals whose copy verified but whose catalog
+    /// record stayed on the original: the archive did not take the file.
+    pub archive_blocked: u64,
+    /// An archive that keeps originals whose record moved to the copy but a
+    /// kept-View link could not be repaired to read it.
+    pub links_unrepaired: u64,
+    /// An archive that keeps originals whose record moved to the copy but
+    /// which then stopped at the copy or the archive folder, not a link.
+    pub archive_unfinished: u64,
+}
+
+/// Why an archive stopped short of a file: its reason code and what it
+/// refused the file at. `refused` is `None` for a move recorded before the
+/// subject was.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArchiveStop {
+    pub code: ReasonCode,
+    pub refused: Option<ArchiveRefused>,
 }
 
 /// The identity a refusal or failed save affected.
@@ -290,22 +308,34 @@ impl ActivityOperation {
     /// An Import or transfer, from its state and how its items ended (see
     /// [`LandCounts`]). Only a settled operation is
     /// judged by its items; the counts leave out items that never reached a
-    /// transfer.
+    /// transfer. `archive_reasons` are why an archive stopped short of a
+    /// file, whatever its copy reached, each named once.
     #[must_use]
     pub fn from_counted(
         id: Uuid,
         kind: ActivityKind,
         state: CountedState,
         counts: LandCounts,
+        archive_reasons: &[ArchiveStop],
         started_at: String,
         finished_at: Option<String>,
     ) -> Self {
-        let LandCounts { landed, unverified, not_landed, source_failed, source_uncertain } = counts;
-        let source_step = source_failed + source_uncertain;
+        let LandCounts {
+            landed,
+            unverified,
+            not_landed,
+            source_failed,
+            source_uncertain,
+            archive_blocked,
+            links_unrepaired,
+            archive_unfinished,
+        } = counts;
+        let source_step = source_failed + source_uncertain + links_unrepaired + archive_unfinished;
+        let failed = not_landed + archive_blocked;
         let status = match state {
             CountedState::Running => OperationStatus::Running,
             CountedState::Interrupted => OperationStatus::Interrupted,
-            CountedState::Settled if unverified + not_landed + source_step == 0 => {
+            CountedState::Settled if unverified + failed + source_step == 0 => {
                 OperationStatus::Succeeded
             }
             CountedState::Settled if landed + unverified + source_step == 0 => {
@@ -313,7 +343,7 @@ impl ActivityOperation {
             }
             CountedState::Settled => OperationStatus::Partial,
         };
-        let total = landed + unverified + not_landed + source_step;
+        let total = landed + unverified + failed + source_step;
         let mut reasons = Vec::new();
         if state == CountedState::Settled {
             if not_landed > 0 {
@@ -333,6 +363,27 @@ impl ActivityOperation {
             }
             if unverified > 0 {
                 reasons.push(format!("{unverified} of {total} items could not be verified"));
+            }
+            if archive_blocked > 0 {
+                reasons.push(format!(
+                    "{archive_blocked} of {total} items were copied and verified, but the \
+                     archive did not take them: their record stays on the original"
+                ));
+            }
+            if links_unrepaired > 0 {
+                reasons.push(format!(
+                    "{links_unrepaired} of {total} items were archived, but a kept View \
+                     link to them could not be repaired"
+                ));
+            }
+            if archive_unfinished > 0 {
+                reasons.push(format!(
+                    "{archive_unfinished} of {total} items were moved to the archive copy, but \
+                     the archive stopped before it finished with them"
+                ));
+            }
+            if status != OperationStatus::Succeeded {
+                reasons.extend(archive_reasons.iter().map(|stop| archive_reason(*stop)));
             }
         }
         Self::settled_row(id, kind, status, started_at, finished_at, reasons)
@@ -420,6 +471,52 @@ impl ActivityOperation {
             subject: None,
             retry: None,
         })
+    }
+}
+
+// Why an archive stopped short of a file, worded once per reason code and
+// what it refused the file at, so a changed View link never reads as a
+// changed archive folder.
+fn archive_reason(stop: ArchiveStop) -> String {
+    use ArchiveRefused::{ArchiveFolder, File, UnverifiedCopy, ViewLink};
+    let ArchiveStop { code, refused } = stop;
+    let why = match (code, refused) {
+        (ReasonCode::DestinationChanged, Some(ArchiveFolder)) => "it changed or is not connected",
+        (ReasonCode::DestinationChanged, Some(File)) => {
+            "its archive copy changed after it was verified"
+        }
+        (ReasonCode::DestinationChanged, Some(UnverifiedCopy)) => "it changed while it was written",
+        (ReasonCode::DestinationChanged, Some(ViewLink)) => "it changed outside PlateVault",
+        (ReasonCode::DestinationChanged, None) => {
+            "the archive folder, an archive copy or a kept View link changed"
+        }
+        (ReasonCode::DestinationMismatch | ReasonCode::KeptCopyUnproven, _) => {
+            "the archive copy no longer matches the original"
+        }
+        (ReasonCode::DestinationOccupied, _) => "another entry already holds the archive name",
+        (ReasonCode::WriteFailed, Some(ViewLink)) => "a write to the link failed",
+        (ReasonCode::WriteFailed, Some(File | UnverifiedCopy)) => "a write to the archive failed",
+        // A root offline or not checkable fails a check, not a write.
+        (ReasonCode::WriteFailed, Some(ArchiveFolder)) => {
+            "it is not connected or could not be written"
+        }
+        (ReasonCode::WriteFailed, None) => "a write to the archive or a link failed",
+        (ReasonCode::SourceUnavailable, Some(ViewLink)) => "its folder or target is not on record",
+        (ReasonCode::SourceDrift, _) => "the original changed since its review",
+        (ReasonCode::SourceUnavailable, _) => "the original could not be read",
+        (ReasonCode::Interrupted, _) => "an interruption left the step unproven",
+        (ReasonCode::TrashUnsupported | ReasonCode::TrashFailed | ReasonCode::Protected, _) => {
+            "the file could not be moved"
+        }
+    };
+    match refused {
+        Some(File) => format!("The archive stopped at a file: {why}"),
+        Some(UnverifiedCopy) => {
+            format!("The archive stopped at an archive copy before it verified: {why}")
+        }
+        Some(ViewLink) => format!("The archive stopped at a kept View link: {why}"),
+        Some(ArchiveFolder) => format!("The archive stopped at the archive folder: {why}"),
+        None => format!("The archive stopped because {why}"),
     }
 }
 
@@ -745,5 +842,37 @@ mod tests {
         let back: ActivityOperation =
             serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
         assert_eq!(back, row);
+    }
+
+    // D-W174: a Keep archive file whose link could not be repaired is a
+    // partial archive, and one the archive refused fails; both name why.
+    #[test]
+    fn an_archive_shortfall_is_never_a_success() {
+        let row = |counts: LandCounts| {
+            ActivityOperation::from_counted(
+                Uuid::nil(),
+                ActivityKind::Transfer,
+                CountedState::Settled,
+                counts,
+                &[ArchiveStop { code: ReasonCode::WriteFailed, refused: None }],
+                "t0".into(),
+                Some("t1".into()),
+            )
+        };
+        let unrepaired =
+            row(LandCounts { landed: 1, links_unrepaired: 1, ..LandCounts::default() });
+        assert_eq!(unrepaired.status, OperationStatus::Partial);
+        assert_eq!(
+            unrepaired.reasons,
+            [
+                "1 of 2 items were archived, but a kept View link to them could not be repaired",
+                "The archive stopped because a write to the archive or a link failed",
+            ]
+        );
+        let blocked = row(LandCounts { archive_blocked: 2, ..LandCounts::default() });
+        assert_eq!(blocked.status, OperationStatus::Failed);
+        let copied = row(LandCounts { landed: 2, ..LandCounts::default() });
+        assert_eq!(copied.status, OperationStatus::Succeeded);
+        assert!(copied.reasons.is_empty(), "no shortfall, no archive reason");
     }
 }
