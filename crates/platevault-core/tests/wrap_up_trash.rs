@@ -1089,60 +1089,72 @@ async fn a_rejected_frame_refusal_names_the_copy_that_changed() {
     assert_eq!(trash.moved(), Vec::<PathBuf>::new());
 }
 
-/// STO-FR-15: a rejected frame whose second copy lost its stored content
-/// digest since review drops out of the plan; the refusal still names that
-/// copy alone, and nothing moves.
+/// STO-FR-15: a rejected frame whose `Captures-B` copy lost its stored
+/// content digest since review drops out of the plan whole; the refusal
+/// still names that copy alone, checked against its own consented digest
+/// row, and nothing moves.
 #[tokio::test]
 async fn a_rejected_frame_that_drops_out_of_the_plan_names_only_the_failing_copy() {
-    let world = catalogued(ViewMode::Symlinks).await;
-    let (location, root) = second_location(&world, &[OIII[0]]).await;
-    world.hold(HA[0]).await;
-    world.hold(OIII[0]).await;
-    world.apply().await;
-    for light in [HA[0], OIII[0]] {
-        let session = world.session_of(&world.captures, light).await;
-        world.mark(&session, Quality::Unusable).await;
+    // Which copy's capture keys the frame varies between worlds; only a frame
+    // keyed by the `Captures-B` copy loses its row, so set up until it is.
+    for _ in 0..32 {
+        let world = catalogued(ViewMode::Symlinks).await;
+        let (location, root) = second_location(&world, &[OIII[0]]).await;
+        world.hold(HA[0]).await;
+        world.hold(OIII[0]).await;
+        world.apply().await;
+        for light in [HA[0], OIII[0]] {
+            let session = world.session_of(&world.captures, light).await;
+            world.mark(&session, Quality::Unusable).await;
+        }
+        world.apply().await;
+        past_clean_up(&world).await;
+        let trash = bin(&world);
+        let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+        let rejected = group(&review, TrashGroup::RejectedFrames);
+        let frame = rejected
+            .items
+            .iter()
+            .find(|item| item.files.contains(&NativePath::from_path(&root.join(OIII[0]))))
+            .unwrap_or_else(|| panic!("no two-copy frame: {rejected:#?}"));
+        assert_eq!(frame.files.len(), 2, "{frame:#?}");
+        let frame_id = frame.id;
+        let second = root.join(OIII[0]);
+        let changed = world.asset_at(&location, OIII[0]).await;
+        world
+            .sql(
+                "UPDATE assets SET fingerprint = json_remove(fingerprint, '$.contentSha256') \
+                 WHERE id = ?1",
+                &[&changed.id.to_string()],
+            )
+            .await;
+        let now = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
+        if group(&now, TrashGroup::RejectedFrames).items.iter().any(|item| item.id == frame_id) {
+            continue;
+        }
+
+        let request = TrashRequest {
+            project_id: world.project,
+            digest: review.digest,
+            ticked: vec![TrashGroup::RejectedFrames],
+        };
+        let error = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap_err();
+
+        let response = error.response(None, None);
+        let named: Vec<(Option<Uuid>, NativePath, ReasonCode)> = response
+            .refused
+            .iter()
+            .map(|item| (item.id, item.path.clone(), item.reason.code))
+            .collect();
+        assert_eq!(
+            named,
+            [(frame_id, NativePath::from_path(&second), ReasonCode::SourceDrift)],
+            "{response:#?}"
+        );
+        assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+        return;
     }
-    world.apply().await;
-    past_clean_up(&world).await;
-    let trash = bin(&world);
-    let review = world.library.trash_review(world.project, trash.dyn_trash()).await.unwrap();
-    let rejected = group(&review, TrashGroup::RejectedFrames);
-    let frame = rejected
-        .items
-        .iter()
-        .find(|item| item.files.contains(&NativePath::from_path(&root.join(OIII[0]))))
-        .unwrap_or_else(|| panic!("no two-copy frame: {rejected:#?}"));
-    assert_eq!(frame.files.len(), 2, "{frame:#?}");
-    let frame_id = frame.id;
-    let second = root.join(OIII[0]);
-    let changed = world.asset_at(&location, OIII[0]).await;
-    world
-        .sql(
-            "UPDATE assets SET fingerprint = json_remove(fingerprint, '$.contentSha256') WHERE id = ?1",
-            &[&changed.id.to_string()],
-        )
-        .await;
-
-    let request = TrashRequest {
-        project_id: world.project,
-        digest: review.digest,
-        ticked: vec![TrashGroup::RejectedFrames],
-    };
-    let error = world.library.wrap_up_trash(&request, trash.dyn_trash()).await.unwrap_err();
-
-    let response = error.response(None, None);
-    let named: Vec<(Option<Uuid>, NativePath, ReasonCode)> = response
-        .refused
-        .iter()
-        .map(|item| (item.id, item.path.clone(), item.reason.code))
-        .collect();
-    assert_eq!(
-        named,
-        [(frame_id, NativePath::from_path(&second), ReasonCode::SourceDrift)],
-        "{response:#?}"
-    );
-    assert_eq!(trash.moved(), Vec::<PathBuf>::new());
+    panic!("the frame's row never dropped out of the plan");
 }
 
 /// STO-FR-15: an approved `Processing/` file whose folder can no longer be

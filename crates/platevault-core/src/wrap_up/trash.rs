@@ -72,6 +72,10 @@ struct Plan {
     protected_masters: Vec<NativePath>,
     /// The Project's `Processing/` folder, when it has a Project folder.
     processing: Option<PathBuf>,
+    /// The locations and open-View placements the plan read, to check a
+    /// dropped frame's copies one by one ([`frame_copy_hash`]).
+    locations: Vec<Location>,
+    in_open_views: BTreeMap<Uuid, Vec<String>>,
 }
 
 /// An OS Trash that keeps everything: the plan asks no real Trash.
@@ -169,13 +173,8 @@ impl Library {
             for token in offer.approved() {
                 let (hash, tag) = split_token(token);
                 let Some(planned) = current.remove(hash) else {
-                    refused.extend(refusal(
-                        group,
-                        plan.processing.as_deref(),
-                        tag,
-                        plan.refused.get(&group).map_or(&[][..], Vec::as_slice),
-                        current.values(),
-                    ));
+                    let copies_now = self.copies_now(group, tag.as_ref()).await?;
+                    refused.extend(refusal(group, &plan, tag, &copies_now, current.values()));
                     continue;
                 };
                 // A copy the rejected-frames row moves isn't moved again.
@@ -208,6 +207,30 @@ impl Library {
         }
         let journal = self.catalog().begin_trash(project_id, plan.desired_revision, &items).await?;
         self.drive_trash(journal, &trash).await
+    }
+
+    /// The catalog's record now of each copy a dropped rejected frame's token
+    /// names, in its paths' order (`None` for one the catalog no longer
+    /// has); empty when the token names no copy ids, so none can be checked.
+    async fn copies_now(
+        &self,
+        group: TrashGroup,
+        tag: Option<&TokenTag>,
+    ) -> Result<Vec<Option<Asset>>, LibraryError> {
+        let Some(tag) = tag.filter(|tag| {
+            group == TrashGroup::RejectedFrames && tag.assets.len() == tag.paths.len()
+        }) else {
+            return Ok(Vec::new());
+        };
+        let mut copies = Vec::with_capacity(tag.assets.len());
+        for &id in &tag.assets {
+            copies.push(match self.catalog().asset(id).await {
+                Ok(asset) => Some(asset),
+                Err(LibraryError::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            });
+        }
+        Ok(copies)
     }
 
     async fn trash_plan(&self, project_id: Uuid, scan: Scan) -> Result<Plan, LibraryError> {
@@ -639,6 +662,8 @@ fn plan(
         refused,
         protected_masters,
         processing: processing_at,
+        locations: basis.locations.clone(),
+        in_open_views: basis.in_open_views.clone(),
     })
 }
 
@@ -681,13 +706,17 @@ fn reached_as_itself(project: &Path, relative: &Path) -> bool {
 /// What a digest token names beside its hash: the reviewed item's id and
 /// its paths, relative to `Processing/` for a `Processing/` file, else
 /// every library copy the row moves, with each path's [`copy_hash`] at
-/// review (in the same order) so a refusal names the copy that changed.
+/// review (in the same order) so a refusal names the copy that changed,
+/// and each library copy's asset id, so a frame that drops out of the plan
+/// still has each copy checked against its own hash ([`frame_copy_hash`]).
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TokenTag {
     id: Option<Uuid>,
     paths: Vec<NativePath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     copies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    assets: Vec<Uuid>,
 }
 
 /// The hash of what `row` plans for the copy at `path`: its asset, source
@@ -705,21 +734,33 @@ fn copy_hash(row: &Planned, path: &NativePath) -> Option<String> {
     sha256_json(&drafts).ok()
 }
 
+/// What [`copy_hash`] gives for `copy` as a rejected frame's copy planned
+/// from the catalog now; `None` when its custody checks refuse it (no
+/// recorded digest, not online, in another open View).
+fn frame_copy_hash(facts: &Facts<'_>, copy: &Asset) -> Option<String> {
+    let evidence = facts.library_copy(copy, true).ok()?;
+    let relied_on: Vec<KeptCopy> = Vec::new();
+    sha256_json(&[(Some(copy.id), &evidence, &relied_on)]).ok()
+}
+
 /// The refusals of one approved item that no longer matches its review,
 /// named by the id and paths its token carries. Each reviewed path is
 /// classified by stat: gone only when nothing sits there, unreachable when
 /// the stat fails any other way (such as a folder that can't be searched),
-/// changed when the copy is there but `current` plans it differently from
-/// its review. When no single copy explains the change (the token carries
-/// no per-copy hashes, or the row changed as a whole), the first path is
-/// named as changed.
+/// changed when the copy is there but is planned differently from its
+/// review: by `current`'s row for the item, else, for a rejected frame that
+/// dropped out of the plan, by its own catalog record now (`copies_now`).
+/// When no copy can be checked, every reviewed copy is named; when none
+/// explains the change (the token carries no per-copy hashes, or the row
+/// changed as a whole), the first path is named as changed.
 fn refusal<'a>(
     group: TrashGroup,
-    processing: Option<&Path>,
+    plan: &Plan,
     tag: Option<TokenTag>,
-    planner_refused: &[TrashRefusal],
+    copies_now: &[Option<Asset>],
     current: impl IntoIterator<Item = &'a Planned>,
 ) -> Vec<TrashRefusal> {
+    let processing = plan.processing.as_deref();
     let id = tag.as_ref().and_then(|tag| tag.id);
     let (paths, copies) = tag.map(|tag| (tag.paths, tag.copies)).unwrap_or_default();
     let paths: Vec<PathBuf> = paths
@@ -742,10 +783,16 @@ fn refusal<'a>(
         path: NativePath::from_path(path),
         reason: ItemReason::new(code, detail),
     };
-    // The copy the planner refused for this item, when it dropped out of the plan.
-    let failing = id.and_then(|id| {
-        planner_refused.iter().find(|r| r.id == Some(id) && named.contains(&r.path))
-    });
+    let (no_pins, no_order) = (BTreeSet::new(), BTreeMap::new());
+    let facts = Facts::new(&plan.locations, &plan.in_open_views, &no_pins, &no_order, &KeepsAll);
+    // Each copy's hash as planned now; `None` when it can't be checked.
+    let hash_now = |index: usize| match now {
+        Some(row) => Some(copy_hash(row, &named[index])),
+        None => copies_now
+            .get(index)
+            .map(|copy| copy.as_ref().and_then(|copy| frame_copy_hash(&facts, copy))),
+    };
+    let (mut checked, mut unchecked) = (false, Vec::new());
     let mut out = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         match fs::symlink_metadata(path) {
@@ -764,17 +811,25 @@ fn refusal<'a>(
             }
             Ok(_) => {
                 let Some(reviewed) = copies.get(index) else { continue };
-                let planned = now.and_then(|row| copy_hash(row, &named[index]));
-                let culprit = now.is_none() && failing.is_some_and(|r| r.path != named[index]);
-                if planned.as_ref() != Some(reviewed) && !culprit {
-                    out.push(refused(
+                let planned = hash_now(index);
+                checked |= planned.is_some();
+                match planned {
+                    Some(planned) if planned.as_ref() == Some(reviewed) => {}
+                    Some(_) => out.push(refused(
                         path,
                         ReasonCode::SourceDrift,
                         "changed since its review".to_string(),
-                    ));
+                    )),
+                    None => unchecked.push(path),
                 }
             }
         }
+    }
+    // Only when no copy could be checked is every reviewed copy named.
+    if !checked {
+        out.extend(unchecked.into_iter().map(|path| {
+            refused(path, ReasonCode::SourceDrift, "changed since its review".to_string())
+        }));
     }
     if out.is_empty() {
         out.push(match paths.first() {
@@ -838,7 +893,18 @@ fn review(plan: &Plan, trash: &dyn OsTrash) -> Result<TrashReview, LibraryError>
             .into_iter()
             .map(|file| copy_hash(row, file).unwrap_or_default())
             .collect();
-            let tag = TokenTag { id: row.candidate.id, paths, copies };
+            let assets = match group {
+                TrashGroup::ProcessingFiles => Vec::new(),
+                _ => row
+                    .candidate
+                    .files
+                    .iter()
+                    .filter_map(|file| {
+                        row.items.iter().find(|item| &item.draft.source.path == file)?.asset_id
+                    })
+                    .collect(),
+            };
+            let tag = TokenTag { id: row.candidate.id, paths, copies, assets };
             offer.hashes.push(token(&row_hash(group, row)?, &tag)?);
             if let Some((path, reason)) = unsupported(row, trash) {
                 refused.push(TrashRefusal { id: row.candidate.id, path, reason });
