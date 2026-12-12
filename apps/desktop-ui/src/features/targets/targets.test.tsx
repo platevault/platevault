@@ -1002,7 +1002,7 @@ describe("Targets filter bar", () => {
       // 1,001 rows: the only NGC 7000 is the last, past the 1,000-row page.
       const lib = host({
         planning_target_rows: library((q) => (q.text ? targetsPage([row(NGC7000)]) : targetsPage([row(M31)], { total: 1001 }))),
-        targets_search: () => ({ results: [{ target: NGC7000, source: "my_targets", inMyTargets: true, matchedAlias: null }], simbad: { state: "off" } }),
+        targets_search: (args: Record<string, unknown>) => ({ results: args.text === "ngc7000" ? [{ target: NGC7000, source: "my_targets", inMyTargets: true, matchedAlias: null }] : [], simbad: { state: "off" } }),
       })
       renderAt("/targets")
       expect(await listed()).toEqual(["M 31"])
@@ -1012,6 +1012,7 @@ describe("Targets filter bar", () => {
       expect(within(await bar()).getByText(count(1))).toBeInTheDocument()
       // The bar's search reads the library and the bundled catalogues; it asks for no online lookup.
       expect(lib.sent("targets_search")).toHaveLength(1)
+      expect(lib.sent("targets_search")[0]?.args).toMatchObject({ text: "ngc7000" })
       await user.click(within(await bar()).getByRole("button", { name: m.filters_clear() }))
       await waitFor(async () => expect(await listed()).toEqual(["M 31"]))
       expect(sentQuery(lib)).toMatchObject({ text: null })
