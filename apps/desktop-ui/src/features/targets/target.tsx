@@ -32,7 +32,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
+import { CalendarArrowDown, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
 import { useState } from "react"
 import {
   failureOf,
@@ -69,7 +69,7 @@ import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { favouriteAction, planAction as savedPlanAction, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
@@ -139,6 +139,7 @@ function TargetBody({
   const gaps = useQuery(gapsQuery(target.id))
   const tonight = useQuery(libraryQueryWhen("planningTonight", basis ? [{ night: basis.night }] : null))
   const coverage = useQuery(libraryQueryWhen("libraryTargetCoverage", [target.id]))
+  const plan = useQuery(libraryQuery("planningPlan"))
   const projects = useQuery(openProjectsQuery())
   const open = openProjects(projects.data)
   const channels = coverageByChannel(coverage.data)
@@ -154,8 +155,7 @@ function TargetBody({
     run: () => setDialog("export"),
     unavailable: keys.length === 0 ? { action: m.actions_blocked({ action: m.plan_export_calendar() }), reason: m.plan_nothing_upcoming(), blockers: [] } : undefined,
   }
-  // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-  const planAction: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
+  const planAction = savedPlanAction(m, client, target.id, plan.data)
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",

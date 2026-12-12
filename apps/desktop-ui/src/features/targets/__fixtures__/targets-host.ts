@@ -94,6 +94,8 @@ export function host(answers: Record<string, Answer> = {}) {
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
       case "planning_home_criteria":
         return { criteria: CRITERIA, revision: 3 }
+      case "planning_plan":
+        return { targets: [], revision: 0, updatedAt: null }
       case "planning_reminder_lead_time":
         return { leadMinutes: 720, revision: 0 }
       case "planning_list_sites":

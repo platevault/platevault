@@ -143,6 +143,31 @@ describe("Target page", () => {
   )
 
   it(
+    "adds the Target to the saved Plan, naming the revision read",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ targets_get: detail, planning_plan: () => ({ targets: ["t-other"], revision: 2, updatedAt: "2026-10-29T10:00:00Z" }), planning_set_planned: () => ({ targets: ["t-other", "t-m31"], revision: 3, updatedAt: "2026-10-29T10:01:00Z" }) })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: m.targets_add_to_plan() }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m31", planned: true, expectedRevision: 2 }))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers Remove from Plan for a Target already in the saved Plan, and removes it",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ targets_get: detail, planning_plan: () => ({ targets: ["t-m31"], revision: 4, updatedAt: "2026-10-29T10:00:00Z" }), planning_set_planned: () => ({ targets: [], revision: 5, updatedAt: "2026-10-29T10:01:00Z" }) })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: m.targets_remove_from_plan() }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m31", planned: false, expectedRevision: 4 }))
+      expect(screen.queryByRole("button", { name: m.targets_add_to_plan() })).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "turns Favourite off from the toggle beside the title",
     async () => {
       const user = userEvent.setup()

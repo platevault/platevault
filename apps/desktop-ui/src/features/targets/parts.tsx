@@ -1,11 +1,11 @@
 /**
- * Pieces the Targets list and a Target page share: the Favourite action,
+ * Pieces the Targets list and a Target page share: the Favourite and Plan actions,
  * a gated part's unavailable state, a planning value the library could not
  * compute, and one window as the library computed it.
  */
 import type { QueryClient } from "@tanstack/react-query"
-import { Star } from "lucide-react"
-import { failureOf, library, type ObservingWindow_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
+import { CalendarClock, Star } from "lucide-react"
+import { failureOf, library, type ObservingWindow_Serialize, type PlanningUnknownReason, type PlanRecord, type Recommendation } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { Notice, UnknownValue } from "@/components/app/feedback"
@@ -30,6 +30,22 @@ export function favouriteAction(m: Messages, client: QueryClient, targetId: stri
     label: favourite ? m.targets_favourite_remove() : m.targets_favourite_add(),
     icon: Star,
     run: () => targetsWrite(client, () => library.targetsSetFavourite(targetId, !favourite)),
+  }
+}
+
+/**
+ * Add to or Remove from Plan (PLAN-TGT-FR-18): the Plan is one saved set of
+ * Targets, the same on every night. Unavailable while the Plan is unread.
+ */
+export function planAction(m: Messages, client: QueryClient, targetId: string, plan: PlanRecord | undefined): Action {
+  const planned = plan?.targets.includes(targetId) ?? false
+  const label = planned ? m.targets_remove_from_plan() : m.targets_add_to_plan()
+  return {
+    id: planned ? "plan-remove" : "plan-add",
+    label,
+    icon: CalendarClock,
+    run: () => targetsWrite(client, () => library.planningSetPlanned(targetId, !planned, plan?.revision ?? 0)),
+    unavailable: plan ? undefined : { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] },
   }
 }
 

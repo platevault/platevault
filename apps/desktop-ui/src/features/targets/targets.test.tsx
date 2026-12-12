@@ -267,6 +267,20 @@ describe("Targets list", () => {
   )
 
   it(
+    "adds a row's Target to the saved Plan from its row menu",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({ planning_target_rows: () => targetsPage([row(M31)]), planning_plan: () => ({ targets: [], revision: 1, updatedAt: null }), planning_set_planned: () => ({ targets: ["t-m31"], revision: 2, updatedAt: "2026-10-29T10:01:00Z" }) })
+      renderAt("/targets")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      fireEvent.contextMenu(within(await within(table).findByRole("row", { name: /M 31/ })).getByRole("rowheader"))
+      await user.click(await screen.findByRole("menuitem", { name: m.targets_add_to_plan() }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m31", planned: true, expectedRevision: 1 }))
+    },
+    TEST_MS,
+  )
+
+  it(
     "says nothing is planned yet, and offers no export or notifications, when no Target is Planned",
     async () => {
       const lib = host({ planning_target_rows: () => targetsPage([row(M31)]), planning_review_plan_calendar_export: () => planReview([], []) })
