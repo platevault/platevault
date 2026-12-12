@@ -122,6 +122,8 @@ export function LibraryCriteria() {
   }
 
   function restore() {
+    // Drafts present at the click; typing after it survives the reset.
+    const before = drafts;
     return enqueue(async () => {
       const cur = storedRef.current;
       if (cur === null) return;
@@ -135,7 +137,11 @@ export function LibraryCriteria() {
         await load(true);
         throw e;
       }
-      setDrafts({});
+      setDrafts((prev) =>
+        Object.fromEntries(
+          Object.entries(prev).filter(([k, v]) => before[k] !== v),
+        ),
+      );
     });
   }
 

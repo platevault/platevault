@@ -115,6 +115,35 @@ describe('PlannerSettings — moon avoidance (spec 047 T015)', () => {
       keys: ['plannerMoonAvoidance'],
     });
   });
+
+  it('keeps typing made after a slow save started', async () => {
+    let release: (v: unknown) => void = () => {};
+    settingsUpdate.mockImplementationOnce(
+      () => new Promise((r) => (release = r)),
+    );
+    render(<PlannerSettings />);
+    const input = screen.getByTestId('guidance-distance-Ha');
+    fireEvent.change(input, { target: { value: '90' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: '95' } });
+    release(null);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(input).toHaveValue(95);
+  });
+
+  it('keeps typing made after a slow restore started', async () => {
+    let release: (v: unknown) => void = () => {};
+    settingsRestoreDefaults.mockImplementationOnce(
+      () => new Promise((r) => (release = r)),
+    );
+    render(<PlannerSettings />);
+    const input = screen.getByTestId('guidance-distance-Ha');
+    fireEvent.click(screen.getByText('Restore defaults'));
+    fireEvent.change(input, { target: { value: '95' } });
+    release({ restored: ['plannerMoonAvoidance'] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(input).toHaveValue(95);
+  });
 });
 
 describe('PlannerSettings — usable altitude threshold (#823)', () => {

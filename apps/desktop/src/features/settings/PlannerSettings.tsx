@@ -150,7 +150,9 @@ function MoonAvoidanceSettings() {
         ...params,
         [band]: { ...params[band], [field]: clamped },
       });
+      // Keep newer typing made while the save was in flight.
       setDrafts((prev) => {
+        if (prev[key] !== raw) return prev;
         const next = { ...prev };
         delete next[key];
         return next;
@@ -171,8 +173,13 @@ function MoonAvoidanceSettings() {
       action={
         <RestoreDefaultsBtn
           onRestore={async () => {
+            const before = drafts;
             await restoreGuidanceDefaults();
-            setDrafts({});
+            setDrafts((prev) =>
+              Object.fromEntries(
+                Object.entries(prev).filter(([k, v]) => before[k] !== v),
+              ),
+            );
           }}
           scopeLabel={m.settings_planner_moon_avoidance_restore_scope()}
         />

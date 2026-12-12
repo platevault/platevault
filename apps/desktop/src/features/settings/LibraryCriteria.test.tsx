@@ -122,6 +122,20 @@ describe('LibraryCriteria', () => {
     expect(reset).toHaveBeenCalledWith(3);
   });
 
+  it('keeps typing made after a slow restore started', async () => {
+    let release: (v: unknown) => void = () => {};
+    reset.mockImplementationOnce(() => new Promise((r) => (release = r)));
+    render(<LibraryCriteria />);
+    const input = await screen.findByTestId('criteria-minAltitudeDeg');
+    fireEvent.change(input, { target: { value: '55' } });
+    fireEvent.click(screen.getByTestId('restore-defaults-btn'));
+    await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
+    fireEvent.change(input, { target: { value: '45' } });
+    release(stored(6, 20));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(input).toHaveValue(45);
+  });
+
   it('serializes two quick edits against the returned revision', async () => {
     let release: (v: unknown) => void = () => {};
     save
