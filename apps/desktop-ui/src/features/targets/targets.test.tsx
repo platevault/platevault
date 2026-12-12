@@ -230,6 +230,72 @@ describe("Targets list", () => {
   )
 
   it(
+    "shows a bundled catalogue match for a search My targets lacks, without Search online",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: (args: Record<string, unknown>) => ((args.query as { text?: string | null }).text ? targetsPage([]) : targetsPage([row(M31)])),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: false, matchedAlias: null }], simbad: { state: "off" } }),
+      })
+      renderAt("/targets")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "M33")
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "M33" }) })
+      expect(await within(table).findByText("M 33")).toBeInTheDocument()
+      expect(screen.queryByText(m.targets_none_suitable())).toBeNull()
+      expect(lib.sent("targets_search")).toHaveLength(1)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "lists the bundled catalogue match beside a saved match, labelled with its source, without Search online",
+    async () => {
+      const user = userEvent.setup()
+      host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        targets_search: () => ({
+          results: [
+            { target: M31, source: "my_targets", inMyTargets: true, matchedAlias: null },
+            { target: candidate("t-m31-cat", "M 31 (catalogue)"), source: "catalogue", inMyTargets: false, matchedAlias: null },
+          ],
+          simbad: { state: "off" },
+        }),
+      })
+      renderAt("/targets")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "M31")
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "M31" }) })
+      const catalogueRow = (await within(table).findByText("M 31 (catalogue)")).closest("tr")!
+      expect(within(catalogueRow as HTMLElement).getByText("Bundled catalogue")).toBeInTheDocument()
+      const savedRow = within(table).getByText("M 31").closest("tr")!
+      expect(within(savedRow as HTMLElement).getByText("My targets")).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the search open after adding a catalogue result and shows that row as saved",
+    async () => {
+      const user = userEvent.setup()
+      let added = false
+      host({
+        planning_target_rows: () => targetsPage(added ? [row(M31), row(M33)] : [row(M31)]),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: added, matchedAlias: null }], simbad: { state: "off" } }),
+        targets_search_result_action: (args) => {
+          added = true
+          return { action: "added", target: { candidate: (args.result as { target: typeof M33 }).target, decisionRevision: 1 } }
+        },
+      })
+      renderAt("/targets")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "M33")
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "M33" }) })
+      await user.click(await within(table).findByText("M 33"))
+      await waitFor(() => expect(within(screen.getByRole("table", { name: m.targets_caption_search({ query: "M33" }) }).querySelector("tbody") as HTMLElement).getByRole("img", { name: m.targets_in_my_targets() })).toBeInTheDocument())
+      expect(screen.getByRole("searchbox", { name: m.targets_filter_search_label() })).toHaveValue("M33")
+    },
+    TEST_MS,
+  )
+
+  it(
     "adds a catalogue result as a favourite with the search still open, and opens a result already in My targets",
     async () => {
       const user = userEvent.setup()
@@ -930,19 +996,23 @@ describe("Targets filter bar", () => {
   )
 
   it(
-    "sends the search to the library, which finds a match past the first page, and counts every match",
+    "sends the search to the library and the catalogues, which finds a match past the first page, and counts every match",
     async () => {
       const user = userEvent.setup()
       // 1,001 rows: the only NGC 7000 is the last, past the 1,000-row page.
-      const lib = host({ planning_target_rows: library((q) => (q.text ? targetsPage([row(NGC7000)]) : targetsPage([row(M31)], { total: 1001 }))) })
+      const lib = host({
+        planning_target_rows: library((q) => (q.text ? targetsPage([row(NGC7000)]) : targetsPage([row(M31)], { total: 1001 }))),
+        targets_search: (args: Record<string, unknown>) => ({ results: args.text === "ngc7000" ? [{ target: NGC7000, source: "my_targets", inMyTargets: true, matchedAlias: null }] : [], simbad: { state: "off" } }),
+      })
       renderAt("/targets")
       expect(await listed()).toEqual(["M 31"])
       await user.type(within(await bar()).getByRole("searchbox"), "ngc7000")
-      await waitFor(async () => expect(await listed()).toEqual(["NGC 7000"]))
-      expect(sentQuery(lib)).toMatchObject({ text: "ngc7000", criteria: null })
+      const table = await screen.findByRole("table", { name: m.targets_caption_search({ query: "ngc7000" }) })
+      expect(await within(table).findByText("NGC 7000")).toBeInTheDocument()
       expect(within(await bar()).getByText(count(1))).toBeInTheDocument()
-      // The bar's search filters the list; it asks for no online lookup.
-      expect(lib.sent("targets_search")).toEqual([])
+      // The bar's search reads the library and the bundled catalogues; it asks for no online lookup.
+      expect(lib.sent("targets_search")).toHaveLength(1)
+      expect(lib.sent("targets_search")[0]?.args).toMatchObject({ text: "ngc7000" })
       await user.click(within(await bar()).getByRole("button", { name: m.filters_clear() }))
       await waitFor(async () => expect(await listed()).toEqual(["M 31"]))
       expect(sentQuery(lib)).toMatchObject({ text: null })
@@ -1059,7 +1129,8 @@ describe("Targets filter bar", () => {
       host({ planning_target_rows: library((q) => (q.text ? targetsPage([]) : three())) })
       renderAt("/targets")
       await listed()
-      await user.type(within(await bar()).getByRole("searchbox"), "zz")
+      await user.type(within(await bar()).getByRole("searchbox"), "z")
+      // One character is below the catalogue search's minimum, so the list itself says nothing matched.
       expect(await screen.findByText(m.targets_none_suitable())).toBeInTheDocument()
       expect(within(await bar()).getByText(count(0))).toBeInTheDocument()
       const clears = screen.getAllByRole("button", { name: m.filters_clear() })
