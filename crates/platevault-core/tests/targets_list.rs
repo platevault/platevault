@@ -155,6 +155,19 @@ async fn store_criteria(library: &Library, criteria: PlanCriteria) {
     library.save_home_criteria(current, &home).await.unwrap();
 }
 
+/// The library criteria's Moon curves, which grade every band (D-W175).
+async fn library_moon(library: &Library) -> MoonAvoidance {
+    library.catalog().library_plan_criteria().await.unwrap().criteria.moon
+}
+
+/// Save `moon` as the library criteria's Moon curves.
+async fn save_moon(library: &Library, moon: &MoonAvoidance) {
+    let catalog = library.catalog();
+    let mut saved = catalog.library_plan_criteria().await.unwrap();
+    saved.criteria.moon = *moon;
+    catalog.save_library_plan_criteria(saved.revision, &saved.criteria).await.unwrap();
+}
+
 fn query(show: TargetsShow, site: Option<Uuid>, night: Date) -> TargetsQuery {
     TargetsQuery {
         show,
@@ -469,14 +482,14 @@ async fn suitable_filters_keep_suited_rows_by_clear_time() {
     mine(&library, "Unplaced", None).await;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     // Under a curve asking 180° no band suits; one asking nothing suits.
-    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let mut moon = library_moon(&library).await;
     let never = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
     for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii] {
-        settings.moon_avoidance.set(band, never);
+        moon.set(band, never);
     }
     let always = MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 };
-    settings.moon_avoidance.set(Band::Oiii, always);
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    moon.set(Band::Oiii, always);
+    save_moon(&library, &moon).await;
 
     let mut request = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
     let all = library.target_rows(&request).await.unwrap();
@@ -775,7 +788,7 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let southern = mine(&library, "Southern", Some((84.0, -69.0))).await.candidate.id;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
-    let avoidance = library.workflow_settings().await.unwrap().settings.moon_avoidance;
+    let avoidance = library_moon(&library).await;
 
     // A moonless autumn night: Andromeda is up, the southern Target never clears 30°.
     let night = date!(2026 - 10 - 10);
@@ -867,12 +880,12 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
     mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let mut moon = library_moon(&library).await;
     let ha = MoonAvoidanceCurve { distance_deg: 30.0, width_days: 7.0 };
     let lum = MoonAvoidanceCurve { distance_deg: 90.0, width_days: 7.0 };
-    settings.moon_avoidance.set(Band::Ha, ha);
-    settings.moon_avoidance.set(Band::L, lum);
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    moon.set(Band::Ha, ha);
+    moon.set(Band::L, lum);
+    save_moon(&library, &moon).await;
     let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
     let page = library.target_rows(&full).await.unwrap();
     let age = page.moon.as_ref().unwrap().age_days;
@@ -890,8 +903,8 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
 }
 
 /// astro_plan-9vpwc: the page's required separations and its band grades take
-/// the saved library Moon curves, as Tonight does, not the workflow settings'
-/// copy: a library-only save moves them.
+/// the saved library Moon curves, as Tonight does: a library save moves them
+/// and leaves the workflow settings as they were.
 #[tokio::test]
 async fn page_takes_the_saved_library_moon_curves() {
     let temp = tempfile::tempdir().unwrap();
@@ -975,7 +988,7 @@ async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
 
 /// PLAN-FR-02, PLAN-TGT-FR-06 (D-W88): each band of the Filters strip is
 /// graded under its own saved Moon-avoidance curve, saved through the
-/// library's revision-checked workflow settings.
+/// library's revision-checked planning criteria (D-W175).
 #[tokio::test]
 async fn bands_are_graded_under_the_saved_moon_avoidance_curves() {
     let temp = tempfile::tempdir().unwrap();
@@ -1000,28 +1013,25 @@ async fn bands_are_graded_under_the_saved_moon_avoidance_curves() {
         row.bands.iter().filter(|state| state.suits()).map(|state| state.band).collect()
     };
 
-    let record = library.workflow_settings().await.unwrap();
-    assert_eq!((record.settings.clone(), record.revision), (WorkflowSettings::default(), 0));
-    let mut settings = record.settings;
+    let catalog = library.catalog();
+    let record = catalog.library_plan_criteria().await.unwrap();
+    assert_eq!((record.criteria.moon, record.revision), (MoonAvoidance::default(), 1));
+    let mut values = record.criteria;
     let never = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
     for band in [Band::L, Band::R, Band::G, Band::B, Band::Sii, Band::Oiii] {
-        settings.moon_avoidance.set(band, never);
+        values.moon.set(band, never);
     }
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    let saved = library.save_workflow_settings(0, &settings).await.unwrap();
-    assert_eq!((saved.settings.clone(), saved.revision), (settings.clone(), 1));
+    values.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    let saved = catalog.save_library_plan_criteria(1, &values).await.unwrap();
+    assert_eq!((saved.criteria, saved.revision), (values, 2));
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha]);
 
-    settings.moon_avoidance.set(Band::Ha, never);
-    settings
-        .moon_avoidance
-        .set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    let stale = library.save_workflow_settings(0, &settings).await.unwrap_err();
-    assert!(matches!(stale, LibraryError::Conflict { current: 1, .. }), "{stale:?}");
+    values.moon.set(Band::Ha, never);
+    values.moon.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    let stale = catalog.save_library_plan_criteria(1, &values).await.unwrap_err();
+    assert!(matches!(stale, LibraryError::Conflict { current: 2, .. }), "{stale:?}");
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Ha], "stale: unchanged");
-    library.save_workflow_settings(1, &settings).await.unwrap();
+    catalog.save_library_plan_criteria(2, &values).await.unwrap();
     assert_eq!(suited(&library.target_rows(&full).await.unwrap()), [Band::Oiii]);
 }
 
@@ -1039,7 +1049,7 @@ async fn band_grades_and_clear_minutes_follow_the_plan_area_under_each_curve() {
     let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
     let stored = criteria(MoonCriterion::MinSeparation { min_separation_deg: 20.0 });
     store_criteria(&library, stored).await;
-    let avoidance = library.workflow_settings().await.unwrap().settings.moon_avoidance;
+    let avoidance = library_moon(&library).await;
     let site_record = library.catalog().site(backyard).await.unwrap();
     let mut grades = Vec::new();
     for night in [date!(2026 - 10 - 10), date!(2026 - 10 - 18), date!(2026 - 10 - 25)] {
@@ -1394,16 +1404,12 @@ async fn plan_area_windows_and_img_time_take_the_band_curves() {
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let mut moon = library_moon(&library).await;
     for band in [Band::L, Band::R, Band::G, Band::B, Band::Sii, Band::Oiii] {
-        settings
-            .moon_avoidance
-            .set(band, MoonAvoidanceCurve { distance_deg: 140.0, width_days: 7.0 });
+        moon.set(band, MoonAvoidanceCurve { distance_deg: 140.0, width_days: 7.0 });
     }
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 4.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 4.0 });
+    save_moon(&library, &moon).await;
     let first = date!(2026 - 10 - 20);
     let page = library.target_rows(&query(TargetsShow::MyTargets, Some(backyard), first)).await;
     let basis = page.unwrap().basis.unwrap();
@@ -1449,11 +1455,9 @@ async fn moon_presets_read_the_band_curve_windows() {
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let stored = criteria(MoonCriterion::BelowHorizon);
     store_criteria(&library, stored).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut moon = library_moon(&library).await;
+    moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    save_moon(&library, &moon).await;
     let mut found = false;
     for night in [date!(2026 - 10 - 24), date!(2026 - 10 - 25), date!(2026 - 10 - 26)] {
         // Visible only while the Moon is up: no window with the Moon below
@@ -1510,11 +1514,9 @@ async fn moon_up_andromeda(database: &Path) -> (Arc<Library>, Uuid, Uuid, PlanCr
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     let stored = criteria(MoonCriterion::BelowHorizon);
     store_criteria(&library, stored).await;
-    let mut settings = library.workflow_settings().await.unwrap().settings;
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut moon = library_moon(&library).await;
+    moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    save_moon(&library, &moon).await;
     (library, backyard, andromeda, stored)
 }
 

@@ -379,38 +379,6 @@ fn library_values(row: &SqliteRow) -> Result<PlanCriteriaValues> {
     Ok(criteria)
 }
 
-/// Carry an accepted edit of the workflow settings' Moon curves into the
-/// library criteria, in the caller's write transaction, until the Settings
-/// writer retires: each band whose curve changed from `before` to `after`
-/// replaces the library's, other bands keep theirs, and the library
-/// revision moves. Nothing changes when no band changed.
-///
-/// # Errors
-/// `PersistenceFailure` for an unreadable catalog, or, when a band changed,
-/// a missing library row or a recorded one that is not valid (repair it
-/// through the library criteria first), so the caller's transaction rolls
-/// back the Settings edit too.
-pub async fn sync_workflow_moon(
-    conn: &mut SqliteConnection,
-    before: &MoonAvoidance,
-    after: &MoonAvoidance,
-) -> Result<()> {
-    let changed: Vec<Band> = BANDS
-        .iter()
-        .map(|(band, _)| *band)
-        .filter(|band| before.curve(*band) != after.curve(*band))
-        .collect();
-    if changed.is_empty() {
-        return Ok(());
-    }
-    let mut library = read_library(conn).await?;
-    for band in changed {
-        library.criteria.moon.set(band, after.curve(band));
-    }
-    write_library(conn, &library.criteria, library.revision + 1).await?;
-    Ok(())
-}
-
 async fn override_revision(conn: &mut SqliteConnection, project: Uuid) -> Result<Revision> {
     let value: Option<i64> = sqlx::query_scalar(
         "SELECT revision FROM project_plan_criteria_override WHERE project_id = ?1",

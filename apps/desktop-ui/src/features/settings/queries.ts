@@ -71,6 +71,7 @@ export const scanHistoryQuery = (locationId: string) => ({
 export const rigsQuery = () => libraryQuery("libraryListRigFilters")
 export const camerasQuery = () => libraryQuery("libraryListCameras")
 export const workflowQuery = () => libraryQuery("workflowSettingsGet")
+export const libraryCriteriaQuery = () => libraryQuery("planningLibraryCriteria")
 export const namingQuery = () => libraryQuery("namingGet")
 export const lookupQuery = () => libraryQuery("lookupProviderGet")
 export const sitesQuery = () => libraryQuery("planningListSites")

@@ -5,10 +5,11 @@
 //! LIB-FR-04, CAL-FR-15/20/21, J36 S8, PLAN-FR-02): the owner-approved
 //! starting values for the same framing, mosaic panels, flat rotation and
 //! age, the dark and bias age window, the group keyword names, the input
-//! mode, whether raw calibration frames are kept, the old-master badge age,
-//! the Moon-avoidance curve of each band and the low-space share of a
-//! Location's volume (PRJ-FR-17). All are adjustable in Settings; a catalog
-//! that records none reads these defaults.
+//! mode, whether raw calibration frames are kept, the old-master badge age
+//! and the low-space share of a Location's volume (PRJ-FR-17). All are
+//! adjustable in Settings; a catalog that records none reads these defaults.
+//! The Moon-avoidance curve types are here too; the library's planning
+//! criteria hold the curves (D-W175).
 
 use serde::{Deserialize, Serialize};
 
@@ -414,7 +415,6 @@ pub struct WorkflowSettings {
     /// The input mode a new Project starts with.
     pub view_mode: ViewMode,
     pub calibration: CalibrationSettings,
-    pub moon_avoidance: MoonAvoidance,
     /// The Settings › Locations storage values. A catalog row saved before
     /// they existed reads them as the defaults rather than being refused.
     #[serde(default)]
@@ -428,7 +428,6 @@ impl WorkflowSettings {
         self.framing.validate().map_err(|error| error.within_field("framing"))?;
         self.flats.validate().map_err(|error| error.within_field("flats"))?;
         self.calibration.validate().map_err(|error| error.within_field("calibration"))?;
-        self.moon_avoidance.validate().map_err(|error| error.within_field("moonAvoidance"))?;
         self.storage.validate().map_err(|error| error.within_field("storage"))
     }
 }

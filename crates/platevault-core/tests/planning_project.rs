@@ -147,11 +147,9 @@ async fn project_planning_lists_only_its_subjects() {
         bands: vec![Band::Ha],
     };
     library.save_rig_filters(esprit, &[ha], 0).await.unwrap();
-    let mut settings = library.workflow_settings().await.unwrap().settings;
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 120.0, width_days: 10.0 });
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut saved = library.catalog().library_plan_criteria().await.unwrap();
+    saved.criteria.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 120.0, width_days: 10.0 });
+    library.catalog().save_library_plan_criteria(saved.revision, &saved.criteria).await.unwrap();
     let planning =
         library.project_planning(&planning_query(summer.id, Some(backyard))).await.unwrap();
     assert_eq!((planning.project_id, planning.revision), (summer.id, summer.revision));

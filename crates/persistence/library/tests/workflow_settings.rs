@@ -2,17 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The library's workflow settings in the catalog (D-W114; 064 LIB-FR-04,
-//! 065 PRJ-FR-17/31, 068 CAL-FR-15/20/21, J36 S8, 072 PLAN-FR-02): the
+//! 065 PRJ-FR-17/31, 068 CAL-FR-15/20/21, J36 S8): the
 //! defaults at revision 0, a revision-checked save of non-defaults that reads
 //! back whole, a stale save refused naming the settings, an invalid one
-//! refused naming its field with nothing stored, per-band Moon-avoidance
-//! curves kept per band, and a row saved before the low-space share existed
-//! read with the default share.
+//! refused naming its field with nothing stored, and a row saved before the
+//! low-space share existed read with the default share.
 
 use persistence_library::{Catalog, WORKFLOW_SETTINGS_ID};
 use platevault_model::{
-    Band, CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, LibraryError, LibraryErrorCode,
-    MoonAvoidanceCurve, Revision, StorageSettings, ViewMode, WorkflowSettings,
+    CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, LibraryError, LibraryErrorCode,
+    Revision, StorageSettings, ViewMode, WorkflowSettings,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -82,12 +81,6 @@ async fn an_invalid_setting_is_refused_naming_its_field_and_nothing_is_stored() 
     let (_dir, catalog) = catalog().await;
     let mut zero_days = changed();
     zero_days.calibration.old_master_after_days = 0;
-    let mut far = changed();
-    far.moon_avoidance.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 200.0, width_days: 7.0 });
-    let mut narrow = changed();
-    narrow
-        .moon_avoidance
-        .set(Band::Sii, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 0.0 });
     let mut inverted = changed();
     inverted.flats.fine_within_deg = 9.0;
     let mut turned = changed();
@@ -98,8 +91,6 @@ async fn an_invalid_setting_is_refused_naming_its_field_and_nothing_is_stored() 
     never.storage.low_space_percent = 0;
     for (invalid, field) in [
         (zero_days, "calibration.oldMasterAfterDays"),
-        (far, "moonAvoidance.Ha.distanceDeg"),
-        (narrow, "moonAvoidance.SII.widthDays"),
         (inverted, "flats.fineWithinDeg"),
         // The split limits are flattened into the framing margins on the wire.
         (turned, "framing.maxRotationDeg"),
@@ -113,27 +104,6 @@ async fn an_invalid_setting_is_refused_naming_its_field_and_nothing_is_stored() 
     }
     let revision: Revision = catalog.workflow_settings().await.unwrap().1;
     assert_eq!(revision, 0, "no refused save is recorded");
-}
-
-#[tokio::test]
-async fn moon_avoidance_curves_are_saved_per_band() {
-    let (_dir, catalog) = catalog().await;
-    let mut settings = WorkflowSettings::default();
-    let tight = MoonAvoidanceCurve { distance_deg: 25.0, width_days: 3.5 };
-    let wide = MoonAvoidanceCurve { distance_deg: 150.0, width_days: 20.0 };
-    settings.moon_avoidance.set(Band::Oiii, tight);
-    settings.moon_avoidance.set(Band::L, wide);
-    let revision = catalog.save_workflow_settings(0, &settings).await.unwrap();
-
-    let (saved, at) = catalog.workflow_settings().await.unwrap();
-    assert_eq!(at, revision);
-    let curves = &saved.moon_avoidance;
-    assert_eq!(curves.curve(Band::Oiii), tight);
-    assert_eq!(curves.curve(Band::L), wide);
-    let defaults = WorkflowSettings::default().moon_avoidance;
-    for band in [Band::R, Band::G, Band::B, Band::Ha, Band::Sii] {
-        assert_eq!(curves.curve(band), defaults.curve(band), "{band:?} keeps its default");
-    }
 }
 
 #[tokio::test]

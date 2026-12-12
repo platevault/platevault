@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { MoonAvoidance } from "@/api/ipc"
-import { curveInvalid, firstInvalidIndex, invalidCells, MOON_BANDS } from "./moon-curve"
+import { curveInvalid, firstInvalidIndex, invalidCells, MOON_BANDS, type MoonAvoidance } from "./moon-curve"
 
 const ok = { distanceDeg: 90, widthDays: 7 }
 const all = (patch: Partial<MoonAvoidance> = {}): MoonAvoidance => ({ L: ok, R: ok, G: ok, B: ok, Ha: ok, SII: ok, OIII: ok, ...patch })
