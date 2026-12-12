@@ -65,4 +65,22 @@ describe("CalibrationDiagram", () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: m.verb_retry() }))
     expect(onRetry).toHaveBeenCalledOnce()
   })
+
+  it("reads No flats in the flat cell of a night set to No flats (CAL-AC-28)", async () => {
+    const noBias = DIAGRAM_GROUPS[0]!.nights[0]!.lights[0]!.calibration.find((cell) => cell.kind === "bias")!
+    expect(noBias.choice.state).toBe("none")
+    const target = DIAGRAM_ONE_GROUP[0]!.nights[0]!
+    const groups = DIAGRAM_ONE_GROUP.map((group) => ({
+      ...group,
+      nights: group.nights.map((night) =>
+        night.folder !== target.folder
+          ? night
+          : { ...night, lights: night.lights.map((set) => ({ ...set, calibration: set.calibration.map((cell) => (cell.kind === "flat" ? { ...noBias, kind: "flat" as const } : cell)) })) },
+      ),
+    }))
+    const { container } = inRouter(<CalibrationDiagram groups={groups} />)
+    await screen.findByRole("heading", { level: 3, name: "FRA400 / ASI2600MM" })
+    const flat = container.querySelector<HTMLElement>(`[data-diagram-night="${target.folder}"] [data-diagram-kind="flat"]`)!
+    expect(within(flat).getByText(m.calibration_no_flats())).toBeInTheDocument()
+  })
 })
