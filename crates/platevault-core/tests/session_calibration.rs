@@ -681,12 +681,12 @@ async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pi
     assert_eq!(files(), bytes, "no calibration file changes");
 }
 
-/// J11 S6 upgrade: a version 33 catalog whose calibration history has no
-/// actor column (PR #2354 at 330d9a752) opens at the current version. Each
-/// saved row keeps its sequence and pins and reads as "legacy"; the next
-/// removal is recorded as the user's.
+/// J11 S6 upgrade: a catalog whose calibration history has no actor column
+/// (PR #2354 at 330d9a752, stepped to version 36) opens at the current
+/// version. Each saved row keeps its sequence and pins and reads as "legacy";
+/// the next removal is recorded once, as the user's.
 #[tokio::test]
-async fn a_version_33_history_gains_the_actor_and_keeps_each_saved_row() {
+async fn a_version_36_history_gains_the_actor_and_keeps_each_saved_row() {
     use sqlx::Connection as _;
     let world = world(false).await;
     let mut calibration = calibration();
@@ -703,15 +703,16 @@ async fn a_version_33_history_gains_the_actor_and_keeps_each_saved_row() {
         .await
         .unwrap();
 
-    // Back to the version 33 shape: no actor column, and the trigger that
-    // wrote each pin change without one.
+    // Back to that shape: no actor column, and the trigger that wrote each
+    // pin change without one.
     let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
         &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
     )
     .await
     .unwrap();
     sqlx::raw_sql(
-        "ALTER TABLE session_calibration_history DROP COLUMN actor; \
+        "DROP TRIGGER session_calibration_kinds_history_actor; \
+         ALTER TABLE session_calibration_history DROP COLUMN actor; \
          CREATE TRIGGER session_calibration_kinds_history \
          AFTER UPDATE OF pin ON session_calibration_kinds \
          WHEN NEW.pin IS NOT OLD.pin \
@@ -720,7 +721,7 @@ async fn a_version_33_history_gains_the_actor_and_keeps_each_saved_row() {
              (session_id, kind, before_pin, after_pin, recorded_at) \
              VALUES (NEW.session_id, NEW.kind, OLD.pin, NEW.pin, NEW.decided_at); \
          END; \
-         UPDATE catalog_meta SET value = 33 WHERE key = 'schema_version';",
+         UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version';",
     )
     .execute(&mut conn)
     .await
@@ -733,7 +734,7 @@ async fn a_version_33_history_gains_the_actor_and_keeps_each_saved_row() {
     .fetch_all(&mut conn)
     .await
     .unwrap();
-    assert!(!saved.is_empty(), "the version 33 catalog has saved history");
+    assert!(!saved.is_empty(), "the old catalog has saved history");
     conn.close().await.unwrap();
 
     persistence_library::Catalog::open(&world.db).await.unwrap().close().await.unwrap();
@@ -780,6 +781,70 @@ async fn a_version_33_history_gains_the_actor_and_keeps_each_saved_row() {
     assert_eq!((last.1.as_str(), last.4.as_str()), ("dark", "user"), "the removal is the user's");
     let after: PinState = serde_json::from_str(&last.3).unwrap();
     assert_eq!(after, PinState::Unresolved);
+}
+
+/// J11 S6: every pin change writes exactly one history row, whoever makes it:
+/// matching is "system", a removal the user asked for is "user", and a change
+/// made straight in SQL, past the catalog's write path, is "unknown".
+#[tokio::test]
+async fn every_pin_change_writes_one_history_row_with_its_actor() {
+    use sqlx::Connection as _;
+    let world = world(false).await;
+    let mut calibration = calibration();
+    calibration.extend(frames(&CLOSER_DARKS, "DARK", None, 300.0, "2026-09-30"));
+    world.ingest(true, &calibration).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let matched = actors(&world, light, InputKind::Dark).await;
+    assert_eq!(matched, ["system"], "matching pinned the dark once");
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    // The pinned row as matching left it, put back in SQL below.
+    let pinned: (String, Option<String>, Option<String>, Option<i64>, String) = sqlx::query_as(
+        "SELECT state, input_session_id, input_master_id, input_revision, pin \
+         FROM session_calibration_kinds WHERE session_id = ?1 AND kind = 'dark'",
+    )
+    .bind(light.to_string())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let seen = world.status().await.calibration;
+    world.catalog().unassign_calibration(light, InputKind::Dark, seen.generation).await.unwrap();
+    assert_eq!(actors(&world, light, InputKind::Dark).await, ["system", "user"]);
+
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    let changed = sqlx::query(
+        "UPDATE session_calibration_kinds SET state = ?2, input_session_id = ?3, \
+         input_master_id = ?4, input_revision = ?5, pin = ?6 \
+         WHERE session_id = ?1 AND kind = 'dark'",
+    )
+    .bind(light.to_string())
+    .bind(&pinned.0)
+    .bind(&pinned.1)
+    .bind(&pinned.2)
+    .bind(pinned.3)
+    .bind(&pinned.4)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    conn.close().await.unwrap();
+    assert_eq!(
+        actors(&world, light, InputKind::Dark).await,
+        ["system", "user", "unknown"],
+        "the direct change is recorded once, its actor unknown"
+    );
 }
 
 #[tokio::test]
@@ -1655,6 +1720,10 @@ async fn a_version_needs_known_settings_and_one_camera() {
         alias: Some("Second rig".into()),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let mut first = world.catalog().cameras().await.unwrap().remove(0);
