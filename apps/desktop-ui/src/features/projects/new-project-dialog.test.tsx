@@ -82,7 +82,7 @@ const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retr
 const ONLINE: LookupSettingsRecord = { settings: { online: true, provider: "sesame" }, revision: 0 }
 
 /** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), the `lookup` setting, and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord } = {}) {
+function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE, createFails = false }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord; createFails?: boolean } = {}) {
   const created: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_equipment") return rigs()
@@ -91,6 +91,7 @@ function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplat
     if (command === "lookup_provider_get") return lookup
     if (command === "project_create") {
       created.push(args)
+      if (createFails) throw UNSAVED
       return { id: "p-new", name: "Cygnus HOO", revision: 4 }
     }
     return null
@@ -140,6 +141,19 @@ describe("New Project", () => {
     await user.click(createButton())
     await waitFor(() => expect(handed).toEqual([["p-new", 4, "Cygnus HOO"]]))
     expect(created).toHaveLength(1)
+    expect(router.state.location.pathname).toBe("/")
+  })
+
+  it("a failed create leaves the sheet open and hands nothing to onCreated", async () => {
+    const created = host(undefined, undefined, { createFails: true })
+    const handed: unknown[] = []
+    const { user, router } = renderDialog({ onCreated: (...args) => handed.push(args) })
+    await readySheet(user)
+    await user.click(createButton())
+    await waitFor(() => expect(created).toHaveLength(1))
+    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: new RegExp(m.newproject_field_name()) })).toBeInTheDocument()
+    expect(handed).toEqual([])
     expect(router.state.location.pathname).toBe("/")
   })
 
