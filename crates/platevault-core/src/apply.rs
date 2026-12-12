@@ -2395,7 +2395,9 @@ impl Run<'_> {
         inputs: &ApplyInputs,
         manifest: &ViewManifest,
     ) -> Result<(), LibraryError> {
-        let sets = plan::siril_sets(&inputs.basis, &inputs.metadata, Some(manifest))
+        // The build laid its darks out over the View it replaced, now the
+        // previous one; the same input gives the same folders and links.
+        let sets = plan::siril_sets(&inputs.basis, &inputs.metadata, inputs.previous.as_ref())
             .map_err(|blocker| refusal(&[blocker]))?;
         let view: Vec<(PathBuf, crate::EntrySource)> = manifest
             .entries

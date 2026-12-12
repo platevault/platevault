@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use super::plan::SirilSet;
+use super::plan::{SirilLink, SirilSet};
 use crate::layout::{PROCESSING_FOLDER, VIEW_FOLDER};
 use crate::EntrySource;
 
@@ -107,6 +107,13 @@ pub(super) fn input(source: &EntrySource) -> Option<Uuid> {
     }
 }
 
+/// Whether `link` takes the View file `file`, which places `source`.
+pub(super) fn takes(link: &SirilLink, file: &Path, source: &EntrySource) -> bool {
+    file.parent() == Some(link.folder.as_path())
+        && link.input.is_none_or(|id| input(source) == Some(id))
+        && link.files.as_ref().is_none_or(|files| files.contains(source))
+}
+
 /// The links `set` takes, by Siril folder: link name to View file.
 fn wanted(
     set: &SirilSet,
@@ -115,9 +122,7 @@ fn wanted(
     let mut all: BTreeMap<&'static str, BTreeMap<OsString, PathBuf>> = BTreeMap::new();
     for link in &set.links {
         for (file, source) in view {
-            if file.parent() != Some(link.folder.as_path())
-                || link.input.is_some_and(|id| input(source) != Some(id))
-            {
+            if !takes(link, file, source) {
                 continue;
             }
             let Some(name) = file.file_name() else { continue };
@@ -213,7 +218,12 @@ mod tests {
             name: name.into(),
             links: links
                 .iter()
-                .map(|(kind, folder)| SirilLink { kind, folder: folder.into(), input: None })
+                .map(|(kind, folder)| SirilLink {
+                    kind,
+                    folder: folder.into(),
+                    input: None,
+                    files: None,
+                })
                 .collect(),
         }
     }

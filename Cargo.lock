@@ -4922,6 +4922,7 @@ dependencies = [
  "persistence_library",
  "platevault_model",
  "platevault_pixels",
+ "proptest",
  "rustix",
  "safe-filename",
  "schemars 1.2.1",
