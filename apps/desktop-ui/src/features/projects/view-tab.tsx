@@ -160,7 +160,7 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     }
     return (
       <>
-        <Refusal action={m.actions_blocked({ action: m.project_apply() })} reason={failureMessage(m, run.result.failure)} blockers={[]} />
+        <Refusal action={m.view_apply_not_started()} reason={failureMessage(m, run.result.failure)} blockers={[]} />
         <ActionButton action={review} />
         <ActionButton action={dismiss} />
       </>
