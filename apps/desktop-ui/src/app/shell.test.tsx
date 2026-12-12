@@ -11,7 +11,7 @@ import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation, ScanProgressEvent } from "@/api/ipc"
 import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient, libraryKey } from "@/api/query"
@@ -23,6 +23,7 @@ import { commandsSent, reviewHost as createReviewHost, SESSION_ID } from "@/feat
 import { createAppRouter, createShellRouter } from "@/routes"
 import { setSingleKeyShortcuts } from "./preferences"
 import { AppRoot } from "./root"
+import { resetStartupUpdateCheckForTests } from "./shell"
 import { closePanel } from "./ui-state"
 import { m } from "@/lib/i18n"
 
@@ -417,6 +418,69 @@ describe("first-run routing", () => {
     expect(host.calls).toContain("library_setup_state")
     await quiet(() => history.location.pathname)
     expect(history.location.pathname).toBe("/design-system")
+  })
+})
+
+describe("startup update check (J17 S1, astro_plan-iqxyc)", () => {
+  beforeEach(resetStartupUpdateCheckForTests)
+  const PREFERENCES = { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true, automaticUpdateChecks: false, releaseCandidates: true }
+
+  it("asks the host for the startup check once, with the stored update preferences", async () => {
+    const sent: Record<string, unknown>[] = []
+    const host = libraryHost({
+      library_preferences: () => ({ preferences: PREFERENCES, fallbacks: [] }),
+      library_update_check_on_startup: (args) => {
+        sent.push(args)
+        return null
+      },
+    })
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    await waitFor(() => expect(sent).toEqual([{ automatic: false, includeCandidates: true }]))
+    await quiet(() => host.calls.length)
+    expect(sent).toHaveLength(1)
+  })
+
+  it("never asks before setup is finished", async () => {
+    const host = libraryHost({ library_setup_state: () => "not_started", library_preferences: () => ({ preferences: PREFERENCES, fallbacks: [] }) })
+    const history = createMemoryHistory({ initialEntries: ["/"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    await waitFor(() => expect(history.location.pathname).toBe("/setup"))
+    await quiet(() => host.calls.length)
+    expect(host.calls).not.toContain("library_update_check_on_startup")
+  })
+})
+
+describe("in-app update offer (J17 S1, astro_plan-iqxyc)", () => {
+  const AVAILABLE = { phase: "available", version: "0.7.0", body: "Faster scans.", error: null }
+  const INAPP = { version: "0.7.0", channel: "in-app" }
+  const answers = (offer: unknown, over: Record<string, (args: Record<string, unknown>) => unknown> = {}) => ({
+    library_update_status: () => AVAILABLE,
+    library_update_offer: () => offer,
+    ...over,
+  })
+
+  it("shows an in-app offer with its notes outside Settings, and Later dismisses it without installing", async () => {
+    const user = userEvent.setup()
+    const host = libraryHost(answers(INAPP))
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByText(m.updates_available({ version: "0.7.0" }))).toBeInTheDocument()
+    expect(screen.getByText("Faster scans.")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.updates_later_action() }))
+    await waitFor(() => expect(screen.queryByText(m.updates_available({ version: "0.7.0" }))).toBeNull())
+    expect(host.calls).not.toContain("library_update_install_now")
+    expect(host.calls).not.toContain("library_update_install_on_quit")
+  })
+
+  it("shows nothing when a system notification carries the offer", async () => {
+    const host = libraryHost(answers({ version: "0.7.0", channel: "system" }))
+    const history = createMemoryHistory({ initialEntries: ["/design-system"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    await waitFor(() => expect(host.calls).toContain("library_update_offer"))
+    expect(screen.queryByText(m.updates_available({ version: "0.7.0" }))).toBeNull()
   })
 })
 

@@ -45,6 +45,7 @@ import { TargetPage } from "@/features/targets/target"
 import { TargetsPage } from "@/features/targets/targets"
 import { ActivityPage } from "@/features/settings/activity-page"
 import { AboutPage } from "@/features/settings/about-page"
+import { SoftwareUpdatePage } from "@/features/settings/software-update-page"
 import { AppearancePage } from "@/features/settings/appearance-page"
 import { ApplicationsPage } from "@/features/settings/applications-page"
 import { EquipmentPage } from "@/features/settings/equipment-page"
@@ -120,6 +121,7 @@ function settingsPages(appWindow: AnyRoute): AnyRoute {
     section("/targets", TargetLookupPage),
     section("/goal-templates", GoalTemplatesPage),
     section("/applications", ApplicationsPage),
+    section("/updates", SoftwareUpdatePage),
     section("/about", AboutPage),
   ])
 }
