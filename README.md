@@ -122,12 +122,12 @@ installs, and how to check the certificate.
 
 PlateVault sends nothing to the maintainer. It contacts GitHub to check for
 updates, CDS SIMBAD to look up target names, and OpenStreetMap for the
-observing-site map. [Privacy and network access](docs/manual/11-privacy.md)
+observing-site map. [Privacy and network access](docs/manual/22-privacy.md)
 lists what each request sends and how to turn it off or avoid it.
 
 ### Uninstalling
 
-[Uninstalling PlateVault](docs/manual/12-uninstalling.md) covers every package
+[Uninstalling PlateVault](docs/manual/24-uninstalling.md) covers every package
 type and where PlateVault keeps your data.
 
 ## Build from source

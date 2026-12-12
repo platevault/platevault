@@ -23,8 +23,9 @@ impl ExecutorCallbacks for FakeCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -472,8 +473,9 @@ impl ExecutorCallbacks for RetryOnFailureCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -571,8 +573,9 @@ impl ExecutorCallbacks for CancelDuringRetryDrainCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -748,8 +751,9 @@ impl ExecutorCallbacks for ChainedRetryCallbacks {
     fn on_item_start(
         &self,
         _item_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
     }
 
     fn on_item_progress(
@@ -894,4 +898,61 @@ async fn a_retry_accepted_but_not_executed_before_a_cancel_becomes_an_orphan() {
          swept to 'cancelled' with no record that a retry was owed"
     );
     assert!(!retry.push("late"), "a halted run's queue is closed");
+}
+
+/// Callbacks whose item-start journal write always fails.
+#[derive(Default)]
+struct UnsavedStartCallbacks {
+    events: Arc<Mutex<Vec<ItemProgressEvent>>>,
+}
+
+impl ExecutorCallbacks for UnsavedStartCallbacks {
+    fn on_item_start(
+        &self,
+        _item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Err("injected journal failure".to_owned()) })
+    }
+
+    fn on_item_progress(
+        &self,
+        event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        let events = self.events.clone();
+        Box::pin(async move {
+            events.lock().await.push(event);
+        })
+    }
+}
+
+/// An item whose start is not journaled never reaches the disk: the run
+/// pauses before the move, and no outcome is reported for it.
+#[tokio::test]
+async fn an_unsaved_item_start_pauses_before_the_item_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let src = root.join("file.fits");
+    let dst = root.join("dest.fits");
+    std::fs::write(&src, b"data").unwrap();
+
+    let callbacks = UnsavedStartCallbacks::default();
+    let outcome = execute_plan(
+        vec![make_move_item("item-1", &src, &dst)],
+        &callbacks,
+        &CancellationToken::new(),
+        &SkipSet::new(),
+        &RetryQueue::new(),
+    )
+    .await;
+
+    match outcome {
+        ApplyOutcome::Paused { reason, counts } => {
+            assert_eq!(reason, ITEM_START_UNSAVED);
+            assert_eq!((counts.succeeded, counts.failed), (0, 0));
+        }
+        other => panic!("expected Paused, got {other:?}"),
+    }
+    assert!(callbacks.events.lock().await.is_empty(), "no outcome for an item that did not run");
+    assert!(src.exists() && !dst.exists(), "the move must not run");
 }

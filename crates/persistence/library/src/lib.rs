@@ -1415,6 +1415,26 @@ impl Catalog {
         read_session_page(&mut conn, query, || async {}).await
     }
 
+    /// [`Self::list_sessions`] for the Sessions page. Under
+    /// [`SessionFilter::NeedsCalibration`] the drifted pins of the sessions
+    /// that filter would list in `query`'s scope are hashed first, as for the
+    /// queue and its count, so the rows and the count agree whichever loads
+    /// first (LIB-AC-33). Other filters read no calibration and hash nothing.
+    /// `probe` revalidates the live root around each read.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn list_sessions_hashed<P: SourceProbe>(
+        &self,
+        query: &SessionQuery,
+        probe: P,
+    ) -> Result<Vec<SessionSummary>> {
+        if query.filter == Some(SessionFilter::NeedsCalibration) {
+            self.hash_listed_drift(query.include_superseded, query.location_id, probe).await?;
+        }
+        self.list_sessions(query).await
+    }
+
     /// The ids of the sessions [`Self::list_sessions`] returns for `query`, in
     /// the same order, without reading their frames.
     ///
@@ -7722,6 +7742,35 @@ fn hash_contained(
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// SHA-256 of the `recorded` file below `root`, read from one handle opened
+/// without following links: the live root must be the registered volume and
+/// folder before and after the read, as `read_contained_source` checks it; the
+/// handle's fstat must name the recorded volume, file id, size and nanosecond
+/// mtime before and after the read, and the folders above it must be
+/// unchanged. A file swapped in with equal size and mtime, or read from
+/// another drive mounted at the root, is refused, so its digest is never taken
+/// for the recorded file.
+pub(crate) fn hash_recorded<P: SourceProbe>(
+    root: &SourceRoot,
+    relative: &Path,
+    recorded: &ObservationFingerprint,
+    probe: &P,
+) -> Result<String> {
+    root.verify(probe)?;
+    let (mut file, chain) = open_contained(root, relative)?;
+    require_recorded_handle(root, relative, &file, recorded)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(
+        &mut HashingReader { inner: &mut file, hasher: &mut hasher },
+        &mut std::io::sink(),
+    )
+    .map_err(|error| LibraryError::from_io(&root.path.join(relative), &error))?;
+    require_recorded_handle(root, relative, &file, recorded)?;
+    chain.verify_unchanged()?;
+    root.verify(probe)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// What a consumer read from a contained source: its value, the asset as
 /// loaded, the SHA-256 of every byte of the file and the fingerprint observed
 /// around the read with that digest.
@@ -8726,6 +8775,17 @@ mod tests {
     /// calibration" page.
     #[tokio::test]
     async fn filtered_session_ids_take_one_snapshot_across_a_concurrent_commit() {
+        /// No pin drifted, so no source is read.
+        struct UnusedProbe;
+        impl SourceProbe for UnusedProbe {
+            fn fingerprint(&self, _: &Path) -> Result<ObservationFingerprint> {
+                unreachable!("no pinned source is read")
+            }
+            fn root_identity(&self, _: &Location) -> Result<FileIdentity> {
+                unreachable!("no pinned source is read")
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let catalog = indexed_catalog(dir.path(), 1).await;
         let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
@@ -8762,8 +8822,12 @@ mod tests {
                 platevault_model::InputKind::Dark,
                 platevault_model::InputKind::Flat,
             ] {
-                let generation =
-                    catalog.session_calibration(session.id).await.unwrap().calibration.generation;
+                let generation = catalog
+                    .session_calibration(session.id, UnusedProbe)
+                    .await
+                    .unwrap()
+                    .calibration
+                    .generation;
                 catalog.decline_calibration(&[(session.id, generation)], kind).await.unwrap();
             }
         })

@@ -30,6 +30,39 @@ fn invalid(field: &str, message: String) -> LibraryError {
     LibraryError::invalid_field(field, message)
 }
 
+/// Whether `live`, a file's current observation, still holds the bytes pin
+/// `file` recorded (LIB-AC-33): the one pin-identity rule for pin health and
+/// Apply. An unchanged observation (volume, file id, size and mtime) holds
+/// them unless its recorded digest differs. A changed one holds them only
+/// when its size and SHA-256 equal the pin's: the digest comes from `live`
+/// when its observation carries one, else from `hash`, which is called only
+/// then, so a re-copy of the same bytes with a new mtime or inode matches
+/// and an unchanged file is never read. `hash` returns `None` when the file
+/// can't be read.
+pub fn pin_matches(
+    file: &PinnedFile,
+    live: &ObservationFingerprint,
+    hash: impl FnOnce() -> Option<String>,
+) -> bool {
+    let recorded = &file.fingerprint;
+    let pinned = Some(file.sha256.as_str())
+        .filter(|sha256| !sha256.is_empty())
+        .or(recorded.content_sha256.as_deref());
+    let observation = |fingerprint: &ObservationFingerprint| ObservationFingerprint {
+        content_sha256: None,
+        ..fingerprint.clone()
+    };
+    let unchanged = observation(live).equivalent(&observation(recorded));
+    match (pinned, live.content_sha256.as_deref()) {
+        (Some(pinned), Some(digest)) => live.size_bytes == recorded.size_bytes && digest == pinned,
+        (_, _) if unchanged => true,
+        (None, _) => false,
+        (Some(pinned), None) => {
+            live.size_bytes == recorded.size_bytes && hash().is_some_and(|digest| digest == pinned)
+        }
+    }
+}
+
 /// One file a pin binds, with the SHA-256 hashed for it. A raw set's frames
 /// name their assets; a master's one file has none.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

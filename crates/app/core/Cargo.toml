@@ -70,7 +70,9 @@ app_core_cache = { path = "../cache" }
 # this crate.
 # `e2e-trash-fake` additionally lets plan_apply's trash-destination test drive
 # the executor's trash path without an interactive desktop.
-fs_executor = { path = "../../fs/executor", features = ["test-pacing", "e2e-trash-fake"] }
+# `test-move-faults` lets plan_apply_rollback_integration.rs force the
+# cross-device rollback branch (spec 025 FR-007).
+fs_executor = { path = "../../fs/executor", features = ["test-pacing", "e2e-trash-fake", "test-move-faults"] }
 tempfile = { workspace = true }
 # spec 048 T010: forces two fixture frames to a single mtime so the
 # moved-vs-catalogued `file_record` comparison tests the writer, not the clock.

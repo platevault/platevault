@@ -26,7 +26,7 @@ fn median_by_key(values: &mut [f64], key: impl Fn(f64) -> f64) -> Option<f64> {
         return Some(upper);
     }
     let below = lower.iter().map(|value| key(*value)).max_by(f64::total_cmp).unwrap_or(upper);
-    Some(below + (upper - below) / 2.0)
+    Some(f64::midpoint(below, upper))
 }
 
 /// The median absolute deviation from `center`, reordering `values`.
@@ -72,4 +72,17 @@ pub fn clipped_background(mut values: Vec<f64>) -> Option<Background> {
     let median = median_in_place(&mut values)?;
     let noise = MAD_TO_SIGMA * mad_in_place(&mut values, median)?;
     Some(Background { median, noise })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_even_median_of_opposite_extremes_is_finite() {
+        assert_eq!(median(&[-f64::MAX, f64::MAX]), Some(0.0));
+        assert_eq!(median(&[f64::MAX, f64::MAX]), Some(f64::MAX));
+        assert_eq!(median(&[-f64::MAX, -f64::MAX]), Some(-f64::MAX));
+        assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), Some(2.5));
+    }
 }

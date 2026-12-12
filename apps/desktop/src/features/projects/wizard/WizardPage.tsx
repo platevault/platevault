@@ -32,6 +32,9 @@ import { readLocalStorage, writeLocalStorage } from '@/lib/local-storage';
 
 const STORAGE_KEY = 'alm-project-wizard-draft';
 
+/** Counts wizard mounts; see the manifest probe key in WizardPage. */
+let wizardMounts = 0;
+
 /**
  * #719 SC-004: the wizard collected per-filter flat mappings and shared
  * dark/bias/dark-flat picks in step 3, then discarded them at create time
@@ -255,6 +258,66 @@ export function WizardPage() {
 
   // #599: real frame count for the review step's sources summary, sharing
   // the same `sessions.list` cache StepSources/StepViews already populate.
+  // Spec 024 FR-006: on the review step, list `notes/manifest-*.md` files
+  // already in the folder this project will use, and hold Create until the
+  // user says how to treat them. The writer never overwrites them either way.
+  // Create also waits while the probe runs, and after it fails until a retry
+  // succeeds, so an unchecked folder never counts as an empty one.
+  const reviewPath = deriveProjectPath(wizardData.name.name.trim());
+  // Unique per mount and per Review visit: a reopened wizard shares the
+  // query client, so its first visit must not reuse an older pending probe.
+  const [mountId] = useState(() => ++wizardMounts);
+  const [reviewVisit, setReviewVisit] = useState(0);
+  const [visitStep, setVisitStep] = useState(currentStep);
+  if (visitStep !== currentStep) {
+    // Counted during render, so the query below only ever sees this visit's
+    // key and runs once per visit.
+    setVisitStep(currentStep);
+    if (currentStep === 5) setReviewVisit((v) => v + 1);
+  }
+  const manifestProbe = useQuery({
+    // Keyed per Review visit, so a request still pending from an earlier
+    // visit is never taken as this visit's answer.
+    queryKey: ['manifests', 'detectExisting', reviewPath, mountId, reviewVisit],
+    queryFn: async () =>
+      unwrap(await commands.manifestDetectExisting({ path: reviewPath })),
+    enabled: currentStep === 5,
+    // Every entry to Review reads the folder again: a cached answer may
+    // predate a manifest the user added since. The probe is a local IPC
+    // call, so it must not pause while the webview reports offline.
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    networkMode: 'always',
+  });
+  const existingManifests = manifestProbe.data?.files ?? [];
+  const skippedWarnings = manifestProbe.data?.skipped ?? [];
+  // Display names only: a name that is not valid UTF-8 has no exact text.
+  const skippedManifests = skippedWarnings.map((w) => w.name);
+  // Keep answers for the exact list the user reviewed: a probe that returns
+  // any other list clears it, so files the user never saw are never kept.
+  // Skipped files are keyed by their raw-name ids, never display names: two
+  // different names can display the same.
+  const reviewedList = JSON.stringify([
+    reviewPath,
+    existingManifests,
+    skippedWarnings.map((w) => w.id),
+  ]);
+  const [manifestsKeptFor, setManifestsKeptFor] = useState<string | null>(null);
+  if (
+    manifestsKeptFor !== null &&
+    manifestProbe.isSuccess &&
+    !manifestProbe.isFetching &&
+    manifestsKeptFor !== reviewedList
+  ) {
+    setManifestsKeptFor(null);
+  }
+  const manifestsUnanswered =
+    !manifestProbe.isSuccess ||
+    manifestProbe.isFetching ||
+    (existingManifests.length + skippedManifests.length > 0 &&
+      manifestsKeptFor !== reviewedList);
+
   const { data: allSessions } = useQuery({
     queryKey: queryKeys.sessions.all(),
     queryFn: async () => unwrap(await commands.sessionsList(null, null)),
@@ -371,7 +434,7 @@ export function WizardPage() {
   // failures land on the step/field they're actionable from, instead of one
   // generic error toast.
   async function handleCreate() {
-    if (creating) return;
+    if (creating || manifestsUnanswered) return;
     setCreating(true);
     setCreateError(null);
     try {
@@ -618,7 +681,9 @@ export function WizardPage() {
               variant="primary"
               size="sm"
               onClick={() => void handleCreate()}
-              disabled={creating || !wizardData.name.name.trim()}
+              disabled={
+                creating || manifestsUnanswered || !wizardData.name.name.trim()
+              }
               className="pv-wizard-page__flex-fill"
               data-testid="wizard-create-btn"
             >
@@ -635,7 +700,7 @@ export function WizardPage() {
   // T078c layout fix: min-height: 0 prevents flex overflow that caused the
   // wizard to render at the bottom of the window instead of filling the main area.
   return (
-    <div className={`${page} pv-wizard-page`}>
+    <div className={`${page} pv-wizard-page`} data-testid="wizard-page">
       {/* Wizard toolbar — styled consistently with other page toolbars */}
       <div className={`${pageBar} pv-wizard-page__toolbar`}>
         <span className="pv-wizard-page__toolbar-title">
@@ -746,7 +811,7 @@ export function WizardPage() {
           <StepReview
             wizardState={{
               name: wizardData.name.name.trim(),
-              path: deriveProjectPath(wizardData.name.name.trim()),
+              path: reviewPath,
               profileLabel,
               targetLabel:
                 wizardData.name.target?.commonName ??
@@ -761,11 +826,31 @@ export function WizardPage() {
               masterCount: selectedMasterCount,
               viewStrategy: wizardData.views.strategy,
             }}
+            existingManifests={{
+              files: existingManifests,
+              skipped: skippedManifests,
+              error: manifestProbe.isError
+                ? manifestProbeErrorMessage(manifestProbe.error)
+                : null,
+              onRetry: () => void manifestProbe.refetch(),
+              kept: !manifestsUnanswered,
+              onKeep: () => setManifestsKeptFor(reviewedList),
+              // The draft stays saved, so the user can come back after
+              // checking the folder.
+              onInspect: () => void navigate({ to: '/projects' }),
+            }}
           />
         )}
       </WizardShell>
     </div>
   );
+}
+
+function manifestProbeErrorMessage(err: unknown): string {
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return String(err);
 }
 
 function SummaryRow({ label, value }: { label: string; value: string }) {

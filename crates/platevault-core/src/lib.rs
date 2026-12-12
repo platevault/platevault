@@ -15,6 +15,7 @@ pub mod calibration_process;
 pub mod catalog_owner;
 pub mod custody;
 pub mod frame_review;
+pub mod frame_type_suggestion;
 pub mod goal_grades;
 pub mod grouping;
 pub mod handoff;
