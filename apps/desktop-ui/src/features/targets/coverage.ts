@@ -64,23 +64,22 @@ export function coverageSessions(coverage: TargetCoverage | null | undefined): {
 export interface CoverageCopy {
   sessionId: string
   locationId: string
-  channels: string[]
-  /** Some contribution of this session at this location is available. */
+  channel: string
+  /** This contribution is available. */
   available: boolean
-  /** The latest observation behind these contributions, as the library recorded it. */
+  /** The latest observation behind this contribution, as the library recorded it. */
   lastObservedAt: string
 }
 
-/** One entry per session and location the coverage names, so an offline copy reads apart from an available one (LIB-FR-08). */
+/** One entry per session, location and channel the coverage names, so each contribution keeps its own status and time (LIB-FR-08, J20 S1). */
 export function coverageCopies(coverage: TargetCoverage | null | undefined): CoverageCopy[] {
   const seen = new Map<string, CoverageCopy>()
   for (const c of coverage?.contributions ?? []) {
-    const key = `${c.sessionId}|${c.locationId}`
-    const entry = seen.get(key) ?? { sessionId: c.sessionId, locationId: c.locationId, channels: [], available: false, lastObservedAt: c.lastObservedAt }
+    const channel = c.channel ?? "–"
+    const key = JSON.stringify([c.sessionId, c.locationId, channel])
+    const entry = seen.get(key) ?? { sessionId: c.sessionId, locationId: c.locationId, channel, available: false, lastObservedAt: c.lastObservedAt }
     entry.available ||= c.availability === "available"
     if (c.lastObservedAt > entry.lastObservedAt) entry.lastObservedAt = c.lastObservedAt
-    const channel = c.channel ?? "–"
-    if (!entry.channels.includes(channel)) entry.channels.push(channel)
     seen.set(key, entry)
   }
   return [...seen.values()]

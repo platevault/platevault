@@ -640,6 +640,44 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "keeps each channel of one session and location as its own row with its own status and time",
+    async () => {
+      host({
+        targets_get: detail,
+        library_session: librarySession,
+        library_target_coverage: withContributions(
+          {},
+          { channel: "OIII", availability: "offline", lastObservedAt: "2026-09-14T09:30:00Z" },
+          { sessionId: "s-mix", channel: "SII", availability: "offline", locationId: "loc-2", lastObservedAt: "2026-09-15T10:00:00Z" },
+          { sessionId: "s-mix", channel: "OIII", availability: "offline", locationId: "loc-2", lastObservedAt: "2026-09-16T11:15:00Z" },
+        ),
+        library_list_locations: () => [{ location: { id: "loc-1", name: "Backyard NAS" } }, { location: { id: "loc-2", name: "Cold-1" } }],
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      await waitFor(() => expect(within(table).getAllByText(formatNight("2026-09-20", true))).toHaveLength(2), { timeout: 10_000 })
+      const rowsOf = (date: string) =>
+        within(table)
+          .getAllByText(formatNight(date, true))
+          .map((n) => within(n.closest("tr") as HTMLElement).getAllByRole("cell").map((c) => c.textContent).slice(0, 3))
+      expect(rowsOf("2026-09-12")).toEqual(
+        expect.arrayContaining([
+          ["Ha", "Backyard NAS", "–"],
+          ["OIII · Offline", "Backyard NAS", "14 Sep 2026, 09:30"],
+        ]),
+      )
+      expect(rowsOf("2026-09-20")).toEqual(
+        expect.arrayContaining([
+          ["SII · Offline", "Cold-1", "15 Sep 2026, 10:00"],
+          ["OIII · Offline", "Cold-1", "16 Sep 2026, 11:15"],
+        ]),
+      )
+    },
+    TEST_MS,
+  )
+
+  it(
     "names each session by its night, channel and exposure, and adds the picked one at the revisions the preview read",
     async () => {
       const user = userEvent.setup()
