@@ -556,6 +556,7 @@ pub fn run_app(
         services.active_locale().clone(),
         services.identity(),
         launched,
+        desktop_services::update::Updater::new,
     );
 
     app.run(move |handle, event| {

@@ -117,6 +117,10 @@ winreg = "0.56.0"
 # helpers). Only dev-dependencies pull it in so release builds stay clean.
 tauri = { workspace = true, features = ["test"] }
 tempfile = { workspace = true }
+# `tests/library_updates.rs` runs a real check against a feed it serves on
+# the loopback address (`Updater::for_local_feed`). Dev-only, so no shipping
+# build reads a plain-HTTP feed.
+desktop_services = { path = "../../../crates/desktop/services", features = ["wire", "local-feed"] }
 # `tests/backend_journeys.rs` diverts OS trash through the executor's
 # headless double (`FakeTrashGuard`): the Shell trash blocks forever on a CI
 # runner with no interactive desktop. Dev-only, so no shipping build can reach

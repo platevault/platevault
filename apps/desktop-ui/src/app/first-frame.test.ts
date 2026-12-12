@@ -23,6 +23,8 @@ const DEFAULTS: AppearancePreferences = {
   systemThemes: { dark: "platevault-dark", light: "platevault-light" },
   language: "en-GB",
   singleKeyShortcuts: true,
+  automaticUpdateChecks: true,
+  releaseCandidates: false,
 }
 
 /** Runs the initialization script the shell builds for `view`. */

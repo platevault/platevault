@@ -67,6 +67,10 @@ use std::sync::Arc;
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
 use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use desktop_services::locale::ActiveLocale;
+use desktop_services::notifications::Notifier;
+use desktop_services::update::{LaunchedApp, Updater, UpdaterConfig};
+use desktop_services::AppIdentity;
 use platevault_core::catalog_owner::CatalogOwner;
 use platevault_core::import::devices::DeviceWatch;
 use platevault_core::library::Library;
@@ -74,6 +78,7 @@ use platevault_core::new_captures::CaptureWatch;
 use platevault_core::preferences::{PreferenceStore, PREFERENCES_FILE};
 use platevault_core::project_output::OutputWatch;
 use platevault_core::targets::SimbadConfig;
+use platevault_core::Language;
 use tauri::{Manager, RunEvent};
 
 use crate::commands::library as ipc;
@@ -402,6 +407,13 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
+            // updates (spec 051 US10): the check at start, a manual check, and the offer
+            crate::commands::library_update::library_update_status,
+            crate::commands::library_update::library_update_offer,
+            crate::commands::library_update::library_update_check_on_startup,
+            crate::commands::library_update::library_update_check,
+            crate::commands::library_update::library_update_install_now,
+            crate::commands::library_update::library_update_install_on_quit,
         ]
     };
 }
@@ -450,7 +462,7 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 /// (including a foreign or legacy database), reminder subscriptions that
 /// cannot be read when the notifier attaches, or the Tauri runtime itself.
 /// A removal notice window that Windows refuses is logged, not returned.
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     let provider = provider_config()?;
     #[cfg_attr(not(feature = "e2e"), allow(unused_mut))]
     let mut context = context();
@@ -471,7 +483,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // the GUI is built: opening installs the schema and runs recovery, which a
     // launch that fails before then (no display, a refused bridge address or
     // frontend URL) must not do.
-    let app = builder.build(context)?;
+    let app = build_host(builder, context, launched, Updater::new)?;
     let catalog = data_dir.join(CATALOG_FILE);
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
@@ -483,10 +495,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     if probe.hold_after_catalog_open() {
         return Ok(());
     }
-    // Appearance (D-W166): PlateVault's per-user settings store, outside every
-    // library. It is managed before any window opens, and each window's first
-    // frame paints with it (`FirstFrame`).
-    app.manage(Arc::new(PreferenceStore::open(preferences_path(&app)?)));
     app.manage(managed_data_directory(&data_dir));
     // Managed state holds the lock until the app exits.
     app.manage(owner);
@@ -567,6 +575,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     #[cfg(windows)]
     let mut eject = crate::eject::EjectNotices::start(app.handle());
     app.run(move |handle, event| {
+        // A staged Install on quit holds the quit while it installs.
+        crate::updater::on_run_event(handle, &event);
         // As Tauri opens a configured window once the loop runs, with the
         // webview's data beside the run's catalog.
         #[cfg(feature = "e2e")]
@@ -588,6 +598,59 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     });
     Ok(())
+}
+
+/// Build the app from `builder` and `context`, then manage the settings store
+/// and start the updates; `run` gets its app only from here, and `build` makes
+/// the updater (see [`crate::updater::register`]).
+///
+/// # Errors
+///
+/// The Tauri runtime refuses to build, or the settings store's directory
+/// cannot be found.
+pub fn build_host<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    context: tauri::Context<R>,
+    launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        crate::updater::TauriHost<R>,
+        ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
+) -> Result<tauri::App<R>, Box<dyn Error>> {
+    let app = builder.build(context)?;
+    // Appearance (D-W166): PlateVault's per-user settings store, outside every
+    // library. It is managed before any window opens, and each window's first
+    // frame paints with it (`FirstFrame`). It is only read here; the catalog
+    // opens after.
+    let preferences = PreferenceStore::open(preferences_path(&app)?);
+    start_updates(app.handle(), preferences.view().preferences.language, launched, build);
+    app.manage(Arc::new(preferences));
+    Ok(app)
+}
+
+/// Start the signed updater and its offer as the legacy shell does
+/// (`plugins.updater` in this shell's config); without a usable feed the
+/// update commands answer `provider_unavailable`. Its text follows the
+/// `language` stored at start.
+// shortcut: a language change takes effect for update text at the next start;
+// pass the active locale here once the library host keeps one.
+fn start_updates<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    language: Language,
+    launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        crate::updater::TauriHost<R>,
+        ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
+) {
+    let locale = ActiveLocale::new();
+    locale.set_locale(language.as_str());
+    let identity =
+        AppIdentity { identifier: app.config().identifier.clone(), development: tauri::is_dev() };
+    let notifier = Notifier::new(&identity, locale.clone());
+    crate::updater::register(app, notifier, locale, &identity, launched, build);
 }
 
 /// Forward scan and measurement progress from `library` to the webview as
@@ -808,7 +871,7 @@ pub fn managed_data_directory(path: &std::path::Path) -> DataDirectory {
 /// The settings store's file: beside the catalog when [`DATA_DIR_ENV`]
 /// isolates a run, else in the per-user config directory, which no library
 /// shares.
-fn preferences_path(app: &tauri::App) -> Result<PathBuf, Box<dyn Error>> {
+fn preferences_path<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<PathBuf, Box<dyn Error>> {
     let dir = match data_dir_override(std::env::var_os(DATA_DIR_ENV))? {
         Some(dir) => dir,
         None => app.path().app_config_dir()?,
@@ -1074,6 +1137,12 @@ mod registry {
             "project_dismiss_processing_master",
             "project_processing_masters_list",
             "project_restore_processing_master",
+            "library_update_check",
+            "library_update_check_on_startup",
+            "library_update_install_now",
+            "library_update_install_on_quit",
+            "library_update_offer",
+            "library_update_status",
         ] {
             assert!(registered.contains(exposed), "the library client lacks {exposed}");
         }
