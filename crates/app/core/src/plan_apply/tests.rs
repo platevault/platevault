@@ -5447,3 +5447,126 @@ async fn the_close_waits_for_a_retry_between_commit_and_push() {
     assert_eq!(queue.drain_queued().len(), 1);
     active_runs().remove(plan_id);
 }
+
+// ── x21gg review 2119-9: the close barrier belongs to the plan ──────────────
+
+/// Review 2119-9: two queue segments of one plan close through one barrier,
+/// so a Retry holding the paused segment's barrier holds off the resumed
+/// segment's close.
+#[tokio::test]
+async fn two_segments_of_a_plan_share_one_close_barrier() {
+    let paused = plan_retry_queue("p-r9-shared");
+    let open = paused.hold_open().await;
+    let resumed = plan_retry_queue("p-r9-shared");
+    let other = plan_retry_queue("p-r9-other");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), resumed.hold_close()).await.is_err(),
+        "the resumed segment's close waits for the paused segment's Retry"
+    );
+    drop(other.hold_close().await);
+    drop(open);
+    drop(resumed.hold_close().await);
+}
+
+/// Review 2119-9 probe: Retry holds the barrier before its database write.
+/// Another item's start journal fails and the run pauses; resume starts the
+/// next segment, whose final scan closes it. No close may pass the held
+/// Retry: the resumed segment does not close until the Retry settles, and
+/// the plan ends with no live `retry_queued`.
+#[tokio::test]
+async fn a_paused_segments_retry_cannot_commit_across_the_resumed_close() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r9-pause";
+    let run_id = format!("run-{plan_id}");
+    applying_plan(&db, plan_id, 2).await;
+    // The run's queue closes through the plan's barrier, as `apply_plan` builds it.
+    active_runs().get_mut(plan_id).unwrap().retry_queue = plan_retry_queue(plan_id);
+    let failed = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &failed).await;
+    let before = apply_repo::latest_item_event(db.pool(), plan_id, &failed).await.unwrap();
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryOpen);
+    let (pool, id) = (db.pool().clone(), failed.clone());
+    let retry = tokio::spawn(async move { retry_plan_item(&pool, "p-r9-pause", &id).await });
+    hold.wait_held().await;
+
+    // Segment one: item 1's start journal fails, so the run pauses.
+    let old_queue = run_retry_queue(plan_id);
+    let dir = tempfile::tempdir().unwrap();
+    let root = Utf8Path::from_path(dir.path()).unwrap().to_path_buf();
+    let items = vec![ExecutorItem {
+        id: format!("{plan_id}-item-1"),
+        plan_id: plan_id.to_owned(),
+        action: ExecutorItemAction::Move,
+        source_path: Some(root.join("src.fits")),
+        destination_path: Some(root.join("dest.fits")),
+        library_root: None,
+        destination_root: None,
+        cas_snapshot: CasSnapshot { approved_mtime: None, approved_size_bytes: None },
+        is_protected: false,
+        requires_destructive_confirm: false,
+        destructive_confirmed: false,
+        current_state: "pending".to_owned(),
+    }];
+    let pause = {
+        let (pool, bus, run_id, queue) =
+            (db.pool().clone(), bus.clone(), run_id.clone(), old_queue.clone());
+        tokio::spawn(async move {
+            let callbacks = PlanApplyCallbacks::new(pool, bus, plan_id.to_owned(), run_id, None);
+            callbacks.faults.item_starts.store(1, std::sync::atomic::Ordering::SeqCst);
+            execute_plan(items, &callbacks, &CancellationToken::new(), &SkipSet::new(), &queue)
+                .await
+        })
+    };
+
+    // Resume: once the pause settles its orphans, a new segment registers,
+    // re-queues the record's queued retries and runs its final scan and close.
+    let resumed = {
+        let (pool, bus, run_id) = (db.pool().clone(), bus.clone(), run_id.clone());
+        tokio::spawn(async move {
+            let outcome = pause.await.unwrap();
+            assert!(matches!(outcome, ApplyOutcome::Paused { .. }), "got {outcome:?}");
+            super::apply::restore_unexecuted_retries(&pool, plan_id, &run_id, &old_queue).await;
+            let queue = plan_retry_queue(plan_id);
+            for (item, queued) in apply_repo::list_queued_retries(&pool, plan_id).await.unwrap() {
+                let _ = queue.push_queued(&item, &queued);
+            }
+            active_runs().get_mut(plan_id).unwrap().retry_queue = queue.clone();
+            let callbacks = PlanApplyCallbacks::new(pool, bus, plan_id.to_owned(), run_id, None);
+            let outcome = execute_plan(
+                Vec::new(),
+                &callbacks,
+                &CancellationToken::new(),
+                &SkipSet::new(),
+                &queue,
+            )
+            .await;
+            // The run is terminal: its registry entry goes.
+            active_runs().remove(plan_id);
+            outcome
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!resumed.is_finished(), "no segment closes past the held Retry");
+
+    hold.release();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), resumed)
+        .await
+        .expect("the resumed segment closes once the Retry settles")
+        .unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
+    match retry.await.unwrap() {
+        // Accepted into the paused segment, whose halt closed it unexecuted.
+        Ok(response) => assert_eq!(response.new_state, "applying"),
+        // Refused: then nothing was written.
+        Err(_) => assert_eq!(
+            apply_repo::latest_item_event(db.pool(), plan_id, &failed).await.unwrap(),
+            before
+        ),
+    }
+    assert!(
+        apply_repo::list_queued_retries(db.pool(), plan_id).await.unwrap().is_empty(),
+        "the plan ends with no live retry_queued"
+    );
+    assert_eq!(item_state_and_reason(&db, &failed).await.0, "failed");
+}

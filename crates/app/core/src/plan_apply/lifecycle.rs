@@ -4,8 +4,8 @@ use super::{
     plans_repo, recovery_holds_plan, resolve_root_path, spawn_executor_run, ActiveRun,
     CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
     ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
-    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, RetryQueue, SkipReservation,
-    SkipSet, Source, SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf,
+    PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, SkipReservation, SkipSet,
+    Source, SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf,
     TOPIC_PLAN_APPLYING_RESUMED,
 };
 
@@ -522,7 +522,7 @@ pub async fn resume_plan(
     let path_set = compute_plan_path_set(&item_rows, &root_map);
     let cancel_token = CancellationToken::new();
     let skip_set = SkipSet::new();
-    let retry_queue = RetryQueue::new();
+    let retry_queue = super::plan_retry_queue(plan_id);
     // The queue is a cache of the persisted queued retries: re-queue the ones
     // the paused (or crashed) run never claimed, so none is lost with the old
     // run's memory (astro_plan-x21gg review 2119-4 #3).
@@ -893,6 +893,9 @@ pub async fn retry_plan_item(
             true,
         ));
     }
+
+    #[cfg(test)]
+    super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::RetryOpen).await;
 
     // Record the Retry as a compare-and-set on the observed failure: only the
     // caller whose write lands may enqueue the attempt. The row stays

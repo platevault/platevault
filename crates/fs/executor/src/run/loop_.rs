@@ -45,8 +45,26 @@ pub async fn execute_plan<C: ExecutorCallbacks>(
     let outcome = drive_plan(items, callbacks, cancel, skip_set, retry_queue).await;
     // Idempotent: the `Completed` path already closed the queue jointly with
     // its final drain. This covers the cancel and pause exits, where remaining
-    // ids become orphans instead.
-    retry_queue.close();
+    // ids become orphans instead. It closes through the plan's close barrier,
+    // like the final close: a Retry between its commit and its push finishes
+    // first and its entry becomes an orphan the caller restores, and one that
+    // starts later sees the close and refuses before committing. A retry the
+    // record still lists as queued is pulled in under the barrier too, so the
+    // caller settles it with the rest (review 2119-9).
+    if !retry_queue.is_closed() {
+        let _barrier = retry_queue.hold_close().await;
+        match callbacks.queued_retries().await {
+            Ok(queued) => {
+                for (item_id, queued) in queued {
+                    let _ = retry_queue.push_queued(&item_id, &queued);
+                }
+            }
+            // shortcut: an unreadable record leaves its queued retries to
+            // resume or recovery; this exit is already a halt.
+            Err(error) => tracing::error!(%error, "queued retries unreadable at a halting close"),
+        }
+        retry_queue.close();
+    }
     outcome
 }
 

@@ -1301,6 +1301,41 @@ async fn the_close_waits_for_a_retry_between_commit_and_push() {
     assert!(retry.is_closed());
 }
 
+/// Review 2119-9: a halting close (here a cancel) also waits for a Retry
+/// holding the close barrier. The entry it pushes becomes an orphan for the
+/// caller to settle, never a retry pushed after the close.
+#[tokio::test]
+async fn a_halting_close_waits_for_a_retry_between_commit_and_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    let retry = RetryQueue::new();
+    let open = retry.hold_open().await;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let run = {
+        let (items, callbacks, retry, cancel) =
+            (failed_move_items(&root, &["item-db"]), callbacks.clone(), retry.clone(), cancel);
+        tokio::spawn(async move {
+            let mut items = items;
+            items[0].current_state = "pending".to_owned();
+            execute_plan(items, &callbacks, &cancel, &SkipSet::new(), &retry).await
+        })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!run.is_finished(), "the halting close waits for the barrier");
+    assert!(retry.push_queued("item-db", "ev-db"), "the queue is still open");
+    drop(open);
+
+    let outcome = run.await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Cancelled(_)), "got {outcome:?}");
+    assert!(retry.is_closed());
+    assert_eq!(retry.take_orphaned_queued().len(), 1, "the pushed entry is an orphan");
+}
+
 #[test]
 fn a_push_adds_a_distinct_entry_and_never_replaces_one() {
     let q = RetryQueue::new();

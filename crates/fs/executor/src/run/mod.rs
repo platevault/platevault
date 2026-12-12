@@ -527,13 +527,20 @@ pub type QueuedRetry = (String, Option<String>);
 #[derive(Clone, Debug)]
 pub struct RetryQueue {
     inner: Arc<Mutex<RetryQueueInner>>,
-    /// The run's close barrier (review 2119-8). A Retry holds it shared
-    /// across its database commit and its push; the final close holds it
-    /// exclusively across its database read and the close. So no Retry
-    /// commits between that read and the close, and a Retry that starts after
-    /// the close sees it and refuses before writing anything.
-    barrier: Arc<tokio::sync::RwLock<()>>,
+    /// The plan's close barrier (reviews 2119-8, 2119-9). A Retry holds it
+    /// shared across its database commit and its push; every close of a
+    /// queue (the final close, and the halting close on pause or cancel)
+    /// holds it exclusively across its database read and the close. So no
+    /// Retry commits between that read and the close, and a Retry that starts
+    /// after the close sees it and refuses before writing anything. It belongs
+    /// to the plan, not to one queue: a resumed segment's queue shares the
+    /// paused one's (see [`RetryQueue::with_barrier`]), so a Retry still
+    /// holding the old segment's barrier also holds off the new one's close.
+    barrier: CloseBarrier,
 }
+
+/// A plan's close barrier, shared by every queue segment of the plan.
+pub type CloseBarrier = Arc<tokio::sync::RwLock<()>>;
 
 #[derive(Debug)]
 struct RetryQueueInner {
@@ -548,12 +555,19 @@ struct RetryQueueInner {
 impl RetryQueue {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_barrier(CloseBarrier::default())
+    }
+
+    /// An open queue that closes through `barrier`, the plan's close barrier
+    /// (review 2119-9). Pass the same barrier for every segment of a plan.
+    #[must_use]
+    pub fn with_barrier(barrier: CloseBarrier) -> Self {
         Self {
             inner: Arc::new(Mutex::new(RetryQueueInner {
                 queue: Some(HashSet::new()),
                 orphaned: Vec::new(),
             })),
-            barrier: Arc::new(tokio::sync::RwLock::new(())),
+            barrier,
         }
     }
 

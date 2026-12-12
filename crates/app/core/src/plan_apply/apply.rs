@@ -127,7 +127,7 @@ pub async fn apply_plan(
     let path_set = compute_plan_path_set(&item_rows, &root_map);
     let cancel_token = CancellationToken::new();
     let skip_set = SkipSet::new();
-    let retry_queue = RetryQueue::new();
+    let retry_queue = super::plan_retry_queue(plan_id);
     let run_guard = check_overlap_and_register(
         plan_id,
         ActiveRun {
