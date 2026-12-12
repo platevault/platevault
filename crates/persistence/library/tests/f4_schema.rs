@@ -1300,8 +1300,14 @@ async fn the_recorded_wait_names_its_holder_and_an_older_wait_names_none() {
     ok(
         &mut f4.conn,
         "INSERT INTO apply_operations (operation_id, project_id, generation, phase, expected, \
-         updated_at) VALUES (?1, ?2, 1, 'build_verified', '{}', ?3)",
+         updated_at) VALUES (?1, ?2, 1, 'reserved', '{}', ?3)",
         &[&apply, &f4.project, AT],
+    )
+    .await;
+    ok(
+        &mut f4.conn,
+        "UPDATE apply_operations SET phase = 'build_verified' WHERE operation_id = ?1",
+        &[&apply],
     )
     .await;
     let operation: Uuid = apply.parse().unwrap();
