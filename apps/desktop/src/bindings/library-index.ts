@@ -2123,7 +2123,7 @@ export const commands = {
 	 */
 	targetsSearchResultAction: (result: TargetsSearchResult) => typedError<TargetsSearchAction, ErrorResponse>(__TAURI_INVOKE("targets_search_result_action", { result })),
 	/**
-	 *  Add or remove a saved Target's ★; returns the new state.
+	 *  Add or remove a saved Target's ★; returns whether this write changed it.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unsaved Target.
