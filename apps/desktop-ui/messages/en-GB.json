@@ -2416,7 +2416,7 @@
   "about_first_run_setup": "First-run setup",
   "about_restart_setup": "Restart setup",
   "about_restart_title": "Restart first-run setup?",
-  "about_restart_change": "Open the Choose locations step",
+  "about_restart_change": "Open first-run setup",
   "settings_at_defaults": "Already at the defaults",
   "settings_restore_defaults": "Restore defaults",
   "settings_keyboard": "Keyboard",

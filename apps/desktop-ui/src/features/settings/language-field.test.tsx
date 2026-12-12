@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 import { SettingsSection } from "@/components/app/settings"
+import { m } from "@/lib/i18n"
 import { LanguageField } from "./language-field"
 
 describe("LanguageField (061 FR-007)", () => {
@@ -27,5 +28,11 @@ describe("LanguageField (061 FR-007)", () => {
     const note = screen.getByText("Português (Brasil): Machine-generated")
     expect(note.closest("[id$='-help']")).toBeNull()
     expect(screen.getByRole("combobox").getAttribute("aria-describedby")).toBeNull()
+  })
+})
+
+describe("restart-setup confirm copy", () => {
+  it("does not mention a step: setup is one page (D-W172)", () => {
+    expect(m.about_restart_change()).toBe("Open first-run setup")
   })
 })
