@@ -22,7 +22,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
+import { type ImportCameraOption, type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
@@ -38,6 +38,9 @@ import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
 import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
 import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
+
+/** A Ready dark or bias the library cannot tie to one camera: Start refuses it until the user picks (LIB-FR-26). */
+const needsCamera = (i: ImportItem) => !i.excluded && i.phase === "ready" && i.camera != null && i.camera.chosen === null && i.camera.choices.length > 1
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
@@ -94,6 +97,11 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
         <Sessions op={op} editable={editable} write={write} />
       </Section>
       <Section title={m.import_column_files()}>
+        {op.items.some(needsCamera) ? (
+          <Notice tone="warning" title={m.import_camera_needed_title()}>
+            {op.items.filter(needsCamera).map((i) => fileName(i.relativePath.display)).join(", ")}
+          </Notice>
+        ) : null}
         <Items op={op} editable={editable} write={write} locationName={locationName} />
       </Section>
       <Section title={m.import_copy_or_move()}>
@@ -212,14 +220,24 @@ function NamedPath({ m, path, omitted }: { m: Messages; path: string | undefined
   return leftOut ? `${path} · ${leftOut}` : path
 }
 
+function cameraText(m: Messages, i: ImportItem): string {
+  const q = i.camera
+  if (!q) return "–"
+  if (q.choices.length === 0) return m.import_camera_none({ model: q.model })
+  const chosen = q.choices.find((c) => c.cameraId === q.chosen)
+  return chosen ? chosen.name : q.choices.length > 1 || q.chosen === null ? m.import_camera_needed() : q.choices[0]!.name
+}
+
 function Items({ op, editable, write, locationName }: { op: ImportOperation_Serialize; editable: boolean; write: Write; locationName: (id: string) => string }) {
   const m = useMessages()
+  const [selected, setSelected] = useState<string[]>([])
   const state = (item: ImportItem) => (item.block ? blockText(m, item.block, locationName) : item.duplicate ? duplicateText(m, item.duplicate) : phaseText(m, item.phase))
   const columns: Column<ImportItem>[] = [
     { id: "file", header: m.session_column_file(), rowHeader: true, truncate: true, sortValue: (i) => i.relativePath.display, cell: (i) => fileName(i.relativePath.display) },
     { id: "type", header: m.import_column_type(), sortValue: (i) => frameTypeText(m, itemType(i)), cell: (i) => (i.userType ? m.import_type_typed({ type: frameTypeText(m, i.userType) }) : frameTypeText(m, i.classification)) },
     { id: "into", header: m.import_column_into(), truncate: true, sortValue: (i) => i.destinationPath?.display ?? null, cell: (i) => <NamedPath m={m} path={i.destinationPath?.display} omitted={i.omitted} /> },
     { id: "size", header: m.import_column_size(), align: "right", sortValue: (i) => i.sizeBytes, cell: (i) => formatBytes(i.sizeBytes) },
+    { id: "camera", header: m.import_column_camera(), truncate: true, sortValue: (i) => (i.camera ? cameraText(m, i) : null), cell: (i) => cameraText(m, i) },
     {
       id: "state",
       header: m.import_column_state(),
@@ -231,14 +249,42 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
   const rowActions = (item: ImportItem): MenuItem[] => {
     if (!editable) return []
     const typeItems: MenuItem[] = TYPES.filter((t) => t !== itemType(item)).map((t) => ({ id: `type-${t}`, label: frameTypeText(m, t), run: () => write(() => library.importSetType(op.id, op.revision, item.seq, t)) }))
+    const choices = item.camera?.choices ?? []
+    const cameraItems: MenuItem[] = choices.map((c) => ({ id: `camera-${c.cameraId}`, label: m.import_use_camera({ name: c.name }), run: () => write(() => library.importChooseCamera(op.id, op.revision, [item.seq], c.cameraId)) }))
     return [
+      ...(choices.length > 0 ? [{ submenu: m.import_choose_camera(), items: cameraItems }] : []),
       { submenu: m.import_type_as(), items: typeItems },
       item.excluded
         ? { id: "include", label: m.import_take_back(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, false)) }
         : { id: "exclude", label: m.import_leave_out(), run: () => write(() => library.importSetExcluded(op.id, op.revision, item.seq, true)) },
     ]
   }
+  // One answer for every selected dark or bias: the cameras all of them offer.
+  const batchActions = (ids: string[]): Action[] => {
+    const picked = op.items.filter((i) => ids.includes(String(i.seq)) && i.camera && i.camera.choices.length > 0)
+    const common: ImportCameraOption[] = picked.length === 0 ? [] : picked[0]!.camera!.choices.filter((c) => picked.every((i) => i.camera!.choices.some((x) => x.cameraId === c.cameraId)))
+    return common.map((c) => ({
+      id: `camera-${c.cameraId}`,
+      label: m.import_use_camera({ name: c.name }),
+      run: async () => {
+        const result = await write(() => library.importChooseCamera(op.id, op.revision, picked.map((i) => i.seq), c.cameraId))
+        if (result.ok) setSelected([])
+        return result
+      },
+    }))
+  }
   return (
-<DataTable label={m.import_column_files()} rows={op.items} columns={columns} getRowId={(i) => String(i.seq)} rowLabel={(i) => fileName(i.relativePath.display)} rowActions={rowActions} scroll="frame" empty={m.import_nothing_to_import()} />
+    <DataTable
+      label={m.import_column_files()}
+      rows={op.items}
+      columns={columns}
+      getRowId={(i) => String(i.seq)}
+      rowLabel={(i) => fileName(i.relativePath.display)}
+      rowActions={rowActions}
+      selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
+      batchActions={batchActions}
+      scroll="frame"
+      empty={m.import_nothing_to_import()}
+    />
   )
 }
