@@ -413,14 +413,17 @@ pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -
     input.validate()?;
     let id = Uuid::new_v4();
     let at = now()?;
+    // A new Project starts in the Settings default View mode.
+    let (settings, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(
-        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
     )
     .bind(id.to_string())
     .bind(input.name.trim())
     .bind(notes(input.notes.as_deref()))
     .bind(&at)
+    .bind(to_text(&settings.view_mode)?)
     .execute(&mut *conn)
     .await?;
     write_subjects(conn, id, &input.subjects).await?;
@@ -1411,17 +1414,7 @@ impl Catalog {
                 )));
             }
             let id = Uuid::new_v4();
-            let at = now()?;
-            sqlx::query(
-                "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
-            )
-            .bind(id.to_string())
-            .bind(request.name.trim())
-            .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
+            insert_duplicate_row(conn, id, request, &source).await?;
             if request.settings {
                 copy_view_settings(conn, id, &desired.settings).await?;
             }
@@ -1445,6 +1438,30 @@ impl Catalog {
         });
         Ok(project)
     }
+}
+
+/// The duplicate's own row. Without "View settings" it starts in the Settings
+/// default mode, as a new Project does; with them the source's mode is copied after.
+async fn insert_duplicate_row(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    request: &DuplicateRequest,
+    source: &Project,
+) -> Result<()> {
+    let at = now()?;
+    let (defaults, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
+    sqlx::query(
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
+    )
+    .bind(id.to_string())
+    .bind(request.name.trim())
+    .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
+    .bind(&at)
+    .bind(to_text(&defaults.view_mode)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Copy the source's groups that hold a chosen session or carry a goal the
