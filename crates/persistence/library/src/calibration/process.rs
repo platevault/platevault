@@ -303,7 +303,8 @@ impl Catalog {
                 };
                 let source = ReviewedSource {
                     asset_id: None,
-                    location_id: stored.location_id,
+                    location_id: Some(stored.location_id),
+                    offer: None,
                     relative_path: stored.relative_path.clone(),
                     fingerprint: stored.fingerprint.clone(),
                     sha256: sha256.clone(),

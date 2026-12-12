@@ -86,8 +86,11 @@ pub async fn calibration_review_adoption(
     source: AdoptionSource,
     destination: AdoptionDestination,
 ) -> Reply<AdoptionReview> {
-    let AdoptionSource::Asset { asset_id: identity, .. } = &source;
-    library.calibration_review_adoption(&source, &destination).await.map_err(fail(Some(*identity)))
+    let identity = match &source {
+        AdoptionSource::Asset { asset_id, .. } => *asset_id,
+        AdoptionSource::Offer { offer_id, .. } => *offer_id,
+    };
+    library.calibration_review_adoption(&source, &destination).await.map_err(fail(Some(identity)))
 }
 
 /// Confirm a review and return the settled operation: `completed` with its

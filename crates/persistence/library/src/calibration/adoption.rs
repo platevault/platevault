@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
-    AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, Classification,
-    CreatedFile, LibraryError, LibraryErrorCode, Location, LocationRole, MasterProvenance,
-    NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
+    AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, CaptureMetadata,
+    Classification, CreatedFile, FileIdentity, LibraryError, LibraryErrorCode, Location,
+    LocationLifecycle, LocationRole, MasterOfferState, MasterOrigin, MasterProvenance, NativePath,
+    ObservationFingerprint, OfferedSource, ProcessingMasterOffer, ReviewState, ReviewedSource,
+    Revision, SourcePlace, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -58,7 +60,15 @@ impl Catalog {
     {
         contained_write::require_supported()?;
         let relative = destination.validate()?;
-        let AdoptionSource::Asset { asset_id, expected } = source;
+        let (asset_id, expected) = match source {
+            AdoptionSource::Asset { asset_id, expected } => (asset_id, expected),
+            AdoptionSource::Offer { offer_id, .. } => {
+                return Err(LibraryError::InvalidInput(format!(
+                    "offer {offer_id} is a Processing offer, not an asset; review it with \
+                     review_offer_adoption"
+                )));
+            }
+        };
         if expected.asset_id != *asset_id {
             return Err(LibraryError::InvalidInput(format!(
                 "expected names another asset than source {asset_id}"
@@ -120,7 +130,8 @@ impl Catalog {
             state: ReviewState::Open,
             source: ReviewedSource {
                 asset_id: Some(asset.id),
-                location_id: asset.location_id,
+                location_id: Some(asset.location_id),
+                offer: None,
                 relative_path: asset.relative_path.clone(),
                 fingerprint,
                 sha256,
@@ -134,6 +145,119 @@ impl Catalog {
         write_txn!(self, |conn| {
             check_expected_assets(conn, std::slice::from_ref(expected)).await?;
             require_unadopted(conn, asset.id, &asset.relative_path).await?;
+            require_destination(&load_location(conn, destination.location_id).await?)?;
+            require_unregistered(conn, destination).await?;
+            insert_review(conn, &review).await?;
+        });
+        Ok(review)
+    }
+
+    /// Durably review adopting a generated master a Project's `Processing/`
+    /// offered (CAL-FR-06/07), as itself: never through an asset. The caller
+    /// resolved the folder and read the offered file once, hashing it and
+    /// classifying its header from the same bytes (`read`). Here the folder's
+    /// identity is recorded and the file is re-hashed through it at the read
+    /// fingerprint, so the review binds the folder, the file's identity and
+    /// its SHA-256. The destination must be vacant. No file is written.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown offer; `InvalidInput` for an adopted offer, a
+    /// read whose digest is not the offer's, a file that is not a master, or a
+    /// destination that is not a Calibration location; `IdentityConflict`
+    /// scoped to a source that changed since it was read or an occupied
+    /// destination; `SourceUnavailable` for an offline destination.
+    pub async fn review_offer_adoption<P: SourceProbe>(
+        &self,
+        read: &OfferRead,
+        destination: &AdoptionDestination,
+        probe: P,
+    ) -> Result<AdoptionReview> {
+        contained_write::require_supported()?;
+        let relative = destination.validate()?;
+        if read.classification.master.is_none() {
+            return Err(scoped(
+                LibraryError::InvalidInput("only masters are adopted".into()),
+                read.relative_path.clone(),
+                None,
+            ));
+        }
+        let (offer, project_name, target) = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let offer = require_offer_open(&mut snapshot, read.offer_id, &read.sha256).await?;
+            let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?1")
+                .bind(offer.project_id.to_string())
+                .fetch_one(&mut *snapshot)
+                .await?;
+            let target = load_location(&mut snapshot, destination.location_id).await?;
+            snapshot.rollback().await?;
+            (offer, name, target)
+        };
+        if read.relative_path != offer.path {
+            return Err(LibraryError::InvalidInput(format!(
+                "offer {} names another file than the one read; refresh the offer",
+                offer.id
+            )));
+        }
+        require_destination(&target)?;
+        let source_relative = read.relative_path.relative_path()?;
+        let target_root = SourceRoot::new(target)?;
+        let (folder, fingerprint, sha256) =
+            (read.folder.clone(), read.fingerprint.clone(), read.sha256.clone());
+        let identity = read.folder_identity.clone();
+        let project_id = offer.project_id;
+        blocking(move || {
+            verify_online(&target_root, &probe)?;
+            contained_write::require_vacant(&target_root, &relative)?;
+            let root = SourceRoot::new(processing_location(&folder, project_id, identity))?;
+            root.verify(&probe)?;
+            let now = current_digest(&root, &source_relative, &fingerprint, &probe)
+                .map_err(|error| scoped(error, root.source(&source_relative), None))?;
+            root.verify(&probe)?;
+            if now != sha256 {
+                return Err(scoped(
+                    LibraryError::IdentityConflict(
+                        "the offered master changed since it was read".into(),
+                    ),
+                    root.source(&source_relative),
+                    None,
+                ));
+            }
+            Ok(())
+        })
+        .await?;
+        let mut fingerprint = read.fingerprint.clone();
+        fingerprint.content_sha256 = Some(read.sha256.clone());
+        let review = AdoptionReview {
+            id: Uuid::new_v4(),
+            revision: 1,
+            state: ReviewState::Open,
+            source: ReviewedSource {
+                asset_id: None,
+                location_id: None,
+                offer: Some(OfferedSource {
+                    offer_id: offer.id,
+                    project_id: offer.project_id,
+                    folder: NativePath::from_path(&read.folder),
+                    folder_identity: read.folder_identity.clone(),
+                }),
+                relative_path: offer.path.clone(),
+                fingerprint,
+                sha256: read.sha256.clone(),
+            },
+            classification: read.classification.clone(),
+            observed: read.observed.clone(),
+            origin: MasterOrigin::Processing {
+                project_id: offer.project_id,
+                project_name,
+                offer_id: offer.id,
+                relative_path: offer.path.clone(),
+            },
+            destination: destination.clone(),
+            created_at: now()?,
+        };
+        write_txn!(self, |conn| {
+            require_offer_open(conn, read.offer_id, &read.sha256).await?;
             require_destination(&load_location(conn, destination.location_id).await?)?;
             require_unregistered(conn, destination).await?;
             insert_review(conn, &review).await?;
@@ -166,15 +290,30 @@ impl Catalog {
         probe: P,
     ) -> Result<AdoptionOperation> {
         contained_write::require_supported()?;
-        let (review, operations, source_location, target) = {
+        let (review, operations, source_root, target) = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
             let review = load_review(&mut snapshot, review_id).await?;
             let operations = review_operations(&mut snapshot, review_id).await?;
-            let source_location = load_location(&mut snapshot, review.source.location_id).await?;
+            let source_root = match review.source.place()? {
+                SourcePlace::Location(id) => {
+                    SourceRoot::new(load_location(&mut snapshot, id).await?)?
+                }
+                SourcePlace::Offer(offered) => {
+                    if review.state == ReviewState::Open {
+                        require_offer_open(&mut snapshot, offered.offer_id, &review.source.sha256)
+                            .await?;
+                    }
+                    SourceRoot::new(processing_location(
+                        &offered.folder.to_path_buf()?,
+                        offered.project_id,
+                        offered.folder_identity.clone(),
+                    ))?
+                }
+            };
             let target = load_location(&mut snapshot, review.destination.location_id).await?;
             snapshot.rollback().await?;
-            (review, operations, source_location, target)
+            (review, operations, source_root, target)
         };
         require_open(&review, expected)?;
         if operations.iter().any(|operation| operation.state == AdoptionState::Running) {
@@ -184,7 +323,7 @@ impl Catalog {
         let attempt = Arc::new(Attempt {
             relative: review.destination.validate()?,
             source_relative: review.source.relative_path.relative_path()?,
-            source: SourceRoot::new(source_location)?,
+            source: source_root,
             target: SourceRoot::new(target)?,
             review,
             probe,
@@ -654,6 +793,70 @@ fn require_running(id: Uuid, updated: u64) -> Result<()> {
     }
 }
 
+/// What the caller read of an offered Processing master, once: the
+/// `Processing/` folder and its identity, and the file below it with the
+/// fingerprint and digest of that read and the header classified from the
+/// same bytes (CAL-FR-06/07).
+#[derive(Clone, Debug)]
+pub struct OfferRead {
+    pub offer_id: Uuid,
+    /// The absolute `Processing/` folder of the offer's Project.
+    pub folder: PathBuf,
+    pub folder_identity: FileIdentity,
+    /// The offered file, below `folder`.
+    pub relative_path: NativePath,
+    pub fingerprint: ObservationFingerprint,
+    pub sha256: String,
+    pub classification: Classification,
+    pub observed: CaptureMetadata,
+}
+
+/// A Project's `Processing/` folder as a root to read below: never a
+/// registered location, only its path and the identity recorded at review.
+fn processing_location(folder: &Path, project_id: Uuid, identity: FileIdentity) -> Location {
+    Location {
+        id: project_id,
+        name: "Processing".into(),
+        path: NativePath::from_path(folder),
+        role: LocationRole::Results,
+        identity,
+        decision_revision: 0,
+        availability: Availability::Available,
+        free_bytes: None,
+        used_bytes: None,
+        low_space: None,
+        last_observed_at: None,
+        lifecycle: LocationLifecycle::Active,
+        volume_kind: VolumeKind::Local,
+    }
+}
+
+/// The offer is still offered or hidden, with the digest the caller saw; an
+/// adopted offer is never reviewed again.
+async fn require_offer_open(
+    conn: &mut SqliteConnection,
+    offer_id: Uuid,
+    sha256: &str,
+) -> Result<ProcessingMasterOffer> {
+    let offer: Option<String> =
+        sqlx::query_scalar("SELECT offer FROM processing_master_offers WHERE id = ?1")
+            .bind(offer_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?;
+    let offer: ProcessingMasterOffer = from_json(
+        &offer.ok_or_else(|| LibraryError::NotFound(format!("master offer {offer_id}")))?,
+    )?;
+    if offer.sha256 != sha256 {
+        return Err(LibraryError::InvalidInput(format!(
+            "offer {offer_id} names other bytes; refresh the offer"
+        )));
+    }
+    if offer.state == MasterOfferState::Adopted {
+        return Err(LibraryError::InvalidInput(format!("offer {offer_id} was already adopted")));
+    }
+    Ok(offer)
+}
+
 /// A source adopted once is a retained generated source, never a new candidate.
 async fn require_unadopted(
     conn: &mut SqliteConnection,
@@ -768,6 +971,11 @@ async fn register(
     master: &AdoptedMaster,
 ) -> Result<AdoptionOperation> {
     require_open(&load_review(conn, review.id).await?, expected)?;
+    // Another review of the same offer may have registered since this one was
+    // confirmed: the offer is rechecked inside the writer, before the insert.
+    if let Some(offered) = &review.source.offer {
+        require_offer_open(conn, offered.offer_id, &review.source.sha256).await?;
+    }
     sqlx::query(
         "INSERT INTO adopted_masters (id, revision, kind, location_id, path_key, fingerprint, \
          content_sha256, classification, observed, review_id, source_asset_id, provenance, \

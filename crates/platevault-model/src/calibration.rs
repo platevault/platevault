@@ -521,12 +521,24 @@ impl From<InputRef> for CandidateRef {
     }
 }
 
-/// Where a master came from (R17): an indexed file, its location and path.
+/// Where a master came from (R17): an indexed file, its location and path,
+/// or a generated master a Project's `Processing/` offered (CAL-FR-06).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum MasterOrigin {
-    Location { location_id: Uuid, location_name: String, relative_path: NativePath },
+    Location {
+        location_id: Uuid,
+        location_name: String,
+        relative_path: NativePath,
+    },
+    /// `relative_path` is below the Project's `Processing/`.
+    Processing {
+        project_id: Uuid,
+        project_name: String,
+        offer_id: Uuid,
+        relative_path: NativePath,
+    },
 }
 
 /// Current availability of an input's files, counted per logical capture.
@@ -579,13 +591,15 @@ pub struct InputCandidate {
 
 // ── Master adoption ──────────────────────────────────────────────────────────
 
-/// The file a review adopts: an indexed asset at its expected revision.
-/// Adopting a master `Processing/` offered is an open CAL item.
+/// The file a review adopts: an indexed asset at its expected revision, or
+/// a generated master a Project's `Processing/` offered, with the digest the
+/// offer showed. An offer is never an asset: its ID names the offer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum AdoptionSource {
     Asset { asset_id: Uuid, expected: ExpectedAsset },
+    Offer { offer_id: Uuid, expected_sha256: String },
 }
 
 /// A new file below a registered Calibration location.
@@ -640,16 +654,60 @@ pub enum ReviewState {
 }
 
 /// The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+/// The file is in exactly one place: a registered location (`location_id`,
+/// with `relative_path` below its root) or a Project's `Processing/` folder
+/// that offered it (`offer`, with `relative_path` below that folder).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ReviewedSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<Uuid>,
-    pub location_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<OfferedSource>,
     pub relative_path: NativePath,
     pub fingerprint: ObservationFingerprint,
     pub sha256: String,
+}
+
+/// Where a reviewed source is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourcePlace<'a> {
+    Location(Uuid),
+    Offer(&'a OfferedSource),
+}
+
+impl ReviewedSource {
+    /// The one place the source is.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for a record naming both a location and an
+    /// offer, or neither.
+    pub fn place(&self) -> Result<SourcePlace<'_>, LibraryError> {
+        match (self.location_id, &self.offer) {
+            (Some(location), None) => Ok(SourcePlace::Location(location)),
+            (None, Some(offer)) => Ok(SourcePlace::Offer(offer)),
+            _ => Err(LibraryError::PersistenceFailure(
+                "a reviewed source names exactly one of a location and an offer".into(),
+            )),
+        }
+    }
+}
+
+/// A Processing offer a review read (CAL-FR-06/07): the offer, its Project,
+/// and the `Processing/` folder with the identity it had at review, so a
+/// confirmation reads the same folder or refuses.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OfferedSource {
+    pub offer_id: Uuid,
+    pub project_id: Uuid,
+    /// The absolute `Processing/` folder `relative_path` is below.
+    pub folder: NativePath,
+    pub folder_identity: FileIdentity,
 }
 
 /// A durable adoption review; it writes no file.

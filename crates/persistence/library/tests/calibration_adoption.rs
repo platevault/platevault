@@ -121,13 +121,15 @@ async fn review_hashes_the_source_checks_the_destination_and_writes_no_file() {
     assert_eq!((review.state, review.revision), (ReviewState::Open, 1));
     assert_eq!(review.source.asset_id, Some(source.id));
     assert_eq!(review.source.sha256, sha_of(&lib.results_root.join(MASTER)));
-    assert_eq!(review.source.location_id, lib.results.id);
+    assert_eq!(review.source.location_id, Some(lib.results.id));
     assert_eq!(review.source.relative_path.display(), MASTER);
     assert_eq!(review.source.fingerprint.identity, source.fingerprint.identity);
     assert_eq!(review.classification.kind, InputKind::Flat);
     assert_eq!(review.classification.master.as_ref().unwrap().basis, MasterBasis::HeaderStackCount);
     assert_eq!(review.observed.stack_count, Some(30));
-    let MasterOrigin::Location { location_id, relative_path, .. } = &review.origin;
+    let MasterOrigin::Location { location_id, relative_path, .. } = &review.origin else {
+        panic!("a location origin")
+    };
     assert_eq!((*location_id, relative_path.display()), (lib.results.id, MASTER.to_owned()));
     assert_eq!(review.destination, into(&lib.calibration, "masters/master_flat_Ha.fit"));
     assert_eq!(sources(lib.fx.temp.path()), before, "review writes no file");
