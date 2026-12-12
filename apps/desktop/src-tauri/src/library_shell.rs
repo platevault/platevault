@@ -162,6 +162,7 @@ macro_rules! library_commands {
             // Shell data directory and Windows Developer Mode settings.
             crate::commands::library_dialogs::library_data_location,
             crate::commands::library_dialogs::library_open_developer_settings,
+            crate::commands::library_dialogs::activity_export,
             crate::commands::library_dialogs::library_developer_mode,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,

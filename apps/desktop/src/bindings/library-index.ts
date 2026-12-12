@@ -325,6 +325,16 @@ export const commands = {
 	 */
 	libraryOpenDeveloperSettings: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_open_developer_settings")),
 	/**
+	 *  Ask for a `.csv` file in the native save dialog and write `csv` there
+	 *  (Activity export, J13 S5, S11). A canceled dialog writes nothing and
+	 *  answers `false`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a blank or path-like `file_name`; `SourceUnavailable`
+	 *  when the dialog or the write failed.
+	 */
+	activityExport: (fileName: string, csv: string) => typedError<boolean, ErrorResponse>(__TAURI_INVOKE("activity_export", { fileName, csv })),
+	/**
 	 *  Whether Windows Developer Mode is on, read from the registry without
 	 *  touching any folder (J18 S7a: the check creates, links or moves no file).
 	 *  `None` when the host is not Windows or the setting can't be read. The

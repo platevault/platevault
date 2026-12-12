@@ -1994,6 +1994,17 @@
       }
     }
   ],
+  "activity_applied": "Aplicado",
+  "activity_change": "{before} → {after}",
+  "activity_export": "Exportar",
+  "activity_previous": "Anterior",
+  "activity_next": "Seguinte",
+  "activity_page_range": "{from}–{to} de {total}",
+  "activity_search": "Pesquisar atividade",
+  "activity_range": "Quando",
+  "activity_range_day": "Últimas 24 horas",
+  "activity_range_week": "Últimos 7 dias",
+  "activity_range_month": "Últimos 30 dias",
   "activity_when": "Quando",
   "activity_outcome": "Resultado",
   "activity_what": "O quê",
