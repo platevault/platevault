@@ -616,12 +616,6 @@ fn walk_below(folder: &Folder, walked: &mut Walked) {
 /// first. A folder that holds anything stays; nothing is removed
 /// recursively, and a root that is a link or no folder is left alone.
 pub fn remove_empty_folders(root: &Path) {
-    remove_empty_folders_while(root, || true);
-}
-
-/// [`remove_empty_folders`], asking `keep_going` before each removal and
-/// removing nothing more once it answers false.
-pub fn remove_empty_folders_while(root: &Path, keep_going: impl Fn() -> bool) {
     let real_folder = fs::symlink_metadata(root).is_ok_and(|metadata| {
         metadata.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&metadata)
     });
@@ -647,12 +641,129 @@ pub fn remove_empty_folders_while(root: &Path, keep_going: impl Fn() -> bool) {
     // and those files with it; one with no entry beside it is the user's
     // (astro-plan-cyqdo), so a folder is removed only once it lists nothing.
     for folder in folders.iter().rev() {
-        if !keep_going() {
-            return;
-        }
         if fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none()) {
             let _ = fs::remove_dir(folder);
         }
+    }
+}
+
+/// Remove the folder `name` in the Project folder `root`, and every folder
+/// below it that holds nothing, deepest first, only once `root` is proven
+/// the folder `proven` names (PREP-FR-06, PREP-AC-02). Each removal goes
+/// through an open handle of its parent, after the parent's entry is
+/// re-checked to still be the folder that handle found empty, so renaming
+/// `root`, a folder above it or one below it never points a removal at
+/// another folder. Where no handle binds the removals (Windows), or `root`
+/// isn't proven, nothing is removed: an empty folder left in place is safe.
+pub fn remove_empty_folders_in(root: &Path, proven: &FileIdentity, name: &str) {
+    remove_empty_folders_in_with(root, proven, name, || {});
+}
+
+/// [`remove_empty_folders_in`], calling `before_removal` after each check
+/// and before its removal, where a test changes the tree.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn remove_empty_folders_in_with(
+    root: &Path,
+    proven: &FileIdentity,
+    name: &str,
+    mut before_removal: impl FnMut(),
+) {
+    let Ok(handle) = held::open(rustix::fs::CWD, root) else { return };
+    let Ok(held) = rustix::fs::fstat(&handle) else { return };
+    if held::proves(root, &held, proven) {
+        held::clear(&handle, &held, std::ffi::OsStr::new(name), &mut before_removal);
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn remove_empty_folders_in_with(
+    _root: &Path,
+    _proven: &FileIdentity,
+    _name: &str,
+    _before_removal: impl FnMut(),
+) {
+}
+
+/// Empty folders removed through open folder handles.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod held {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    use rustix::fd::{AsFd, OwnedFd};
+    use rustix::fs::{fstat, lstat, statat, unlinkat, AtFlags, Dir, Mode, OFlags, Stat};
+
+    use crate::inventory::observe_folder_identity;
+    use crate::FileIdentity;
+
+    /// Open the folder `path` in `at`, never following a link.
+    pub(super) fn open<Fd: AsFd, P: rustix::path::Arg>(
+        at: Fd,
+        path: P,
+    ) -> rustix::io::Result<OwnedFd> {
+        let flags = OFlags::RDONLY
+            | OFlags::DIRECTORY
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC;
+        rustix::fs::openat(at, path, flags, Mode::empty())
+    }
+
+    fn same(left: &Stat, right: &Stat) -> bool {
+        left.st_dev == right.st_dev && left.st_ino == right.st_ino
+    }
+
+    /// Whether the folder `held` describes, opened at `root`, is the folder
+    /// `proven` names, and `root` still names it.
+    pub(super) fn proves(root: &Path, held: &Stat, proven: &FileIdentity) -> bool {
+        let inode = proven.file_id.as_deref().and_then(FileIdentity::unix_inode);
+        proven.volume.file_ids_stable
+            && inode == Some(held.st_ino)
+            && observe_folder_identity(root).is_ok_and(|now| now.is_recorded(proven))
+            && lstat(root).is_ok_and(|now| same(&now, held))
+    }
+
+    /// The entries of the folder `folder`; `None` when it can't be read.
+    fn entries(folder: &OwnedFd) -> Option<Vec<OsString>> {
+        let mut names = Vec::new();
+        for entry in Dir::read_from(folder).ok()? {
+            let name = entry.ok()?.file_name().to_bytes().to_vec();
+            if name != b"." && name != b".." {
+                names.push(OsStr::from_bytes(&name).to_owned());
+            }
+        }
+        Some(names)
+    }
+
+    /// Remove `name` in the folder `parent` (described by `outer`) once the
+    /// folders below it that hold nothing are gone and it lists nothing: only
+    /// a folder on `parent`'s drive, and only while `name` in `parent` is
+    /// still the folder that was emptied. Whether it was removed.
+    pub(super) fn clear(
+        parent: &OwnedFd,
+        outer: &Stat,
+        name: &OsStr,
+        before_removal: &mut impl FnMut(),
+    ) -> bool {
+        let Ok(folder) = open(parent, name) else { return false };
+        let Ok(held) = fstat(&folder) else { return false };
+        if held.st_dev != outer.st_dev {
+            return false;
+        }
+        let Some(names) = entries(&folder) else { return false };
+        let mut emptied = true;
+        for inner in names {
+            emptied &= clear(&folder, &held, &inner, before_removal);
+        }
+        if !emptied {
+            return false;
+        }
+        before_removal();
+        let still = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|now| same(&now, &held))
+            && entries(&folder).is_some_and(|names| names.is_empty());
+        still && unlinkat(parent, name, AtFlags::REMOVEDIR).is_ok()
     }
 }
 

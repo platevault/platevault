@@ -290,6 +290,46 @@ async fn a_folder_replacing_the_projects_own_is_unrelated() {
     assert_eq!(world.preview().await.project_root, Some(ProjectRoot::Unrelated));
 }
 
+/// PREP-FR-06: the Project's own folder recorded on a drive whose folders
+/// can't be told apart (FAT, `exFAT`) can't be proven at its path, so Apply
+/// refuses it as an identity conflict scoped to the folder, saying why, and
+/// changes nothing there, empty folders included.
+#[tokio::test]
+async fn a_project_folder_on_a_drive_without_folder_ids_refuses_apply_saying_why() {
+    let world = world(ViewMode::Copies).await;
+    let control = Recorder::default();
+    control.cancel.store(true, Ordering::SeqCst);
+    let preview = world.preview().await;
+    world.library.apply(&World::request(&preview), &control).await.unwrap();
+    // Stand in for an Apply that recorded its folder on a FAT drive.
+    world.sql("DROP TRIGGER apply_operations_forward", &[]).await;
+    world
+        .sql(
+            "UPDATE apply_operations SET expected = json_set(expected, \
+             '$.rootIdentity.volume.fileIdsStable', json('false'), '$.rootIdentity.fileId', \
+             json('null')) WHERE project_id = ?1",
+            &[&world.project.to_string()],
+        )
+        .await;
+    let empty = world.previous().join("a");
+    fs::create_dir_all(&empty).unwrap();
+    let before = World::tree(&world.folder());
+
+    let preview = world.preview().await;
+    assert_eq!(preview.project_root, Some(ProjectRoot::Unrelated));
+    assert!(preview.blockers.contains(&ApplyBlocker::ProjectFolderOccupied {
+        path: NativePath::from_path(&world.folder()),
+    }));
+    let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
+    assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused:?}");
+    assert!(refused.to_string().contains("told apart"), "{refused}");
+    assert!(!refused.to_string().contains("didn't place"), "{refused}");
+    let response = refused.response(None, None);
+    assert_eq!(response.scope, Some(NativePath::from_path(&world.folder())), "{response:?}");
+    assert_eq!(World::tree(&world.folder()), before);
+    assert!(empty.is_dir() && !world.view().exists());
+}
+
 /// PREP-FR-06, PREP-AC-02: after a successful Apply, renaming the
 /// Project's folder away and putting another at its path leaves the
 /// installed View recorded, but the new folder is unrelated: Apply is

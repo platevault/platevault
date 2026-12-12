@@ -544,7 +544,10 @@ impl Library {
         let shared = Arc::clone(&inputs);
         let checked = blocking(move || Ok(check(&shared, os))).await?;
         if !checked.blockers.is_empty() {
-            return Err(refusal(&checked.blockers));
+            return Err(match checked.unproven_root {
+                Some(folder) => unproven_refusal(&folder, &checked.blockers),
+                None => refusal(&checked.blockers),
+            });
         }
         let (Some(project), Some(plan)) = (checked.project, checked.plan) else {
             return Err(LibraryError::InvalidInput("nothing to apply".into()));
@@ -762,6 +765,10 @@ struct Checked {
     root: Option<ProjectRoot>,
     /// The folder ID that proved `project` the Project's own.
     root_identity: Option<FileIdentity>,
+    /// `project`, when it is the Project's recorded folder by path but on a
+    /// drive whose folders have no stable ID (FAT, `exFAT`), so it is
+    /// unrelated because it can't be proven the Project's own.
+    unproven_root: Option<PathBuf>,
     /// `View (previous)/` is absent or holds nothing.
     previous_gone: bool,
     /// The kept files of `View (previous)/` gone from disk (D-W137).
@@ -945,17 +952,16 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         blockers.extend(inputs.profile.as_ref().and_then(input_write_risk));
     }
     let mut project = None;
-    let mut root = None;
-    let mut root_identity = None;
+    let (mut root, mut root_identity, mut unproven_root) = (None, None, None);
     let mut found = Found::default();
     match &inputs.parent {
         None => blockers.push(ApplyBlocker::NoProcessingLocation),
         Some(parent) => match location(parent, &inputs.name) {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
-                let (kind, identity) = project_root(inputs, &folder, &mut blockers);
-                root = Some(kind);
-                root_identity = identity;
+                let (kind, identity, unproven) = project_root(inputs, &folder, &mut blockers);
+                (root, root_identity) = (Some(kind), identity);
+                unproven_root = unproven.then(|| folder.clone());
                 found = folder_blockers(inputs, &folder, &mut blockers);
                 // Siril's sets are symlinks in either View mode (PREP-FR-17,
                 // PREP-AC-08): no copy of the View gives Siril its sets.
@@ -1009,6 +1015,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         project,
         root,
         root_identity,
+        unproven_root,
         previous_gone: found.previous_gone,
         kept_missing: found.kept_missing,
         foreign: found.foreign,
@@ -1132,17 +1139,19 @@ fn input_write_risk(profile: &Profile) -> Option<ApplyBlocker> {
 /// at the path today, which may have been renamed and replaced. Anything
 /// else is unrelated, even an empty folder or one holding only Project
 /// folder names, and refuses Apply. The Project's own comes with the
-/// identity it was proven by, which binds the Apply's writes.
+/// identity it was proven by, which binds the Apply's writes; an unrelated
+/// one says whether only its drive kept it from being proven.
 fn project_root(
     inputs: &ApplyInputs,
     folder: &Path,
     blockers: &mut Vec<ApplyBlocker>,
-) -> (ProjectRoot, Option<FileIdentity>) {
+) -> (ProjectRoot, Option<FileIdentity>, bool) {
     let (root, identity) = root_of(inputs, folder);
-    if root == ProjectRoot::Unrelated {
+    let unrelated = root == ProjectRoot::Unrelated;
+    if unrelated {
         blockers.push(ApplyBlocker::ProjectFolderOccupied { path: NativePath::from_path(folder) });
     }
-    (root, identity)
+    (root, identity, unrelated && volume_only_record(inputs, folder))
 }
 
 fn root_of(inputs: &ApplyInputs, folder: &Path) -> (ProjectRoot, Option<FileIdentity>) {
@@ -1169,7 +1178,46 @@ fn root_of(inputs: &ApplyInputs, folder: &Path) -> (ProjectRoot, Option<FileIden
 /// have no stable ID (FAT, `exFAT`) can't tell two folders on one drive
 /// apart, so a volume-only match proves nothing (as `handoff` holds).
 fn proves_folder(now: &FileIdentity, recorded: &FileIdentity) -> bool {
-    recorded.volume.file_ids_stable && recorded.file_id.is_some() && same_identity(now, recorded)
+    folder_specific(recorded) && same_identity(now, recorded)
+}
+
+/// Whether `identity` names one folder, not only its volume.
+fn folder_specific(identity: &FileIdentity) -> bool {
+    identity.volume.file_ids_stable && identity.file_id.is_some()
+}
+
+/// Whether `folder` is the Project's recorded folder by path, recorded on a
+/// drive whose folders have no stable ID, so no folder there proves it.
+fn volume_only_record(inputs: &ApplyInputs, folder: &Path) -> bool {
+    inputs.owned_root.as_ref().is_some_and(|(path, recorded)| {
+        !folder_specific(recorded) && path.to_path_buf().is_ok_and(|path| path == folder)
+    })
+}
+
+/// Apply's refusal when the Project's folder is refused only because its
+/// drive can't tell two folders apart (FAT, `exFAT`): an identity conflict
+/// scoped to the folder, not a claim that it holds files `PlateVault`
+/// didn't place. A blocker refused more specifically keeps its refusal.
+fn unproven_refusal(folder: &Path, blockers: &[ApplyBlocker]) -> LibraryError {
+    let error = refusal(blockers);
+    if !matches!(error, LibraryError::InvalidInput(_)) {
+        return error;
+    }
+    let path = NativePath::from_path(folder);
+    let occupied = ApplyBlocker::ProjectFolderOccupied { path: path.clone() };
+    let message = std::iter::once(format!(
+        "{} is on a drive whose folders can't be told apart (such as FAT or exFAT), so it \
+         can't be proven this Project's folder",
+        folder.display()
+    ))
+    .chain(blockers.iter().filter(|blocker| **blocker != occupied).map(ApplyBlocker::describe))
+    .collect::<Vec<_>>()
+    .join("; ");
+    LibraryError::Context {
+        error: Box::new(LibraryError::IdentityConflict(message)),
+        scope: Some(path),
+        identity: None,
+    }
 }
 
 /// What the Project folder holds that the sheet reports.
@@ -1445,14 +1493,7 @@ fn prepare_tree(
         root_owned: true,
     };
     if previous_gone {
-        // shortcut: a swap between the re-check and one `rmdir` can still
-        // redirect that removal of an empty folder; upgrade to removals
-        // relative to an open handle of the root if that proves too weak.
-        let still_root = || {
-            observe_folder_identity(project)
-                .is_ok_and(|now| proves_folder(&now, &expected.root_identity))
-        };
-        files::remove_empty_folders_while(&project.join(VIEW_PREVIOUS_FOLDER), still_root);
+        files::remove_empty_folders_in(project, &expected.root_identity, VIEW_PREVIOUS_FOLDER);
     }
     Ok(expected)
 }
@@ -3116,13 +3157,90 @@ mod tests {
         assert!(!folder.join(VIEW_PREVIOUS_FOLDER).exists());
     }
 
-    /// Cleanup stops at the first removal its guard refuses.
+    /// PREP-AC-02: the Project folder `root`, holding `View (previous)/a/b`
+    /// empty, and its proven identity.
+    fn emptied_previous(root: &Path) -> FileIdentity {
+        fs::create_dir_all(root.join(VIEW_PREVIOUS_FOLDER).join("a/b")).unwrap();
+        observe_folder_identity(root).unwrap()
+    }
+
+    /// PREP-FR-06, PREP-AC-02: the Project folder renamed during cleanup,
+    /// and an unrelated folder put at its path, leaves that folder and its
+    /// empty folders untouched; the cleanup stays in the Project's own.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn cleanup_removes_nothing_once_its_guard_refuses() {
+    fn a_project_folder_renamed_during_cleanup_leaves_the_folder_at_its_path_untouched() {
         let temp = tempfile::tempdir().unwrap();
-        let empty = temp.path().join("previous/a/b");
-        fs::create_dir_all(&empty).unwrap();
-        files::remove_empty_folders_while(&temp.path().join("previous"), || false);
-        assert!(empty.is_dir());
+        let root = temp.path().join("NGC 7000");
+        let proven = emptied_previous(&root);
+        let renamed = temp.path().join("renamed");
+        let unrelated = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
+        let mut swapped = false;
+        files::remove_empty_folders_in_with(&root, &proven, VIEW_PREVIOUS_FOLDER, || {
+            if !std::mem::replace(&mut swapped, true) {
+                fs::rename(&root, &renamed).unwrap();
+                fs::create_dir_all(&unrelated).unwrap();
+            }
+        });
+        assert!(swapped);
+        assert!(unrelated.is_dir(), "the unrelated folder kept its empty folders");
+        assert!(!renamed.join(VIEW_PREVIOUS_FOLDER).exists(), "the Project's own was cleared");
+    }
+
+    /// PREP-FR-06, PREP-AC-02: a folder above the Project folder renamed
+    /// during cleanup, and another put at its path, is left untouched.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_parent_renamed_during_cleanup_leaves_the_folder_at_its_path_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("Processing");
+        let root = parent.join("NGC 7000");
+        let proven = emptied_previous(&root);
+        let unrelated = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
+        let mut swapped = false;
+        files::remove_empty_folders_in_with(&root, &proven, VIEW_PREVIOUS_FOLDER, || {
+            if !std::mem::replace(&mut swapped, true) {
+                fs::rename(&parent, temp.path().join("old")).unwrap();
+                fs::create_dir_all(&unrelated).unwrap();
+            }
+        });
+        assert!(swapped);
+        assert!(unrelated.is_dir(), "the unrelated folder kept its empty folders");
+    }
+
+    /// PREP-AC-02: an empty folder put inside `View (previous)/` during
+    /// cleanup, in place of one the cleanup found empty, is never removed.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_pre_existing_empty_folder_moved_in_during_cleanup_is_never_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("NGC 7000");
+        let proven = emptied_previous(&root);
+        let theirs = temp.path().join("theirs");
+        fs::create_dir(&theirs).unwrap();
+        let inner = root.join(VIEW_PREVIOUS_FOLDER).join("a");
+        let mut swapped = false;
+        files::remove_empty_folders_in_with(&root, &proven, VIEW_PREVIOUS_FOLDER, || {
+            if !std::mem::replace(&mut swapped, true) {
+                fs::rename(&inner, temp.path().join("aside")).unwrap();
+                fs::rename(&theirs, &inner).unwrap();
+            }
+        });
+        assert!(swapped);
+        assert!(inner.is_dir(), "the folder moved in stays");
+        assert!(!temp.path().join("aside/b").exists(), "the found empty folder went");
+    }
+
+    /// Cleanup removes nothing unless the folder is the proven one.
+    #[test]
+    fn cleanup_removes_nothing_in_a_folder_not_proven() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("NGC 7000");
+        emptied_previous(&root);
+        let other = temp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let other = observe_folder_identity(&other).unwrap();
+        files::remove_empty_folders_in(&root, &other, VIEW_PREVIOUS_FOLDER);
+        assert!(root.join(VIEW_PREVIOUS_FOLDER).join("a/b").is_dir());
     }
 }
