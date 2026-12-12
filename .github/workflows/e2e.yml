@@ -158,10 +158,9 @@ on:
   # dorny/paths-filter v4 diffs `merge_group.base_sha..head_sha` for this event,
   # so path gating scopes to the queued changes.
   #
-  # A queue entry runs the SMOKE tier — it is the required context, and the
-  # full matrix at ~25 min would make the queue the slowest path in the repo.
-  # A pull_request runs no smoke at all: its required gate reports at once and
-  # the queue runs the smoke before anything lands. The full matrix runs in the release suite. Every
+  # A queue entry runs the SMOKE tier, the same as a pull_request — it is the
+  # required context, and the full matrix at ~25 min would make the queue the
+  # slowest path in the repo. The full matrix runs in the release suite. Every
   # job `if:` below therefore names its events or suites positively instead of
   # testing `!= 'pull_request'`, which would silently have put queue entries on
   # the full-matrix side.
@@ -340,8 +339,7 @@ jobs:
   build-frontend:
     name: Build frontend (once)
     needs: changes
-    # Nothing on a PR consumes the dist: the smoke tier runs in the merge queue.
-    if: needs.changes.outputs.run == 'true' && github.event_name != 'pull_request'
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -396,8 +394,7 @@ jobs:
   build-app-ubuntu:
     name: Build app — ubuntu-latest
     needs: changes
-    # Nothing on a PR consumes the app: the smoke tier runs in the merge queue.
-    if: needs.changes.outputs.run == 'true' && github.event_name != 'pull_request'
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -788,12 +785,12 @@ jobs:
     # way the full matrix splits "shard" from its gate.
     name: Real-UI smoke (L3) subset — ubuntu-latest
     needs: [changes, build-frontend, build-app-ubuntu]
-    # Smoke subset runs in the merge queue only: PRs stay light, and nothing
-    # lands without it because every PR enters main through the queue. The
-    # release suite runs the full matrix (real-ui-e2e-ubuntu shards) instead.
+    # Smoke subset runs on pull_request and on merge_group (the queue needs the
+    # same required context). The release suite runs the full matrix
+    # (real-ui-e2e-ubuntu shards) instead.
     if: >-
       needs.changes.outputs.run == 'true'
-      && github.event_name == 'merge_group'
+      && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1004,20 +1001,22 @@ jobs:
         env:
           RESULT: ${{ needs.smoke-ubuntu.result }}
           RUN: ${{ needs.changes.outputs.run }}
-          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ needs.changes.result }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           echo "smoke-ubuntu result: $RESULT"
-          echo "e2e changes run: $RUN"
+          echo "e2e changes: $CHANGES, run: $RUN"
           if [ "$DRAFT" = true ]; then
             echo "::error::draft: CI did not run. Mark the PR ready."
             exit 1
           fi
-          if [ "$EVENT" = pull_request ]; then
-            echo "PR run: the smoke tier runs in the merge queue, not on pull requests."
-            exit 0
+          # Only an explicit run=false from a successful detector is idle; a
+          # failed, cancelled or skipped detector fails the gate.
+          if [ "$CHANGES" != success ]; then
+            echo "::error::Detect changes (E2E) concluded '$CHANGES'."
+            exit 1
           fi
-          if [ "$RUN" != 'true' ]; then
+          if [ "$RUN" = false ]; then
             echo "No E2E-relevant changes — smoke appropriately skipped."
             exit 0
           fi

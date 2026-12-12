@@ -296,9 +296,7 @@ jobs:
     strategy:
       fail-fast: false # report each platform distinctly (FR-011)
       matrix:
-        # PRs run the Linux leg only; the merge queue and main run all three.
-        # On a PR `integration-idle` publishes the windows and macos contexts.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       # fetch-depth 2: the `Dead-caller ratchet` step below needs HEAD~1 on a main
@@ -892,19 +890,12 @@ jobs:
   integration-idle:
     name: Unit + integration (L1+L2) — ${{ matrix.os }}
     needs: changes
-    # Also runs on every PR whose lanes are active, for the windows and macos
-    # legs only: `integration` runs just the Linux leg on a PR, and the merge
-    # queue runs the real windows and macos legs before anything lands.
     if: >-
-      (needs.changes.outputs.rust != 'true' && needs.changes.outputs.frontend != 'true' &&
-      needs.changes.outputs.spec_contracts != 'true') || github.event_name == 'pull_request'
+      needs.changes.outputs.rust != 'true' && needs.changes.outputs.frontend != 'true' &&
+      needs.changes.outputs.spec_contracts != 'true'
     strategy:
       matrix:
-        os: >-
-          ${{ (needs.changes.outputs.rust != 'true' && needs.changes.outputs.frontend != 'true' &&
-          needs.changes.outputs.spec_contracts != 'true')
-          && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]')
-          || fromJSON('["windows-latest","macos-latest"]') }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ubuntu-latest
     steps:
       - name: No Rust or frontend changes to test
@@ -912,14 +903,8 @@ jobs:
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
           LEG: ${{ matrix.os }}
         run: |
-          if [ "$RUST" = true ] || [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; then
-            echo "PR run: the $LEG leg runs in the merge queue, not on pull requests."
-            echo "No tests ran on this leg."
-            exit 0
-          fi
           echo "Neither the Rust nor the frontend lane was triggered by this change."
           echo "rust=$RUST frontend=$FRONTEND docs_only=$DOCS_ONLY"
           echo "Reporting the required context for $LEG so the PR is mergeable."
@@ -1170,8 +1155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux only on PRs; the merge queue and main run all three runners.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
