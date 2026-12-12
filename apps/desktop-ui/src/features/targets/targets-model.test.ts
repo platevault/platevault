@@ -52,8 +52,9 @@ describe("the Targets URL", () => {
   })
 
   it("reads a Target page's planning context from its list's site, night and rig, and nothing else", () => {
-    expect(targetContext({ site: "s2", night: "2026-11-01", rig: "r1", fav: "yes", good: "Ha" })).toEqual({ siteId: "s2", night: "2026-11-01", rigs: { kind: "rig", equipmentId: "r1" } })
-    expect(targetContext({})).toEqual({ siteId: null, night: null, rigs: { kind: "none" } })
+    expect(targetContext({ site: "s2", night: "2026-11-01", rig: "r1", fav: "yes", good: "Ha" })).toEqual({ siteId: "s2", night: "2026-11-01", rigs: { kind: "rig", equipmentId: "r1" }, projectId: null })
+    expect(targetContext({})).toEqual({ siteId: null, night: null, rigs: { kind: "none" }, projectId: null })
+    expect(targetContext({ project: "p1" }).projectId).toBe("p1")
   })
 
   it("reads the rig selector: this Project's rigs needs the Project, else one rig, else none", () => {
@@ -103,7 +104,6 @@ describe("planning words", () => {
     expect(fitText(m, { state: "unknown", reason: "field_of_view_unknown" })).toEqual({ text: m.domain_fov_unknown(), unknown: true })
     expect(capturedText(m, [{ channel: null, seconds: 3600, frames: 12 }])).toBe(`${m.palette_session_no_filter()} 1h`)
     expect(unknownReasonText(m, "no_site")).toBe(m.targets_reason_no_site())
-    expect(unknownReasonText(m, "no_criteria")).toBe(m.targets_reason_no_criteria())
     expect(presetName(m, "best_tonight_broadband")).toBe(m.targets_preset_best())
   })
 })

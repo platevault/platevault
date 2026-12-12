@@ -58,8 +58,20 @@ pub const NEXT_GOOD_NIGHT_SEARCH: u32 = 35;
 pub enum HomePlanningUnavailable {
     /// "Add an observing site in Settings".
     NoSite,
-    /// Home's criteria are not set yet; Home asks for them.
-    NoCriteria,
+    /// The library's recorded planning criteria are not valid; Home offers
+    /// the criteria dialog, whose save replaces them. Never the seed.
+    CriteriaUnreadable,
+}
+
+/// The library criteria Home plans under, as a read returned them. The
+/// seeded row always holds them, so none is a broken catalog: a typed error,
+/// never a reason to plan under the seed.
+pub(crate) fn stored_criteria(
+    criteria: Option<PlanCriteria>,
+) -> Result<PlanCriteria, LibraryError> {
+    criteria.ok_or_else(|| {
+        LibraryError::PersistenceFailure("the library planning criteria are missing".into())
+    })
 }
 
 /// Why a goal has no grade.

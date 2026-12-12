@@ -43,7 +43,7 @@ const DASHBOARD: HomeDashboard_Serialize = {
     moon: null,
     darkness: null,
     method: "skymath",
-    unavailableReason: "no_criteria",
+    unavailableReason: "criteria_unreadable",
   },
   targetStatus: [],
   runningWork: [],

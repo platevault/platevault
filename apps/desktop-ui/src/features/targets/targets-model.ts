@@ -178,9 +178,9 @@ export function targetsQuery(state: TargetsState): TargetsQuery_Deserialize {
   }
 }
 
-/** The planning context a Target page reads its row under: its list's site, night and rig selection (PLAN-TGT-FR-14). */
+/** The planning context a Target page reads its row under: its list's site, night, rig selection and Project (PLAN-TGT-FR-14), so it grades under the list's Moon curve. */
 export function targetContext(search: SearchParams): TargetsQuery_Deserialize {
-  return { siteId: search.site ?? null, night: search.night ?? null, rigs: parseRigs(search) }
+  return { siteId: search.site ?? null, night: search.night ?? null, rigs: parseRigs(search), projectId: search.project ?? null }
 }
 
 /** What Save current… stores (PLAN-TGT-FR-10, FR-17): the Show mode, catalogues, preset, Favourite filter, Suitable filters, the Fit filter's single rig and the sort. */
@@ -216,8 +216,6 @@ export function unknownReasonText(m: Messages, reason: PlanningUnknownReason): s
   switch (reason) {
     case "no_site":
       return m.targets_reason_no_site()
-    case "no_criteria":
-      return m.targets_reason_no_criteria()
     case "target_coordinates_unknown":
       return m.tonight_no_coordinates()
     case "unsupported_coordinate_frame":

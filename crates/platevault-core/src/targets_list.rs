@@ -20,7 +20,7 @@ use persistence_library::ReadSnapshot;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::goal_grades::{band_grade, MoonKey};
+use crate::goal_grades::{band_grade, stored_criteria, MoonKey};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext, TargetNight};
 use crate::rig::rig_in;
@@ -28,12 +28,12 @@ use crate::targets::TargetQuery;
 use crate::{
     AngularSize, Band, BandSeparation, BandState, BuiltinPreset, BuiltinPresetInfo, Catalogue,
     DarknessWindow, FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError,
-    MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow,
-    PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision,
-    RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord,
-    TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig,
-    TargetsSearchAction, TargetsSearchResult, TargetsSearchResults, TargetsSearchSource,
-    TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
+    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite,
+    ObservingWindow, PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation,
+    Revision, RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail,
+    TargetRecord, TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets,
+    TargetsQuery, TargetsRig, TargetsSearchAction, TargetsSearchResult, TargetsSearchResults,
+    TargetsSearchSource, TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
 };
 
 /// The search source naming the provider that answered an online lookup.
@@ -74,7 +74,7 @@ impl Library {
             RigSelection::None => error,
         })?;
         let (rigs, strip) = rigs;
-        let stored = self.planning_criteria(None).await?;
+        let stored = self.planning_criteria(context.project_id).await?;
         let planning =
             self.targets_planning(context.site_id, stored).await.map_err(|error| match context
                 .site_id
@@ -85,7 +85,7 @@ impl Library {
         let planning_unavailable = planning.as_ref().err().copied();
         let marks = self.catalog().my_target_marks().await?;
         let activity = self.catalog().target_activity().await?;
-        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        let avoidance = self.effective_moon(context.project_id).await?;
         let curves: Vec<(Band, MoonAvoidanceCurve)> =
             strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
         let night = context.night;
@@ -111,8 +111,8 @@ impl Library {
     /// with the night's planning values at the planning site (the query's,
     /// else the default site) under Home's stored criteria, sorted with
     /// unknown values last, and the Moon and darkness window once for the
-    /// toolbar. Without a site or the criteria the rows still list, their
-    /// planning values unknown with the reason, the site first. With rigs
+    /// toolbar. Without a site the rows still list, their
+    /// planning values unknown with the reason. With rigs
     /// selected each row carries one Fit per rig and the Filters strip is the
     /// union of their bands. Read-only.
     ///
@@ -126,7 +126,7 @@ impl Library {
         query.preset.map_or(Ok(()), |preset| offer(preset, &rigs, &strip))?;
         let stored_criteria = self.planning_criteria(query.project_id).await?;
         let planning =
-            self.targets_planning(query.site_id, query.criteria.or(stored_criteria)).await?;
+            self.targets_planning(query.site_id, query.criteria.unwrap_or(stored_criteria)).await?;
         let planning_unavailable = planning.as_ref().err().copied();
         if query.show == TargetsShow::Browse
             && query.catalogues.is_empty()
@@ -140,7 +140,7 @@ impl Library {
                 needs_catalogue_or_preset: true,
                 total: 0,
                 rows: Vec::new(),
-                stored_criteria,
+                stored_criteria: Some(stored_criteria),
                 rigs,
                 bands: strip,
                 band_separations: Vec::new(),
@@ -152,7 +152,7 @@ impl Library {
         // The filter bar narrows the records before they are planned and paged.
         records.retain(|record| bar_keeps(query, &record.candidate));
         let activity = self.catalog().target_activity().await?;
-        let avoidance = self.catalog().workflow_settings().await?.0.moon_avoidance;
+        let avoidance = self.effective_moon(query.project_id).await?;
         let curves: Vec<(Band, MoonAvoidanceCurve)> =
             strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
         let night = query.night;
@@ -213,7 +213,7 @@ impl Library {
             needs_catalogue_or_preset: false,
             total,
             rows: rows.into_iter().skip(offset).take(limit).map(|listed| listed.row).collect(),
-            stored_criteria,
+            stored_criteria: Some(stored_criteria),
             rigs,
             bands: strip,
             band_separations,
@@ -466,17 +466,31 @@ impl Library {
     }
 
     /// The planning site (the query's, else the default site) with the
-    /// criteria to plan under, or why the night's planning values are
-    /// unknown, the site first.
+    /// criteria to plan under, or `NoSite` when there is none.
     async fn targets_planning(
         &self,
         site_id: Option<Uuid>,
-        criteria: Option<PlanCriteria>,
+        criteria: PlanCriteria,
     ) -> Result<Result<(ObservingSite, PlanCriteria), PlanningUnknownReason>, LibraryError> {
-        Ok(match (self.planning_site(site_id).await?, criteria) {
-            (None, _) => Err(PlanningUnknownReason::NoSite),
-            (Some(_), None) => Err(PlanningUnknownReason::NoCriteria),
-            (Some(site), Some(criteria)) => Ok((site, criteria)),
+        Ok(self
+            .planning_site(site_id)
+            .await?
+            .map(|site| (site, criteria))
+            .ok_or(PlanningUnknownReason::NoSite))
+    }
+
+    /// The saved Moon curves a list grades under: the library's, as Tonight
+    /// reads them, merged with a Project's override when one is given. The
+    /// query's flat `criteria` carry no curves, so they leave these alone.
+    async fn effective_moon(
+        &self,
+        project_id: Option<Uuid>,
+    ) -> Result<MoonAvoidance, LibraryError> {
+        Ok(match project_id {
+            Some(project_id) => {
+                self.catalog().project_plan_criteria(project_id).await?.effective.values.moon
+            }
+            None => self.catalog().library_plan_criteria().await?.criteria.moon,
         })
     }
 
@@ -487,8 +501,8 @@ impl Library {
     async fn planning_criteria(
         &self,
         _project_id: Option<Uuid>,
-    ) -> Result<Option<PlanCriteria>, LibraryError> {
-        Ok(self.home_criteria().await?.criteria)
+    ) -> Result<PlanCriteria, LibraryError> {
+        stored_criteria(self.home_criteria().await?.criteria)
     }
 
     /// The Show mode's records: My targets' saved records, else the chosen
@@ -1043,6 +1057,12 @@ fn digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
         run.push(digit);
     }
     run
+}
+
+/// The library's Moon curves for all seven bands, the strip with no rig:
+/// what Tonight's windows are computed under.
+pub(crate) fn library_band_curves(avoidance: &MoonAvoidance) -> Vec<(Band, MoonAvoidanceCurve)> {
+    BANDS.iter().map(|band| (*band, avoidance.curve(*band))).collect()
 }
 
 /// [`Library::strip_curves`] read in `snapshot`.
