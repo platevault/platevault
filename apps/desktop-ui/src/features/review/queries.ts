@@ -114,10 +114,11 @@ export function useSessionReview(sessionId: string) {
   return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
 }
 
-/** One thumbnail state per frame; read only while a thumbnail view shows. */
-export function useThumbnails(assetIds: readonly string[], enabled: boolean) {
+/** One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows. */
+export function useThumbnails(assetIds: readonly string[], stretch: Stretch, enabled: boolean) {
   return useQuery({
-    ...libraryQuery("pixThumbnails", [...assetIds]),
+    // shortcut: Strong needs each frame's Auto result, so thumbnails read it as Auto until T3-E2 syncs it per frame.
+    ...libraryQuery("pixThumbnails", [...assetIds], wireStretch(stretch, null)),
     enabled: enabled && assetIds.length > 0,
     refetchInterval: (query) => (query.state.data?.some((entry) => entry.state === "pending") ? THUMBNAIL_POLL_MS : false),
   })
