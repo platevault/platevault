@@ -8796,7 +8796,11 @@ export type ReasonCode =
  *  A library frame, an original source, a file in `Output/` or a master
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
-"protected";
+"protected" | 
+/**  A session's calibration pin names the copy (STO-FR-18). */
+"pinned_by_calibration" | 
+/**  The View of an open Project links or copies the copy (STO-FR-18). */
+"in_project_view";
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";

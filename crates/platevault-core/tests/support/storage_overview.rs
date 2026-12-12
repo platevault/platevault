@@ -40,7 +40,7 @@ impl OsTrash for BinTrash {
         TrashSupport::Supported
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, _reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         let name = entry.file_name().ok_or("an entry has a name")?;
         fs::rename(entry, self.bin.join(name)).map_err(|error| error.to_string())
     }

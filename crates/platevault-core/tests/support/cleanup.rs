@@ -47,7 +47,7 @@ impl OsTrash for ScopedTrash {
         TrashSupport::Supported
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, _reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         let name = entry.file_name().ok_or("an entry has a name")?.to_string_lossy();
         let n = self.next.fetch_add(1, Ordering::SeqCst);
         fs::rename(entry, self.bin.join(format!("{n:03}-{name}")))

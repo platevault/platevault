@@ -1074,6 +1074,59 @@ describe("Home", () => {
   })
 })
 
+describe("Sessions › Clean up library (STO-FR-18)", () => {
+  it("opens the library clean-up review from the Sessions page and reads it only then", async () => {
+    const summary = librarySession().detail.summary
+    const reads: string[] = []
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "library_cleanup_review") {
+        reads.push(command)
+        return { digest: "dg", groups: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    expect(reads).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Clean up library…" }))
+    const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
+    expect(await within(dialog).findByRole("table", { name: "Move duplicate copies to Trash: none left" })).toBeInTheDocument()
+    expect(reads).toEqual(["library_cleanup_review"])
+  })
+
+  it("shows the clean-up result over an archive warning left open, and the warning again once the result closes", async () => {
+    const summary = librarySession().detail.summary
+    const file = archiveFile("a1", "a.fits")
+    const moved = encode("/Spare/C-1.fit")
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") return { projectId: null, destination: "loc-1", sessions: [{ sessionId: SESSION_ID, files: [file], keptBy: [], hold: null }], links: [], digest: "d1" }
+      if (command === "sessions_archive")
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [{ seq: 1, sessionId: SESSION_ID, file, repointed: false, outcome: "blocked", reason: { code: "destination_occupied", detail: "x" } }], repointedLinks: [] }
+      if (command === "library_cleanup_review")
+        return { digest: "dg", groups: [{ group: "duplicate_copies", items: [{ id: "asset-c1", files: [moved], sizeBytes: 1000, kept: encode("/Cold/C-1.fit") }], sizeBytes: 1000, refused: [], preselected: false }] }
+      if (command === "library_cleanup") return { moved: [moved], refused: [], partial: [], uncertain: [], unrecorded: [] }
+      return emptyHome(command)
+    })
+    const { user, dialog } = await openArchive()
+    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    await waitFor(() => expect(archive).toBeEnabled())
+    await user.click(archive)
+    expect(await screen.findByText(m.sessions_archive_some_stayed({ count: 1 }))).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Clean up library…" }))
+    const cleanup = await screen.findByRole("dialog", { name: "Clean up library" })
+    await user.click(within((await within(cleanup).findByText("/Spare/C-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
+    await user.click(within(cleanup).getByRole("button", { name: "Move to Trash" }))
+    const result = await screen.findByRole("table", { name: "Moved 1 files to the Trash · 0 stayed" })
+    expect(within(result).getByText("/Spare/C-1.fit")).toBeInTheDocument()
+    expect(screen.queryByText(m.sessions_archive_some_stayed({ count: 1 }))).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.verb_close() }))
+    expect(await screen.findByText(m.sessions_archive_some_stayed({ count: 1 }))).toBeInTheDocument()
+  })
+})
+
 const archivePlace = (id: string, name: string) => ({
   id,
   name,

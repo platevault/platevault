@@ -417,7 +417,7 @@ impl OsTrash for FolderTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
     }
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, _reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         fs::create_dir_all(&self.0).map_err(|error| error.to_string())?;
         fs::rename(entry, self.0.join(entry.file_name().unwrap()))
             .map_err(|error| error.to_string())

@@ -27,7 +27,7 @@ use platevault_model::{
     ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase,
     ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
     ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
+    ProjectOperationKind, ReasonCode, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
     WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -759,7 +759,10 @@ impl Catalog {
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn cleanup_holds(&self, assets: &BTreeSet<Uuid>) -> Result<BTreeMap<Uuid, String>> {
+    pub async fn cleanup_holds(
+        &self,
+        assets: &BTreeSet<Uuid>,
+    ) -> Result<BTreeMap<Uuid, (ReasonCode, String)>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let holds = holds_now(&mut snapshot, assets).await?;
@@ -775,7 +778,7 @@ impl Catalog {
     ///
     /// A hold committed before is returned, nothing is reserved, and in the
     /// same transaction each of `seqs` still pending at the revision given
-    /// settles Blocked for `refusal(seq, held, holder)`. An item another
+    /// settles Blocked for `refusal(seq, held, code, holder)`. An item another
     /// driver moved on since that revision keeps its move: a refusal never
     /// lands on a newer revision than the one checked.
     ///
@@ -786,11 +789,11 @@ impl Catalog {
         storage_operation_id: Uuid,
         seqs: &[(u32, Revision)],
         assets: &BTreeSet<Uuid>,
-        refusal: &(dyn Fn(u32, Uuid, &str) -> ItemReason + Sync),
+        refusal: &(dyn Fn(u32, Uuid, ReasonCode, &str) -> ItemReason + Sync),
     ) -> Result<Option<(Uuid, String)>> {
         Ok(write_txn!(self, |conn| {
             let holds = holds_now(conn, assets).await?;
-            if let Some((held, holder)) = holds.into_iter().next() {
+            if let Some((held, (code, holder))) = holds.into_iter().next() {
                 for &(seq, checked) in seqs {
                     let item = storage::load_item(conn, storage_operation_id, seq).await?;
                     if item.outcome.is_some()
@@ -802,7 +805,7 @@ impl Catalog {
                     let change = ItemChange {
                         phase: ItemPhase::Settled,
                         outcome: Some(ItemOutcome::Blocked),
-                        reason: Some(refusal(seq, held, &holder)),
+                        reason: Some(refusal(seq, held, code, &holder)),
                         written: None,
                     };
                     storage::advance_item(conn, storage_operation_id, seq, checked, &change)
@@ -1171,7 +1174,7 @@ const VIEW_HOLDS: &str = "SELECT DISTINCT e.asset_id, p.name FROM view_manifest_
 async fn holds_now(
     conn: &mut SqliteConnection,
     assets: &BTreeSet<Uuid>,
-) -> Result<BTreeMap<Uuid, String>> {
+) -> Result<BTreeMap<Uuid, (ReasonCode, String)>> {
     let mut views: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
     if !assets.is_empty() {
         for row in sqlx::query(VIEW_HOLDS).bind(json_ids(assets)?).fetch_all(&mut *conn).await? {
@@ -1181,12 +1184,16 @@ async fn holds_now(
                 .push(row.try_get("name")?);
         }
     }
-    let mut holds: BTreeMap<Uuid, String> = views
+    let mut holds: BTreeMap<Uuid, (ReasonCode, String)> = views
         .into_iter()
-        .map(|(asset, projects)| (asset, format!("the View of {}", projects.join(", "))))
+        .map(|(asset, projects)| {
+            (asset, (ReasonCode::InProjectView, format!("the View of {}", projects.join(", "))))
+        })
         .collect();
     for asset in super::calibration::pinned_assets(conn, assets).await? {
-        holds.entry(asset).or_insert_with(|| "a session's calibration pin".to_owned());
+        holds.entry(asset).or_insert_with(|| {
+            (ReasonCode::PinnedByCalibration, "a session's calibration pin".to_owned())
+        });
     }
     Ok(holds)
 }

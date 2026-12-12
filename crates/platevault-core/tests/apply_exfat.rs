@@ -165,7 +165,7 @@ impl platevault_core::custody::trash::OsTrash for NoTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
     }
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, _reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         Err(format!("{} isn't trashed by keeping it", entry.display()))
     }
 }

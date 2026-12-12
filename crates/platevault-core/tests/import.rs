@@ -73,7 +73,7 @@ impl OsTrash for FakeTrash {
         self.support.clone()
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, _reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         let count = {
             let mut moved = self.log();
             moved.push(entry.to_path_buf());

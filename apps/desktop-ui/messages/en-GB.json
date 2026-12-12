@@ -8035,5 +8035,13 @@
   "projects_wrap_up_close_without_archive": "Close without archive",
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
-  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "library_cleanup_title": "Clean up library",
+  "library_cleanup_review_changed": "Review changed",
+  "library_cleanup_partial": "Other copies moved",
+  "library_cleanup_uncertain": "Location not proven",
+  "library_cleanup_unrecorded": "Moved, not recorded",
+  "library_cleanup_done_unproven": "Moved {moved} files to the Trash · {refused} stayed · {unproven} not proven",
+  "reason_pinned_by_calibration": "Pinned by a session's calibration",
+  "reason_in_project_view": "In an open Project's View"
 }

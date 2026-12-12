@@ -266,13 +266,13 @@ impl OsTrash for GatedTrash {
         self.bin.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(&self, entry: &Path, reviewed: &dyn Fn(&Path) -> bool) -> Result<(), String> {
         let gate = self.gate.lock().unwrap().take();
         if let Some((arrived, release)) = gate {
             arrived.send(()).unwrap();
             release.recv_timeout(PATIENCE).map_err(|error| format!("never let go: {error}"))?;
         }
-        self.bin.move_to_trash(entry)
+        self.bin.move_to_trash(entry, reviewed)
     }
 }
 

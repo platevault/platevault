@@ -326,7 +326,7 @@ impl Library {
             let step = &current.items[next.seq as usize];
             vec![(step.seq, step.revision)]
         };
-        let refusal = |seq: u32, held: Uuid, holder: &str| {
+        let refusal = |seq: u32, held: Uuid, code: ReasonCode, holder: &str| {
             let detail = match items.iter().find(|item| item.seq == seq) {
                 Some(member) if member.asset_id == held => format!(
                     "{} is held by {holder}",
@@ -334,7 +334,7 @@ impl Library {
                 ),
                 _ => format!("another copy of this frame is held by {holder}"),
             };
-            ItemReason::new(ReasonCode::Protected, detail)
+            ItemReason::new(code, detail)
         };
         let held = catalog.reserve_cleanup_move(storage, &reserving, &asking, &refusal).await?;
         Ok(held.is_none())

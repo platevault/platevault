@@ -20,6 +20,6 @@ fn an_e2e_build_wraps_up_through_the_headless_trash() {
     let entry = dir.path().join("Light_001.fits");
     std::fs::write(&entry, b"light").unwrap();
     assert!(matches!(trash.support(&entry, 5), TrashSupport::Supported));
-    trash.move_to_trash(&entry).unwrap();
+    trash.move_to_trash(&entry, &|_| true).unwrap();
     assert!(!entry.exists());
 }

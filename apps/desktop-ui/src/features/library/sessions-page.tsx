@@ -17,7 +17,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
-import type { ArchiveProgress, SessionSummary } from "@/api/ipc"
+import type { ArchiveProgress, LibraryCleanupReport, SessionSummary } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, Facet } from "@/components/app/contracts"
@@ -29,6 +29,7 @@ import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
+import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
 import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
@@ -91,6 +92,11 @@ export function SessionsPage() {
   const [archiving, setArchiving] = useState<string[] | null>(null)
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
+  const [cleaning, setCleaning] = useState(false)
+  const [cleanup, setCleanup] = useState<LibraryCleanupReport | null>(null)
+  const cleanupNotice = useCleanupReport(cleanup, () => setCleanup(null))
+  // The latest report shows first; closing it shows the other.
+  const [latest, setLatest] = useState<"archive" | "cleanup">("archive")
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
   const byNight = search.group === "night"
   const sessionFilter = filter === "all" || filter === "needs-review" ? null : FILTERS[filter]
@@ -151,7 +157,8 @@ export function SessionsPage() {
     <>
     <ListPage
       title={m.nav_sessions()}
-      notice={reportNotice}
+      notice={latest === "cleanup" ? (cleanupNotice ?? reportNotice) : (reportNotice ?? cleanupNotice)}
+      actions={[{ id: "library-cleanup", label: m.library_cleanup_title(), opensDialog: true, run: () => setCleaning(true) }]}
       summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? (!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
@@ -203,7 +210,28 @@ export function SessionsPage() {
         empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
       }}
     />
-    {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
+    {cleaning ? (
+      <LibraryCleanupDialog
+        open
+        onOpenChange={(open) => !open && setCleaning(false)}
+        onReport={(r) => {
+          setCleaning(false)
+          setCleanup(r)
+          setLatest("cleanup")
+        }}
+      />
+    ) : null}
+    {archiving ? (
+      <ArchiveSessionsDialog
+        sessionIds={archiving}
+        open
+        onOpenChange={(open) => !open && setArchiving(null)}
+        onReport={(r) => {
+          setReport(r)
+          setLatest("archive")
+        }}
+      />
+    ) : null}
     </>
   )
 }
