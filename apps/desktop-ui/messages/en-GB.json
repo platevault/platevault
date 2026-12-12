@@ -4295,6 +4295,10 @@
   "duplicates_keep_copy": "Keep this copy",
   "duplicates_move_others": "Trash others",
   "duplicates_move_all": "Trash all",
+  "duplicates_review_page": "Duplicates review",
+  "duplicates_column_location": "Location",
+  "duplicates_column_path": "Path",
+  "duplicates_column_size": "Size",
   "duplicates_review_title": "Duplicate copies",
   "duplicates_confirm_title": [
     {

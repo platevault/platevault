@@ -31,6 +31,7 @@ import { importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
+import { DuplicatesReviewPage } from "./duplicates-review"
 import { ImportSheet } from "./import-sheet"
 import { locationIngestion } from "./ingestions"
 import { SessionPage } from "./session-page"
@@ -126,6 +127,7 @@ function renderAt(path: string) {
     importRoute(root, () => behind()),
     createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={StandInReview} />, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId/duplicates", component: DuplicatesReviewPage, validateSearch: loose }),
   ])
   // An import test starts on an empty page, so Home's own reads stay out of its host.
   const entries = path.startsWith("/import") ? ["/behind", path] : [path]
@@ -1499,13 +1501,12 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     expect(dupCells).toHaveLength(2)
   })
 
-  it("opens the Duplicates review from a nonzero badge, not the session", async () => {
+  it("opens the session's Duplicates review from a nonzero badge, not the session", async () => {
     const base = librarySession().detail.summary
     eventHost((command) => (command === "library_list_sessions" ? [{ ...base, duplicateCopies: 2, duplicateBytes: 104_000_000 }] : emptyHome(command)))
     const { user, router } = renderAt("/sessions")
     await user.click(await screen.findByRole("button", { name: "2 copies · 104 MB" }))
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ issues: "with-issues" }))
-    expect(router.state.location.pathname).toBe("/sessions")
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/sessions/${SESSION_ID}/duplicates`))
   })
 
   it("still opens the session from the row beside the badge", async () => {
@@ -1515,5 +1516,42 @@ describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
     await user.click(await screen.findByRole("rowheader"))
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/sessions\/.+/))
     expect(router.state.location.search).not.toMatchObject({ issues: "with-issues" })
+  })
+})
+
+describe("Duplicates review (LIB-FR-22, J38 S11)", () => {
+  const where = (id: string, name: string) => ({ location: { id, name, path: encode(`/Astro/${name}`), role: "captures", identity: FINGERPRINT.identity, decisionRevision: 1, availability: "available", freeBytes: null, usedBytes: null, lowSpace: null, lastObservedAt: null, lifecycle: "active", volumeKind: "local" }, failure: null })
+  const copy = (assetId: string, locationId: string, path: string) => ({ sha256: `sha-${path}`, assetId, locationId, relativePath: encode(path), sizeBytes: 52_000_000, availability: "available" })
+  const group = (name: string, own: string) => ({ sha256: `sha-${name}`, sizeBytes: 52_000_000, copies: [copy(own, "loc-t7", `M33/${name}.fits`), copy(`${own}-spare`, "loc-spare", `M33/${name}.fits`)] })
+
+  function host(groups: unknown) {
+    const session = librarySession()
+    session.detail.summary.session.assetIds = ["m1", "m2"]
+    return eventHost((command) => {
+      if (command === "library_session") return session
+      if (command === "library_session_duplicates") return groups
+      if (command === "library_list_locations") return [where("loc-t7", "Astro-T7 captures"), where("loc-spare", "Spare captures")]
+      return emptyHome(command)
+    })
+  }
+
+  it("lists each group with every copy's location, and offers no keeper and no removal", async () => {
+    const { calls } = host([group("M-1", "m1"), group("M-2", "m2")])
+    renderAt(`/sessions/${SESSION_ID}/duplicates`)
+    expect(await screen.findByRole("heading", { name: "Duplicates review" })).toBeInTheDocument()
+    for (const name of ["M-1", "M-2"]) {
+      const table = screen.getByRole("table", { name: `${name}.fits` })
+      const rows = within(table).getAllByRole("rowheader").map((cell) => cell.textContent)
+      expect(rows).toEqual(["Astro-T7 captures", "Spare captures"])
+      expect(within(table).getAllByText(`M33/${name}.fits`)).toHaveLength(2)
+    }
+    expect(screen.queryByRole("button", { name: /keep|trash|remove|move/i })).toBeNull()
+    expect(calls.filter((command) => command.includes("cleanup") || command.includes("trash"))).toEqual([])
+  })
+
+  it("reads no duplicates when the session has none", async () => {
+    host([])
+    renderAt(`/sessions/${SESSION_ID}/duplicates`)
+    expect(await screen.findByText("No duplicates")).toBeInTheDocument()
   })
 })
