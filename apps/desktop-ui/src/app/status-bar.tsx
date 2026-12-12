@@ -221,14 +221,14 @@ function RunningScans({ running, inline, nameOf, group }: { running: ScanOperati
   const [open, setOpen] = useState(false)
   const rows = useRef<HTMLUListElement>(null)
   const rest = running.length - inline.length
-  // Focus moves before the cancelled item unmounts (WCAG 2.4.3): to the next scan in its list, else to the first issue counter.
+  // Focus moves before the cancelled item unmounts (WCAG 2.4.3): to the next scan in its list, else to the bell.
   const cancel = (scan: ScanOperation, listed: boolean) => {
     const listGoes = listed && rest <= 1
     const scans = listGoes ? [] : listed ? running : inline
     const next = scans[scans.indexOf(scan) + 1]
     const scope = listed ? rows.current : group.current
     const footer = group.current?.closest("footer")
-    const target = (next ? scope?.querySelector<HTMLElement>(`[data-operation="${next.id}"] a`) : null) ?? footer?.querySelector<HTMLElement>("[data-status-counter]")
+    const target = (next ? scope?.querySelector<HTMLElement>(`[data-operation="${next.id}"] a`) : null) ?? footer?.querySelector<HTMLElement>("[data-status-bell]")
     target?.focus()
     if (listGoes) setOpen(false)
     void cancelScan(m, scan)
@@ -377,7 +377,7 @@ export function NotificationBell() {
         {entries.length === 0 ? (
           <ListEmptyRow>{m.status_bar_no_notifications()}</ListEmptyRow>
         ) : (
-          entries.map((entry) => <ListNotice key={entry.id} id={String(entry.id)} tone="neutral" text={entry.message} full={entry.message} onNavigate={() => setOpen(false)} at={entry.at} time={formatTime(entry.at)} />)
+          entries.map((entry) => <ListNotice key={entry.id} id={String(entry.id)} tone="neutral" text={entry.message} full={entry.message} href={entry.href} onNavigate={() => setOpen(false)} at={entry.at} time={formatTime(entry.at)} />)
         )}
       </ListRows>
     </ListPopover>

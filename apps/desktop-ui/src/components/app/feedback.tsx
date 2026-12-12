@@ -157,8 +157,8 @@ export function NoticeSlot({ notice }: { notice?: PageNotice | null }) {
  * archive, rescan, import), bottom trailing, announced politely. `action` is
  * the one follow-up (Undo, Show); the history lives in Activity.
  */
-export function toast({ message, action }: { message: string; action?: Action }): void {
-  recordNotification(message)
+export function toast({ message, action, href }: { message: string; action?: Action; href?: string }): void {
+  recordNotification(message, new Date(), href)
   showToast({ title: message, action: action ? { label: action.label, onClick: () => void action.run() } : undefined })
 }
 

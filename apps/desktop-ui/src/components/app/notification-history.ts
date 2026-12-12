@@ -10,10 +10,12 @@ export interface HistoryEntry {
   message: string
   /** ISO time the notification arrived. */
   at: string
+  /** The surface that owns the outcome; absent when none does. */
+  href?: string
 }
 
 /** The newest notifications kept. */
-const LIMIT = 50
+const LIMIT = 12
 
 interface HistoryState {
   entries: readonly HistoryEntry[]
@@ -30,8 +32,8 @@ function set(next: HistoryState) {
 }
 
 /** Records one notification as unread. */
-export function recordNotification(message: string, now: Date = new Date()): void {
-  set({ entries: [{ id: nextId++, message, at: now.toISOString() }, ...state.entries].slice(0, LIMIT), unread: Math.min(state.unread + 1, LIMIT) })
+export function recordNotification(message: string, now: Date = new Date(), href?: string): void {
+  set({ entries: [{ id: nextId++, message, at: now.toISOString(), href }, ...state.entries].slice(0, LIMIT), unread: Math.min(state.unread + 1, LIMIT) })
 }
 
 /** The history was opened: all of it is seen. */
