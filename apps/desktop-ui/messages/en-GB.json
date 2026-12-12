@@ -1862,6 +1862,7 @@
   "activity_reminder_missed": "Missed reminder",
   "activity_item_counts": "{done} done · {failed} failed · {skipped} skipped",
   "activity_reminder": "Reminder",
+  "activity_reminder_missed": "Missed while PlateVault was closed",
   "activity_reminder_sending": "Sending",
   "activity_reminder_submitted": "Sent to the system",
   "activity_transfer": "Transfer",

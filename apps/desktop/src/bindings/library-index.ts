@@ -4641,7 +4641,9 @@ export type DeliveryState =
 /**  The adapter refused or returned an error. */
 "failed" | 
 /**  Left `sending` by an interrupted run; never sent again. */
-"uncertain";
+"uncertain" | 
+/**  The window ended while PlateVault was closed; nothing was sent. */
+"missed";
 
 /**
  *  An installed application found in a standard place (PREP-FR-01). Nothing

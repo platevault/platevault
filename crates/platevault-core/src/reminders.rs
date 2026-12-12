@@ -20,17 +20,23 @@
 //! it records `submitted` or `failed`. An identity whose outcome was never
 //! recorded, because the process stopped or the record failed, stays `sending`
 //! and reads `uncertain` after the next catalog open; it is never resubmitted.
+//!
+//! At start-up ([`ReminderScheduler::start_up`]) a window that ended while
+//! `PlateVault` was closed is recorded as missed and notifies nothing, and every
+//! window whose lead time has begun and that has not ended, started ones
+//! included, is gathered into one notice (PLAN-FR-06).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use persistence_library::{Catalog, DeliveryClaim, DeliveryOutcome};
+use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 
-use crate::notifier::{Clock, Notifier, ReminderNotice, SubmitOutcome};
+use crate::notifier::{Clock, NoticeOpens, Notifier, ReminderNotice, SubmitOutcome};
 use crate::planning::{compute_windows, night_of};
 use crate::{
     LibraryError, ObservingSite, ObservingWindow, PlanCriteria, ReminderInput,
@@ -50,6 +56,112 @@ pub const RECHECK_INTERVAL: StdDuration = StdDuration::from_secs(30);
 const SCHEDULED_NIGHTS: u32 = MAX_LEAD_MINUTES.div_ceil(MINUTES_PER_DAY) + 2;
 /// Minutes in a day, the unit the horizon counts the lead time in.
 const MINUTES_PER_DAY: u32 = 24 * 60;
+
+/// Nights before the current site-local night a start-up looks back for
+/// windows that ended while `PlateVault` was closed (PLAN-FR-06).
+///
+/// shortcut: a fixed look-back from start-up and the activation, not the time
+/// `PlateVault` last ran; record the last run when a longer closure must be
+/// reported.
+pub const MISSED_LOOKBACK_NIGHTS: u32 = 14;
+
+/// Targets a start-up notice names before "{n} more" (PLAN-FR-06).
+const STARTUP_NAMES: usize = 3;
+
+/// What a start-up finds in one subscription's windows (PLAN-FR-06).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartupReminders {
+    /// Windows that ended with their reminder due after the activation: they
+    /// ended while `PlateVault` was closed, unless their identity is recorded.
+    pub missed: Vec<UpcomingReminder>,
+    /// Windows whose lead time has begun and that have not ended, started
+    /// ones included, by start.
+    pub open: Vec<UpcomingReminder>,
+}
+
+/// The missed and the open windows of an enabled subscription at start-up.
+/// Every other state has none.
+#[must_use]
+pub fn startup_reminders(
+    subscription: &ReminderSubscription,
+    windows: &WindowSet,
+    now: OffsetDateTime,
+) -> StartupReminders {
+    let Some(schedule) = Schedule::of(subscription) else {
+        return StartupReminders::default();
+    };
+    if !schedule.covers(windows) {
+        return StartupReminders::default();
+    }
+    let activated = activation(subscription, now);
+    let mut found = StartupReminders::default();
+    for window in windows.windows() {
+        let reminder = schedule.reminder(windows, window);
+        if window.end_utc <= now {
+            if reminder.due_at >= activated {
+                found.missed.push(reminder);
+            }
+        } else if reminder.due_at <= now {
+            found.open.push(reminder);
+        }
+    }
+    found.open.sort_by_key(|reminder| (reminder.start_utc, reminder.window_key));
+    found
+}
+
+/// The one notice a start-up gives for every open window: at most
+/// [`STARTUP_NAMES`] Targets, then "{n} more", opening Targets for tonight.
+/// `None` without an open window.
+#[must_use]
+pub fn startup_notice(open: &[UpcomingReminder]) -> Option<ReminderNotice> {
+    let first = open.first()?;
+    let mut names: Vec<&str> = Vec::new();
+    for reminder in open {
+        if !names.contains(&reminder.designation.as_str()) {
+            names.push(&reminder.designation);
+        }
+    }
+    let more = names.len().saturating_sub(STARTUP_NAMES);
+    names.truncate(STARTUP_NAMES);
+    let mut names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    let body = names.join(", ");
+    Some(ReminderNotice {
+        window: first.window_key,
+        title: "Targets for tonight".into(),
+        body,
+        opens: NoticeOpens::TargetsTonight,
+    })
+}
+
+/// The window request a start-up covers at `site`: from the activation's
+/// night, at most [`MISSED_LOOKBACK_NIGHTS`] back, through the scheduled
+/// horizon.
+///
+/// # Errors
+/// `InvalidInput` when the site's zone is not bundled or a night is out of
+/// range.
+pub fn startup_query(
+    subscription: &ReminderSubscription,
+    site: &ObservingSite,
+    now: OffsetDateTime,
+) -> Result<WindowQuery, LibraryError> {
+    let scheduled = schedule_query(subscription.target_id, site, subscription.criteria, now)?;
+    let lookback = scheduled.first_night - Duration::days(i64::from(MISSED_LOOKBACK_NIGHTS));
+    let activated = night_of(activation(subscription, now), site)?;
+    let first_night = activated.clamp(lookback, scheduled.first_night);
+    let earlier = u32::try_from((scheduled.first_night - first_night).whole_days())
+        .map_err(|_| LibraryError::InvalidInput(format!("no night range from {first_night}")))?;
+    Ok(WindowQuery { first_night, nights: scheduled.nights + earlier, ..scheduled })
+}
+
+/// When the subscription was activated; `now` when its stamp cannot be read,
+/// so no window counts as missed.
+fn activation(subscription: &ReminderSubscription, now: OffsetDateTime) -> OffsetDateTime {
+    OffsetDateTime::parse(&subscription.activated_at, &Rfc3339).unwrap_or(now)
+}
 
 /// The reminders due at `now`: windows of the subscription's schedule whose
 /// start minus the lead time is at or before `now` and whose start is after it.
@@ -138,6 +250,7 @@ pub fn notice(
             window.time_zone,
             subscription.lead_minutes,
         ),
+        opens: NoticeOpens::Window,
     }
 }
 
@@ -269,6 +382,30 @@ impl ReminderScheduler {
         notifier: Arc<dyn Notifier>,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        Self::launch(catalog, notifier, clock, false)
+    }
+
+    /// [`spawn`](Self::spawn) at `PlateVault`'s start-up: before its first pass
+    /// it records each window that ended while `PlateVault` was closed as missed,
+    /// notifying nothing, and gathers every window whose lead time has begun
+    /// and that has not ended, started ones included, into one notice. Every
+    /// identity either covers is recorded, so normal delivery resumes after it
+    /// (PLAN-FR-06).
+    #[must_use]
+    pub fn start_up(
+        catalog: Arc<Catalog>,
+        notifier: Arc<dyn Notifier>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self::launch(catalog, notifier, clock, true)
+    }
+
+    fn launch(
+        catalog: Arc<Catalog>,
+        notifier: Arc<dyn Notifier>,
+        clock: Arc<dyn Clock>,
+        startup: bool,
+    ) -> Self {
         let wake = Arc::new(Notify::new());
         let lifecycle = Arc::new(AtomicU64::new(0));
         let (stop, stopped) = watch::channel(false);
@@ -279,7 +416,7 @@ impl ReminderScheduler {
             wake: Arc::clone(&wake),
             lifecycle: Arc::clone(&lifecycle),
         };
-        let task = tokio::spawn(run.until_stopped(stopped));
+        let task = tokio::spawn(run.until_stopped(stopped, startup));
         Self { wake, lifecycle, stop, task }
     }
 
@@ -338,6 +475,34 @@ pub async fn scheduled_windows(
     )?
 }
 
+/// A subscription's windows for its start-up reconciliation, at its subscribed
+/// site with its criteria, computed off the async workers.
+///
+/// # Errors
+/// As [`scheduled_windows`].
+pub async fn startup_windows(
+    catalog: &Catalog,
+    subscription: &ReminderSubscription,
+    now: OffsetDateTime,
+) -> Result<WindowSet, LibraryError> {
+    let target = catalog.target(subscription.target_id).await?;
+    let site = catalog.site(subscription.site_id).await?;
+    let query = startup_query(subscription, &site, now)?;
+    tokio::task::spawn_blocking(move || compute_windows(&target, &site, &query)).await.map_err(
+        |error| LibraryError::SourceUnavailable(format!("reminder start-up interrupted: {error}")),
+    )?
+}
+
+/// The identity record of one reminder's window.
+fn claim_of(reminder: &UpcomingReminder) -> DeliveryClaim {
+    DeliveryClaim {
+        key: reminder.window_key,
+        window_end_utc: reminder.end_utc,
+        night: reminder.night,
+        due_at: reminder.due_at,
+    }
+}
+
 /// Resolves once a stop was requested or the scheduler handle was dropped.
 async fn stopped(stop: &mut watch::Receiver<bool>) {
     // An error means the sender is gone, which is a stop as well.
@@ -367,7 +532,10 @@ struct Run {
 }
 
 impl Run {
-    async fn until_stopped(self, mut stop: watch::Receiver<bool>) {
+    async fn until_stopped(self, mut stop: watch::Receiver<bool>, startup: bool) {
+        if startup && self.start_up(&mut stop).await.is_err() {
+            return;
+        }
         loop {
             // Read before the pass reads the subscriptions.
             let seen = self.lifecycle.load(Ordering::SeqCst);
@@ -398,6 +566,87 @@ impl Run {
                 () = stopped(&mut stop) => return,
             }
         }
+    }
+
+    /// The start-up reconciliation (PLAN-FR-06). Missed windows are recorded
+    /// without permission, since nothing is sent. Open windows read permission
+    /// once: one that is not granted blocks each of their subscriptions and
+    /// takes no identity. Otherwise each open identity is claimed, one notice
+    /// covers those this run claimed, and each records its outcome. A read or
+    /// record that fails is left to the passes, which never resend a claimed
+    /// identity and never remind a started window.
+    async fn start_up(&self, stop: &mut watch::Receiver<bool>) -> Result<(), Stopped> {
+        let Ok(subscriptions) =
+            self.catalog.reminder_subscriptions(Some(SubscriptionState::Enabled)).await
+        else {
+            return Ok(());
+        };
+        let now = self.clock.now_utc();
+        let mut open: Vec<(&ReminderSubscription, UpcomingReminder)> = Vec::new();
+        for subscription in &subscriptions {
+            if *stop.borrow() {
+                return Err(Stopped);
+            }
+            let Ok(windows) = startup_windows(&self.catalog, subscription, now).await else {
+                continue;
+            };
+            let found = startup_reminders(subscription, &windows, now);
+            for missed in &found.missed {
+                let _ = self.catalog.record_missed_reminder(&claim_of(missed)).await;
+            }
+            open.extend(found.open.into_iter().map(|reminder| (subscription, reminder)));
+        }
+        if open.is_empty() {
+            return Ok(());
+        }
+        let permission = tokio::select! {
+            permission = self.notifier.permission() => permission,
+            () = stopped(stop) => return Err(Stopped),
+        };
+        if let Some(reason) = permission.block_reason() {
+            let mut blocked: Vec<Uuid> = Vec::new();
+            for (subscription, _) in &open {
+                if blocked.contains(&subscription.target_id) {
+                    continue;
+                }
+                blocked.push(subscription.target_id);
+                let _ = self
+                    .catalog
+                    .set_subscription_state(
+                        subscription.target_id,
+                        subscription.revision,
+                        SubscriptionState::Blocked,
+                        Some(reason),
+                    )
+                    .await;
+            }
+            return Ok(());
+        }
+        open.sort_by_key(|(_, reminder)| (reminder.start_utc, reminder.window_key));
+        let mut claimed = Vec::new();
+        for (_, reminder) in open {
+            // False: recorded before, as a delivered or missed reminder.
+            if matches!(self.catalog.claim_reminder_delivery(&claim_of(&reminder)).await, Ok(true))
+            {
+                claimed.push(reminder);
+            }
+        }
+        let Some(notice) = startup_notice(&claimed) else {
+            return Ok(());
+        };
+        let outcome = tokio::select! {
+            outcome = self.notifier.submit(&notice) => outcome,
+            () = stopped(stop) => return Err(Stopped),
+        };
+        let outcome = match outcome {
+            SubmitOutcome::Submitted => DeliveryOutcome::Submitted,
+            SubmitOutcome::Failed { reason } => DeliveryOutcome::Failed { reason },
+        };
+        for reminder in &claimed {
+            // As in `remind`: a record that fails leaves the identity `sending`.
+            let _ = self.catalog.finish_reminder_delivery(&reminder.window_key, &outcome).await;
+        }
+        Ok(())
     }
 
     /// Remind every due window of every enabled subscription, and return the

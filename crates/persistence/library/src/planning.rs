@@ -14,7 +14,7 @@ use platevault_model::{
     LibraryError, MoonAvoidance, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues,
     PlanRecord, PlanningSettings, PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime,
     ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState,
-    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES, MISSED_WHILE_CLOSED,
 };
 use std::collections::BTreeMap;
 
@@ -813,6 +813,44 @@ impl Catalog {
         Ok(claimed)
     }
 
+    /// Record a window that ended while `PlateVault` was closed as missed,
+    /// without a submission. Returns false, writing nothing, when the identity
+    /// was ever claimed or the Target's subscription is no longer enabled at
+    /// that site.
+    ///
+    /// shortcut: stored as `failed` with the [`MISSED_WHILE_CLOSED`] reason,
+    /// because the `state` CHECK admits no `missed`; read back as
+    /// [`DeliveryState::Missed`]. Add the state with the next schema bump.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the record cannot be committed.
+    pub async fn record_missed_reminder(&self, claim: &DeliveryClaim) -> Result<bool> {
+        let recorded = write_txn!(self, |conn| {
+            let at = now()?;
+            sqlx::query(
+                "INSERT INTO reminder_deliveries (target_id, site_id, window_start_utc, \
+                 window_end_utc, night, due_at, state, reason, created_at, updated_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?8, ?7, ?7 \
+                 WHERE EXISTS (SELECT 1 FROM reminder_subscriptions WHERE target_id = ?1 \
+                 AND site_id = ?2 AND state = 'enabled') \
+                 ON CONFLICT (target_id, site_id, window_start_utc) DO NOTHING",
+            )
+            .bind(claim.key.target_id().to_string())
+            .bind(claim.key.site_id().to_string())
+            .bind(utc_text(claim.key.start_utc())?)
+            .bind(utc_text(claim.window_end_utc)?)
+            .bind(night_text(claim.night)?)
+            .bind(utc_text(claim.due_at)?)
+            .bind(&at)
+            .bind(MISSED_WHILE_CLOSED)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+                == 1
+        });
+        Ok(recorded)
+    }
+
     /// Record what the adapter answered for a `sending` identity.
     ///
     /// # Errors
@@ -1239,6 +1277,13 @@ fn delivery_row(row: &SqliteRow) -> Result<ReminderDelivery> {
     let target_id = parse_uuid(&row.try_get::<String, _>("target_id")?)?;
     let site_id = parse_uuid(&row.try_get::<String, _>("site_id")?)?;
     let window_start_utc = parse_utc(&row.try_get::<String, _>("window_start_utc")?)?;
+    let reason: Option<String> = row.try_get("reason")?;
+    let (state, reason) = match parse_label(&row.try_get::<String, _>("state")?)? {
+        DeliveryState::Failed if reason.as_deref() == Some(MISSED_WHILE_CLOSED) => {
+            (DeliveryState::Missed, None)
+        }
+        state => (state, reason),
+    };
     Ok(ReminderDelivery {
         window_key: WindowKey::new(target_id, site_id, window_start_utc)
             .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?,
@@ -1249,8 +1294,8 @@ fn delivery_row(row: &SqliteRow) -> Result<ReminderDelivery> {
         window_end_utc: parse_utc(&row.try_get::<String, _>("window_end_utc")?)?,
         night: parse_night(&row.try_get::<String, _>("night")?)?,
         due_at: parse_utc(&row.try_get::<String, _>("due_at")?)?,
-        state: parse_label(&row.try_get::<String, _>("state")?)?,
-        reason: row.try_get("reason")?,
+        state,
+        reason,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })

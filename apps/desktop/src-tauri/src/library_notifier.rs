@@ -209,6 +209,7 @@ mod tests {
             .unwrap(),
             title: "NGC 7000 at Backyard".into(),
             body: "Window 2026-10-25 00:01 to 02:30 Europe/Amsterdam".into(),
+            opens: platevault_core::notifier::NoticeOpens::Window,
         };
         assert!(matches!(notifier.submit(&notice).await, SubmitOutcome::Failed { .. }));
         if cfg!(target_os = "macos") {
