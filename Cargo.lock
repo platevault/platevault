@@ -2092,6 +2092,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs_dir_handle_windows"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fs_executor"
 version = "0.1.0"
 dependencies = [
@@ -4907,6 +4915,7 @@ dependencies = [
  "camino",
  "csv",
  "fs4",
+ "fs_dir_handle_windows",
  "fs_file_handle_linux",
  "fs_inventory",
  "fs_noreplace_windows",
