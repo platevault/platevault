@@ -591,6 +591,32 @@ describe("Finish review (409cm.6)", () => {
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     expect(onFinished).not.toHaveBeenCalled()
   })
+
+  it("re-reads the list after a conflict, so the retry names the new grouping revision", async () => {
+    const { onFinished } = await renderReview({ marked: 6 })
+    host.groupingRevision = 5
+    press("Enter", { mod: true })
+    expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
+    await waitFor(() => expect(commandsSent(host, "pix_session_review_list").length).toBeGreaterThan(1))
+    press("Enter", { mod: true })
+    await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
+    expect(commandsSent(host, "pix_finish_review").map((c) => c.args.expectedGroupingRevision)).toEqual([4, 5])
+  })
+
+  it("is disabled while Finish review is in flight, and two presses send one call", async () => {
+    let release!: () => void
+    const { onFinished } = await renderReview({ marked: 6 })
+    host.finishHold = new Promise((resolve) => {
+      release = resolve
+    })
+    press("Enter", { mod: true })
+    press("Enter", { mod: true })
+    const button = await screen.findByRole("button", { name: new RegExp(m.stepflow_finish_review()) })
+    await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "true"))
+    expect(commandsSent(host, "pix_finish_review")).toHaveLength(1)
+    act(() => release())
+    await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
+  })
 })
 
 describe("Review read-only while intake's Review step is locked (astro-plan-ocyuc.11)", () => {
@@ -635,6 +661,18 @@ describe("Review read-only while intake's Review step is locked (astro-plan-ocyu
 })
 
 describe("Review marks in flight", () => {
+  it("shows Saving on the frame's quality cell until its mark answers", async () => {
+    await renderReview()
+    let release!: () => void
+    host.hold = new Promise((resolve) => {
+      release = resolve
+    })
+    press("p")
+    expect(await screen.findByText("Saving")).toBeInTheDocument()
+    act(() => release())
+    await waitFor(() => expect(screen.queryByText("Saving")).toBeNull())
+  })
+
   it("keeps one queue when the Name preset changes between a mark and the next on one frame", async () => {
     await renderReview()
     act(() => setReviewPrefs({ autoAdvance: false }))

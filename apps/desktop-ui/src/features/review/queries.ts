@@ -205,7 +205,8 @@ export function useReviewWrites(sessionId: string) {
       async finish(groupingRevision: number): Promise<ActionResult<number>> {
         await queues.get(sessionId)
         const result = await library.pixFinishReview(sessionId, groupingRevision)
-        if (result.ok) await refresh()
+        // A conflict means the list or grouping moved: re-read both before the action settles, so a retry names the new revision.
+        if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await refresh()
         return result
       },
       /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */

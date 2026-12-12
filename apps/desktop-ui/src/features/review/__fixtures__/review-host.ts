@@ -265,6 +265,8 @@ export interface ReviewHost {
   calls: { command: string; args: Record<string, unknown> }[]
   /** While set, marks wait for it before they answer. */
   hold: Promise<void> | null
+  /** While set, `pix_finish_review` answers once it settles. */
+  finishHold: Promise<void> | null
   /** While set, `pix_start_measurement` answers once it settles, as a slow catalog write would. */
   startHold: Promise<void> | null
   /** Each mark answers this many ms later, after a timer, as a catalog write over IPC does. */
@@ -307,6 +309,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     starsHold: null,
     calls: [],
     hold: null,
+    finishHold: null,
     startHold: null,
     markDelayMs: 0,
     unqueued: [],
@@ -358,7 +361,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const { expectedGroupingRevision } = args as { expectedGroupingRevision: number }
         if (expectedGroupingRevision !== host.groupingRevision) return Promise.reject(refusal("conflict", "review", host.groupingRevision))
         if (host.frames.some((f) => f.label === "unreviewed")) return Promise.reject(refusal("invalid_input", "none"))
-        return host.groupingRevision
+        return Promise.resolve(host.finishHold).then(() => host.groupingRevision)
       }
       case "pix_start_measurement": {
         const { assets } = args as { assets: string[] }
