@@ -60,11 +60,13 @@ pub fn picker_rows(
     let mut footprints = BTreeMap::new();
     for session in sessions {
         dates.insert(session.candidate.session_id, session.candidate.date_basis.clone());
-        let footprint = session
-            .framing
-            .as_ref()
-            .is_some_and(|framing| framing_footprint(Uuid::nil(), framing).is_some());
-        footprints.insert(session.candidate.session_id, footprint);
+        // Footprint, then pointing only, then no geometry (VSEL-AC-02).
+        let evidence: u8 = match session.framing.as_ref() {
+            Some(framing) if framing_footprint(Uuid::nil(), framing).is_some() => 2,
+            Some(_) => 1,
+            None => 0,
+        };
+        footprints.insert(session.candidate.session_id, evidence);
         rows.push(row(project, session, margins)?);
     }
     rows.sort_by(|left, right| {
@@ -167,16 +169,11 @@ fn overlap(group: &FramingEvidence, session: &FramingEvidence) -> Option<f64> {
 }
 
 /// Suggestions first; then more overlap, then less separation; unknown last.
-fn order(
-    left: &PickerRow,
-    right: &PickerRow,
-    left_footprint: bool,
-    right_footprint: bool,
-) -> Ordering {
+fn order(left: &PickerRow, right: &PickerRow, left_evidence: u8, right_evidence: u8) -> Ordering {
     right
         .suggested
         .cmp(&left.suggested)
-        .then_with(|| right_footprint.cmp(&left_footprint))
+        .then_with(|| right_evidence.cmp(&left_evidence))
         .then_with(|| known_first(left.overlap_percent, right.overlap_percent, true))
         .then_with(|| known_first(left.separation_deg, right.separation_deg, false))
 }

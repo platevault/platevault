@@ -166,3 +166,27 @@ async fn a_cropped_frame_reads_its_own_field_not_the_full_sensor() {
     assert_eq!(fov.provenance, FovProvenance::Header);
     assert_eq!(fov.field, FieldOfView { width_deg: 1.0, height_deg: 1.0 });
 }
+
+#[tokio::test]
+async fn pointing_only_precedes_unknown_when_the_subject_has_no_coordinates() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    world.sql("UPDATE targets SET ra_deg = NULL, dec_deg = NULL, frame = NULL", &[]).await;
+    let footprint = world.admissible(HA[0]).await;
+    let first = world.admissible(OIII[0]).await;
+    let second = world.admissible(HA_GAIN_0).await;
+    set_framing(&world, footprint.id, 316.0, Some(20.0)).await;
+    // Either session can win the date/ID tie-break; pointing must win both ways.
+    for (pointing, unknown) in [(&first, &second), (&second, &first)] {
+        set_framing(&world, pointing.id, 314.8, None).await;
+        world
+            .sql("UPDATE sessions SET framing = NULL WHERE id = ?1", &[&unknown.id.to_string()])
+            .await;
+
+        let picker = world.library.project_session_picker(world.project).await.unwrap();
+
+        let listed: Vec<Uuid> = picker.rows.iter().map(|row| row.session_id).collect();
+        assert_eq!(listed, vec![footprint.id, pointing.id, unknown.id]);
+    }
+}
