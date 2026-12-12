@@ -197,12 +197,12 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     unavailable: missingApply ? { action: m.actions_blocked({ action: m.project_apply() }), reason: missingApply, blockers: [] } : undefined,
     run: () => void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view", apply: "open" } }),
   }
-  // Open in Planner (PRJ-FR-07): Targets scoped to this Project, planning for its rigs at the picked planning site.
+  // Open in Planner (PRJ-FR-07, J29 S12): the Planned view of Targets scoped to this Project, planning for its rigs at the picked planning site.
   const planner: Action = {
     id: "planner",
     label: m.project_planner(),
     icon: Telescope,
-    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project", ...(planningSite ? { site: planningSite } : {}) } }),
+    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project", view: "planned", ...(planningSite ? { site: planningSite } : {}) } }),
   }
   const closedAt = snapshot.data?.takenAt ?? null
   const desired = inputs.data?.desired

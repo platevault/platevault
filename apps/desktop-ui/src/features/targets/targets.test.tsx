@@ -1072,16 +1072,90 @@ describe("Targets filter bar", () => {
   )
 
   it(
-    "keeps the same filters in the Planned view, and Clear Project in the bar, not the table toolbar",
+    "keeps the same filters in the Planned view, but no Favourite filter, and Clear Project in the bar, not the table toolbar",
     async () => {
       host({ planning_target_rows: () => three(), planning_review_plan_calendar_export: () => planReview([], []) })
       renderAt("/targets?view=planned&project=prj_cygnus")
       const row_ = await bar()
       await within(row_).findByRole("button", { name: new RegExp(`^${m.filter_bar_presets()}`) })
-      for (const name of [m.targets_catalogues(), m.domain_suitable_filters(), m.targets_favourite(), m.filter_bar_presets()])
+      for (const name of [m.targets_catalogues(), m.domain_suitable_filters(), m.filter_bar_presets()])
         expect(within(row_).getByRole("button", { name: new RegExp(`^${name}`) })).toBeInTheDocument()
+      // PLAN-TGT-FR-18: the Planned view has no Favourite filter.
+      expect(within(row_).queryByRole("button", { name: /^Favourite/ })).toBeNull()
       expect(screen.getAllByRole("button", { name: m.targets_clear_project() })).toHaveLength(1)
       expect(within(row_).getByRole("button", { name: m.targets_clear_project() })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+  it(
+    "scopes the Planned week to the Project with each Target's goal gaps, and Clear Project lists the whole plan again",
+    async () => {
+      const user = userEvent.setup()
+      const review = planReview(
+        [
+          { targetId: M31.id, designation: "M 31" },
+          { targetId: NGC7000.id, designation: "NGC 7000" },
+        ],
+        [
+          snapshot(M31.id, "M 31", [planWindow(M31.id, NIGHT, "2026-10-29T20:00:00Z", "2026-10-30T01:00:00Z")]),
+          snapshot(NGC7000.id, "NGC 7000", [planWindow(NGC7000.id, NIGHT, "2026-10-29T19:00:00Z", "2026-10-29T23:00:00Z")]),
+        ],
+      )
+      const unmet = { goal: { id: "g" }, inProject: null, captured: null, remaining: null, met: false }
+      const lib = host({
+        // The library scopes the rows to the Project's subjects.
+        planning_target_rows: (args) => ((args.query as { projectId?: string | null }).projectId ? targetsPage([row(NGC7000)]) : three()),
+        planning_review_plan_calendar_export: () => review,
+        planning_project_windows: () => ({
+          projectId: "prj_cygnus",
+          projectName: "NGC 7000 HOO",
+          revision: 1,
+          site: SITE,
+          timeZone: "Europe/Amsterdam",
+          unavailableReason: null,
+          subjects: [{ subjectId: "s-1", targetId: NGC7000.id, designation: "NGC 7000", name: null, mosaic: false, gaps: [unmet, { ...unmet, goal: { id: "g2" } }], panels: [], windows: null }],
+          planner: null,
+        }),
+      })
+      renderAt("/targets?view=planned&project=prj_cygnus")
+      expect(await screen.findByText("NGC 7000 HOO subjects")).toBeInTheDocument()
+      const calendar = await screen.findByRole("table", { name: "Planned windows" })
+      expect(await within(calendar).findByText("NGC 7000")).toBeInTheDocument()
+      expect(within(calendar).getByText("2 short")).toBeInTheDocument()
+      expect(within(calendar).queryByText("M 31")).toBeNull()
+      expect(within(await bar()).getByText("1 match")).toBeInTheDocument()
+      expect(lib.sent("planning_project_windows")[0]?.args.query).toMatchObject({ projectId: "prj_cygnus", siteId: SITE.id, firstNight: NIGHT })
+      await user.click(within(await bar()).getByRole("button", { name: "Clear Project" }))
+      const whole = await screen.findByRole("table", { name: "Planned windows" })
+      expect(await within(whole).findByText("M 31")).toBeInTheDocument()
+      expect(within(whole).getByText("NGC 7000")).toBeInTheDocument()
+      expect(within(whole).queryByText("2 short")).toBeNull()
+    },
+    TEST_MS,
+  )
+  it(
+    "says no Project subject has a planned window, rather than nothing planned, when only other Targets have one",
+    async () => {
+      const review = planReview([{ targetId: M31.id, designation: "M 31" }], [snapshot(M31.id, "M 31", [planWindow(M31.id, NIGHT, "2026-10-29T20:00:00Z", "2026-10-30T01:00:00Z")])])
+      host({
+        planning_target_rows: () => targetsPage([row(NGC7000)]),
+        planning_review_plan_calendar_export: () => review,
+        planning_project_windows: () => ({ projectId: "prj_cygnus", projectName: "NGC 7000 HOO", revision: 1, site: SITE, timeZone: "Europe/Amsterdam", unavailableReason: null, subjects: [], planner: null }),
+      })
+      renderAt("/targets?view=planned&project=prj_cygnus")
+      expect(await screen.findByText("No NGC 7000 HOO subject has a planned window this week")).toBeInTheDocument()
+      expect(screen.queryByText("Nothing planned")).toBeNull()
+      expect(screen.queryByText("M 31")).toBeNull()
+    },
+    TEST_MS,
+  )
+  it(
+    "says Loading while the plan is read, not that nothing is planned",
+    async () => {
+      host({ planning_target_rows: () => three(), planning_review_plan_calendar_export: () => new Promise(() => {}) })
+      renderAt("/targets?view=planned")
+      expect(await screen.findByText("Loading")).toBeInTheDocument()
+      expect(screen.queryByText("Nothing planned")).toBeNull()
     },
     TEST_MS,
   )

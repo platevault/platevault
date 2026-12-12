@@ -13,7 +13,9 @@
  *   the page's night and the six after it, grouped by night
  *   (`planning_review_plan_calendar_export`). Its header adds Export
  *   calendar… (one `.ics` of all of them) and Enable notifications… (every
- *   Planned Target's reminders at one lead time).
+ *   Planned Target's reminders at one lead time). It has no Favourite
+ *   filter; with `?project=` it lists only that Project's subjects, each
+ *   with its unmet goals (PLAN-TGT-FR-18, J29 S12).
  * - Filter bar (targets-filter-bar.tsx), above every view's list, the same
  *   controls once in each view: the search narrows the rows by name and
  *   catalogue ID (`?q=`; "Search online", `?lookup=1`, asks the library, the
@@ -40,11 +42,11 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCriteria, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type ProjectPlanning_Serialize, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
-import { ActionError, EmptyState, type PageNotice } from "@/components/app/feedback"
+import { ActionError, EmptyState, type PageNotice, TableSkeleton } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
 import { NightPicker, SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
@@ -126,13 +128,20 @@ export function TargetsPage() {
   const startedFrom = useRef<PlanCriteria | null>(null)
   const edited = criteriaEdits.whole && !sameCriteria(criteriaEdits.whole, startedFrom.current) ? criteriaEdits.whole : null
   // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
-  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null } : {}) }
+  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null, favourite: null } : {}) }
   // The previous page stays while a filter change reads the next one.
   const page = useQuery({ ...libraryQueryWhen("planningTargetRows", searching ? null : [listQuery]), placeholderData: keepPreviousData })
   const pageBasis = page.data?.basis ?? null
   const planQuery: PlanCalendarQuery_Deserialize | null =
     planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
   const plan = useQuery(libraryQueryWhen("planningReviewPlanCalendarExport", planQuery ? [planQuery] : null))
+  // With a Project, the Planned view reads its name and each subject's goal gaps (J29 S12).
+  const projectPlan = useQuery(
+    libraryQueryWhen(
+      "planningProjectWindows",
+      planned && state.projectId && pageBasis ? [{ projectId: state.projectId, siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: 1, criteria: pageBasis.criteria }] : null,
+    ),
+  )
   const presets = useQuery(presetsQuery(state.rigs))
   const equipment = useQuery(equipmentQuery())
   const results = useQuery(libraryQueryWhen("targetsSearch", searching ? [query] : null))
@@ -184,7 +193,9 @@ export function TargetsPage() {
   facets.push({ id: "cat", label: m.targets_catalogues(), kind: "multi", value: state.catalogues, options: CATALOGUES.map((c) => ({ value: c, label: catalogueName(c) })) })
   // Suitable filters stays in the bar without graded bands; it then has nothing to pick.
   facets.push(suitableFacet(m, data?.bands ?? [], state.suitableBands))
-  facets.push({
+  // The Planned view has no Favourite filter (PLAN-TGT-FR-18).
+  if (!planned)
+    facets.push({
       id: "fav",
       label: m.targets_favourite(),
       kind: "single",
@@ -198,7 +209,7 @@ export function TargetsPage() {
   const onFacets = (patch: FacetPatch) => setParams(facetSearch(patch))
 
   const filterActive =
-    state.catalogues.length > 0 || state.suitableBands.length > 0 || state.favourite !== "" || state.preset !== null || activeSaved !== null || searchBox.value !== "" || criteria.changed
+    state.catalogues.length > 0 || state.suitableBands.length > 0 || (!planned && state.favourite !== "") || state.preset !== null || activeSaved !== null || searchBox.value !== "" || criteria.changed
   const clearFilters = () => {
     criteria.reset()
     searchBox.onChange("")
@@ -258,9 +269,9 @@ export function TargetsPage() {
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
   if (activeSaved) actions.push({ id: "rename-preset", label: m.targets_rename_preset(), opensDialog: true, run: () => setDialog("rename") })
-  // The Planned view keeps the windows of the Targets the bar's filters keep.
-  const kept = new Set(rows.map((row) => row.target.id))
-  const planRows = planWindows(plan.data).filter((r) => !filterActive || kept.has(r.targetId))
+  // The Planned view keeps the windows of the Targets the bar's filters and the Project keep.
+  const kept = filterActive || projectId ? new Set(rows.map((row) => row.target.id)) : null
+  const planRows = planWindows(plan.data).filter((r) => !kept || kept.has(r.targetId))
   if (planned) {
     const why = (action: string, reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action }), reason, blockers: [] })
     const waiting = plan.error ? readFailure(m, plan.error) : page.error ? readFailure(m, page.error) : m.common_loading()
@@ -398,12 +409,20 @@ export function TargetsPage() {
   }
 
   if (planned) {
-    const planError = plan.error ?? page.error
-    const nights = plan.data ? plannedNights(plan.data) : null
+    const planError = plan.error ?? page.error ?? (projectId ? projectPlan.error : null)
+    const scope = projectId ? (projectPlan.data ?? null) : null
+    // Pending until the plan, the rows it is kept by and, with a Project, its goal gaps are read.
+    const pending = !plan.data || !data || (projectId !== null && !scope)
+    const nights = plan.data ? plannedNights(plan.data, kept, goalGaps(scope)) : null
+    const retry = () => void (plan.error ? plan.refetch() : page.error ? page.refetch() : projectPlan.refetch())
+    const emptyTitle = (review: PlanCalendarReview_Serialize) =>
+      review.planned.length === 0 ? m.targets_planned_empty() : scope ? m.targets_planned_none_in_project({ name: scope.projectName }) : m.targets_none_suitable()
     const plannedBody = planError ? (
-      <ActionError message={readFailure(m, planError)} onRetry={() => void (plan.error ? plan.refetch() : page.refetch())} />
-    ) : !plan.data || !nights ? null : plan.data.planned.length === 0 || nights.length === 0 ? (
-      <EmptyState icon={CalendarClock} title={plan.data.planned.length > 0 ? m.plan_nothing_upcoming() : m.targets_planned_empty()} action={null} />
+      <ActionError message={readFailure(m, planError)} onRetry={retry} />
+    ) : pending || !plan.data || !nights ? (
+      <TableSkeleton rows={2} columns={PLAN_NIGHTS} label={m.common_loading()} />
+    ) : plan.data.planned.length === 0 || (kept && nights.every((n) => n.lines.length === 0)) ? (
+      <EmptyState icon={CalendarClock} title={emptyTitle(plan.data)} action={null} />
     ) : (
       <PlannedCalendar label={m.targets_planned_windows()} nights={nights} onOpenTarget={openTarget} />
     )
@@ -415,7 +434,7 @@ export function TargetsPage() {
           actions={header.actions}
           views={header.views}
           notice={header.notice}
-          sections={[{ id: "planned-calendar", title: m.targets_planned_windows(), content: plannedBody }]}
+          sections={[{ id: "planned-calendar", title: scope ? m.targets_caption_project({ name: scope.projectName }) : m.targets_planned_windows(), content: plannedBody }]}
         />
         {dialogs}
       </>
@@ -674,6 +693,12 @@ function resultColumns(m: Messages, pending: string | null): Column<TargetsSearc
       cell: (r) => (r.inMyTargets ? <Check role="img" aria-label={m.targets_in_my_targets()} className="size-3.5 text-success" /> : null),
     },
   ]
+}
+
+/** Each subject Target's unmet goals, its panels' included; empty without a Project. */
+function goalGaps(scope: ProjectPlanning_Serialize | null): Map<string, number> {
+  const unmet = (gaps: { met: boolean }[]) => gaps.filter((g) => !g.met).length
+  return new Map((scope?.subjects ?? []).map((s) => [s.targetId, unmet(s.gaps) + s.panels.reduce((sum, p) => sum + unmet(p.gaps), 0)]))
 }
 
 /** One planned window: a Planned Target's window as the plan review lists it. */

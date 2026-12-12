@@ -3,8 +3,9 @@
  * as one NightWeek, each night listing its planned windows in time order.
  *
  * - A line names the Target, the band the night was planned under (when a
- *   Moon-avoidance curve set it) and the window in the site's time, over a
- *   bar that places the window inside the night's dark period.
+ *   Moon-avoidance curve set it), with a Project its unmet goals ("2 short"),
+ *   and the window in the site's time, over a bar that places the window
+ *   inside the night's dark period.
  * - Each Planned Target keeps one chart colour on every night, by its place
  *   in the plan.
  * - A line opens the Target; its card (hover and keyboard focus) gives the
@@ -28,6 +29,8 @@ export interface PlannedLine {
   moonSeparationDeg: number | null
   /** The Target's place in the plan: its colour on every night. */
   colour: number
+  /** How many of the scoping Project's goals for the Target are unmet; null without a Project. */
+  gaps: number | null
 }
 
 export interface PlannedNight {
@@ -37,13 +40,18 @@ export interface PlannedNight {
   lines: PlannedLine[]
 }
 
-/** The plan's nights in order, each with its windows in time order. */
-export function plannedNights(review: PlanCalendarReview_Serialize): PlannedNight[] {
+/**
+ * The plan's nights in order, each with its windows in time order. With
+ * `keep`, only those Targets' windows; `gaps` counts each Target's unmet
+ * Project goals.
+ */
+export function plannedNights(review: PlanCalendarReview_Serialize, keep: ReadonlySet<string> | null = null, gaps: ReadonlyMap<string, number> = new Map()): PlannedNight[] {
   const colour = new Map(review.planned.map((t, i) => [t.targetId, i]))
   const separation = new Map(review.moonSeparations.map((s) => [s.key, s.moonSeparationDeg]))
   const nights = new Map<string, PlannedNight>()
   for (const n of review.nights) nights.set(n.night, { night: n.night, dark: n.darkness ? { startUtc: n.darkness.startUtc, endUtc: n.darkness.endUtc } : null, lines: [] })
   for (const s of review.snapshots) {
+    if (keep && !keep.has(s.targetId)) continue
     const bands = new Map(s.moonLimits.map((l) => [l.night, l.band]))
     for (const window of s.windows) {
       const night = nights.get(window.night) ?? { night: window.night, dark: null, lines: [] }
@@ -55,6 +63,7 @@ export function plannedNights(review: PlanCalendarReview_Serialize): PlannedNigh
         band: bands.get(window.night) ?? null,
         moonSeparationDeg: separation.get(window.key) ?? null,
         colour: colour.get(s.targetId) ?? 0,
+        gaps: gaps.get(s.targetId) ?? null,
       })
     }
   }
@@ -67,12 +76,17 @@ function lineCard(m: Messages, line: PlannedLine, range: string): ReactNode {
   const { window } = line
   const items: { label: string; value: ReactNode }[] = [{ label: m.targets_planned_windows(), value: `${range} · ${formatHours(window.durationMinutes * 60)}` }]
   if (line.band) items.push({ label: m.plan_calendar_band(), value: line.band })
+  if (line.gaps !== null) items.push({ label: m.plan_goals(), value: gapsText(m, line.gaps) })
   items.push(
     { label: m.tonight_altitude(), value: window.peakAltitudeDeg === null ? "–" : m.plan_event_max_alt({ altitude: Math.round(window.peakAltitudeDeg) }) },
     { label: m.criteria_min_separation(), value: line.moonSeparationDeg === null ? "–" : m.plan_moon_away({ separation: Math.round(line.moonSeparationDeg) }) },
     { label: m.plan_reminders_site(), value: window.siteName },
   )
   return <KeyValueList items={items} />
+}
+
+function gapsText(m: Messages, gaps: number): string {
+  return gaps > 0 ? m.plan_goals_short({ count: gaps }) : m.status_met()
 }
 
 export function PlannedCalendar({ label, nights, onOpenTarget }: { label: string; nights: PlannedNight[]; onOpenTarget: (targetId: string) => void }) {
@@ -84,7 +98,7 @@ export function PlannedCalendar({ label, nights, onOpenTarget }: { label: string
       return {
         id: line.window.key,
         name: line.designation,
-        detail: line.band,
+        detail: [line.band, line.gaps === null ? null : gapsText(m, line.gaps)].filter(Boolean).join(" · ") || null,
         time: range,
         colour: line.colour,
         bar: n.dark ? darkPlacement(line.window, n.dark) : null,
