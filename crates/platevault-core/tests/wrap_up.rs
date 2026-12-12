@@ -14,6 +14,7 @@ mod apply_support;
 #[path = "support/cleanup.rs"]
 mod cleanup_support;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -2510,6 +2511,58 @@ async fn close_freezes_records_a_retired_view_named_so_their_delete_is_refused()
     assert!(catalog.reducers().await.unwrap().iter().any(|r| r.id == reducer.id));
 }
 
+/// STO-AC-17: S1, S3 and S4 landed at their template paths and the catalog
+/// records exactly those; S2 stays at its original path.
+fn check_transfer(
+    review: &ArchiveReview,
+    [s1, s2, s3, s4]: [Uuid; 4],
+    archived: &[Asset],
+    archive_root: &Path,
+) {
+    let offer = |id: Uuid| review.sessions.iter().find(|offer| offer.session_id == id).unwrap();
+    let mut expected = BTreeSet::new();
+    let mut laid_out = BTreeSet::new();
+    for moving in [s1, s3, s4] {
+        for file in &offer(moving).files {
+            let to = file.to.to_path_buf().unwrap();
+            let relative = to
+                .strip_prefix(archive_root)
+                .unwrap_or_else(|_| panic!("{} lands outside the archive", to.display()));
+            assert!(to.exists(), "{} was transferred", to.display());
+            let record = archived.iter().find(|record| record.id == file.asset_id).unwrap();
+            assert_eq!(
+                archive_root.join(record.relative_path.relative_path().unwrap()),
+                to,
+                "the catalog records the planned destination of {}",
+                relative.display()
+            );
+            laid_out.insert(relative.display().to_string());
+            expected.insert(file.asset_id);
+        }
+    }
+    let templated: BTreeSet<String> = [
+        "NGC 7000/Ha/2026-10-12/light/Light_001.fits",
+        "NGC 7000/Ha/2026-10-12/light/Light_002.fits",
+        "NGC 7000/Sii/2026-10-12/light/J23_24Sep_Light_001.fits",
+        "NGC 7000/Ha/2026-10-14/light/Ha_001.fits",
+    ]
+    .map(str::to_owned)
+    .into();
+    assert_eq!(laid_out, templated, "S1, S3 and S4 land at their template paths");
+    assert!(expected.len() >= 3, "S1, S3 and S4 each moved files: {expected:#?}");
+    let recorded: BTreeSet<Uuid> = archived.iter().map(|record| record.id).collect();
+    assert_eq!(recorded, expected, "the archive holds exactly the moved sessions' files");
+    for file in &offer(s2).files {
+        assert!(file.from.to_path_buf().unwrap().exists(), "S2 stays at its original path");
+        assert!(!recorded.contains(&file.asset_id), "S2 is not in the archive");
+    }
+}
+
+/// A Project's held copies as text: equal text is equal totals.
+async fn held_of(world: &World, project: Uuid) -> String {
+    format!("{:#?}", world.library.project_inputs(project).await.unwrap().held_frames)
+}
+
 /// A Project's desired state as text, minus nothing: equal text is equal state.
 async fn desired_of(world: &World, project: Uuid) -> String {
     format!("{:#?}", world.library.catalog().project_desired(project).await.unwrap())
@@ -2559,6 +2612,19 @@ async fn archive_moves_suggested_and_archived_held_sessions_and_leaves_the_open_
         (desired_of(&world, b.project).await, desired_of(&world, c.project).await);
     let e_before = desired_of(&world, e.project).await;
 
+    let b_held = held_of(&world, b.project).await;
+    assert!(!b_held.is_empty(), "B holds frames");
+    let c_inputs = world.library.project_inputs(c.project).await.unwrap();
+    assert!(
+        c_inputs.suggestions.iter().any(|suggestion| suggestion.session_id == s3),
+        "C suggests S3: {:#?}",
+        c_inputs.suggestions
+    );
+    assert!(
+        c_inputs.desired.sessions.iter().all(|member| member.session_id != s3),
+        "S3 is not a member of C"
+    );
+
     let (archive, archive_root) = archive_location(&world).await;
     let trash = bin(&world);
     skip_to_archive(&world, &trash).await;
@@ -2592,10 +2658,8 @@ async fn archive_moves_suggested_and_archived_held_sessions_and_leaves_the_open_
         assert!(!world.light(moved).exists(), "{moved} moved to the archive");
     }
     let archived = world.catalog().location_assets(archive.id).await.unwrap();
-    assert!(archived.len() >= 3, "{archived:#?}");
-    assert!(archived
-        .iter()
-        .all(|record| archive_root.join(record.relative_path.relative_path().unwrap()).exists()));
+    check_transfer(&review, [s1, s2, s3, s4], &archived, &archive_root);
+    assert_eq!(held_of(&world, b.project).await, b_held, "B's held totals are unchanged");
     let held_by_e = world.catalog().location_assets(e_archive.id).await.unwrap();
     assert!(held_by_e.is_empty(), "S4 left E's archive for A's: {held_by_e:#?}");
     assert!(!e_root.join(HA_GAIN_0).exists());
@@ -2628,8 +2692,32 @@ async fn an_archive_taken_offline_keeps_membership_and_its_duplicate_lists_offli
     };
     let before = world.library.project_inputs(world.project).await.unwrap();
 
+    let originals: BTreeSet<(String, Uuid)> = world
+        .catalog()
+        .location_assets(archive.id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|record| {
+            let path = archive_root.join(record.relative_path.relative_path().unwrap());
+            (path.display().to_string(), archive.id)
+        })
+        .collect();
+    assert_eq!(originals.len(), 4, "four distinct archived originals: {originals:#?}");
+
     let away = archive_root.with_file_name("Archive-T7 (unmounted)");
     fs::rename(&archive_root, &away).unwrap();
+    // The failed access is what a scan records for the disconnected root.
+    world
+        .catalog()
+        .mark_location_unavailable(archive.id, Availability::Offline, "the archive drive is gone")
+        .await
+        .unwrap();
+    let locations = world.library.list_locations().await.unwrap();
+    let archived = locations.iter().find(|location| location.id == archive.id).unwrap();
+    assert_eq!(archived.availability, Availability::Offline, "the archived inputs read Offline");
+    let assets = world.catalog().location_assets(archive.id).await.unwrap();
+    assert_eq!(assets.len(), 4, "the archive's records stay: {assets:#?}");
     let after = world.library.project_inputs(world.project).await.unwrap();
     assert_eq!(members(&after), members(&before), "membership is unchanged");
     assert_eq!(after.held_frames, before.held_frames, "totals are unchanged");
@@ -2648,12 +2736,28 @@ async fn an_archive_taken_offline_keeps_membership_and_its_duplicate_lists_offli
         .await
         .unwrap();
     let preview = world.library.apply_preview(duplicate.id).await.unwrap();
+    let blocked: BTreeSet<(String, Uuid)> = preview
+        .blockers
+        .iter()
+        .filter_map(|blocker| match blocker {
+            ApplyBlocker::OriginalOffline { path, location_id } => {
+                Some((path.to_path_buf().unwrap().display().to_string(), *location_id))
+            }
+            _ => None,
+        })
+        .collect();
     let offline = preview
         .blockers
         .iter()
         .filter(|blocker| matches!(blocker, ApplyBlocker::OriginalOffline { .. }))
         .count();
     assert_eq!(offline, 4, "{:#?}", preview.blockers);
+    assert_eq!(blocked, originals, "the duplicate lists the four archived originals");
+    let copy = world.library.project_inputs(duplicate.id).await.unwrap();
+    let member_ids: BTreeSet<Uuid> =
+        copy.desired.sessions.iter().map(|member| member.session_id).collect();
+    assert_eq!(member_ids, BTreeSet::from([ha, oiii]), "the duplicate holds both sessions");
+    assert_eq!(copy.held_frames.len(), after.held_frames.len(), "the duplicate's totals");
     let refused = world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
     assert!(
         matches!(refused, LibraryError::InvalidInput(ref message) if message.contains("offline")),
