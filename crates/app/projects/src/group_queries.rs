@@ -27,7 +27,7 @@ use contracts_core::sessions::heterogeneity::relations::{
     MosaicRevisionPageRequest, PanelGroupQueryRequest, PanelGroupQueryResponse, PanelGroupRevision,
     PanelGroupRevisionPageRequest, PanelListRequest, PanelMembershipItem,
 };
-use contracts_core::sessions::heterogeneity::shared::MAX_RESPONSE_BYTES;
+use contracts_core::sessions::heterogeneity::shared::{ContractRange, MAX_RESPONSE_BYTES};
 use contracts_core::sessions::heterogeneity::{
     BoundedList, CanonicalId, Cursor, FiniteDecimal, LegacyCanonicalId, Page, PageBasis,
     PageRequest, Rfc3339Timestamp, SafeText,
@@ -273,11 +273,17 @@ fn panel_dto(v: reads::PanelRevisionView) -> Result<PanelGroupRevision, Contract
             v.representative_session_id,
             "representativeSessionId",
         )?,
-        representative_evidence_id: None,
-        // `panel_group_revision` stores the configuration version only, which
-        // is not the matching-settings revision (data-model.md), so the field
-        // stays absent rather than carrying a neighbouring value.
-        matching_settings_revision: None,
+        representative_evidence_id: opt_id(
+            v.representative_evidence_id,
+            "representativeEvidenceId",
+        )?,
+        // The stored matching-settings link, never the configuration version
+        // (data-model.md); absent on a revision written before migration 2 or
+        // without a settings head.
+        matching_settings_revision: v
+            .matching_settings_revision
+            .map(|n| u64_of(n, "matchingSettingsRevision"))
+            .transpose()?,
         accepted_at: timestamp(v.accepted_at)?,
         accepted_by: id(v.accepted_by, "acceptedBy")?,
         decision_reason: Some(safe_text(v.reason_code, "decisionReason")?),
@@ -301,9 +307,15 @@ fn mosaic_dto(v: reads::MosaicRevisionView) -> Result<MosaicRevision, ContractEr
         )?,
         panel_count: u32_of(v.panel_count, "panelCount")?,
         edge_count: u32_of(v.edge_count, "edgeCount")?,
-        captured_union_evidence_id: None,
-        // See `panel_dto`: no matching-settings link is stored.
-        matching_settings_revision: None,
+        captured_union_evidence_id: opt_id(
+            v.captured_union_evidence_id,
+            "capturedUnionEvidenceId",
+        )?,
+        // See `panel_dto`.
+        matching_settings_revision: v
+            .matching_settings_revision
+            .map(|n| u64_of(n, "matchingSettingsRevision"))
+            .transpose()?,
         accepted_at: timestamp(v.accepted_at)?,
         accepted_by: id(v.accepted_by, "acceptedBy")?,
         decision_reason: Some(safe_text(v.reason_code, "decisionReason")?),
@@ -559,6 +571,26 @@ pub async fn mosaic_panel_list(
     build_page(rows, limit, QUERY, &filters, watermark)
 }
 
+/// Closed rotation intervals in microdegrees as contract degree ranges.
+#[allow(clippy::cast_precision_loss)]
+fn rotation_ranges(
+    ranges: &[(i64, i64)],
+) -> Result<BoundedList<ContractRange<FiniteDecimal>, 16>, ContractError> {
+    let field = "allowedResidualRotationRangesDeg";
+    let items = ranges
+        .iter()
+        .map(|&(lower, upper)| {
+            Ok(ContractRange {
+                min: decimal(lower as f64 / 1_000_000.0, field)?,
+                max: decimal(upper as f64 / 1_000_000.0, field)?,
+                min_inclusive: true,
+                max_inclusive: true,
+            })
+        })
+        .collect::<Result<Vec<_>, ContractError>>()?;
+    BoundedList::try_new(items).map_err(|_| bad_value(field))
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn edge_dto(v: reads::MosaicEdgeView) -> Result<MosaicEdgeItem, ContractError> {
     let stale = v.invalidation_reason_code.is_some();
@@ -571,13 +603,20 @@ fn edge_dto(v: reads::MosaicEdgeView) -> Result<MosaicEdgeItem, ContractError> {
             v.residual_orientation_udeg as f64 / 1_000_000.0,
             "residualSkyRotationDeg",
         )?,
-        // `mosaic_edge_evidence` stores no allowed interval, no
-        // acquisition-geometry result and no `relation_evidence` link; each
-        // stays absent rather than carrying an invented or neighbouring value.
-        allowed_residual_rotation_ranges_deg: None,
+        // These three come from the edge's `relation_evidence` envelope and
+        // stay absent on an edge without one. An `unknown` geometry result
+        // is not a yes or no, so it stays absent too.
+        allowed_residual_rotation_ranges_deg: v
+            .allowed_rotation_udeg
+            .map(|ranges| rotation_ranges(&ranges))
+            .transpose()?,
         parity_match: v.parity_match,
-        acquisition_geometry_compatible: None,
-        evidence_id: None,
+        acquisition_geometry_compatible: match v.acquisition_geometry.as_deref() {
+            Some("compatible") => Some(true),
+            Some("incompatible") => Some(false),
+            _ => None,
+        },
+        evidence_id: opt_id(v.evidence_id, "evidenceId")?,
         stale,
         invalidation_reason_code: v
             .invalidation_reason_code
