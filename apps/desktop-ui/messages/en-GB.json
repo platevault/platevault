@@ -834,6 +834,23 @@
   "sessions_column_rig": "Rig",
   "sessions_rig_needs_review": "Rig needs review",
   "sessions_column_frames": "Frames",
+  "sessions_column_duplicates": "Duplicates",
+  "sessions_duplicates_cell": [
+    {
+      "declarations": [
+        "input count",
+        "input size",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} copy · {size}",
+        "countPlural=*": "{count} copies · {size}"
+      }
+    }
+  ],
   "sessions_no_project": "No Project",
   "sessions_light_count": [
     {

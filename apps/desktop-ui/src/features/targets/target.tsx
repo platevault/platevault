@@ -64,7 +64,7 @@ import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
 import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
-import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
+import { formatBytes, formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
@@ -410,6 +410,11 @@ function sessionRowsOf(coverage: Parameters<typeof coverageSessions>[0]): Sessio
 }
 
 /** The Target's sessions by night, filter, rig and frames; a session or rig not read yet shows a dash. */
+/** LIB-FR-22: verified duplicate copies and their bytes; "–" when none. */
+function duplicatesText(m: Messages, s: SessionSummary): string {
+  return s.duplicateCopies > 0 ? m.sessions_duplicates_cell({ count: s.duplicateCopies, size: formatBytes(s.duplicateBytes) }) : "–"
+}
+
 function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRow[]; summaries: ReadonlyMap<string, SessionSummary> }) {
   const equipment = useQuery(equipmentQuery())
   // Same keys as useSessionSummaries, so these read the cache; only the confirmed rig association is kept.
@@ -431,6 +436,7 @@ function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRo
     { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channels.join(", "), cell: (r) => [formatList(r.channels), ...(r.available ? [] : [m.status_offline()])].join(" · ") },
     { id: "rig", header: m.sessions_column_rig(), sortValue: (r) => rigName(r) ?? "", cell: (r) => rigName(r) ?? "–" },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.captureCount ?? null, cell: (r) => (summaries.has(r.sessionId) ? formatCount(summaries.get(r.sessionId)!.captureCount) : "–") },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (r) => summaries.get(r.sessionId)?.duplicateCopies ?? null, cell: (r) => (summaries.has(r.sessionId) ? duplicatesText(m, summaries.get(r.sessionId)!) : "–") },
   ]
   return <BoxTable label={m.nav_sessions()} rows={rows} columns={columns} getRowId={(r) => r.sessionId} empty={m.target_no_sessions()} />
 }

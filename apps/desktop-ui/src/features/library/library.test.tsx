@@ -1480,3 +1480,40 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })
+
+describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
+  it("shows each session's verified duplicate copies and bytes, and a dash when it has none", async () => {
+    const base = librarySession().detail.summary
+    const other = { ...base, session: { ...base.session, id: "22222222-2222-2222-2222-222222222222", key: "capture-v1|type=light|night=2026-09-13@date-loc-noon|filter=OIII|exposure_s=300" } }
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [{ ...base, duplicateCopies: 3, duplicateBytes: 4_200_000 }, { ...other, duplicateCopies: 0, duplicateBytes: 0 }]
+      return emptyHome(command)
+    })
+    renderAt("/sessions")
+    const rows = await screen.findAllByRole("rowheader")
+    // Duplicates sits just before Availability and the row-actions cell; Provisional is hidden by default.
+    const dupCells = rows.map((r) => within(r.closest("tr") as HTMLElement).getAllByRole("cell").at(-3)?.textContent)
+    expect(screen.getByRole("columnheader", { name: "Duplicates" })).toBeInTheDocument()
+    expect(dupCells).toContain("3 copies · 4.2 MB")
+    expect(dupCells).toContain("–")
+    expect(dupCells).toHaveLength(2)
+  })
+
+  it("opens the Duplicates review from a nonzero badge, not the session", async () => {
+    const base = librarySession().detail.summary
+    eventHost((command) => (command === "library_list_sessions" ? [{ ...base, duplicateCopies: 2, duplicateBytes: 104_000_000 }] : emptyHome(command)))
+    const { user, router } = renderAt("/sessions")
+    await user.click(await screen.findByRole("button", { name: "2 copies · 104 MB" }))
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ issues: "with-issues" }))
+    expect(router.state.location.pathname).toBe("/sessions")
+  })
+
+  it("still opens the session from the row beside the badge", async () => {
+    const base = librarySession().detail.summary
+    eventHost((command) => (command === "library_list_sessions" ? [{ ...base, duplicateCopies: 2, duplicateBytes: 104_000_000 }] : emptyHome(command)))
+    const { user, router } = renderAt("/sessions")
+    await user.click(await screen.findByRole("rowheader"))
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/sessions\/.+/))
+    expect(router.state.location.search).not.toMatchObject({ issues: "with-issues" })
+  })
+})
