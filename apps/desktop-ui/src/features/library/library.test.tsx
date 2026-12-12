@@ -551,6 +551,32 @@ describe("Import", () => {
   })
 })
 
+describe("Session page notes and Edit", () => {
+  it("shows the notes and saves name and notes at the session's decision revision", async () => {
+    const saved: unknown[] = []
+    const read = librarySession()
+    read.detail.summary.session.notes = "Thin cloud after 02:00"
+    mockIPC((command, args) => {
+      if (command === "library_session") return read
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update") {
+        saved.push(args)
+        return read.detail.summary.session
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}`)
+    const notes = (await screen.findByText("Thin cloud after 02:00")).closest("section")!
+    expect(within(notes).getByRole("heading", { name: m.newproject_notes() })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_edit()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    await user.type(within(dialog).getByRole("textbox", { name: m.newproject_field_name() }), "Night one")
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(saved).toEqual([{ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: "Night one", notes: "Thin cloud after 02:00" }]))
+  })
+})
+
 describe("Session intake", () => {
   it("confirms the chosen Target at the session's revisions; a stale one is refused and the choice stays", async () => {
     const associated: unknown[] = []
