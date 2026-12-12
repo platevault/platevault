@@ -880,7 +880,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       {runner.dialog}
       {measureRunner.dialog}
       <ThresholdDialog open={thresholdOpen} onOpenChange={setThresholdOpen} frames={frames} metric={thresholdMetric} onSelect={selectByThreshold} />
-      <ImportMeasurementsDialog open={importOpen} onOpenChange={setImportOpen} frames={frames} writes={writes} />
+      <ImportMeasurementsDialog open={importOpen} onOpenChange={setImportOpen} frames={frames} writes={writes} href={`/sessions/${sessionId}`} />
     </>
   )
 }
