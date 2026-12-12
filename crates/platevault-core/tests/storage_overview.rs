@@ -279,3 +279,49 @@ async fn session_reads_count_verified_duplicate_copies() {
         assert_eq!((summary.duplicate_copies, summary.duplicate_bytes), (0, 0), "{summary:#?}");
     }
 }
+
+/// LIB-FR-22, J38 S11: a session's Duplicates review lists one group per
+/// verified duplicated SHA-256 with every live copy and its location, under
+/// the rule the row counts use. The Trashed `Disk C` copy is in no group; a
+/// session without duplicates reads none; an unknown session is `NotFound`.
+#[tokio::test]
+async fn session_duplicates_list_each_group_with_every_live_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let library = Library::open(&root.join("library.sqlite"), None).await.unwrap();
+    let duplicates = Duplicates::new(&library, &root).await;
+    let size = fs::metadata(&duplicates.paths[0]).unwrap().len();
+    let sessions = library.catalog().list_sessions(&SessionQuery::default()).await.unwrap();
+    let live = &duplicates.assets[..2];
+    let mut holding = 0;
+    for summary in &sessions {
+        let groups = library.session_duplicates(summary.session.id).await.unwrap();
+        if !summary.session.asset_ids.iter().any(|id| live.contains(id)) {
+            assert!(groups.is_empty(), "{groups:#?}");
+            continue;
+        }
+        holding += 1;
+        assert_eq!(groups.len(), 1, "{groups:#?}");
+        let group = &groups[0];
+        assert_eq!((group.sha256.as_str(), group.size_bytes), (duplicates.sha256.as_str(), size));
+        let copies: Vec<(Uuid, Uuid)> =
+            group.copies.iter().map(|copy| (copy.asset_id, copy.location_id)).collect();
+        assert_eq!(
+            copies,
+            vec![
+                (duplicates.assets[0], duplicates.locations[0].id),
+                (duplicates.assets[1], duplicates.locations[1].id),
+            ],
+            "both live copies, earliest-registered location first; never the Trashed copy"
+        );
+        assert!(group
+            .copies
+            .iter()
+            .all(|copy| copy.relative_path.display().ends_with("light_001.fits")));
+        let extra = u64::try_from(group.copies.len() - 1).unwrap();
+        assert_eq!(extra, summary.duplicate_copies, "the review agrees with the row's count");
+    }
+    assert!(holding > 0, "{sessions:#?}");
+    let unknown = library.session_duplicates(Uuid::new_v4()).await.unwrap_err();
+    assert!(matches!(unknown, LibraryError::NotFound(_)), "{unknown:?}");
+}

@@ -55,6 +55,7 @@ pub struct LocationAvailability {
 /// carries no approval and no operation.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct DuplicateCandidate {
     pub sha256: String,
     pub size_bytes: u64,
@@ -102,6 +103,20 @@ impl Library {
             duplicates: duplicate_candidates(self.catalog().live_duplicate_copies().await?),
             transfers: self.transfer_views().await?,
         })
+    }
+
+    /// One session's Duplicates review (LIB-FR-22, J38 S11): a group per
+    /// SHA-256 the session's live frames share with another live copy in a
+    /// registered location, each with every copy and where it lives. Reads
+    /// only: it names no kept copy and offers no removal.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; catalog read failures.
+    pub async fn session_duplicates(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Vec<DuplicateCandidate>, LibraryError> {
+        Ok(duplicate_candidates(self.catalog().session_duplicate_copies(session_id).await?))
     }
 
     async fn location_availability(&self) -> Result<Vec<LocationAvailability>, LibraryError> {

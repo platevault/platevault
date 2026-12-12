@@ -4605,6 +4605,10 @@
   "duplicates_keep_copy": "Manter esta cópia",
   "duplicates_move_others": "Mover as outras para a Lixeira",
   "duplicates_move_all": "Mover todas para a Lixeira",
+  "duplicates_review_page": "Revisão de duplicatas",
+  "duplicates_column_location": "Local",
+  "duplicates_column_path": "Caminho",
+  "duplicates_column_size": "Tamanho",
   "duplicates_review_title": "Cópias duplicadas",
   "duplicates_confirm_title": [
     {

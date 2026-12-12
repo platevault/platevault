@@ -9,7 +9,7 @@
  * and Projects tests seed. Every answer is fixed, so a run measures the same
  * records on every machine.
  */
-import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
+import type { CleanUpReview, DuplicateCandidate, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
@@ -169,6 +169,13 @@ const ANSWERS: LibraryAnswers = {
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
   library_session_filter_counts: () => ({ needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }),
   library_session: () => LIBRARY_SESSION,
+  // The session's Duplicates review (J38 S11): M-1 and M-2, each in both Captures locations.
+  library_session_duplicates: () =>
+    ["M-1", "M-2"].map((name) => ({
+      sha256: `sha-${name}`,
+      sizeBytes: 52_000_000,
+      copies: ["loc-1", "loc-2"].map((locationId) => ({ sha256: `sha-${name}`, assetId: `${name}-${locationId}`, locationId, relativePath: path(`M 33/${name}.fits`), sizeBytes: 52_000_000, availability: "available" as const })),
+    })) satisfies DuplicateCandidate[],
   project_list: () => [PROJECT],
   project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],

@@ -24,6 +24,7 @@ use persistence_library::{
 };
 use platevault_core::library::{ConfirmedCorrection, InventoryProbe, Library, LibrarySession};
 use platevault_core::new_captures::CaptureWatch;
+use platevault_core::storage::DuplicateCandidate;
 use platevault_core::targets::{user_target, TargetQuery, TargetSearchHit, UserTargetInput};
 use platevault_core::{
     ActivityOperation, ActivityRecordInput, Asset, Association, AssociationState, ColorKind,
@@ -232,6 +233,21 @@ pub async fn library_session(
     session_id: Uuid,
 ) -> Reply<LibrarySession> {
     library.session(session_id).await.map_err(fail(Some(session_id)))
+}
+
+/// A session's Duplicates review (LIB-FR-22, J38 S11): one group per SHA-256
+/// its live frames share with another live copy in a registered location,
+/// each with every copy's location. Read-only: no kept copy, no removal.
+///
+/// # Errors
+/// `NotFound` for an unknown session.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_session_duplicates(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+) -> Reply<Vec<DuplicateCandidate>> {
+    library.session_duplicates(session_id).await.map_err(fail(Some(session_id)))
 }
 
 /// Durable correction plan setting `field` to `value` on every expected asset;

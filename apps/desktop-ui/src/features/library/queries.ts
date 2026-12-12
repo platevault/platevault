@@ -31,6 +31,8 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
+/** A session's Duplicates review: its verified duplicate groups, each with every copy (LIB-FR-22). */
+export const sessionDuplicatesQuery = (sessionId: string) => libraryQuery("librarySessionDuplicates", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
 export const devicesQuery = () => libraryQuery("importDevicesList")
@@ -55,6 +57,7 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryListSessions",
   "librarySessionFilterCounts",
   "librarySession",
+  "librarySessionDuplicates",
   "pixSessionIntake",
   "libraryIssues",
   "libraryNewCaptures",
