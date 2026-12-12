@@ -654,6 +654,22 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
     expect(fact(m.session_confirmed_by())).not.toHaveTextContent(m.status_unresolved())
   })
 
+  it("shows stored gain and binning as read: fractional gain exact, binning Unresolved when Y is missing", async () => {
+    const read = docked()
+    read.detail.assets = [
+      { id: "a1", effective: meta({ gain: 1.5, binningX: 2, binningY: null }), observed: meta({ gain: 1.5, binningX: 2, binningY: null }) },
+      { id: "a2", effective: meta({ gain: 2, binningX: 2, binningY: null }), observed: meta({ gain: 2, binningX: 2, binningY: null }) },
+    ] as never
+    host(read, [])
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    const fact = (label: string) => within(panel).getByText(label, { selector: "dt" }).parentElement!
+    await waitFor(() => expect(fact(m.session_field_gain())).toHaveTextContent("1.5, 2"))
+    expect(fact(m.domain_criterion_binning())).toHaveTextContent(m.status_unresolved())
+    expect(fact(m.domain_criterion_binning())).not.toHaveTextContent("2×2")
+    expect(fact(m.domain_criterion_binning())).not.toHaveTextContent(m.session_source_fits())
+  })
+
   it("Edit… saves the notes with Save, and the dock reads the saved notes back", async () => {
     const saved: unknown[] = []
     const read = docked()

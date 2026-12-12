@@ -51,8 +51,8 @@ export function sessionFacts(m: Messages, session: LibrarySession_Serialize): Ke
     { label: m.run_col_integration(), value: exposure !== null ? formatDuration(exposure * summary.captureCount) : DASH },
     { label: m.session_observing_night(), value: night ? formatNight(night, true) : unresolved },
     fromFrames(m.session_camera(), (meta) => meta.camera, (camera) => camera),
-    fromFrames(m.session_field_gain(), (meta) => meta.gain, (gain) => formatDecimal(gain, 0)),
-    fromFrames(m.domain_criterion_binning(), (meta) => (meta.binningX !== null ? `${meta.binningX}×${meta.binningY ?? meta.binningX}` : null), (binning) => binning),
+    fromFrames(m.session_field_gain(), (meta) => meta.gain, (gain) => String(gain)),
+    fromFrames(m.domain_criterion_binning(), (meta) => (meta.binningX !== null && meta.binningY !== null ? `${meta.binningX}×${meta.binningY}` : null), (binning) => binning),
     fromFrames(m.fields_label_unit({ label: m.session_sensor_temperature(), unit: "°C" }), (meta) => meta.measuredTemperatureC, (celsius) => formatDecimal(celsius, 1)),
     { label: m.session_confirmed_by(), value: confirmation ? provenanceWord(m, confirmation.provenance) : DASH },
   ]
