@@ -22,7 +22,7 @@ import type { Action } from "@/components/app/contracts"
 import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fields"
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { type GoalDraft, goalKindsError, GoalValuesEditor, NO_GOALS } from "@/components/domain/goal-fields"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { draftOf, goalInputsOf } from "./goal-draft"
@@ -79,7 +79,7 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
       <TextField label={m.newproject_field_name()} value={name} onChange={setName} placeholder={m.newproject_name_placeholder()} autoFocus required />
       <SubjectsField subjects={subjects} onChange={setSubjects} />
       {rigs.error ? (
-        <ActionError message={rigsFailure ? failureMessage(m, rigsFailure) : m.action_failure_unreachable()} onRetry={() => void rigs.refetch()} />
+        <ActionError message={rigsFailure ? readFailureMessage(m, rigsFailure) : m.action_failure_unreachable()} onRetry={() => void rigs.refetch()} />
       ) : (
         <ChoiceListField
           label={m.project_rigs()}
@@ -97,7 +97,7 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
       />
       {templates.error ? (
         <ActionError
-          message={m.newproject_templates_failed({ reason: templatesFailure ? failureMessage(m, templatesFailure) : m.action_failure_unreachable() })}
+          message={m.newproject_templates_failed({ reason: templatesFailure ? readFailureMessage(m, templatesFailure) : m.action_failure_unreachable() })}
           onRetry={() => void templates.refetch()}
         />
       ) : null}

@@ -80,3 +80,12 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
 export function failureMessage(m: Messages, failure: RunFailure): string {
   return failure.source === "library" ? LIBRARY_FAILURE[failure.error.code](m) : m.action_failure_unreachable()
 }
+
+/**
+ * The failure of a read: like `failureMessage`, except that `persistence_failure` says the library could
+ * not be read. A read saves nothing, so "couldn't save" would send the reader to retry an action that never ran.
+ */
+export function readFailureMessage(m: Messages, failure: RunFailure): string {
+  if (failure.source === "library" && failure.error.code === "persistence_failure") return m.action_failure_read_persistence_failure()
+  return failureMessage(m, failure)
+}

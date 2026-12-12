@@ -478,9 +478,9 @@ describe("Import", () => {
     await user.click(await screen.findByRole("button", { name: m.import_move() }))
     await user.click(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) }))
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.import_move() }))
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     // Retry sits beside the failed re-read (the dialog's refused start offers its own too).
-    expect(screen.getByText(m.action_failure_persistence_failure()).closest("[role=alert], div")?.parentElement).toContainElement(screen.getAllByRole("button", { name: m.verb_retry() })[0]!)
+    expect(screen.getByText("PlateVault couldn't read this from the library.").closest("[role=alert], div")?.parentElement).toContainElement(screen.getAllByRole("button", { name: m.verb_retry() })[0]!)
     expect(screen.getByRole("button", { name: m.import_move() })).toHaveAttribute("aria-pressed", "true")
     // The refused start stays the dialog's action, as Retry at the revision read again.
     expect(document.querySelector("[data-dialog-action]")).toHaveTextContent(m.verb_retry())
@@ -701,11 +701,11 @@ describe("Session intake", () => {
       return null
     })
     const { user } = renderAt(`/sessions/${SESSION_ID}?step=rig`)
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
     await user.click(screen.getByRole("button", { name: m.verb_retry() }))
     await pickRig(user, "Esprit 100")
-    expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+    expect(screen.queryByText("PlateVault couldn't read this from the library.")).toBeNull()
   })
 
   it("hosts the injected review body on Review and returns to Sessions once it reports Finish with nothing else queued", async () => {

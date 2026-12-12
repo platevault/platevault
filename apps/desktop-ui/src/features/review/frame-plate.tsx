@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { UnknownValue } from "@/components/app/feedback"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { CornerGrid, type CornerOverlay, type RegionRect } from "@/components/domain/corner-grid"
 import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
 import { Plate, type PlateLayer, type PlateView, type ViewWindow } from "@/components/domain/plate"
@@ -74,7 +74,7 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
   if (!readable) return <UnknownValue label={m.review_no_pixels()} reason={availabilityWord(m, frame.state.availability)} />
   if (pixels.error) {
     const failure = failureOf(pixels.error)
-    return <UnknownValue label={m.review_no_pixels()} reason={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} />
+    return <UnknownValue label={m.review_no_pixels()} reason={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} />
   }
   if (!pixels.image) return <UnknownValue label={m.status_pending()} />
   const surface = corners ? (

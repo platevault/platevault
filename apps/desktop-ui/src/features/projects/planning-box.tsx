@@ -28,7 +28,7 @@ import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, EmptyState, TableSkeleton } from "@/components/app/feedback"
 import { SitePicker } from "@/components/app/pickers"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
@@ -139,7 +139,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
 
 function readFailure(m: Messages, error: unknown): string {
   const failure = failureOf(error)
-  return failure ? failureMessage(m, failure) : m.action_failure_unreachable()
+  return failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()
 }
 
 /** What the library could not plan without: a site (picked in the site row, or added from it), then Home's criteria with the way to set them. */

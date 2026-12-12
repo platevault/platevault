@@ -30,7 +30,7 @@ import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { useFollowLink } from "@/components/app/links"
 import { Section } from "@/components/app/page"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { type ViewFolderNode, ViewFolderTree } from "@/components/domain/view-folder-tree"
 import { failureOf } from "@/api/ipc"
 import type { ProjectPageProps } from "@/app/shell-contract"
@@ -58,7 +58,7 @@ type ChangeReview = { state: "loading" } | { state: "unread"; message: string } 
 function changeReview(m: Messages, gate: Gate, reviewed: ApplyPreview_Serialize | null): ChangeReview {
   if (gate.phase === "failed") {
     const failure = failureOf(gate.error)
-    return { state: "unread", message: failure ? failureMessage(m, failure) : "" }
+    return { state: "unread", message: failure ? readFailureMessage(m, failure) : "" }
   }
   // A cached list never stands in: the asset revision (a light marked Unusable) moves the plan without moving the Project revision.
   if (gate.phase !== "ready" || !reviewed) return { state: "loading" }
@@ -181,7 +181,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           />
         </Notice>
       ) : null}
-      {error ? <ActionError message={failureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}
+      {error ? <ActionError message={readFailureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}
       {shown?.blockers.some((b) => b.blocker === "symlinks_unavailable") ? (
         <DeveloperModeNotice
           check={developerMode}

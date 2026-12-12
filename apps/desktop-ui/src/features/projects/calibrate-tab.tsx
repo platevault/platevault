@@ -23,7 +23,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Blocker, Column } from "@/components/app/contracts"
 import { useFollowLink } from "@/components/app/links"
 import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount } from "@/lib/format"
 import { type Messages, verbatim } from "@/lib/i18n"
@@ -157,7 +157,7 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
         groups={diagram}
         mixedDarks={darks?.mixed ? { versions: darks.versions, sessionName } : undefined}
         loading={inputs.isPending}
-        error={inputs.error ? { message: diagramFailure ? failureMessage(m, diagramFailure) : m.action_failure_unreachable(), onRetry: () => void inputs.refetch() } : undefined}
+        error={inputs.error ? { message: diagramFailure ? readFailureMessage(m, diagramFailure) : m.action_failure_unreachable(), onRetry: () => void inputs.refetch() } : undefined}
       />
     ),
   })
@@ -226,6 +226,6 @@ function FrozenCalibration({ header, chrome }: Pick<ProjectTabProps, "header" | 
 function ReadState({ read }: { read: { error: unknown; refetch: () => unknown } }) {
   const m = useMessages()
   const failure = read.error ? failureOf(read.error) : null
-  if (read.error) return <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
+  if (read.error) return <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
   return <TableSkeleton rows={4} columns={3} label={m.common_loading()} />
 }

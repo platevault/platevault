@@ -32,7 +32,7 @@ import { KeyValueList } from "@/components/app/data"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
@@ -57,7 +57,7 @@ export function SessionsTab({ header, chrome }: ProjectTabProps) {
   let fallback: DetailSection | null = null
   if (inputs.error) {
     const failure = failureOf(inputs.error)
-    fallback = { id: "sessions-error", title: m.project_tab_sessions(), content: <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> }
+    fallback = { id: "sessions-error", title: m.project_tab_sessions(), content: <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> }
   } else if (!inputs.data) fallback = { id: "sessions-loading", title: m.project_tab_sessions(), content: <TableSkeleton rows={4} columns={4} label={m.common_loading()} /> }
   // One body in every state, so the header (and a menu open in it) stays mounted while the inputs load.
   return <SessionsBody header={header} chrome={chrome} inputs={fallback ? undefined : inputs.data} fallback={fallback} />

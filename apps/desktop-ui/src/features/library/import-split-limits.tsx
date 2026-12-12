@@ -14,7 +14,7 @@ import { ActionBar } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError } from "@/components/app/feedback"
 import { SliderField } from "@/components/app/fields"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { numberText } from "@/lib/format"
 
 type Limits = { maxCentreOffsetArcmin: number; maxRotationDeg: number }
@@ -112,7 +112,7 @@ export function SplitLimitsFields({ op, editable, write, split }: { op: ImportOp
         <KeyValueList items={[{ label: m.import_split_limits(), value: m.import_split_settings_in_use() }]} />
       ) : null}
       {pending && preview.isError ? (
-        <ActionError message={failure ? failureMessage(m, failure) : m.home_read_failed()} onRetry={() => void preview.refetch()} />
+        <ActionError message={failure ? readFailureMessage(m, failure) : m.home_read_failed()} onRetry={() => void preview.refetch()} />
       ) : null}
       {editable ? (
         <ActionBar
