@@ -184,6 +184,13 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (t: string) => (written.push(t), Promise.resolve()) } })
     await userEvent.click(copy)
     expect(written).toEqual([SHA])
+    // The copy is announced once the write has succeeded, to the app's polite live region (WCAG 4.1.3).
+    await waitFor(() => expect(document.querySelector("[data-live-announcer]")).toHaveTextContent(/^SHA-256 copied$/))
+    // Keyboard activation copies the whole digest and announces it too.
+    copy.focus()
+    await userEvent.keyboard("{Enter}")
+    expect(written).toEqual([SHA, SHA])
+    await waitFor(() => expect(document.querySelector("[data-live-announcer]")).toHaveTextContent(/^SHA-256 copied$/))
     const leftRow = rowOf("View (previous)/notes.txt")
     expect(within(leftRow).getByText(m.wrapup_cleanup_original_missing())).toBeInTheDocument()
     expect(within(leftRow).queryByText(/SHA-256/)).toBeNull()

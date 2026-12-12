@@ -54,7 +54,7 @@ import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, KeyValueList, PathText } from "@/components/app/data"
-import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
+import { ActionError, announce, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { FileReview, FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
@@ -229,7 +229,14 @@ function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
   const original = entry.retainedOriginal
   if (original.evidence === "missing") return <>{m.wrapup_cleanup_original_missing()}</>
   const full = pathText(original.path)
-  const copy: Action = { id: "copy-sha256", label: m.wrapup_cleanup_copy_sha256(), run: () => navigator.clipboard.writeText(original.sha256) }
+  const copy: Action = {
+    id: "copy-sha256",
+    label: m.wrapup_cleanup_copy_sha256(),
+    run: async () => {
+      await navigator.clipboard.writeText(original.sha256)
+      announce(m.wrapup_cleanup_sha256_copied())
+    },
+  }
   return (
     <>
       {original.evidence === "placed_from" ? m.wrapup_cleanup_original_placed_from() : null}
