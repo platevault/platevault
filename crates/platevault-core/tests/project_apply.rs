@@ -624,7 +624,35 @@ async fn a_kept_file_gone_from_disk_is_named_in_the_apply_outcome() {
     assert!(report.kept_missing.is_empty(), "{report:#?}");
 }
 
-/// The Project's manifests in `state`.
+#[tokio::test]
+async fn the_sheet_names_a_kept_file_gone_from_disk_and_moves_nothing() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let (gone, stays) = (format!("{HA_DIR}notes.txt"), format!("{HA_DIR}todo.txt"));
+    keep(&world, &[(&gone, b"my notes"), (&stays, b"my todo")]).await;
+    world.bump().await;
+    let intact = world.preview().await;
+    assert!(intact.kept_missing.is_empty(), "both kept files are on disk");
+
+    fs::remove_file(world.previous().join(&gone)).unwrap();
+    let before = World::tree(&world.folder());
+    let sheet = world.preview().await;
+    assert_eq!(sheet.kept_missing, vec![native(&format!("View (previous)/{gone}"))]);
+    let again = world.preview().await;
+    assert_eq!(again.kept_missing, sheet.kept_missing);
+    assert_eq!(again.basis_digest, sheet.basis_digest, "a gone file is not a plan change");
+    assert_eq!(intact.basis_digest, sheet.basis_digest, "losing a kept file changes no digest");
+    // Opening the sheet moves no file (J25 S7e).
+    assert_eq!(World::tree(&world.folder()), before);
+    assert_eq!(fs::read(world.previous().join(&stays)).unwrap(), b"my todo");
+    assert!(fs::symlink_metadata(kept_folder(&world)).is_err());
+
+    // Apply names the same file the sheet showed.
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert_eq!(report.kept_missing, sheet.kept_missing);
+}
+
 async fn manifests_in(world: &World, state: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM view_manifests WHERE project_id = ?1 AND state = ?2")
         .bind(world.project.to_string())

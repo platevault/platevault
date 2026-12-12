@@ -2819,6 +2819,13 @@ export type ApplyPreview_Deserialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Deserialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
@@ -2872,6 +2879,13 @@ export type ApplyPreview_Serialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Serialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],

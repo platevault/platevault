@@ -806,6 +806,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         foreign,
         changed_copies,
         leftovers: inputs.leftovers.clone(),
+        kept_missing: checked.kept_missing,
         dark_keys: plan::dark_keys(&inputs.metadata),
         corrected: corrected_values(
             &inputs.basis,
