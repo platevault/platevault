@@ -44,8 +44,8 @@ const FILTERS: [&str; 2] = ["Ha", "OIII"];
 const PLANNING_TABLES: [&str; 6] = [
     "reminder_deliveries",
     "reminder_subscriptions",
-    "night_plan_targets",
-    "night_plans",
+    "target_plan_members",
+    "target_plan",
     "planning_settings",
     "observing_sites",
 ];

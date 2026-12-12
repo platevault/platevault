@@ -1016,7 +1016,7 @@ async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> 
 /// Upgrade a version 31 catalog to version 32, in the schema transaction:
 /// retire the per-Target `target_plans` mark. It names no night, so it is not
 /// carried into any night's plan (D-W151); the per-night tables version 32
-/// introduced are created here, empty, for [`upgrade_from_37`] to read.
+/// introduced are created here, empty, for [`upgrade_from_32`] to read.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be written.
@@ -1033,19 +1033,23 @@ pub async fn upgrade_from_31(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-/// Upgrade a version 37 catalog to version 38, in the schema transaction:
+/// Upgrade a version 32 catalog to version 33, in the schema transaction:
 /// the plan is global (PLAN-TGT-FR-18), so every Target in any night's plan
-/// joins it, in the order of its earliest night and position, and the
-/// per-night tables go. No Target a user planned is lost.
+/// joins it, and the per-night tables go. Each Target takes the place it held
+/// on its earliest night: its first `(night, position)` pair, both from one
+/// row, so a later night never reorders the earliest night's plan. No Target
+/// a user planned is lost.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be written.
-pub async fn upgrade_from_37(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_32(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::raw_sql(include_str!("target_plan.sql")).execute(&mut *conn).await?;
     let moved = sqlx::query(
         "INSERT INTO target_plan_members (target_id, position) \
-         SELECT target_id, ROW_NUMBER() OVER (ORDER BY MIN(night), MIN(position), target_id) - 1 \
-         FROM night_plan_targets GROUP BY target_id",
+         WITH firsts AS (SELECT target_id, night, position, ROW_NUMBER() OVER \
+         (PARTITION BY target_id ORDER BY night, position) AS nth FROM night_plan_targets) \
+         SELECT target_id, ROW_NUMBER() OVER (ORDER BY night, position, target_id) - 1 \
+         FROM firsts WHERE nth = 1",
     )
     .execute(&mut *conn)
     .await?

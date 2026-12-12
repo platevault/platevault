@@ -651,7 +651,7 @@ async fn a_version_31_catalog_upgrades_and_carries_no_planned_mark_into_a_night(
             .unwrap();
     conn.close().await.unwrap();
     assert_eq!(version, persistence_library::SCHEMA_VERSION);
-    assert_eq!(version, 38);
+    assert_eq!(version, 33);
     assert!(marks.is_empty(), "the per-Target mark's table is dropped");
     assert_eq!(planned, [ngc.candidate.id.to_string()], "the old mark names no night");
 }
@@ -743,37 +743,29 @@ async fn corrupt_home_criteria_fail_the_read() {
 #[tokio::test]
 async fn a_version_32_catalog_upgrades_its_nights_into_one_plan_without_losing_a_target() {
     let fx = Fixture::new();
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
-    let ic = catalog.save_target(&target("IC 1396", "ic 1396"), None).await.unwrap();
-    let m31 = catalog.save_target(&target("M 31", "m 31"), None).await.unwrap();
-    let silent = catalog.save_target(&target("M 42", "m 42"), None).await.unwrap();
-    catalog.close().await.unwrap();
-
-    let mut conn = raw(&fx.db).await;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "{VERSION_32_NIGHT_TABLES} \
-         INSERT INTO night_plans VALUES ('2026-10-24', 2, 'x'), ('2026-10-25', 1, 'x'), \
-         ('2026-10-26', 3, 'x'); \
-         INSERT INTO night_plan_targets VALUES ('2026-10-25', '{m31}', 0), \
-         ('2026-10-25', '{ic}', 1), ('2026-10-24', '{ngc}', 0), ('2026-10-24', '{ic}', 1);",
-        m31 = m31.candidate.id,
-        ic = ic.candidate.id,
-        ngc = ngc.candidate.id,
-    )))
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
+    let (scratch, [ngc, ic, m31, silent]) =
+        saved_targets(["NGC 7000", "IC 1396", "M 31", "M 42"]).await;
+    version_32_catalog(
+        &fx.db,
+        &scratch.db,
+        &["2026-10-24", "2026-10-25", "2026-10-26"],
+        &[
+            ("2026-10-25", m31, 0),
+            ("2026-10-25", ic, 1),
+            ("2026-10-24", ngc, 0),
+            ("2026-10-24", ic, 1),
+        ],
+    )
+    .await;
 
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let plan = catalog.plan().await.unwrap();
-    assert_eq!(plan.targets, [ngc.candidate.id, ic.candidate.id, m31.candidate.id]);
+    assert_eq!(plan.targets, [ngc, ic, m31]);
     assert_eq!(plan.revision, 1);
     let every_night =
         catalog.planned_targets(date!(2026 - 10 - 26), date!(2026 - 10 - 27)).await.unwrap();
     assert_eq!(every_night.len(), 2, "any night reads the plan");
-    let next = catalog.set_planned(silent.candidate.id, true, 1).await.unwrap();
+    let next = catalog.set_planned(silent, true, 1).await.unwrap();
     assert_eq!((next.targets.len(), next.revision), (4, 2));
     catalog.close().await.unwrap();
 
@@ -792,6 +784,32 @@ async fn a_version_32_catalog_upgrades_its_nights_into_one_plan_without_losing_a
     conn.close().await.unwrap();
     assert!(gone.is_empty(), "the per-night tables are dropped: {gone:?}");
     assert_eq!(version, persistence_library::SCHEMA_VERSION);
+    assert_eq!(version, 33);
+}
+
+/// A Target's place comes from one row, its earliest night's: a later night
+/// that holds it first does not move it ahead of the earliest night's order.
+#[tokio::test]
+async fn a_version_32_upgrade_keeps_the_earliest_nights_order() {
+    let fx = Fixture::new();
+    let (scratch, [one, two, three]) = saved_targets(["M 1", "M 2", "M 3"]).await;
+    version_32_catalog(
+        &fx.db,
+        &scratch.db,
+        &["2026-10-24", "2026-10-25"],
+        &[
+            ("2026-10-24", three, 0),
+            ("2026-10-24", two, 1),
+            ("2026-10-24", one, 2),
+            ("2026-10-25", one, 0),
+        ],
+    )
+    .await;
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let plan = catalog.plan().await.unwrap();
+    assert_eq!(plan.targets, [three, two, one]);
+    catalog.close().await.unwrap();
 }
 
 /// A version 32 catalog whose nights held no Target opens with no plan: the
@@ -799,26 +817,78 @@ async fn a_version_32_catalog_upgrades_its_nights_into_one_plan_without_losing_a
 #[tokio::test]
 async fn a_version_32_catalog_with_empty_nights_upgrades_to_no_plan() {
     let fx = Fixture::new();
-    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    let mut conn = raw(&fx.db).await;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "{VERSION_32_NIGHT_TABLES} INSERT INTO night_plans VALUES ('2026-10-24', 4, 'x');"
-    )))
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
+    let (scratch, []) = saved_targets([]).await;
+    version_32_catalog(&fx.db, &scratch.db, &["2026-10-24"], &[]).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let plan = catalog.plan().await.unwrap();
     assert_eq!((plan.targets.len(), plan.revision), (0, 0));
     catalog.close().await.unwrap();
 }
 
-/// Rewinds a current catalog to version 32's per-night plan tables, empty.
-const VERSION_32_NIGHT_TABLES: &str = "DROP TABLE target_plan_members; DROP TABLE target_plan; \
-     CREATE TABLE night_plans (night TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, \
-     updated_at TEXT NOT NULL) STRICT; \
-     CREATE TABLE night_plan_targets (night TEXT NOT NULL REFERENCES night_plans (night), \
-     target_id TEXT NOT NULL REFERENCES targets (id), position INTEGER NOT NULL, \
-     PRIMARY KEY (night, target_id)) STRICT; \
-     UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version';";
+/// A scratch catalog holding saved Targets with these designations, for
+/// [`version_32_catalog`] to copy, and their ids in order.
+async fn saved_targets<const N: usize>(designations: [&str; N]) -> (Fixture, [Uuid; N]) {
+    let scratch = Fixture::new();
+    let catalog = Catalog::open(&scratch.db).await.unwrap();
+    let mut ids = [Uuid::nil(); N];
+    for (id, designation) in ids.iter_mut().zip(designations) {
+        let key = designation.to_lowercase();
+        *id = catalog.save_target(&target(designation, &key), None).await.unwrap().candidate.id;
+    }
+    catalog.close().await.unwrap();
+    (scratch, ids)
+}
+
+/// A version 32 catalog, created from that version's own DDL
+/// (`fixtures/catalog_v32.sql`), holding every Target row of the catalog at
+/// `targets`, the night plans `nights` and the rows `members` as
+/// `(night, Target, position)`.
+async fn version_32_catalog(
+    db: &Path,
+    targets: &Path,
+    nights: &[&str],
+    members: &[(&str, Uuid, i64)],
+) {
+    let options = SqliteConnectOptions::new().filename(db).create_if_missing(true);
+    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v32.sql")).execute(&mut conn).await.unwrap();
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT value FROM catalog_meta WHERE key = 'schema_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 32, "the fixture records its own version");
+    sqlx::query("ATTACH DATABASE ?1 AS scratch")
+        .bind(targets.display().to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO targets (id, designation, common_name, object_type, ra_deg, dec_deg, frame, \
+         provenance, provider_id, decision_revision, updated_at) \
+         SELECT id, designation, common_name, object_type, ra_deg, dec_deg, frame, provenance, \
+         provider_id, decision_revision, updated_at FROM scratch.targets",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query("DETACH DATABASE scratch").execute(&mut conn).await.unwrap();
+    for (revision, night) in (1_i64..).zip(nights) {
+        sqlx::query("INSERT INTO night_plans VALUES (?1, ?2, '2026-10-20T20:00:00Z')")
+            .bind(night)
+            .bind(revision)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    for (night, id, position) in members {
+        sqlx::query("INSERT INTO night_plan_targets VALUES (?1, ?2, ?3)")
+            .bind(night)
+            .bind(id.to_string())
+            .bind(position)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    conn.close().await.unwrap();
+}
