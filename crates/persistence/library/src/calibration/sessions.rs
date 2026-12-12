@@ -151,36 +151,31 @@ impl Catalog {
         let mut checks = MasterChecks::new();
         for (found, copy) in checked {
             let previous = before.as_ref().and_then(|before| before.get(&copy.master_id)).copied();
-            if let Some(check) = self.record_copy_read(found, &copy, previous).await? {
+            // On the first rehash since the catalog opened, what a copy held
+            // before is unknown, so it counts as not verified.
+            let was_verified = before.is_some() && previous == Some(CopyCheck::Verified);
+            if let Some(check) = self.record_copy_read(found, &copy, previous, was_verified).await?
+            {
                 checks.insert(copy.master_id, check);
             }
         }
-        // A copy usable again matches the sessions still waiting. On the
-        // first rehash since the catalog opened, what it held before is
-        // unknown, so every verified copy counts.
-        let unusable = |check: Option<&CopyCheck>| {
-            matches!(check, Some(CopyCheck::Missing | CopyCheck::Drifted))
-        };
-        let restored = match &before {
-            Some(before) => {
-                before.iter().any(|(id, check)| unusable(Some(check)) && !unusable(checks.get(id)))
-            }
-            None => checks.values().any(|check| *check == CopyCheck::Verified),
-        };
         *self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(checks.clone());
-        self.withdraw_unusable_suggestions(&checks, restored).await?;
+        self.withdraw_unusable_suggestions(&checks).await?;
         Ok(probe)
     }
 
     /// Record what one rehash found at a master's copy and return its check.
     /// A copy that can't be read keeps a `previous` Missing or Drifted, never
-    /// a verification.
+    /// a verification. A copy that reads Verified and was not `was_verified`
+    /// marks the sessions still waiting for matching, in the transaction
+    /// that records its digest (CAL-AC-10).
     async fn record_copy_read(
         &self,
         found: CopyRead,
         copy: &MasterCopy,
         previous: Option<CopyCheck>,
+        was_verified: bool,
     ) -> Result<Option<CopyCheck>> {
         Ok(match found {
             CopyRead::Unread => previous.filter(|check| *check != CopyCheck::Verified),
@@ -191,24 +186,26 @@ impl Catalog {
                 Some(CopyCheck::Missing)
             }
             CopyRead::Hashed(sha256, as_recorded) => {
-                let drifted = sha256 != copy.adopted;
-                if let Some(indexed) = copy.indexed.as_ref().filter(|_| as_recorded) {
+                let verified = sha256 == copy.adopted;
+                let requeue = verified && !was_verified;
+                let indexed = copy.indexed.as_ref().filter(|_| as_recorded);
+                if indexed.is_some() || requeue {
                     write_txn!(self, |conn| {
-                        record_master_digest(conn, indexed, sha256, &copy.adopted).await?;
+                        if let Some(indexed) = indexed {
+                            record_master_digest(conn, indexed, sha256, &copy.adopted).await?;
+                        }
+                        if requeue {
+                            calibration_arrived(conn).await?;
+                        }
                     });
                 }
-                Some(if drifted { CopyCheck::Drifted } else { CopyCheck::Verified })
+                Some(if verified { CopyCheck::Verified } else { CopyCheck::Drifted })
             }
         })
     }
 
-    /// Withdraw the suggestions of masters `checks` finds unusable, and
-    /// match waiting sessions again when a copy became usable.
-    async fn withdraw_unusable_suggestions(
-        &self,
-        checks: &MasterChecks,
-        restored: bool,
-    ) -> Result<()> {
+    /// Withdraw the suggestions of masters `checks` finds unusable.
+    async fn withdraw_unusable_suggestions(&self, checks: &MasterChecks) -> Result<()> {
         let stale = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
@@ -216,13 +213,8 @@ impl Catalog {
             snapshot.rollback().await?;
             stale
         };
-        if restored || !stale.is_empty() {
-            write_txn!(self, |conn| {
-                withdraw_suggestions(conn, &stale, checks).await?;
-                if restored {
-                    calibration_arrived(conn).await?;
-                }
-            });
+        if !stale.is_empty() {
+            write_txn!(self, |conn| withdraw_suggestions(conn, &stale, checks).await?);
         }
         Ok(())
     }

@@ -918,3 +918,101 @@ async fn an_unindexed_copy_restored_across_a_reopen_pins_automatically() {
     assert!(!lib.listed().await.state.drifted, "the adopted bytes returned");
     assert_pinned_automatically(&lib, session).await;
 }
+
+/// The session's flat is suggested from the adopted master.
+async fn assert_suggested(lib: &Adopted, session: uuid::Uuid) {
+    use platevault_model::PinState;
+    let seen = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    let PinState::Suggested { target } = &seen.flat else {
+        panic!("the master is suggested: {:?}", seen.flat);
+    };
+    assert_eq!(target.input, lib.input());
+}
+
+/// Scan the calibration location with the copy in place, then match.
+async fn rescan_copy_and_match(lib: &Adopted) {
+    scan_frames(
+        &lib.catalog,
+        &lib.calibration,
+        vec![frame(&lib.calibration_root, COPY, lib.flat.clone())],
+    )
+    .await;
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+}
+
+/// CAL-FR-08, CAL-AC-10: the whole life cycle of a deleted copy. A session
+/// suggested the master loses the suggestion when the copy is deleted and a
+/// scan records it Missing, and is suggested it again when the same bytes
+/// return and a scan reads the copy Verified.
+#[tokio::test]
+async fn a_deleted_copy_restored_and_rescanned_is_suggested_again() {
+    use platevault_model::PinState;
+
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    let session =
+        lib.light_session(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")).await;
+    assert_suggested(&lib, session).await;
+
+    let adopted = std::fs::read(&lib.copy).unwrap();
+    std::fs::remove_file(&lib.copy).unwrap();
+    scan_frames(&lib.catalog, &lib.calibration, Vec::new()).await;
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    assert_eq!(lib.listed().await.state.availability, Availability::Missing);
+    let waiting = lib.catalog.session_calibration(session, DiskProbe).await.unwrap();
+    assert_eq!(waiting.calibration.flat, PinState::Unresolved, "the suggestion is withdrawn");
+
+    restore_with_new_mtime(&lib.copy, &adopted);
+    rescan_copy_and_match(&lib).await;
+    let row = lib.listed().await;
+    assert_eq!(row.state.availability, Availability::Available, "{row:?}");
+    assert!(!row.state.drifted, "{row:?}");
+    assert_suggested(&lib, session).await;
+}
+
+/// CAL-FR-08, CAL-AC-10: the same life cycle for a copy that drifts: the
+/// suggestion is withdrawn while the bytes differ and offered again once
+/// they return and a scan reads the copy Verified.
+#[tokio::test]
+async fn a_drifted_copy_restored_and_rescanned_is_suggested_again() {
+    use platevault_model::PinState;
+
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    let session =
+        lib.light_session(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")).await;
+    assert_suggested(&lib, session).await;
+
+    let adopted = lib.change_copy();
+    rescan_copy_and_match(&lib).await;
+    assert!(lib.listed().await.state.drifted, "the drift is read");
+    let waiting = lib.catalog.session_calibration(session, DiskProbe).await.unwrap();
+    assert_eq!(waiting.calibration.flat, PinState::Unresolved, "the suggestion is withdrawn");
+
+    restore_with_new_mtime(&lib.copy, &adopted);
+    rescan_copy_and_match(&lib).await;
+    assert!(!lib.listed().await.state.drifted, "the adopted bytes returned");
+    assert_suggested(&lib, session).await;
+}
+
+/// CAL-FR-08, CAL-AC-10: a session left waiting while the copy's place held
+/// a directory pins the master automatically once the adopted bytes return,
+/// with no reopen and no scan.
+#[tokio::test]
+async fn a_copy_restored_after_a_directory_pins_the_waiting_session() {
+    use platevault_model::PinState;
+
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    let adopted = std::fs::read(&lib.copy).unwrap();
+    std::fs::remove_file(&lib.copy).unwrap();
+    std::fs::create_dir(&lib.copy).unwrap();
+    let session = trained_light(&lib).await;
+    let now = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert_eq!(now.flat, PinState::Unresolved, "{:?}", now.flat);
+
+    std::fs::remove_dir(&lib.copy).unwrap();
+    restore_with_new_mtime(&lib.copy, &adopted);
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    assert_pinned_automatically(&lib, session).await;
+}
