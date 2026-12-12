@@ -146,7 +146,7 @@ pub async fn calibration_add_master_version(
     master_id: Uuid,
     version_id: Uuid,
 ) -> Reply<Vec<AdoptedMaster>> {
-    library.add_master_version(master_id, version_id).await.map_err(fail(Some(version_id)))
+    library.add_master_version(master_id, version_id).await.map_err(fail(None))
 }
 
 /// The dated versions of a library master, in capture order (CAL-FR-14).
