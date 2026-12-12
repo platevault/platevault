@@ -20,17 +20,19 @@
  *   focus back on the row after a menu or dialog (P-KBD1).
  */
 import { Check, CircleSlash } from "lucide-react"
-import type { ReactNode } from "react"
+import { type ReactNode, type RefObject, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { BOXED_TABLE_FRAME } from "@/components/app/box"
 import type { Action, Column, MenuItem, StepLink } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { DataTable } from "@/components/app/data-table"
-import { UnknownValue } from "@/components/app/feedback"
+import { ActionError, Notice, UnknownValue } from "@/components/app/feedback"
+import { DialogFooter, useDialogCommit } from "@/components/app/form-dialog"
 import { Pill } from "@/components/app/pill"
 import { PlaceLink } from "@/components/app/previews"
 import { StatusBadge } from "@/components/app/status"
 import type { RunOutcome } from "@/components/app/run-result"
+import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { formatDateTime, formatDegrees, formatNight } from "@/lib/format"
 import { type MessageRef, type Messages, joinRefs, msg, say } from "@/lib/i18n"
 import {
@@ -59,6 +61,8 @@ export interface CalibrationOffer {
   /** "pin": every check passes; "suggest": a warning or an unknown check. Choosing either pins it, by the user. */
   verdict: "pin" | "suggest"
   evidence: MatchEvidence
+  /** Its cautions in full as one key, every field and order aside; without one, the cautions shown are compared. */
+  cautionKey?: string
 }
 
 /** One kind of one light session, as the table shows it. */
@@ -80,6 +84,8 @@ export interface CalibrationChoiceRow {
   health: PinHealth
   /** Other sources Choose ▸ offers; the pinned one is left out. */
   offers: CalibrationOffer[]
+  /** A passive note beside the source, such as "Better match available" (CAL-FR-25); choosing never follows from it. */
+  hint?: MessageRef | null
 }
 
 /** A row's id in the table and in the host's selection: `<sessionId>:<kind>`. */
@@ -150,6 +156,8 @@ function EvidenceDetail({ row, evidence, label }: { row: CalibrationChoiceRow; e
     { label: m.calibration_choices_apart(), value: say(m, apartRef(row.kind, evidence.apart)) },
     // An unknown difference is the Rotation check's own row; the fact names only a difference the host knows.
     ...(row.kind === "flat" && evidence.rotationDeltaDeg !== null ? [{ label: m.calibration_choices_rotation_delta(), value: formatDegrees(evidence.rotationDeltaDeg) }] : []),
+    // Why matching only suggested it, as the library recorded it with the suggestion.
+    ...(evidence.cautions && evidence.cautions.length > 0 ? [{ label: m.calibration_choices_cautions(), value: say(m, joinRefs(evidence.cautions, "; ")) }] : []),
   ]
   return (
     <div className="space-y-2 py-1">
@@ -169,8 +177,8 @@ export interface CalibrationChoicesProps {
   changeable?: boolean
   /** Confirm: the suggestions become the user's pins. */
   onConfirm: (picks: SessionKind[]) => RunOutcome
-  /** Choose ▸: the session pins this source; `expectRevision` lets the library refuse a stale pick. */
-  onPick: (pick: SessionKind & { source: CalibrationSource; expectRevision: number }) => RunOutcome
+  /** Choose ▸: the session pins this source; `expectRevision` lets the library refuse a stale pick; `offerKey` names the exact offer chosen and `cautionKey` the cautions the user was shown, so a pick whose cautions changed is refused. */
+  onPick: (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string; cautionKey: string }) => RunOutcome
   /** No darks, No flats or No bias, no reason asked. */
   onNo: (picks: SessionKind[]) => RunOutcome
   /** Provisional "Add flats…": opens Import for the files the user picks. Omitted, the action is not offered. */
@@ -191,8 +199,62 @@ const ADD_FILES: Record<PinKind, (m: Messages) => string> = {
   bias: (m) => m.calibration_add_bias(),
 }
 
+/** A cautioned source the user chose, waiting for Confirm, as the dialog shows it; `changed` once its cautions changed while open. */
+interface Reviewing {
+  row: CalibrationChoiceRow
+  offer: CalibrationOffer
+  changed?: boolean
+}
+
+// Every caution, order aside: one added, removed or changed is another key.
+const keyOf = (offer: CalibrationOffer) => offer.cautionKey ?? JSON.stringify((offer.evidence.cautions ?? []).map((c) => JSON.stringify(c)).sort())
+const sameCautions = (a: CalibrationOffer, b: CalibrationOffer) => keyOf(a) === keyOf(b)
+
+/**
+ * Choose ▸ on a source matching only suggests (CAL-FR-05; J23 S6): Why this
+ * match, its cautions and every check, then Confirm pins it. Cancel or Escape
+ * writes nothing, so the pin stays as it was. When the offer's cautions
+ * changed while the dialog was open, Confirm writes nothing: the dialog shows
+ * the new cautions and waits for another Confirm.
+ */
+function ReviewPick({ reviewing, rows, name, onReview, onClose, onPick, table }: { reviewing: Reviewing | null; rows: CalibrationChoiceRow[]; name: (r: CalibrationChoiceRow) => string; onReview: (reviewing: Reviewing) => void; onClose: () => void; onPick: CalibrationChoicesProps["onPick"]; table: RefObject<HTMLDivElement | null> }) {
+  const m = useMessages()
+  // Back to the row it was chosen on: the menu item that opened the review is gone once the menu closes.
+  // Row ids are unique only within one table: look in the table it was chosen in.
+  const toRow = () => table.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(reviewing ? choiceRowId(reviewing.row) : "")}"]`)
+  const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit({ open: reviewing !== null, onOpenChange: (open) => (open ? undefined : onClose()), focusAfterConfirm: toRow, focusAfterCancel: toRow })
+  if (!reviewing) return null
+  const { row, offer, changed } = reviewing
+  const run = () => onPick({ sessionId: row.sessionId, kind: row.kind, source: offer.source, expectRevision: row.revision, offerKey: offer.key, cautionKey: keyOf(offer) })
+  const confirm = () => {
+    // The same offer as the table has it now: other cautions than the ones shown are shown first, never pinned unseen.
+    const nowRow = rows.find((r) => choiceRowId(r) === choiceRowId(row))
+    const now = nowRow?.offers.find((o) => o.key === offer.key)
+    if (nowRow && now && !sameCautions(now, offer)) return onReview({ row: nowRow, offer: now, changed: true })
+    commit(run)
+  }
+  const action: Action = { id: "confirm-pick", label: m.verb_confirm(), icon: Check, kind: "primary", run }
+  return (
+    <AlertDialog open={isOpen} onOpenChange={setOpen}>
+      <AlertDialogContent width="lg" finalFocus={finalFocus}>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="text-balance">{m.calibration_choices_review_title({ source: say(m, offer.label), kind: say(m, KIND_NAME[row.kind]) })}</AlertDialogTitle>
+        </AlertDialogHeader>
+        <div className="min-w-0 space-y-2 text-sm">
+          {changed ? <Notice tone="warning" title={m.calibration_choices_review_changed()} /> : null}
+          <EvidenceDetail row={row} evidence={offer.evidence} label={m.calibration_choices_evidence_of({ name: name(row) })} />
+          {error ? <ActionError message={error} /> : null}
+        </div>
+        <DialogFooter confirm={action} onConfirm={confirm} busy={busy} failed={error !== null} />
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 export function CalibrationChoices({ label, rows, groupBySession, changeable = true, onConfirm, onPick, onNo, onAddFiles, selection, loading, error, empty, boxed = false }: CalibrationChoicesProps) {
   const m = useMessages()
+  const [reviewing, setReviewing] = useState<Reviewing | null>(null)
+  const table = useRef<HTMLDivElement>(null)
   const order = [...new Set(rows.map((r) => r.sessionId))]
   const grouped = groupBySession ?? order.length > 1
   const pick = (r: CalibrationChoiceRow): SessionKind => ({ sessionId: r.sessionId, kind: r.kind })
@@ -210,7 +272,16 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
       id: "source",
       header: m.evidence_column_source(),
       truncate: true,
-      cell: (r) => (r.source ? (r.sourceLink ? <PlaceLink link={r.sourceLink}>{say(m, r.source)}</PlaceLink> : say(m, r.source)) : "–"),
+      cell: (r) => {
+        const source = r.source ? (r.sourceLink ? <PlaceLink link={r.sourceLink}>{say(m, r.source)}</PlaceLink> : say(m, r.source)) : "–"
+        if (!r.hint) return source
+        return (
+          <span className="inline-flex items-center gap-2">
+            {source}
+            <Pill tone="muted">{say(m, r.hint)}</Pill>
+          </span>
+        )
+      },
       sortValue: (r) => (r.source ? say(m, r.source) : null),
     },
     { id: "evidence", header: m.evidence_column_evidence(), truncate: true, cell: evidenceText, sortValue: evidenceText },
@@ -226,8 +297,11 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
               submenu: m.verb_choose(),
               items: r.offers.map((offer) => ({
                 id: `choose-${choiceRowId(r)}-${offer.key}`,
+                // Every check pins it: one click. A caution or an unknown check: review first, pin on Confirm.
                 label: offer.verdict === "pin" ? say(m, offer.label) : m.calibration_choices_offer_suggested({ source: say(m, offer.label) }),
-                run: () => onPick({ ...pick(r), source: offer.source, expectRevision: r.revision }),
+                ...(offer.verdict === "pin"
+                  ? { run: () => onPick({ ...pick(r), source: offer.source, expectRevision: r.revision, offerKey: offer.key, cautionKey: keyOf(offer) }) }
+                  : { opensDialog: true, run: () => setReviewing({ row: r, offer }) }),
               })),
             },
           ]
@@ -247,6 +321,7 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
     ]
   }
   return (
+    <div ref={table} className="contents">
     <DataTable
       label={label}
       rows={rows}
@@ -273,5 +348,7 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
       error={error}
       empty={empty ?? m.calibration_choices_empty()}
     />
+    <ReviewPick reviewing={reviewing} rows={rows} name={name} onReview={setReviewing} onClose={() => setReviewing(null)} onPick={onPick} table={table} />
+    </div>
   )
 }

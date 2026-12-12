@@ -7122,8 +7122,51 @@
   "calibration_choices_lights_night": "Noite das lights",
   "calibration_choices_apart": "Diferença",
   "calibration_choices_rotation_delta": "Diferença de rotação",
+  "calibration_choices_cautions": "Por que só sugerido",
+  "calibration_caution_unknown": "Nenhum dos lados confirma: {checks}",
+  "calibration_caution_outside_days": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "Fora da janela de {count} dias",
+        "count=*, countPlural=one": "Fora da janela de {count} dia",
+        "count=*, countPlural=*": "Fora da janela de {count} dias"
+      }
+    }
+  ],
+  "calibration_caution_outside_nights": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "Fora da janela de {count} noites",
+        "count=*, countPlural=one": "Fora da janela de {count} noite",
+        "count=*, countPlural=*": "Fora da janela de {count} noites"
+      }
+    }
+  ],
+  "calibration_caution_age_unknown": "Data de captura desconhecida",
+  "calibration_caution_rotation": "A rotação difere em {degrees}°",
+  "calibration_caution_unavailable": "Um arquivo não pode ser lido agora",
+  "calibration_caution_tie": "Outra fonte tem a mesma classificação",
+  "calibration_better_match": "Há uma correspondência melhor",
   "calibration_choices_no_match": "Nenhuma correspondência encontrada ainda",
   "calibration_choices_offer_suggested": "{source} (precisa de confirmação)",
+  "calibration_choices_review_title": "Fixar {source} para {kind}?",
+  "calibration_choices_review_changed": "Os avisos mudaram enquanto isto estava aberto. Confira-os e confirme de novo.",
   "calibration_choices_evidence_of": "Evidências de {name}",
   "calibration_choices_none_suggested": "Nenhuma sugestão",
   "calibration_choices_set_no_action": "Sem calibração",

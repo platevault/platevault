@@ -59,6 +59,8 @@ export interface MatchEvidence {
   /** Flats: the ROTATANG difference to the lights; null when unknown. */
   rotationDeltaDeg: number | null
   criteria: MatchCriterion[]
+  /** Why matching only suggested it (CAL-AC-26): outside the window, age unknown, a rotation warning, unavailable, a tie. Empty or omitted for a source every check pins. */
+  cautions?: MessageRef[]
 }
 
 /**

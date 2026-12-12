@@ -28,10 +28,10 @@ use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputKind, InputRef,
-    LibraryError, LightRig, MatchCamera, ObservationFingerprint, PendingChange, PinHealth,
-    PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
-    ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
-    SessionLight, SessionNeeds, WorkflowSettings,
+    LibraryError, LightRig, MatchCamera, MatchCaution, MatchOffer, ObservationFingerprint,
+    PendingChange, PinHealth, PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer,
+    ProjectBasis, ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus,
+    SessionInput, SessionLight, SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -286,7 +286,7 @@ impl Catalog {
     ) -> Result<SessionCalibration> {
         let confirmed = write_txn!(self, |conn| {
             let calibration = require_generation(conn, session_id, expected).await?;
-            let PinState::Suggested { target } = calibration.kind(kind) else {
+            let PinState::Suggested { target, .. } = calibration.kind(kind) else {
                 return Err(LibraryError::InvalidInput(format!(
                     "session {session_id} has no {} suggestion to confirm",
                     kind.as_str()
@@ -338,12 +338,17 @@ impl Catalog {
     /// successors for a superseded session) for a generation other than
     /// `expected`; `InvalidInput` for an input of another kind or one a hard
     /// check refuses; `SourceUnavailable` when a frame to hash can't be read.
+    /// With `reviewed`, the cautions the user reviewed for this input: when
+    /// the input's cautions now differ, the write is refused as `Conflict`
+    /// and the old pin stays.
+    #[allow(clippy::too_many_arguments)]
     pub async fn reassign_calibration<R, P>(
         &self,
         session_id: Uuid,
         kind: InputKind,
         input: InputRef,
         expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
         rules: &R,
         probe: P,
     ) -> Result<SessionCalibration>
@@ -354,8 +359,9 @@ impl Catalog {
         let work = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
-            let target =
-                reassigned(&mut snapshot, rules, session_id, kind, input, &Digests::new()).await?;
+            let target = reassigned(&mut snapshot, rules, session_id, kind, input, &Digests::new())
+                .await?
+                .target;
             let work = frames_to_hash(&mut snapshot, &target).await?;
             snapshot.rollback().await?;
             work
@@ -370,7 +376,15 @@ impl Catalog {
         }
         let reassigned = write_txn!(self, |conn| {
             require_generation(conn, session_id, expected).await?;
-            let target = reassigned(conn, rules, session_id, kind, input, &digests).await?;
+            let offer = reassigned(conn, rules, session_id, kind, input, &digests).await?;
+            if reviewed.is_some_and(|reviewed| !same_cautions(reviewed, &offer.cautions)) {
+                return Err(LibraryError::Conflict {
+                    id: input.id(),
+                    current: input.revision(),
+                    successors: Vec::new(),
+                });
+            }
+            let target = offer.target;
             if !hashed(&target) {
                 return Err(LibraryError::Conflict {
                     id: input.id(),
@@ -474,6 +488,70 @@ impl Catalog {
         }
         found.retain(|better| !better.better.is_empty());
         Ok(found)
+    }
+
+    /// Every input matching offers one kind of a light session, best first,
+    /// each with its evaluation and cautions (CAL-FR-05): what Reassign
+    /// offers, the top one included. Read-only; no pin changes.
+    ///
+    /// Frames with no recorded digest are hashed for the read, not recorded;
+    /// an offer whose files can't be read can't be pinned and is left out.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `InvalidInput` for one that is not
+    /// a light session; `PersistenceFailure` for an unreadable catalog.
+    pub async fn calibration_candidates<R, P>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        rules: &R,
+        probe: P,
+    ) -> Result<Vec<MatchOffer>>
+    where
+        R: CalibrationRules + ?Sized,
+        P: SourceProbe,
+    {
+        let mut offers = self.candidates_with(session_id, kind, rules, &Digests::new()).await?;
+        let work = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let mut work = Vec::new();
+            let mut seen = BTreeSet::new();
+            for offer in &offers {
+                for frame in frames_to_hash(&mut snapshot, &offer.target).await? {
+                    if seen.insert(frame.asset_id) {
+                        work.push(frame);
+                    }
+                }
+            }
+            snapshot.rollback().await?;
+            work
+        };
+        if !work.is_empty() {
+            let digests = hash_frames(work, probe).await?;
+            offers = self.candidates_with(session_id, kind, rules, &digests).await?;
+        }
+        offers.retain(|offer| offer.target.validate().is_ok());
+        Ok(offers)
+    }
+
+    async fn candidates_with<R: CalibrationRules + ?Sized>(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        rules: &R,
+        digests: &Digests,
+    ) -> Result<Vec<MatchOffer>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        load_session_row(&mut snapshot, session_id).await?;
+        let facts = Facts::read(&mut snapshot, rules, digests).await?;
+        let light =
+            session_light(&mut snapshot, session_id, &facts.cameras).await?.ok_or_else(|| {
+                LibraryError::InvalidInput(format!("session {session_id} is not a light session"))
+            })?;
+        snapshot.rollback().await?;
+        Ok(rules.match_session(kind, &light, &facts.inputs, &facts.settings).offers)
     }
 
     async fn better_matches_with<R: CalibrationRules + ?Sized>(
@@ -1174,8 +1252,20 @@ async fn record_digests(conn: &mut SqliteConnection, target: &PinTarget, at: &st
     Ok(())
 }
 
-/// The pin a reassignment writes: `input` evaluated against the session,
-/// refused when a hard check fails.
+/// Whether the cautions the user reviewed are the input's cautions now, in
+/// full: any caution added, removed or changed, a ranking tie included, is a
+/// difference. Order is not.
+fn same_cautions(reviewed: &[MatchCaution], now: &[MatchCaution]) -> bool {
+    let mut left: Vec<&MatchCaution> = now.iter().collect();
+    reviewed.len() == now.len()
+        && reviewed.iter().all(|caution| {
+            left.iter().position(|other| *other == caution).map(|at| left.swap_remove(at)).is_some()
+        })
+}
+
+/// The offer a reassignment writes: `input` as the session's ranking offers
+/// it among every input of its kind, so its cautions include a tie; refused
+/// when a hard check fails.
 async fn reassigned<R: CalibrationRules + ?Sized>(
     conn: &mut SqliteConnection,
     rules: &R,
@@ -1183,7 +1273,7 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     kind: InputKind,
     input: InputRef,
     digests: &Digests,
-) -> Result<PinTarget> {
+) -> Result<MatchOffer> {
     load_session_row(conn, session_id).await?;
     let facts = Facts::read(conn, rules, digests).await?;
     let candidate = facts
@@ -1209,9 +1299,8 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     let light = session_light(conn, session_id, &facts.cameras).await?.ok_or_else(|| {
         LibraryError::InvalidInput(format!("session {session_id} is not a light session"))
     })?;
-    let offered =
-        rules.match_session(kind, &light, std::slice::from_ref(candidate), &facts.settings);
-    offered.offers.into_iter().next().map(|offer| offer.target).ok_or_else(|| {
+    let offered = rules.match_session(kind, &light, &facts.inputs, &facts.settings);
+    offered.offers.into_iter().find(|offer| offer.target.input == input).ok_or_else(|| {
         LibraryError::InvalidInput(format!(
             "{} fails a hard {} check for session {session_id}",
             input_label(&input),

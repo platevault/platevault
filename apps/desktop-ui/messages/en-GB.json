@@ -6658,8 +6658,47 @@
   "calibration_choices_lights_night": "Lights' night",
   "calibration_choices_apart": "Apart",
   "calibration_choices_rotation_delta": "Rotation difference",
+  "calibration_choices_cautions": "Why only suggested",
+  "calibration_caution_unknown": "Not settled by either side: {checks}",
+  "calibration_caution_outside_days": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Outside the {count}-day window",
+        "countPlural=*": "Outside the {count}-day window"
+      }
+    }
+  ],
+  "calibration_caution_outside_nights": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Outside the {count}-night window",
+        "countPlural=*": "Outside the {count}-night window"
+      }
+    }
+  ],
+  "calibration_caution_age_unknown": "Capture date unknown",
+  "calibration_caution_rotation": "Rotation differs by {degrees}°",
+  "calibration_caution_unavailable": "A file can't be read now",
+  "calibration_caution_tie": "Another source ranks the same",
+  "calibration_better_match": "Better match available",
   "calibration_choices_no_match": "No match found yet",
   "calibration_choices_offer_suggested": "{source} (needs confirming)",
+  "calibration_choices_review_title": "Pin {source} for {kind}?",
+  "calibration_choices_review_changed": "The warnings changed while this was open. Check them, then Confirm again.",
   "calibration_choices_evidence_of": "Evidence for {name}",
   "calibration_choices_none_suggested": "No suggestions",
   "calibration_choices_set_no_action": "No calibration",

@@ -468,7 +468,7 @@ async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::Pa
     let generation =
         catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     catalog
-        .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
+        .reassign_calibration(session, InputKind::Flat, input, generation, None, &rules, DiskProbe)
         .await
         .unwrap();
     (flats, root)
@@ -793,6 +793,7 @@ async fn a_restored_pin_read_from_another_drive_keeps_no_digest() {
             InputKind::Flat,
             input,
             generation,
+            None,
             &rules,
             recorded_drive.clone(),
         )

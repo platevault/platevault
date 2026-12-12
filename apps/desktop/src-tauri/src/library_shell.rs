@@ -275,6 +275,7 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_decline,
             crate::commands::session_calibration::calibration_hide_master,
             crate::commands::session_calibration::calibration_better_matches,
+            crate::commands::session_calibration::calibration_candidates,
             crate::commands::session_calibration::calibration_restore_master,
             // calibration process (J36 P-CAL3, PRJ-FR-17 §3)
             crate::commands::calibration_process::calibration_processes,

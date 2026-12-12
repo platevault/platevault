@@ -617,7 +617,7 @@ fn calibration_is_settled_only_when_every_kind_is_pinned_or_declined() {
     );
 
     let mut suggested = settled_calibration(id(20));
-    suggested.flat = PinState::Suggested { target: raw_target() };
+    suggested.flat = PinState::Suggested { target: raw_target(), cautions: Vec::new() };
     assert_eq!(suggested.unsettled_kinds(), [InputKind::Flat], "a suggestion is never settled");
     assert!(suggested.settled().is_none());
 
@@ -645,7 +645,7 @@ fn needs_calibration_names_unsettled_kinds_and_drifted_pins() {
         [CalibrationNeed::PinDrift { kind: InputKind::Dark, health: PinHealth::Missing }]
     );
     assert!(calibration.settled().is_some(), "a drifted pin stays pinned");
-    calibration.flat = PinState::Suggested { target: raw_target() };
+    calibration.flat = PinState::Suggested { target: raw_target(), cautions: Vec::new() };
     assert_eq!(
         calibration.needs(|_| PinHealth::Changed),
         [
