@@ -6,13 +6,15 @@
 //! the archive it carries. Every query here only reads; none records an
 //! operation or changes a decision.
 
+use std::collections::HashMap;
+
 use platevault_model::{Availability, LibraryError, NativePath, StorageOperation};
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::storage::load_operation;
-use super::{from_text, parse_uuid, path_from_key, Catalog, Result};
+use super::{from_text, parse_uuid, path_from_key, to_json, Catalog, Result};
 
 /// One live physical copy that shares its SHA-256 with another live copy.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -29,17 +31,85 @@ pub struct DuplicateCopy {
 
 /// The copies a duplicate candidate can name: live (never Trashed), in an
 /// active location, hashed, and not recorded Missing.
-const DUPLICATE_COPIES: &str = "WITH copies AS ( \
-         SELECT a.id, a.location_id, a.path_key, a.size_bytes, a.availability, \
-                a.content_sha256, l.created_at AS location_created_at \
-         FROM live_assets a JOIN locations l ON l.id = a.location_id \
-         WHERE l.lifecycle = 'active' AND a.content_sha256 IS NOT NULL \
-           AND a.availability NOT IN ('missing', 'retired') \
-     ) \
-     SELECT * FROM copies WHERE content_sha256 IN ( \
+macro_rules! copies_cte {
+    () => {
+        "WITH copies AS ( \
+             SELECT a.id, a.location_id, a.path_key, a.size_bytes, a.availability, \
+                    a.content_sha256, l.created_at AS location_created_at \
+             FROM live_assets a JOIN locations l ON l.id = a.location_id \
+             WHERE l.lifecycle = 'active' AND a.content_sha256 IS NOT NULL \
+               AND a.availability NOT IN ('missing', 'retired') \
+         ) "
+    };
+}
+
+const DUPLICATE_COPIES: &str = concat!(
+    copies_cte!(),
+    "SELECT * FROM copies WHERE content_sha256 IN ( \
          SELECT content_sha256 FROM copies GROUP BY content_sha256 HAVING COUNT(*) > 1 \
      ) \
-     ORDER BY content_sha256, location_created_at, location_id, path_key";
+     ORDER BY content_sha256, location_created_at, location_id, path_key"
+);
+
+/// Per session of `?1` (a JSON array of ids): over the distinct digests of its
+/// own frames that are themselves eligible copies, the copies beyond one and
+/// their bytes, on the [`DUPLICATE_COPIES`] basis (LIB-FR-22). A Missing or
+/// Retired frame never takes a badge from another session's copies. A session
+/// with none has no row.
+const SESSION_DUPLICATES: &str = concat!(
+    copies_cte!(),
+    ", held AS ( \
+         SELECT content_sha256, COUNT(*) - 1 AS extra, MAX(size_bytes) AS size_bytes \
+         FROM copies GROUP BY content_sha256 HAVING COUNT(*) > 1 \
+     ), frames AS ( \
+         SELECT DISTINCT m.session_id, c.content_sha256 FROM session_members m \
+         JOIN copies c ON c.id = m.asset_id \
+         WHERE m.session_id IN (SELECT value FROM json_each(?1)) \
+     ) \
+     SELECT f.session_id, SUM(h.extra) AS copies, SUM(h.extra * h.size_bytes) AS bytes \
+     FROM frames f JOIN held h ON h.content_sha256 = f.content_sha256 \
+     GROUP BY f.session_id"
+);
+
+/// A session's extra copies (LIB-FR-22): every copy of its frames beyond one,
+/// and their bytes. Read on the Sessions rows; nothing here moves a file.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SessionDuplicates {
+    pub copies: u64,
+    pub bytes: u64,
+}
+
+/// [`SESSION_DUPLICATES`] for `sessions`, keyed by session id.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+pub async fn session_duplicates(
+    conn: &mut SqliteConnection,
+    sessions: &[Uuid],
+) -> Result<HashMap<Uuid, SessionDuplicates>> {
+    if sessions.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = to_json(&sessions.iter().map(Uuid::to_string).collect::<Vec<_>>())?;
+    let rows = sqlx::query(SESSION_DUPLICATES).bind(ids).fetch_all(&mut *conn).await?;
+    let count = |row: &sqlx::sqlite::SqliteRow, column: &str| -> Result<u64> {
+        let value: i64 = row.try_get(column)?;
+        u64::try_from(value).map_err(|_| {
+            LibraryError::PersistenceFailure(format!("corrupt duplicate {column} {value}"))
+        })
+    };
+    rows.iter()
+        .map(|row| {
+            let id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+            Ok((
+                id,
+                SessionDuplicates { copies: count(row, "copies")?, bytes: count(row, "bytes")? },
+            ))
+        })
+        .collect()
+}
 
 /// A verified transfer with the archive it carries, if it is one.
 #[derive(Clone, Debug)]

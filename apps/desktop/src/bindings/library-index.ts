@@ -76,7 +76,12 @@ export const commands = {
  *  The calibration queue: sessions with a kind neither pinned nor No,
  *  Ready or not, and sessions whose pinned file changed or went missing.
  */
-"needs_calibration" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
+"needs_calibration" | 
+/**
+ *  Sessions with a live frame whose SHA-256 more than one live copy in
+ *  registered locations holds (LIB-FR-22); see [`SessionSummary::duplicates`].
+ */
+"duplicates" | null, offset: number, limit: number) => typedError<SessionSummary[], ErrorResponse>(__TAURI_INVOKE("library_list_sessions", { locationId, includeSuperseded, filter, offset, limit })),
 	/**
 	 *  The Sessions "Trashed" filter's frames, newest trash first: each kept record
 	 *  with its last-observed metadata and the operation that trashed it (LIB-FR-18).
@@ -9825,6 +9830,15 @@ export type SessionDetail_Serialize = {
 	lineage: SessionLineage[],
 };
 
+/**
+ *  A session's extra copies (LIB-FR-22): every copy of its frames beyond one,
+ *  and their bytes. Read on the Sessions rows; nothing here moves a file.
+ */
+export type SessionDuplicates = {
+	copies: number,
+	bytes: number,
+};
+
 /**  Every facet count; each leaves out only its own narrowing (EQB-FR-04). */
 export type SessionFacets = {
 	status: StatusCounts,
@@ -9856,7 +9870,12 @@ export type SessionFilter =
  *  The calibration queue: sessions with a kind neither pinned nor No,
  *  Ready or not, and sessions whose pinned file changed or went missing.
  */
-"needs_calibration";
+"needs_calibration" | 
+/**
+ *  Sessions with a live frame whose SHA-256 more than one live copy in
+ *  registered locations holds (LIB-FR-22); see [`SessionSummary::duplicates`].
+ */
+"duplicates";
 
 /**
  *  The lengths of the "Needs a Target", "Not in any Project" and "Needs
@@ -10030,6 +10049,12 @@ export type SessionSummary = {
 	successors: string[],
 	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
 	rig?: SessionRig | null,
+	/**
+	 *  Copies of the session's live frames beyond one per content, and their
+	 *  bytes (LIB-FR-22); `None` when there are none, and under the Trashed
+	 *  filter, whose frames never count.
+	 */
+	duplicates?: SessionDuplicates | null,
 };
 
 /**
@@ -10270,13 +10295,15 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
 
-/**  The Status facet's five options' counts. */
+/**  The Status facet's options' counts. */
 export type StatusCounts = {
 	all: number,
 	needsTarget: number,
 	notInAnyProject: number,
 	needsCalibration: number,
 	trashed: number,
+	/**  LIB-FR-22. */
+	duplicates: number,
 };
 
 /**  One step's state, when it last read Done, and why it is not Done. */

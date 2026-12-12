@@ -1,0 +1,199 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Duplicates filter and each session's extra copies (LIB-FR-22,
+//! LIB-AC-24): only live copies in registered locations whose digest is known
+//! count, and reading them moves nothing. Fixture files are real and only read.
+#![cfg(unix)]
+
+#[path = "support/calibration.rs"]
+mod calibration_support;
+mod support;
+
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use calibration_support::{
+    calibration_frame, frame, group_by_night, location_at, raw, scan_frames,
+};
+use persistence_library::{
+    Catalog, SessionBrowse, SessionBrowseQuery, SessionDuplicates, SessionFilter, SessionQuery,
+    SourceProbe,
+};
+use platevault_model::{LocationRole, ScanBatch, ScanObservation, ScanProgress, ScanState};
+use support::*;
+use uuid::Uuid;
+
+const S_FRAMES: [&str; 2] = ["n1/M-1.fits", "n1/M-2.fits"];
+const T_FRAME: &str = "n2/M-3.fits";
+
+/// Session S (night 1, frames M-1 and M-2) and T (night 2) on Captures.
+/// Captures 2 holds byte-identical copies of S's frames, so S holds its
+/// copies in both locations. The second scan stays running until `hash`.
+struct World {
+    fx: Fixture,
+    catalog: Catalog,
+    second: platevault_model::Location,
+    root2: std::path::PathBuf,
+    operation: Uuid,
+    s: Uuid,
+    t: Uuid,
+    frame_bytes: u64,
+}
+
+async fn world() -> World {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let first = catalog.register_location(&fx.registration()).await.unwrap();
+    let light = |root: &std::path::Path, path: &str, night: &str| {
+        frame(root, path, calibration_frame("LIGHT", Some("Ha"), 300.0, night))
+    };
+    let mut files: Vec<_> = S_FRAMES.iter().map(|p| light(&fx.root, p, "2026-09-01")).collect();
+    files.push(light(&fx.root, T_FRAME, "2026-09-02"));
+    scan_frames(&catalog, &first, files).await;
+
+    let (second, root2) = location_at(&catalog, &fx, "Captures-2", LocationRole::Captures).await;
+    let copies = S_FRAMES.iter().map(|p| light(&root2, p, "2026-09-01")).collect();
+    let operation = catalog.begin_scan(second.id, None).await.unwrap().id;
+    let root = DiskProbe.root_identity(&second).unwrap();
+    let batch = ScanBatch { files: copies, ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation, &root, &batch, group_by_night).await.unwrap();
+
+    let listed = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    let find =
+        |night: &str| listed.iter().find(|s| s.session.key.0.contains(night)).unwrap().session.id;
+    World {
+        s: find("night=2026-09-01"),
+        t: find("night=2026-09-02"),
+        frame_bytes: std::fs::metadata(fx.root.join(S_FRAMES[0])).unwrap().len(),
+        fx,
+        catalog,
+        second,
+        root2,
+        operation,
+    }
+}
+
+impl World {
+    /// Hash the duplicate candidates and finish the second scan.
+    async fn hash(&self) {
+        let work = self.catalog.duplicate_verification_work(self.operation).await.unwrap();
+        assert_eq!(work.len(), 4, "both copies of each of S's frames");
+        let clear = Arc::new(AtomicBool::new(false));
+        self.catalog
+            .verify_duplicate_candidates(self.operation, &work, DiskProbe, clear)
+            .await
+            .unwrap();
+        let files = S_FRAMES.iter().map(|p| file_at(&self.root2, p)).collect();
+        let observation = ScanObservation {
+            location_id: self.second.id,
+            root_identity: DiskProbe.root_identity(&self.second).unwrap(),
+            incomplete_scopes: Vec::new(),
+            files,
+            issues: Vec::new(),
+            complete_scopes: vec![root_scope()],
+            progress: ScanProgress::default(),
+            state: ScanState::Completed,
+        };
+        self.catalog
+            .finish_scan(
+                self.operation,
+                &observation,
+                |location| DiskProbe.root_identity(location),
+                group_by_night,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn duplicates(&self) -> SessionBrowse {
+        let query = SessionBrowseQuery {
+            status: Some(SessionFilter::Duplicates),
+            ..SessionBrowseQuery::default()
+        };
+        self.catalog.sessions_browse(&query).await.unwrap()
+    }
+}
+
+fn file_at(root: &std::path::Path, relative: &str) -> platevault_model::ScanFile {
+    frame(root, relative, calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-01"))
+}
+
+/// LIB-FR-22: a frame whose digest is not yet known never counts.
+#[tokio::test]
+async fn unhashed_copies_are_no_duplicates() {
+    let w = world().await;
+    let browse = w.duplicates().await;
+    assert!(browse.rows.is_empty(), "{:#?}", browse.rows);
+    assert_eq!(browse.facets.status.duplicates, 0);
+    assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, None);
+}
+
+/// LIB-AC-24: once hashed, the Duplicates filter lists S reading two extra
+/// copies and their bytes, and not T; reading moves no file.
+#[tokio::test]
+async fn the_duplicates_filter_lists_sessions_with_extra_hashed_copies() {
+    let w = world().await;
+    w.hash().await;
+    let before = (tree(&w.fx.root), tree(&w.root2));
+    let two = SessionDuplicates { copies: 2, bytes: 2 * w.frame_bytes };
+
+    let browse = w.duplicates().await;
+    let listed: Vec<Uuid> = browse.rows.iter().map(|row| row.session.id).collect();
+    assert_eq!(listed, [w.s]);
+    assert_eq!(browse.rows[0].duplicates, Some(two));
+    assert_eq!(browse.facets.status.duplicates, 1);
+
+    let all = w.catalog.sessions_browse(&SessionBrowseQuery::default()).await.unwrap();
+    assert_eq!(all.facets.status.duplicates, 1);
+    let t = all.rows.iter().find(|row| row.session.id == w.t).unwrap();
+    assert_eq!(t.duplicates, None);
+
+    let query = SessionQuery { filter: Some(SessionFilter::Duplicates), ..SessionQuery::default() };
+    let filtered: BTreeSet<Uuid> =
+        w.catalog.list_sessions(&query).await.unwrap().iter().map(|s| s.session.id).collect();
+    assert_eq!(filtered, BTreeSet::from([w.s]));
+
+    assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
+    assert_eq!(w.catalog.session(w.t).await.unwrap().summary.duplicates, None);
+    assert_eq!((tree(&w.fx.root), tree(&w.root2)), before, "reading moves nothing");
+}
+
+/// LIB-FR-22: a session whose only copy of a content is Missing or Retired
+/// takes no badge from another session's live copies of it; each session
+/// counts only over its own live copies.
+#[tokio::test]
+async fn a_session_without_a_live_copy_takes_no_badge_from_another_session() {
+    for availability in ["missing", "retired"] {
+        let w = world().await;
+        w.hash().await;
+        let mut conn = raw(&w.fx.db).await;
+        sqlx::query(
+            "UPDATE assets SET availability = ?1, fingerprint = json_set(fingerprint, \
+                 '$.contentSha256', (SELECT a.content_sha256 FROM assets a \
+                 JOIN session_members m ON m.asset_id = a.id \
+                 WHERE m.session_id = ?2 AND a.content_sha256 IS NOT NULL LIMIT 1)) \
+             WHERE id IN (SELECT asset_id FROM session_members WHERE session_id = ?3)",
+        )
+        .bind(availability)
+        .bind(w.s.to_string())
+        .bind(w.t.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let two = SessionDuplicates { copies: 2, bytes: 2 * w.frame_bytes };
+
+        let browse = w.duplicates().await;
+        let listed: Vec<Uuid> = browse.rows.iter().map(|row| row.session.id).collect();
+        assert_eq!(listed, [w.s], "{availability}");
+        assert_eq!(browse.rows[0].duplicates, Some(two), "{availability}");
+        assert_eq!(browse.facets.status.duplicates, 1, "{availability}");
+        let all = w.catalog.sessions_browse(&SessionBrowseQuery::default()).await.unwrap();
+        let t = all.rows.iter().find(|row| row.session.id == w.t).unwrap();
+        assert_eq!(t.duplicates, None, "{availability}");
+        let t = w.catalog.session(w.t).await.unwrap();
+        assert_eq!(t.summary.duplicates, None, "{availability}");
+        assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
+    }
+}
