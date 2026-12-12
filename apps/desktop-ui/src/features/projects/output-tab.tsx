@@ -145,7 +145,8 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   }
   const kindCell = (file: OutputObservation_Serialize) => {
     const name = pathText(file.path)
-    const shown = saving.get(pathKey(file.path))?.kind ?? file.kind
+    const pending = saving.get(pathKey(file.path))
+    const shown = pending ? pending.kind : file.kind
     const options: { value: KindChoice; label: string }[] = [
       { value: "none", label: m.status_not_set() },
       { value: "final_image", label: m.domain_result_final_image() },

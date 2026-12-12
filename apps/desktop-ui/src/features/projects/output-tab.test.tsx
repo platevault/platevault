@@ -338,6 +338,44 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     expect(within(await row("b.fit")).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_final_image())
   })
 
+  it("shows a cleared Kind as Not set while the save is held", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } }, [file("a.fit"), file("b.fit", { kind: { kind: "final_image" } }), file("c.fit")])
+    renderOutput()
+    const r = await row("b.fit")
+    const kind = () => within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })
+    expect(kind()).toHaveTextContent(m.domain_result_final_image())
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.status_not_set())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(kind()).toHaveTextContent(m.status_not_set())
+    release()
+    await waitFor(() => expect(kind()).toBeEnabled())
+    expect(kind()).toHaveTextContent(m.status_not_set())
+  })
+
+  it("keeps a pending Channel through a refetch mid-save, then shows the fetched Channel and the error when the save fails", async () => {
+    const user = userEvent.setup()
+    let fail: () => void = () => undefined
+    const held = new Promise<never>((_, reject) => (fail = () => reject(refusal("not_found"))))
+    const { sent, rows } = host({ project_output_set_details: () => held })
+    renderOutput()
+    const r = await row("b.fit")
+    const channel = () => within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })
+    await pick(user, r, m.output_label_channel({ name: "b.fit" }), "G")
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(channel()).toHaveTextContent("G")
+    const lists = sent("project_output_list").length
+    rows[1] = { ...rows[1]!, channel: "OIII" }
+    await waitFor(() => expect(sent("project_output_list").length).toBeGreaterThan(lists), { timeout: 5000 })
+    expect(channel()).toHaveTextContent("G")
+    fail()
+    await waitFor(() => expect(channel()).toBeEnabled())
+    expect(channel()).toHaveTextContent("OIII")
+    expect(await screen.findByText(m.action_failure_not_found())).toBeInTheDocument()
+  })
+
   it("restores the saved Kind when the save fails, with the error", async () => {
     const user = userEvent.setup()
     host({ project_output_set_details: () => Promise.reject(refusal("not_found")) })
