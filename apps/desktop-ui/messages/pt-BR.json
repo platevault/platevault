@@ -8342,9 +8342,8 @@
   ],
   "project_use_unusable": "Usar quadros Inutilizáveis",
   "project_held_last_observed": "Última observação: {count}",
-  "project_held_target_changed": "Alvo alterado",
+  "project_held_target_changed": "Alvo alterado: {target}",
   "project_held_regrouped": "Reagrupada",
-  "project_held_evidence": "{agrees} concordam · {conflicts} conflitam",
   "project_held_status_unavailable": "Status indisponível",
   "project_frames_open": "Quadros",
   "project_frames_selected": [

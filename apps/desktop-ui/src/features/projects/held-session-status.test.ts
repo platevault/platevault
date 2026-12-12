@@ -29,14 +29,15 @@ describe("heldStatus (J25 S2/S2a, J22 S15a)", () => {
     expect(s.lastObservedAt).toBe("2026-10-01T00:00:00Z")
   })
 
-  it("reads the Library's Target as changed when it confirms another Target than the one joined on", () => {
-    expect(heldStatus(member, captures, detail({ available: ["a1", "a2", "a3"], offline: [] }), admission()).targetChanged).toBe(true)
-    expect(heldStatus(member, captures, detail({ available: ["a1"], offline: [], target: { subjectId: "t-old" } }), admission()).targetChanged).toBe(false)
+  it("names the Target the Library now confirms when it differs from the one joined on", () => {
+    expect(heldStatus(member, captures, detail({ available: ["a1", "a2", "a3"], offline: [] }), admission()).newTargetId).toBe("t-new")
+    expect(heldStatus(member, captures, detail({ available: ["a1"], offline: [], target: { subjectId: "t-old" } }), admission()).newTargetId).toBeNull()
   })
 
-  it("counts agreeing and conflicting association evidence", () => {
-    const s = heldStatus(member, captures, detail({ available: ["a1"], offline: [] }), admission())
-    expect([s.agrees, s.conflicts]).toEqual([1, 1])
+  it("keeps every evidence item of the Target association, not only aliases", () => {
+    const footprint = { kind: "footprint", overlap: 0.9, qualified: true }
+    const s = heldStatus(member, captures, detail({ available: ["a1"], offline: [], target: { evidence: [footprint] } }), admission())
+    expect(s.evidence).toEqual([footprint])
   })
 
   it("reports readiness and a regroup", () => {

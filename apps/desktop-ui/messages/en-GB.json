@@ -7794,9 +7794,8 @@
   "project_unusable_excluded": "{count} Unusable excluded",
   "project_use_unusable": "Use Unusable frames",
   "project_held_last_observed": "Last observed: {count}",
-  "project_held_target_changed": "Target changed",
+  "project_held_target_changed": "Target changed: {target}",
   "project_held_regrouped": "Regrouped",
-  "project_held_evidence": "{agrees} agree · {conflicts} conflict",
   "project_held_status_unavailable": "Status unavailable",
   "project_frames_open": "Frames",
   "project_frames_selected": [

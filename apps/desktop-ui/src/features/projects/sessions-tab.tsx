@@ -40,7 +40,7 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
-import { HeldCaptures } from "./held-captures"
+import { HeldCaptures, type SetFrameChoices } from "./held-captures"
 import { HeldStatusCell } from "./held-status-cell"
 import { SessionPicker } from "./session-picker"
 import { framingFootprint } from "./session-picker-model"
@@ -165,6 +165,7 @@ interface Writes {
   setPanel: (groupId: string, panel: boolean) => Promise<ActionResult<unknown>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
   setFrames: (captureKeys: string[], choice: "exclude" | "include" | "follow_library") => Promise<ActionResult<unknown>>
+  setFrameChoices: SetFrameChoices
 }
 
 function useWrites(projectId: string, revision: number): Writes {
@@ -181,6 +182,19 @@ function useWrites(projectId: string, revision: number): Writes {
     setPanel: (groupId, panel) => write(() => library.projectSetGroupPanel(projectId, revision, groupId, panel, null)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
     setFrames: (captureKeys, choice) => write(() => library.projectSetFrames(projectId, revision, captureKeys, choice)),
+    // Each write moves the revision on, so the next batch names the one the last write returned.
+    setFrameChoices: (batches) =>
+      write(async () => {
+        let expected = revision
+        let result: ActionResult<unknown> = { ok: true, data: null }
+        for (const { captureKeys, choice } of batches) {
+          const reply = await library.projectSetFrames(projectId, expected, captureKeys, choice)
+          if (!reply.ok) return reply
+          expected = reply.data.revision
+          result = reply
+        }
+        return result
+      }),
   }
 }
 
@@ -559,7 +573,7 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 
 function FramesDialog({ ctx, sessionId, onClose }: { ctx: SectionContext; sessionId: string; onClose: () => void }) {
   const row = heldRows(ctx).find((r) => r.member.sessionId === sessionId)
-  return row ? <HeldCaptures projectName={ctx.header.name} sessionId={sessionId} sessionLabel={row.label} captures={row.captures} decisions={row.decisions} locked={ctx.locked} setFrames={ctx.writes.setFrames} onClose={onClose} /> : null
+  return row ? <HeldCaptures projectName={ctx.header.name} sessionId={sessionId} sessionLabel={row.label} captures={row.captures} live={ctx.liveQuality(sessionId)} locked={ctx.locked} setFrames={ctx.writes.setFrameChoices} onClose={onClose} /> : null
 }
 
 function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" | "frames" }>; onClose: () => void }) {

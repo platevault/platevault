@@ -6,7 +6,7 @@
  * applied as a removal. Captures with no copy available now are counted as
  * last observed, never as verified.
  */
-import type { AssociationState, Availability, ProjectCapture_Serialize, ProjectSessionMember, SessionAdmission_Serialize, SessionDetail_Serialize, SessionReadiness } from "@/api/ipc"
+import type { AssociationState, Availability, EvidenceItem, ProjectCapture_Serialize, ProjectSessionMember, SessionAdmission_Serialize, SessionDetail_Serialize, SessionReadiness } from "@/api/ipc"
 
 /** The step intake still needs, as admission names it; `ready` when no blocker names one. shortcut: mirrors features/library/words.ts admissionReadiness, which this feature may not import; share it when a common home exists. */
 function readinessOf(admission: SessionAdmission_Serialize): SessionReadiness {
@@ -25,10 +25,10 @@ export interface HeldStatus {
   lastObserved: number
   /** The Library's Target association, null when it has none. */
   targetState: AssociationState | null
-  /** The Library now confirms a different Target than the one the session joined on. */
-  targetChanged: boolean
-  agrees: number
-  conflicts: number
+  /** The Target the Library now confirms in place of the one the session joined on; null when it hasn't changed. */
+  newTargetId: string | null
+  /** The evidence the Library's Target association rests on. */
+  evidence: EvidenceItem[]
   /** A regroup replaced the session or moved its grouping on. */
   regrouped: boolean
 }
@@ -36,7 +36,6 @@ export interface HeldStatus {
 export function heldStatus(member: ProjectSessionMember, captures: readonly ProjectCapture_Serialize[], detail: SessionDetail_Serialize, admission: SessionAdmission_Serialize): HeldStatus {
   const available = new Set(detail.assets.filter((a) => a.availability === "available").map((a) => a.id))
   const target = detail.associations.find((a) => a.kind === "target") ?? null
-  const evidence = target?.evidence ?? []
   return {
     availability: detail.summary.availability,
     lastObservedAt: detail.summary.lastObservedAt,
@@ -45,9 +44,8 @@ export function heldStatus(member: ProjectSessionMember, captures: readonly Proj
     changed: admission.intake.changedFrames,
     lastObserved: captures.filter((c) => !c.copies.some((copy) => available.has(copy.assetId))).length,
     targetState: target?.state ?? null,
-    targetChanged: target?.state === "confirmed" && target.subjectId !== null && target.subjectId !== member.targetId,
-    agrees: evidence.filter((e) => e.kind === "alias" && e.agrees).length,
-    conflicts: evidence.filter((e) => e.kind === "conflict" || (e.kind === "alias" && !e.agrees)).length,
+    newTargetId: target?.state === "confirmed" && target.subjectId !== null && target.subjectId !== member.targetId ? target.subjectId : null,
+    evidence: target?.evidence ?? [],
     regrouped: admission.intake.superseded || admission.intake.groupingRevision !== member.groupingRevision,
   }
 }

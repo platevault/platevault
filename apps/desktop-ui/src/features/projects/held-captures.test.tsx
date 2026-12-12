@@ -27,8 +27,8 @@ const summary: ProjectSummary = { id: P, name: "NGC 7000 HOO", lifecycle: "open"
 
 const copy = (id: string) => ({ assetId: id, decisionRevision: 1, fingerprint: {} })
 const capture = (i: number, inclusion: object) => ({ captureKey: `a${i}`, sessionId: "s1", copies: [copy(`a${i}`)], inclusion, qualityWhenAdded: "usable" })
-/** a0 included, a1 left out by the user, a2 included with no live copy. */
-let captures = [capture(0, { state: "included", basis: "library" }), capture(1, { state: "excluded", basis: "user" }), capture(2, { state: "included", basis: "library" })]
+/** a0 included, a1 left out by the user, a2 included with no live copy, a3 Unusable used by the user. */
+const captures = [capture(0, { state: "included", basis: "usable" }), capture(1, { state: "excluded", basis: "user" }), capture(2, { state: "included", basis: "usable" }), capture(3, { state: "included", basis: "explicit" })]
 
 function inputs(): ProjectInputs_Serialize {
   return {
@@ -51,13 +51,14 @@ function inputs(): ProjectInputs_Serialize {
   } as unknown as ProjectInputs_Serialize
 }
 
-const asset = (i: number, availability: string) => ({ id: `a${i}`, availability, relativePath: path(`light_${i}.fits`), lastObservedAt: "2026-10-01T00:00:00Z", effective: {} })
+const capturedAt = (i: number) => `2026-09-18T2${i}:00:00Z`
+const asset = (i: number, availability: string) => ({ id: `a${i}`, availability, relativePath: path(`light_${i}.fits`), lastObservedAt: "2026-10-01T00:00:00Z", effective: { dateObs: capturedAt(i) } })
 const detail = () => ({
   detail: {
     summary: { session: { id: "s1", key: "capture-v1|type=light|night=2026-09-18|filter=Ha|exposure_s=300", framing: null, dateBasis: null }, locationIds: ["loc-1"], availability: "offline", lastObservedAt: "2026-10-01T00:00:00Z", assetCount: 3, captureCount: 3, provisional: false, successors: [] },
-    assets: [asset(0, "available"), asset(1, "available"), asset(2, "offline")],
-    members: [0, 1, 2].map((i) => ({ copies: [`a${i}`], contentSha256: null, applicableQuality: "usable", duplicateCandidate: false })),
-    associations: [{ sessionId: "s1", kind: "target", subjectId: "t-new", state: "confirmed", evidence: [], provenance: "user", observationBasis: {}, decisionRevision: 1 }],
+    assets: [asset(0, "available"), asset(1, "available"), asset(2, "offline"), asset(3, "available")],
+    members: [0, 1, 2, 3].map((i) => ({ copies: [`a${i}`], contentSha256: null, applicableQuality: i === 3 ? "unusable" : "usable", duplicateCandidate: false })),
+    associations: [{ sessionId: "s1", kind: "target", subjectId: "t-new", state: "confirmed", evidence: [{ kind: "footprint", overlap: 0.9, qualified: true }], provenance: "user", observationBasis: {}, decisionRevision: 1 }],
     lineage: [],
   },
   targetAssessments: [],
@@ -92,8 +93,10 @@ function host() {
         return detail()
       case "pix_session_intake":
         return admission
+      case "targets_get":
+        return { row: { target: { id: "t-new", designation: "IC 5070", aliases: [], commonName: "Pelican Nebula", objectType: "nebula", coordinates: null, provenance: "catalogue", providerId: null } } }
       case "project_set_frames":
-        return { ...inputs().desired, revision: 5 }
+        return { ...inputs().desired, revision: (fields.expectedRevision as number) + 1 }
       default:
         return null
     }
@@ -127,34 +130,77 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
+async function openFrames() {
+  const user = userEvent.setup()
+  const row = (await screen.findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
+  await user.click(within(row).getByRole("button", { name: /actions/i }))
+  await user.click(await screen.findByRole("menuitem", { name: `${m.project_frames_open()}…` }))
+  const dialog = await screen.findByRole("dialog")
+  await within(dialog).findByText("light_0.fits")
+  return { user, dialog }
+}
+
+const rowOf = (dialog: HTMLElement, name: string) => within(dialog).getByRole("rowheader", { name }).closest("tr")!
+
 describe("held sessions (J25 S2/S2a, J22 S15a)", { timeout: TEST_MS }, () => {
-  it("shows availability, last-observed frames and the changed Target on the held row", async () => {
+  it("shows availability, last-observed frames, the new Target and its evidence on the held row", async () => {
     host()
     renderSessions()
     expect(await screen.findByText(`${m.project_held_last_observed({ count: "1" })} · ${formatDateTime("2026-10-01T00:00:00Z")}`)).toBeInTheDocument()
-    expect(screen.getByText(m.project_held_target_changed())).toBeInTheDocument()
+    expect(await screen.findByText(m.project_held_target_changed({ target: "IC 5070" }))).toBeInTheDocument()
+    expect(screen.getByText(m.session_evidence_pointing())).toBeInTheDocument()
     expect(screen.getByText(m.status_offline())).toBeInTheDocument()
   })
 
-  it("leaves out two ticked frames and restores one, naming only those capture keys", async () => {
+  it("shows each frame's capture time, not its last observation, under Captured", async () => {
+    host()
+    renderSessions()
+    const { dialog } = await openFrames()
+    expect(within(rowOf(dialog, "light_0.fits")).getByText(formatDateTime(capturedAt(0)))).toBeInTheDocument()
+    expect(within(dialog).queryByText(formatDateTime("2026-10-01T00:00:00Z"))).not.toBeInTheDocument()
+  })
+
+  it("stages frame choices: Cancel sends no write", async () => {
     const h = host()
     renderSessions()
-    const user = userEvent.setup()
-    const row = (await screen.findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
-    await user.click(within(row).getByRole("button", { name: /actions/i }))
-    await user.click(await screen.findByRole("menuitem", { name: `${m.project_frames_open()}…` }))
-    const dialog = await screen.findByRole("dialog", { name: m.project_frames_title({ name: "s1" }), hidden: false }).catch(() => screen.findByRole("dialog"))
-    await within(dialog).findByText("light_0.fits")
-    expect(within(dialog).getByText(m.import_phase_excluded())).toBeInTheDocument()
+    const { user, dialog } = await openFrames()
     await user.click(within(dialog).getByRole("checkbox", { name: /light_0\.fits/ }))
     await user.click(within(dialog).getByRole("checkbox", { name: /light_2\.fits/ }))
     await user.click(await within(dialog).findByRole("button", { name: m.project_leave_out_frames() }))
-    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(1))
-    expect(h.sent("project_set_frames")[0]!.args).toMatchObject({ captureKeys: ["a0", "a2"], choice: "exclude" })
+    expect(within(rowOf(dialog, "light_0.fits")).getByText(m.import_phase_excluded())).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(h.sent("project_set_frames")).toHaveLength(0)
+  })
+
+  it("Confirm sends exactly the staged keys once per choice", async () => {
+    const h = host()
+    renderSessions()
+    const { user, dialog } = await openFrames()
+    await user.click(within(dialog).getByRole("checkbox", { name: /light_0\.fits/ }))
+    await user.click(within(dialog).getByRole("checkbox", { name: /light_2\.fits/ }))
+    await user.click(await within(dialog).findByRole("button", { name: m.project_leave_out_frames() }))
     await waitFor(() => expect(within(dialog).queryByText(m.project_frames_selected({ count: 2 }))).not.toBeInTheDocument())
     await user.click(within(dialog).getByRole("checkbox", { name: /light_1\.fits/ }))
     await user.click(await within(dialog).findByRole("button", { name: m.project_follow_library() }))
+    expect(h.sent("project_set_frames")).toHaveLength(0)
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(2))
-    expect(h.sent("project_set_frames")[1]!.args).toMatchObject({ captureKeys: ["a1"], choice: "follow_library" })
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const [first, second] = h.sent("project_set_frames").map((c) => c.args)
+    expect(first).toMatchObject({ expectedRevision: 4, captureKeys: ["a0", "a2"], choice: "exclude" })
+    expect(second).toMatchObject({ expectedRevision: 5, captureKeys: ["a1"], choice: "follow_library" })
+    expect(h.sent("project_set_frames")).toHaveLength(2)
+  })
+
+  it("Follow the Library undoes Use Unusable on the same frame", async () => {
+    const h = host()
+    renderSessions()
+    const { user, dialog } = await openFrames()
+    await user.click(within(rowOf(dialog, "light_3.fits")).getByRole("button", { name: /actions/i }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_follow_library() }))
+    await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(1))
+    expect(h.sent("project_set_frames")[0]!.args).toMatchObject({ captureKeys: ["a3"], choice: "follow_library" })
   })
 })
