@@ -251,7 +251,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const unreadable = frames.filter((f) => f.state.state === "failed").length
   const notMeasured = toMeasure.length
   const leftLine = notMeasured > 0 ? m.measure_frames_not_measured({ count: notMeasured }) : m.measure_all_have_value()
-  const measureLine = !review.data
+  // No frames: nothing is measured or left to measure, so the line names neither.
+  const measureLine = !review.data || frames.length === 0
     ? null
     : measuring
       ? m.measure_progress_text({ word: m.measure_measuring(), done: formatCount(run.counters.requested - run.counters.remaining), total: formatCount(run.counters.requested) })
