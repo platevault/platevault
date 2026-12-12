@@ -18,8 +18,9 @@ use calibration_support::*;
 use persistence_library::{Catalog, InputQuery, LocationReferences};
 use platevault_model::{
     AdoptionDestination, AdoptionPhase, AdoptionSource, AdoptionState, Asset, Availability,
-    CalibrationSettings, CandidateRef, InputForm, InputKind, Location, LocationRole, MasterBasis,
-    MasterOrigin, NativePath, ReferenceKind, ReviewState, WorkflowSettings,
+    CalibrationRules, CalibrationSettings, CandidateRef, InputForm, InputKind, Location,
+    LocationRole, MasterBasis, MasterOrigin, NativePath, ReferenceKind, ReviewState,
+    WorkflowSettings,
 };
 use support::*;
 
@@ -634,6 +635,13 @@ impl Adopted {
 
     /// A new light session of `light`, matched.
     async fn light_session(&self, light: platevault_model::CaptureMetadata) -> uuid::Uuid {
+        let session = self.ingest_light(light).await;
+        self.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+        session
+    }
+
+    /// A new light session of `light`, still waiting for matching.
+    async fn ingest_light(&self, light: platevault_model::CaptureMetadata) -> uuid::Uuid {
         use persistence_library::SessionQuery;
         let (captures, captures_root) =
             location_at(&self.catalog, &self.fx, "Astro-T7/Captures", LocationRole::Captures).await;
@@ -654,7 +662,6 @@ impl Adopted {
             .unwrap()
             .session
             .id;
-        self.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
         session
     }
 
@@ -866,6 +873,86 @@ async fn automatic_matching_ignores_a_master_whose_copy_is_a_directory() {
     lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
     let now = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
     assert_eq!(now.flat, PinState::Unresolved, "{:?}", now.flat);
+}
+
+/// Test rules whose first `match_session` call waits until the test lets it
+/// go, so a match can be held in its planning while the test acts.
+struct GatedRules {
+    gate: std::sync::Mutex<Option<Gate>>,
+}
+
+struct Gate {
+    paused: std::sync::mpsc::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+impl CalibrationRules for GatedRules {
+    fn classify(
+        &self,
+        effective: &platevault_model::CaptureMetadata,
+        relative_path: &NativePath,
+    ) -> Option<platevault_model::Classification> {
+        TestRules.classify(effective, relative_path)
+    }
+
+    fn evaluate(
+        &self,
+        kind: InputKind,
+        light: &platevault_model::LightEvidence,
+        input: &platevault_model::InputEvidence,
+    ) -> platevault_model::Evaluation {
+        TestRules.evaluate(kind, light, input)
+    }
+
+    fn match_session(
+        &self,
+        kind: InputKind,
+        light: &platevault_model::SessionLight,
+        inputs: &[platevault_model::SessionInput],
+        settings: &WorkflowSettings,
+    ) -> platevault_model::KindMatch {
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.paused.send(()).unwrap();
+            gate.resume.recv().unwrap();
+        }
+        TestRules.match_session(kind, light, inputs, settings)
+    }
+}
+
+/// CAL-AC-10: a match planned before a master's copy is restored and
+/// verified, but written after, never consumes the requeue of that
+/// verification: the waiting session pins the restored master.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_match_planned_before_a_restore_does_not_clear_its_requeue() {
+    let lib = std::sync::Arc::new(Box::pin(adopted_flat()).await);
+    lib.index_copy().await;
+    let adopted = std::fs::read(&lib.copy).unwrap();
+    std::fs::remove_file(&lib.copy).unwrap();
+    std::fs::create_dir(&lib.copy).unwrap();
+    let session = lib
+        .ingest_light(with_train(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")))
+        .await;
+
+    let (paused_tx, paused) = std::sync::mpsc::channel();
+    let (resume, resume_rx) = std::sync::mpsc::channel();
+    let rules = GatedRules {
+        gate: std::sync::Mutex::new(Some(Gate { paused: paused_tx, resume: resume_rx })),
+    };
+    let old = {
+        let lib = std::sync::Arc::clone(&lib);
+        tokio::spawn(async move { lib.catalog.match_pending_calibration(&rules, DiskProbe).await })
+    };
+    tokio::task::spawn_blocking(move || paused.recv().unwrap()).await.unwrap();
+
+    std::fs::remove_dir(&lib.copy).unwrap();
+    restore_with_new_mtime(&lib.copy, &adopted);
+    lib.catalog.verify_adopted_masters(DiskProbe).await.unwrap();
+    resume.send(()).unwrap();
+    old.await.unwrap().unwrap();
+
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    assert_pinned_automatically(&lib, session).await;
 }
 
 /// CAL-FR-08, CAL-AC-10: an indexed copy the rehash recorded Missing lists

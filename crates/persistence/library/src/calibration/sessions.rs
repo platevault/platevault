@@ -55,6 +55,10 @@ use crate::{
 
 const KINDS: [InputKind; 3] = [InputKind::Bias, InputKind::Dark, InputKind::Flat];
 
+/// How many times matching plans again when a newer master rehash discards
+/// its plan.
+const MATCH_ATTEMPTS: usize = 8;
+
 const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
     time::macros::format_description!("[year]-[month]-[day]");
 
@@ -96,18 +100,34 @@ impl Catalog {
         R: CalibrationRules + ?Sized,
         P: SourceProbe,
     {
-        let probe = self.verify_adopted_masters(probe).await?;
-        let checked = self.master_checks();
-        let work = {
-            let mut conn = self.reader().await?;
-            let mut snapshot = conn.begin().await?;
-            let work = unhashed_work(&mut snapshot, rules, &checked).await?;
-            snapshot.rollback().await?;
-            work
-        };
-        let digests = hash_frames(work, probe).await?;
-        let matched = write_txn!(self, |conn| reconcile(conn, rules, &digests, &checked).await?);
-        Ok(matched)
+        let probe = std::sync::Arc::new(self.verify_adopted_masters(probe).await?);
+        // A match is written only while the master checks it was planned
+        // from are current; one planned before a newer rehash is discarded
+        // and planned again, so it never clears that rehash's requeue.
+        for _ in 0..MATCH_ATTEMPTS {
+            let (checked, revision) = self.master_checks_at();
+            let work = {
+                let mut conn = self.reader().await?;
+                let mut snapshot = conn.begin().await?;
+                let work = unhashed_work(&mut snapshot, rules, &checked).await?;
+                snapshot.rollback().await?;
+                work
+            };
+            let digests = hash_frames(work, std::sync::Arc::clone(&probe)).await?;
+            let matched = write_txn!(self, |conn| {
+                if self.master_revision() == revision {
+                    Some(reconcile(conn, rules, &digests, &checked).await?)
+                } else {
+                    None
+                }
+            });
+            if let Some(matched) = matched {
+                return Ok(matched);
+            }
+        }
+        // shortcut: checks that keep changing leave the sessions pending for
+        // the next match; raise MATCH_ATTEMPTS if rehashes ever race this often.
+        Ok(Vec::new())
     }
 
     /// Rehash each adopted master's library copy, outside the writer, from
@@ -146,60 +166,73 @@ impl Catalog {
             Ok((checked, probe))
         })
         .await?;
-        let before =
-            self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let before = self
+            .master_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .checks
+            .clone();
         let mut checks = MasterChecks::new();
+        let mut requeue = false;
         for (found, copy) in checked {
             let previous = before.as_ref().and_then(|before| before.get(&copy.master_id)).copied();
             // On the first rehash since the catalog opened, what a copy held
             // before is unknown, so it counts as not verified.
             let was_verified = before.is_some() && previous == Some(CopyCheck::Verified);
-            if let Some(check) = self.record_copy_read(found, &copy, previous, was_verified).await?
-            {
+            let (check, restored) =
+                self.record_copy_read(found, &copy, previous, was_verified).await?;
+            requeue |= restored;
+            if let Some(check) = check {
                 checks.insert(copy.master_id, check);
             }
         }
-        *self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(checks.clone());
+        {
+            let mut state =
+                self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.checks.as_ref() != Some(&checks) {
+                state.revision += 1;
+            }
+            state.checks = Some(checks.clone());
+        }
+        // The waiting sessions are requeued only after the new checks and
+        // their revision are current, so a match planned from older checks
+        // either writes before this requeue or is discarded (CAL-AC-10).
+        if requeue {
+            write_txn!(self, |conn| calibration_arrived(conn).await?);
+        }
         self.withdraw_unusable_suggestions(&checks).await?;
         Ok(probe)
     }
 
-    /// Record what one rehash found at a master's copy and return its check.
-    /// A copy that can't be read keeps a `previous` Missing or Drifted, never
-    /// a verification. A copy that reads Verified and was not `was_verified`
-    /// marks the sessions still waiting for matching, in the transaction
-    /// that records its digest (CAL-AC-10).
+    /// Record what one rehash found at a master's copy and return its check,
+    /// and whether the sessions still waiting must be matched again. A copy
+    /// that can't be read keeps a `previous` Missing or Drifted, never a
+    /// verification. A copy that reads Verified and was not `was_verified`
+    /// requeues the waiting sessions (CAL-AC-10).
     async fn record_copy_read(
         &self,
         found: CopyRead,
         copy: &MasterCopy,
         previous: Option<CopyCheck>,
         was_verified: bool,
-    ) -> Result<Option<CopyCheck>> {
+    ) -> Result<(Option<CopyCheck>, bool)> {
         Ok(match found {
-            CopyRead::Unread => previous.filter(|check| *check != CopyCheck::Verified),
+            CopyRead::Unread => (previous.filter(|check| *check != CopyCheck::Verified), false),
             CopyRead::Missing => {
                 if let Some(indexed) = &copy.indexed {
                     write_txn!(self, |conn| record_master_missing(conn, indexed).await?);
                 }
-                Some(CopyCheck::Missing)
+                (Some(CopyCheck::Missing), false)
             }
             CopyRead::Hashed(sha256, as_recorded) => {
                 let verified = sha256 == copy.adopted;
-                let requeue = verified && !was_verified;
-                let indexed = copy.indexed.as_ref().filter(|_| as_recorded);
-                if indexed.is_some() || requeue {
+                if let Some(indexed) = copy.indexed.as_ref().filter(|_| as_recorded) {
                     write_txn!(self, |conn| {
-                        if let Some(indexed) = indexed {
-                            record_master_digest(conn, indexed, sha256, &copy.adopted).await?;
-                        }
-                        if requeue {
-                            calibration_arrived(conn).await?;
-                        }
+                        record_master_digest(conn, indexed, sha256, &copy.adopted).await?;
                     });
                 }
-                Some(if verified { CopyCheck::Verified } else { CopyCheck::Drifted })
+                let check = if verified { CopyCheck::Verified } else { CopyCheck::Drifted };
+                (Some(check), verified && !was_verified)
             }
         })
     }
@@ -496,7 +529,7 @@ impl Catalog {
             work
         };
         let wanted = work.len();
-        let digests = hash_frames(work, probe).await?;
+        let digests = hash_frames(work, std::sync::Arc::new(probe)).await?;
         if digests.len() < wanted {
             return Err(LibraryError::SourceUnavailable(format!(
                 "a frame of {} could not be read to record its digest",
@@ -602,7 +635,7 @@ impl Catalog {
             work
         };
         if !work.is_empty() {
-            let digests = hash_frames(work, probe).await?;
+            let digests = hash_frames(work, std::sync::Arc::new(probe)).await?;
             found = self.better_matches_with(rules, &digests).await?;
         }
         for better in &mut found {
@@ -1412,22 +1445,26 @@ async fn withdraw_suggestions(
 
 /// Hash each frame against its recorded observation, outside the writer. A
 /// frame that can't be read, or that changed, is left out.
-async fn hash_frames<P: SourceProbe>(work: Vec<FrameWork>, probe: P) -> Result<Digests> {
+async fn hash_frames<P: SourceProbe>(
+    work: Vec<FrameWork>,
+    probe: std::sync::Arc<P>,
+) -> Result<Digests> {
     if work.is_empty() {
         return Ok(Digests::new());
     }
     blocking(move || {
+        let probe = &*probe;
         let mut roots: BTreeMap<Uuid, bool> = BTreeMap::new();
         let mut digests = Digests::new();
         for frame in work {
             let verified = *roots
                 .entry(frame.root.location.id)
-                .or_insert_with(|| frame.root.verify(&probe).is_ok());
+                .or_insert_with(|| frame.root.verify(probe).is_ok());
             if !verified {
                 continue;
             }
             if let Ok(sha256) =
-                current_digest(&frame.root, &frame.relative, &frame.fingerprint, &probe)
+                current_digest(&frame.root, &frame.relative, &frame.fingerprint, probe)
             {
                 digests.insert(frame.asset_id, (sha256, frame.fingerprint));
             }

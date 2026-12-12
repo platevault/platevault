@@ -62,6 +62,17 @@ pub enum CopyCheck {
 /// The copy checks of adopted masters, by master id.
 pub type MasterChecks = BTreeMap<Uuid, CopyCheck>;
 
+/// The last rehash of the adopted masters' copies with its revision, which
+/// grows each time a rehash changes a check. A match computed from one
+/// revision is written only while that revision is still current, so an
+/// older match never consumes the requeue of a newer check (CAL-AC-10).
+#[derive(Debug, Default)]
+pub struct MasterChecksState {
+    /// `None` until the first rehash since the catalog opened.
+    pub checks: Option<MasterChecks>,
+    pub revision: u64,
+}
+
 /// Every adopted master whose copy can't be used: the copies a scan recorded
 /// drifted, then `checked` (the last rehash of the copies, indexed or not),
 /// then the copies a scan recorded Missing. A copy the last rehash verified
