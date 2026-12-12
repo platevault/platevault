@@ -39,8 +39,20 @@ describe("StatusCounter (F7, R11)", () => {
 })
 
 describe("StatusBar landmark (WCAG, axe aria-prohibited-attr)", () => {
-  it("gives the labelled footer an explicit contentinfo role", () => {
-    render(<StatusBar label="Status bar" />)
+  it("gives only the shell footer the contentinfo role", () => {
+    render(<StatusBar label="Status bar" landmark />)
     expect(screen.getByRole("contentinfo", { name: "Status bar" }).getAttribute("role")).toBe("contentinfo")
+  })
+
+  it("keeps a page with several status bars to one contentinfo", () => {
+    render(
+      <>
+        <StatusBar label="Status bar" landmark />
+        <StatusBar label="Status bar" />
+        <StatusBar label="Status bar" />
+      </>,
+    )
+    expect(screen.getAllByRole("contentinfo")).toHaveLength(1)
+    expect(screen.getAllByRole("group", { name: "Status bar" })).toHaveLength(2)
   })
 })

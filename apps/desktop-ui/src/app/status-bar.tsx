@@ -423,6 +423,7 @@ export function StatusBar() {
   return (
     <StatusBarFrame
       label={m.status_bar()}
+      landmark
       announcement={announcement}
       start={
         <>
