@@ -69,6 +69,8 @@ test-pacing = []
 winapi-util = "0.1.11"
 # The folder and file rename that never replaces (`custody::transfer`).
 fs_noreplace_windows = { path = "../fs/noreplace-windows" }
+# The folder handles Import stages and installs through (astro_plan-9nzb3).
+fs_dir_handle_windows = { path = "../fs/dir-handle-windows" }
 # The Windows volume of a path is read by Win32 calls, not PowerShell.
 fs_volume_windows = { path = "../fs/volume-windows" }
 winreg = "0.56.0"

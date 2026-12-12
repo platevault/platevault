@@ -1910,11 +1910,14 @@ fn stage_copy(
 /// verified one above it (`mkdirat`/`openat`, no links followed), and the
 /// stage and the install are created and renamed relative to the last
 /// handle, so a folder swapped at a path afterwards receives no write. On
-/// other platforms each level's `(volume, file ID)` is recorded after it is
-/// made and checked again immediately before and after every write; anything
-/// that differs refuses. shortcut: that leaves a race between the check and
-/// the write on those platforms (a folder swapped in that gap), accepted and
-/// tracked for an fd-relative follow-up (`astro_plan-9nzb3`).
+/// Windows the same holds through folder handles
+/// ([`fs_dir_handle_windows::Dir`]: `NtCreateFile` with `RootDirectory`,
+/// `FileRenameInfoEx` without replace; astro_plan-9nzb3). On other platforms
+/// each level's `(volume, file ID)` is recorded after it is made and checked
+/// again immediately before and after every write; anything that differs
+/// refuses. shortcut: that leaves a race between the check and the write on
+/// those platforms (a folder swapped in that gap), accepted until a
+/// supported target needs it.
 ///
 /// Nothing made here is removed again: a refusal leaves any folder it made.
 struct InstallFolder {
@@ -1922,6 +1925,9 @@ struct InstallFolder {
     chain: Vec<(PathBuf, crate::FileIdentity)>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     handle: rustix::fd::OwnedFd,
+    /// The last level's folder handle; entries are made relative to it.
+    #[cfg(windows)]
+    handle: fs_dir_handle_windows::Dir,
     /// The device the registered root's handle is on.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     root_dev: rustix::fs::Dev,
@@ -1943,13 +1949,15 @@ impl InstallFolder {
             crate::inventory::observe_folder_identity(&root.path).map_err(import_error)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let handle = open_dir(rustix::fs::CWD, &root.path).map_err(import_error)?;
+        #[cfg(windows)]
+        let handle = fs_dir_handle_windows::Dir::open(&root.path).map_err(import_error)?;
         let mut this = Self {
             chain: vec![(root.path.clone(), identity)],
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             root_dev: rustix::fs::fstat(&handle)
                 .map_err(|error| import_error(std::io::Error::from(error)))?
                 .st_dev,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             handle,
         };
         // The handle is the folder the check validated.
@@ -2010,6 +2018,16 @@ impl InstallFolder {
                 )));
             }
         }
+        #[cfg(windows)]
+        {
+            let (path, _) = self.chain.last().expect("the root is always there");
+            if !handle_names(self.handle.as_file(), path) {
+                return Err(import_error(format!(
+                    "{} is not the folder Import opened",
+                    path.display()
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -2059,7 +2077,16 @@ impl InstallFolder {
         }
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    fn make(&self, part: &std::ffi::OsStr, _: &Path) -> Result<(), StepError> {
+        match self.handle.create_dir(part) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(import_error(error)),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn make(&self, _: &std::ffi::OsStr, path: &Path) -> Result<(), StepError> {
         match fs::create_dir(path) {
             Ok(()) => Ok(()),
@@ -2073,7 +2100,11 @@ impl InstallFolder {
         {
             self.handle = open_dir(&self.handle, part).map_err(import_error)?;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            self.handle = self.handle.open_dir(part).map_err(import_error)?;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = part;
         let identity = crate::inventory::observe_folder_identity(path).map_err(import_error)?;
         self.chain.push((path.to_path_buf(), identity));
@@ -2086,7 +2117,12 @@ impl InstallFolder {
         self.verify().map_err(|error| std::io::Error::other(error.detail))?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let file = create_new_at(&self.handle, name, mode)?;
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        let file = {
+            let _ = mode;
+            self.handle.create_file(name)?
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let file = {
             let _ = mode;
             let (path, _) = self.chain.last().expect("the root is always there");
@@ -2181,7 +2217,14 @@ impl InstallFolder {
             // names this object, so removing it could take a replacement
             // (review 2113-1, blocker 3). [`drop_stage`] logs the leftover.
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            if lacks >= 2 || link {
+                return Err(unsupported());
+            }
+            self.handle.rename_noreplace(from, to)?;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             if lacks >= 2 || link {
                 return Err(unsupported());
