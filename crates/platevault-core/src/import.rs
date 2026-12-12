@@ -55,7 +55,7 @@ use crate::inventory;
 use crate::library::{blocking, root_failure, InventoryProbe, Library};
 use crate::naming::{names_no_folder, Rendered};
 use crate::{
-    Availability, CalibrationRules, Camera, CameraChoiceState, CaptureMetadata, CorrectionInput,
+    Availability, CalibrationRules, Camera, DuplicateScanTrigger, CameraChoiceState, CaptureMetadata, CorrectionInput,
     EntryKind, EvidenceItem, ExpectedAsset, FieldPath, FileIdentity, FramingMargins,
     ImageTypeEvidence, ImportBlock, ImportCalibrationChoice, ImportCalibrationInput, ImportChoice,
     ImportDestination, ImportDraft, ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord,
@@ -1108,6 +1108,13 @@ impl Library {
             ImportState::Settled
         };
         let record = self.catalog().set_import_state(id, state).await?;
+        if state == ImportState::Settled {
+            // LIB-AC-43: a completed Import is followed by a duplicate scan.
+            let library = Arc::clone(self);
+            tokio::spawn(
+                async move { library.scan_duplicates(DuplicateScanTrigger::Import).await },
+            );
+        }
         self.import_view(record).await
     }
 

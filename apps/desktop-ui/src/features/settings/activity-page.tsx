@@ -29,7 +29,7 @@ import { useFollowLink } from "@/components/app/links"
 import { libraryCodeMessage } from "@/components/app/run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount, formatNight } from "@/lib/format"
+import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { readError } from "./parts"
@@ -66,8 +66,13 @@ const ADOPTION_OUTCOME: Record<AdoptionOperation_Serialize["state"], Outcome> = 
 /** The archive and transfer operations of the common feed, with what became of each item (J28 S5, S6). */
 function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
   return feed
-    .filter((op) => op.kind === "project_archive" || op.kind === "transfer")
+    .filter((op) => op.kind === "project_archive" || op.kind === "transfer" || op.kind === "duplicate_scan")
     .map((op) => {
+      if (op.kind === "duplicate_scan") {
+        const found = op.duplicates
+        const detail = !found ? undefined : found.copies === 0 ? m.storage_no_duplicates() : m.issue_duplicates({ count: found.copies, bytes: formatBytes(found.bytes) })
+        return { id: `${op.kind}:${op.id}`, what: m.storage_scan(), outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
+      }
       const count = (outcome: string) => op.itemOutcomes.filter((i) => i.outcome === outcome).length
       const detail = op.itemOutcomes.length === 0 ? undefined : m.activity_item_counts({ done: formatCount(count("succeeded")), failed: formatCount(count("failed")), skipped: formatCount(count("skipped")) })
       const what = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
