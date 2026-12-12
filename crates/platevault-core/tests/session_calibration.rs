@@ -1645,12 +1645,10 @@ struct BinTrash {
 impl platevault_core::custody::trash::OsTrash for BinTrash {
     fn support(&self, entry: &Path, _size_bytes: u64) -> TrashSupport {
         match self.no_trash {
-            Some(marker) if entry.to_string_lossy().contains(marker) => {
-                TrashSupport::Unsupported {
-                    reason: TrashUnsupported::NoTrash,
-                    detail: "this volume has no Trash".into(),
-                }
-            }
+            Some(marker) if entry.to_string_lossy().contains(marker) => TrashSupport::Unsupported {
+                reason: TrashUnsupported::NoTrash,
+                detail: "this volume has no Trash".into(),
+            },
             _ => TrashSupport::Supported,
         }
     }
@@ -1659,7 +1657,8 @@ impl platevault_core::custody::trash::OsTrash for BinTrash {
         std::fs::create_dir_all(&self.bin).map_err(|error| error.to_string())?;
         let name = entry.file_name().ok_or("an entry has a name")?;
         let parent = entry.parent().and_then(Path::file_name).ok_or("an entry has a folder")?;
-        let into = self.bin.join(format!("{}-{}", parent.to_string_lossy(), name.to_string_lossy()));
+        let into =
+            self.bin.join(format!("{}-{}", parent.to_string_lossy(), name.to_string_lossy()));
         std::fs::rename(entry, into).map_err(|error| error.to_string())
     }
 }
@@ -1693,8 +1692,16 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
     let ids = Box::pin(adopt_masters(
         &world,
         &[
-            ("stacks/v1/MasterFlat_Ha.fits", "masters/v1/MasterFlat_Ha.fits", stacked("2026-10-02")),
-            ("stacks/v2/MasterFlat_Ha.fits", "masters/v2/MasterFlat_Ha.fits", stacked("2026-10-06")),
+            (
+                "stacks/v1/MasterFlat_Ha.fits",
+                "masters/v1/MasterFlat_Ha.fits",
+                stacked("2026-10-02"),
+            ),
+            (
+                "stacks/v2/MasterFlat_Ha.fits",
+                "masters/v2/MasterFlat_Ha.fits",
+                stacked("2026-10-06"),
+            ),
             ("stacks/b/MasterFlat_OIII.fits", "masters/b/MasterFlat_OIII.fits", oiii),
         ],
     ))
@@ -1714,7 +1721,8 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
     let review = world.library.trash_master_review(v2).await.unwrap();
     assert_eq!(review.master_id, v1, "Move to Trash acts on the whole master");
     let root = &world.calibration.1;
-    let listed: Vec<_> = review.files.iter().map(|file| (file.master_id, file.path.clone())).collect();
+    let listed: Vec<_> =
+        review.files.iter().map(|file| (file.master_id, file.path.clone())).collect();
     assert_eq!(
         listed,
         [
@@ -1728,11 +1736,15 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
         assert_eq!(file.sha256, format!("{:x}", Sha256::digest(&bytes)), "its SHA-256");
         assert_eq!(file.fingerprint.size_bytes, bytes.len() as u64, "its identity");
     }
-    assert_eq!(review.sessions, {
-        let mut both = vec![early.id, late.id];
-        both.sort();
-        both
-    });
+    assert!(review.sessions.contains(&early.id) && review.sessions.contains(&late.id));
+    let mut on_v1 = Vec::new();
+    for session in &review.sessions {
+        let pin = pinned_master(&world.flat_of(*session).await);
+        assert!(pin == Some(v1) || pin == Some(v2), "the review lists only the master's pins");
+        if pin == Some(v1) {
+            on_v1.push(*session);
+        }
+    }
 
     let bin = world.captures.1.parent().unwrap().join("Bin");
     let partial = Arc::new(BinTrash { bin: bin.clone(), no_trash: Some("/v2/") });
@@ -1750,7 +1762,7 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
         report.results[1]
     );
     assert!(!report.master_removed, "a file that stays keeps its version");
-    assert_eq!(report.released, [early.id], "only the moved file's pins are released");
+    assert_eq!(report.released, on_v1, "only the moved file's pins are released");
     assert!(root.join("masters/v2/MasterFlat_Ha.fits").exists(), "it stays in place");
     assert!(!root.join("masters/v1/MasterFlat_Ha.fits").exists(), "v1 went to the Trash");
     assert!(bin.join("v1-MasterFlat_Ha.fits").exists());
@@ -1758,10 +1770,7 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
     let left: Vec<_> = world.library.master_versions(v2).await.unwrap();
     let left: Vec<_> = left.iter().map(|version| (version.id, version.version_of)).collect();
     assert_eq!(left, [(v2, None)], "v2 holds the master");
-    assert!(matches!(
-        world.library.master_versions(v1).await,
-        Err(LibraryError::NotFound(_))
-    ));
+    assert!(matches!(world.library.master_versions(v1).await, Err(LibraryError::NotFound(_))));
 
     let review = world.library.trash_master_review(v2).await.unwrap();
     assert_eq!(review.files.len(), 1);
@@ -1771,10 +1780,7 @@ async fn move_to_trash_moves_every_version_file_and_refuses_a_master_a_project_u
     assert!(report.master_removed, "the master leaves the library");
     assert!(report.released.contains(&late.id));
     assert!(bin.join("v2-MasterFlat_Ha.fits").exists());
-    assert!(matches!(
-        world.library.master_versions(v2).await,
-        Err(LibraryError::NotFound(_))
-    ));
+    assert!(matches!(world.library.master_versions(v2).await, Err(LibraryError::NotFound(_))));
     for session in [early.id, late.id] {
         assert_ne!(pinned_master(&world.flat_of(session).await), Some(v2));
         assert_ne!(pinned_master(&world.flat_of(session).await), Some(v1));

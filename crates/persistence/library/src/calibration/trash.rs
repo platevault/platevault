@@ -12,11 +12,10 @@
 //! adoption review and operations go with it, and its indexed copy is
 //! recorded Trashed as any other trashed file is (`asset_trash_episodes`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use platevault_model::{
-    AdoptedMaster, InputRef, ItemReason, LibraryError, NativePath, ObservationFingerprint,
-    Revision,
+    AdoptedMaster, InputRef, ItemReason, LibraryError, NativePath, ObservationFingerprint, Revision,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
@@ -150,21 +149,21 @@ impl Catalog {
 async fn trash_review(conn: &mut SqliteConnection, master_id: Uuid) -> Result<MasterTrashReview> {
     let record = record_of(conn, master_id).await?;
     let versions = record_versions(conn, record).await?;
-    let mut projects = BTreeMap::new();
+    let mut projects = BTreeSet::new();
     let mut sessions = BTreeSet::new();
     for version in &versions {
         let input = InputRef::Master { master_id: version.id, revision: version.revision };
         let used = record_input_use(conn, &input).await?;
         for project in used.projects {
-            projects.insert((project.name, project.project_id), ());
+            projects.insert((project.name, project.project_id));
         }
         for (name, id) in placing_projects(conn, version.id).await? {
-            projects.insert((name, id), ());
+            projects.insert((name, id));
         }
         sessions.extend(used.sessions);
     }
     if !projects.is_empty() {
-        let names: Vec<&str> = projects.keys().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = projects.iter().map(|(name, _)| name.as_str()).collect();
         return Err(LibraryError::InvalidInput(format!(
             "master {record} is used by the Project(s) {}",
             names.join(", ")
@@ -178,7 +177,10 @@ async fn trash_review(conn: &mut SqliteConnection, master_id: Uuid) -> Result<Ma
 }
 
 /// The Projects whose View places the master's file.
-async fn placing_projects(conn: &mut SqliteConnection, master_id: Uuid) -> Result<Vec<(String, Uuid)>> {
+async fn placing_projects(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+) -> Result<Vec<(String, Uuid)>> {
     let rows = sqlx::query(
         "SELECT DISTINCT p.id, p.name FROM projects p JOIN view_manifest_entries e \
          ON e.project_id = p.id WHERE e.master_id = ?1",
@@ -191,13 +193,17 @@ async fn placing_projects(conn: &mut SqliteConnection, master_id: Uuid) -> Resul
         .collect()
 }
 
-async fn trash_file(conn: &mut SqliteConnection, master: &AdoptedMaster) -> Result<MasterTrashFile> {
+async fn trash_file(
+    conn: &mut SqliteConnection,
+    master: &AdoptedMaster,
+) -> Result<MasterTrashFile> {
     let location = load_location(conn, master.location_id).await?;
     let path = location.path.to_path_buf()?.join(master.relative_path.relative_path()?);
-    let sha256: String = sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
-        .bind(master.id.to_string())
-        .fetch_one(&mut *conn)
-        .await?;
+    let sha256: String =
+        sqlx::query_scalar("SELECT content_sha256 FROM adopted_masters WHERE id = ?1")
+            .bind(master.id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
     Ok(MasterTrashFile {
         master_id: master.id,
         revision: master.revision,

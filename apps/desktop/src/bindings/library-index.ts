@@ -1336,6 +1336,27 @@ export const commands = {
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
 	/**
+	 *  Review Move to Trash on a library master (CAL-FR-17): every version's file
+	 *  with its identity and SHA-256, and the sessions pinned to one, which then
+	 *  need calibration again. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` for a master a Project
+	 *  uses (the Projects are named).
+	 */
+	calibrationTrashMasterReview: (masterId: string) => typedError<MasterTrashReview_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_trash_master_review", { masterId })),
+	/**
+	 *  Move to Trash on the reviewed library master (CAL-FR-17): each file is
+	 *  re-verified immediately before it goes to the OS Trash; a file that
+	 *  changed or that the OS Trash cannot take stays, named. Returns each file's
+	 *  outcome and the sessions that need calibration again.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the master changed since the review; `InvalidInput` for a
+	 *  master a Project uses.
+	 */
+	calibrationTrashMaster: (review: MasterTrashReview_Deserialize) => typedError<MasterTrashReport, ErrorResponse>(__TAURI_INVOKE("calibration_trash_master", { review })),
+	/**
 	 *  Add an adopted master as a dated version of a library master (CAL-FR-14,
 	 *  CAL-AC-16). No pin moves. Returns the record's versions in capture order.
 	 * 
@@ -6801,6 +6822,92 @@ export type MasterProvenance_Serialize = {
 	 *  file it was copied from (J36 S11), apart from the installed copy.
 	 */
 	toolOutput?: ToolOutput_Serialize | null,
+};
+
+/**  One version file Move to Trash would move, as the catalog recorded it. */
+export type MasterTrashFile = MasterTrashFile_Serialize | MasterTrashFile_Deserialize;
+
+/**  One version file Move to Trash would move, as the catalog recorded it. */
+export type MasterTrashFile_Deserialize = {
+	masterId: string,
+	revision: number,
+	locationId: string,
+	/**  The registered root of the location the file lies below. */
+	root: NativePathWire,
+	/**  The file itself. */
+	path: NativePathWire,
+	/**  Its no-follow identity, size and modification time. */
+	fingerprint: ObservationFingerprint_Deserialize,
+	sha256: string,
+};
+
+/**  One version file Move to Trash would move, as the catalog recorded it. */
+export type MasterTrashFile_Serialize = {
+	masterId: string,
+	revision: number,
+	locationId: string,
+	/**  The registered root of the location the file lies below. */
+	root: NativePathWire,
+	/**  The file itself. */
+	path: NativePathWire,
+	/**  Its no-follow identity, size and modification time. */
+	fingerprint: ObservationFingerprint_Serialize,
+	sha256: string,
+};
+
+/**  How Move to Trash ended for one version file. */
+export type MasterTrashOutcome = 
+/**  The OS Trash took the file and its version left the library. */
+{ outcome: "trashed" } | 
+/**  The file stays where it is, with its version and pins, naming why. */
+{ outcome: "kept"; reason: ItemReason };
+
+/**
+ *  What Move to Trash did (CAL-FR-17): each file's outcome, the sessions
+ *  released, which need calibration again, and whether the whole master left
+ *  the library.
+ */
+export type MasterTrashReport = {
+	results: MasterTrashResult[],
+	released: string[],
+	masterRemoved: boolean,
+};
+
+export type MasterTrashResult = {
+	masterId: string,
+	path: NativePathWire,
+	outcome: MasterTrashOutcome,
+};
+
+/**
+ *  The review of Move to Trash on a library master (CAL-FR-17): every
+ *  version's file, and the sessions pinned to one, which then need
+ *  calibration again.
+ */
+export type MasterTrashReview = MasterTrashReview_Serialize | MasterTrashReview_Deserialize;
+
+/**
+ *  The review of Move to Trash on a library master (CAL-FR-17): every
+ *  version's file, and the sessions pinned to one, which then need
+ *  calibration again.
+ */
+export type MasterTrashReview_Deserialize = {
+	/**  The library master record. */
+	masterId: string,
+	files: MasterTrashFile_Deserialize[],
+	sessions: string[],
+};
+
+/**
+ *  The review of Move to Trash on a library master (CAL-FR-17): every
+ *  version's file, and the sessions pinned to one, which then need
+ *  calibration again.
+ */
+export type MasterTrashReview_Serialize = {
+	/**  The library master record. */
+	masterId: string,
+	files: MasterTrashFile_Serialize[],
+	sessions: string[],
 };
 
 /**  Why an offered input is not pinned automatically. */
