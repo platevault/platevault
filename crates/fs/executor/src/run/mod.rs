@@ -29,7 +29,7 @@
 //! forward loop + per-item gate pipeline; `dispatch` is the pure
 //! action→filesystem-op dispatch.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use camino::Utf8PathBuf;
@@ -211,6 +211,18 @@ pub trait ExecutorCallbacks: Send + Sync {
     {
         let _ = queued_event;
         self.on_item_start(item_id)
+    }
+
+    /// The run's queued retries as the durable record holds them: each item
+    /// whose latest event is a `retry_queued` the drain has not claimed, with
+    /// that event's id. The final drain re-queues these before it closes the
+    /// queue, so a retry the database still holds is never closed over
+    /// (review 2119-7). Defaults to none.
+    fn queued_retries(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(String, String)>> + Send + '_>>
+    {
+        Box::pin(async { Vec::new() })
     }
 
     /// Called when an item resolves (succeeded, failed, skipped, stale).
@@ -487,6 +499,11 @@ pub type QueuedRetry = (String, Option<String>);
 /// with the queued event it was pushed under. The queue is advisory: the
 /// drain claims an entry only while that event is still current.
 ///
+/// Entries are distinct `(item_id, queued_event)` pairs: a push adds one and
+/// never replaces another, so a late push of a stale retry cannot erase a
+/// newer one; the drain's claim drops the stale entry (review 2119-7). The
+/// same pair is held at most once.
+///
 /// Access is synchronous for the same reason as [`SkipSet`]: the critical
 /// section is a single `HashSet` operation, never held across an `.await`.
 ///
@@ -507,7 +524,7 @@ pub struct RetryQueue {
 #[derive(Debug)]
 struct RetryQueueInner {
     /// `None` once closed.
-    queue: Option<HashMap<String, Option<String>>>,
+    queue: Option<HashSet<QueuedRetry>>,
     /// Ids that were accepted while open but closed before any drain reached
     /// them. Their database row is already `applying` (flipped by the caller
     /// before the enqueue), so whoever closed the queue owns restoring them.
@@ -519,7 +536,7 @@ impl RetryQueue {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(RetryQueueInner {
-                queue: Some(HashMap::new()),
+                queue: Some(HashSet::new()),
                 orphaned: Vec::new(),
             })),
         }
@@ -549,26 +566,25 @@ impl RetryQueue {
     fn push_entry(&self, item_id: &str, queued_event: Option<&str>) -> bool {
         let mut guard = self.inner.lock().expect("retry-queue mutex poisoned");
         match guard.queue.as_mut() {
-            Some(map) => {
-                map.insert(item_id.to_owned(), queued_event.map(str::to_owned));
+            Some(set) => {
+                set.insert((item_id.to_owned(), queued_event.map(str::to_owned)));
                 true
             }
             None => false,
         }
     }
 
-    /// Remove and return true if the item is queued for retry.
+    /// Remove every entry of the item; return true if it had one.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn take(&self, item_id: &str) -> bool {
-        self.inner
-            .lock()
-            .expect("retry-queue mutex poisoned")
-            .queue
-            .as_mut()
-            .is_some_and(|map| map.remove(item_id).is_some())
+        self.inner.lock().expect("retry-queue mutex poisoned").queue.as_mut().is_some_and(|set| {
+            let before = set.len();
+            set.retain(|(id, _)| id != item_id);
+            set.len() != before
+        })
     }
 
     /// Remove and return every queued item id (order unspecified).
@@ -596,7 +612,7 @@ impl RetryQueue {
             .expect("retry-queue mutex poisoned")
             .queue
             .as_mut()
-            .map(|map| map.drain().collect())
+            .map(|set| set.drain().collect())
             .unwrap_or_default()
     }
 
@@ -614,7 +630,7 @@ impl RetryQueue {
     pub fn close_if_empty(&self) -> bool {
         let mut guard = self.inner.lock().expect("retry-queue mutex poisoned");
         match guard.queue.as_ref() {
-            Some(map) if !map.is_empty() => false,
+            Some(set) if !set.is_empty() => false,
             _ => {
                 guard.queue = None;
                 true
@@ -633,8 +649,8 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     pub fn close(&self) {
         let mut guard = self.inner.lock().expect("retry-queue mutex poisoned");
-        if let Some(map) = guard.queue.take() {
-            guard.orphaned.extend(map);
+        if let Some(set) = guard.queue.take() {
+            guard.orphaned.extend(set);
         }
     }
 

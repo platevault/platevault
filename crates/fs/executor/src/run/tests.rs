@@ -1137,3 +1137,102 @@ async fn a_skipped_queued_retry_is_not_run_and_flushes_no_skip_outcome() {
         .collect();
     assert_eq!(item1, vec!["failed".to_owned()], "no skip outcome is flushed");
 }
+
+/// Callbacks whose durable record still lists queued retries the in-memory
+/// queue lost. `item-db` is claimed and leaves the record; `item-stuck` is
+/// dropped by its claim and stays listed.
+#[derive(Clone, Default)]
+struct QueuedInRecordCallbacks {
+    record: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    started: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ExecutorCallbacks for QueuedInRecordCallbacks {
+    fn on_item_start(
+        &self,
+        _item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
+    }
+
+    fn on_retry_start<'a>(
+        &'a self,
+        item_id: &'a str,
+        _queued_event: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            if item_id == "item-stuck" {
+                return Ok(ItemStart::Dropped);
+            }
+            self.record.lock().unwrap().retain(|(id, _)| id != item_id);
+            self.started.lock().unwrap().push(item_id.to_owned());
+            Ok(ItemStart::Started)
+        })
+    }
+
+    fn queued_retries(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<(String, String)>> + Send + '_>>
+    {
+        let record = self.record.lock().unwrap().clone();
+        Box::pin(async move { record })
+    }
+
+    fn on_item_progress(
+        &self,
+        _event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+}
+
+/// Review 2119-7: the queue is empty but the durable record still holds a
+/// queued retry. The final drain re-queues it from the record and runs it
+/// instead of closing over it, and an entry its claim keeps dropping is
+/// re-queued once only, so the run still ends.
+#[tokio::test]
+async fn the_final_drain_requeues_a_retry_the_record_still_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let mut items = Vec::new();
+    for id in ["item-db", "item-stuck"] {
+        let src = root.join(format!("{id}.fits"));
+        std::fs::write(&src, b"x").unwrap();
+        items.push(ExecutorItem {
+            current_state: "failed".to_owned(),
+            ..make_move_item(id, &src, &root.join(format!("{id}_dst.fits")))
+        });
+    }
+    let callbacks = QueuedInRecordCallbacks::default();
+    *callbacks.record.lock().unwrap() = vec![
+        ("item-db".to_owned(), "ev-db".to_owned()),
+        ("item-stuck".to_owned(), "ev-stuck".to_owned()),
+    ];
+    let retry = RetryQueue::new();
+
+    let outcome =
+        execute_plan(items, &callbacks, &CancellationToken::new(), &SkipSet::new(), &retry).await;
+
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
+    assert_eq!(*callbacks.started.lock().unwrap(), vec!["item-db".to_owned()]);
+    assert!(!retry.push("item-db"), "the queue is closed");
+}
+
+#[test]
+fn a_push_adds_a_distinct_entry_and_never_replaces_one() {
+    let q = RetryQueue::new();
+    assert!(q.push_queued("item-1", "ev-b"));
+    assert!(q.push_queued("item-1", "ev-a"), "a late push of A lands beside B");
+    assert!(q.push_queued("item-1", "ev-b"), "a repeat of B is held once");
+    let mut drained = q.drain_queued();
+    drained.sort();
+    assert_eq!(
+        drained,
+        vec![
+            ("item-1".to_owned(), Some("ev-a".to_owned())),
+            ("item-1".to_owned(), Some("ev-b".to_owned())),
+        ]
+    );
+}

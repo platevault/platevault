@@ -5130,7 +5130,9 @@ async fn a_delayed_skip_of_retry_a_never_cancels_retry_b() {
     hold.wait_held().await;
 
     // The drain claims A, and A fails again.
-    assert!(run_retry_queue(plan_id).take(&item));
+    let drained = run_retry_queue(plan_id).drain_queued();
+    assert_eq!(drained.len(), 1, "A is queued");
+    let a_event = drained[0].1.clone().expect("A carries its queued event");
     let callbacks = PlanApplyCallbacks::new(
         db.pool().clone(),
         bus,
@@ -5138,7 +5140,10 @@ async fn a_delayed_skip_of_retry_a_never_cancels_retry_b() {
         format!("run-{plan_id}"),
         None,
     );
-    assert_eq!(callbacks.on_item_start(&item).await, Ok(fs_executor::ItemStart::Started));
+    assert_eq!(
+        callbacks.on_retry_start(&item, Some(&a_event)).await,
+        Ok(fs_executor::ItemStart::Started)
+    );
     callbacks
         .on_item_progress(ItemProgressEvent::terminal(
             item.clone(),
@@ -5232,5 +5237,78 @@ async fn closing_a_run_never_writes_failed_on_a_skipped_row() {
     super::apply::restore_unexecuted_retries(db.pool(), plan_id, &format!("run-{plan_id}"), &queue)
         .await;
     assert_eq!(latest_event_state(&db, plan_id, &item).await.as_deref(), Some("skipped"));
+    active_runs().remove(plan_id);
+}
+
+// ── x21gg review 2119-7: a late push of retry A must not replace retry B ────
+
+fn failure_progress(item: &str) -> ItemProgressEvent {
+    ItemProgressEvent::terminal(
+        item.to_owned(),
+        "applying",
+        "failed",
+        Some(PlanItemFailure {
+            code: FailureCode::PermissionDenied,
+            message: "denied".into(),
+            recoverable: true,
+        }),
+        None,
+    )
+}
+
+/// Review 2119-7: Retry A is held after its commit, before its push. The queue
+/// is rebuilt from the database, the drain claims A, A fails, and Retry B is
+/// queued. A's late push must not replace B: the drain drops A and starts B.
+#[tokio::test]
+async fn a_late_push_of_retry_a_never_replaces_retry_b() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r7-b1";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryQueued);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let retry_a = tokio::spawn(async move { retry_plan_item(&pool, "p-r7-b1", &id).await });
+    hold.wait_held().await;
+    hold.disarm();
+
+    // Rebuild the queue from the database, as resume does.
+    let queue = run_retry_queue(plan_id);
+    for (id, queued) in apply_repo::list_queued_retries(db.pool(), plan_id).await.unwrap() {
+        assert!(queue.push_queued(&id, &queued));
+    }
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    let drained = queue.drain_queued();
+    assert_eq!(drained.len(), 1, "A is rebuilt from the database");
+    assert_eq!(
+        callbacks.on_retry_start(&drained[0].0, drained[0].1.as_deref()).await,
+        Ok(fs_executor::ItemStart::Started),
+        "the drain claims A"
+    );
+    callbacks.on_item_progress(failure_progress(&item)).await;
+    callbacks.flush().await.unwrap();
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("retry B is queued");
+
+    hold.release();
+    retry_a.await.unwrap().expect("retry A was accepted");
+
+    let mut started = 0;
+    for (id, queued) in queue.drain_queued() {
+        if callbacks.on_retry_start(&id, queued.as_deref()).await
+            == Ok(fs_executor::ItemStart::Started)
+        {
+            started += 1;
+        }
+    }
+    assert_eq!(started, 1, "B starts once; A's late push dropped nothing");
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "applying");
+    assert!(queue.close_if_empty());
     active_runs().remove(plan_id);
 }

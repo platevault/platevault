@@ -135,8 +135,19 @@ async fn drive_plan<C: ExecutorCallbacks>(
     // Close the queue jointly with a final drain. A retry pushed at any point
     // before the close is executed here; one arriving after is refused at
     // `push`. There is no interval in which an accepted retry has no executor
-    // (astro-plan-ts1z windows b and c).
+    // (astro-plan-ts1z windows b and c). Before each close, a retry the
+    // database still records as queued is re-queued from it, each
+    // `(item, event)` pair at most once, so the loop ends (review 2119-7).
+    let mut requeued: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     loop {
+        for (item_id, queued) in callbacks.queued_retries().await {
+            if item_by_id.contains_key(item_id.as_str())
+                && requeued.insert((item_id.clone(), queued.clone()))
+            {
+                let _ = retry_queue.push_queued(&item_id, &queued);
+            }
+        }
         if retry_queue.close_if_empty() {
             break;
         }

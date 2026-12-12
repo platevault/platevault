@@ -242,6 +242,14 @@ pub(super) mod test_hook {
         pub(in crate::plan_apply) fn release(&self) {
             self.hold.release.add_permits(1);
         }
+
+        /// Stop holding new arrivals; a caller already held stays held until
+        /// `release`.
+        pub(in crate::plan_apply) fn disarm(&self) {
+            if let Some(map) = HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                map.remove(&self.key);
+            }
+        }
     }
 
     impl Drop for HoldOwner {
