@@ -1480,3 +1480,20 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })
+
+describe("Sessions list: verified duplicates (LIB-FR-22)", () => {
+  it("shows each session's verified duplicate copies and bytes, and a dash when it has none", async () => {
+    const base = librarySession().detail.summary
+    const other = { ...base, session: { ...base.session, id: "22222222-2222-2222-2222-222222222222", key: "capture-v1|type=light|night=2026-09-13@date-loc-noon|filter=OIII|exposure_s=300" } }
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [{ ...base, duplicateCopies: 3, duplicateBytes: 4_200_000 }, { ...other, duplicateCopies: 0, duplicateBytes: 0 }]
+      return emptyHome(command)
+    })
+    renderAt("/sessions")
+    const rows = await screen.findAllByRole("rowheader")
+    const texts = rows.map((r) => (r.closest("tr") as HTMLElement).textContent ?? "")
+    expect(texts.some((t) => t.includes("3 verified duplicate copies · 4.2 MB"))).toBe(true)
+    expect(screen.getByRole("columnheader", { name: "Duplicates" })).toBeInTheDocument()
+    expect(texts.filter((t) => t.includes("verified duplicate"))).toHaveLength(1)
+  })
+})

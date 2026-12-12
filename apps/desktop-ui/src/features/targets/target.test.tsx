@@ -610,11 +610,12 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         "s-mix": [{ subjectId: "rig-esp", state: "suggested" }],
       }
       const FRAMES: Record<string, number> = { "s-ha": 6, "s-ha-2": 7, "s-mix": 9 }
+      const DUPLICATES: Record<string, [number, number]> = { "s-ha": [2, 3_000_000], "s-ha-2": [1, 1_500_000], "s-mix": [0, 0] }
       const withRig = (args: Record<string, unknown>) => {
         const read = librarySession(args) as ReturnType<typeof librarySession>
         const id = String(args.sessionId ?? args.id)
         const associations = (RIGS[id] ?? []).map((a) => ({ kind: "equipment", ...a }))
-        return { ...read, detail: { ...read.detail, summary: { ...read.detail.summary, captureCount: FRAMES[id] }, associations } }
+        return { ...read, detail: { ...read.detail, summary: { ...read.detail.summary, captureCount: FRAMES[id], duplicateCopies: DUPLICATES[id]![0], duplicateBytes: DUPLICATES[id]![1] }, associations } }
       }
       const equipment = ["rig-red", "rig-esp"].map((id) => ({ id, name: id === "rig-red" ? "RedCat" : "Esprit", state: "confirmed" }))
       host({
@@ -628,10 +629,10 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const table = await within(box).findByRole("table", { name: m.nav_sessions() })
       const rowOf = (date: string) => within(table).getByText(formatNight(date, true)).closest("tr") as HTMLElement
       const cells = (date: string) => within(rowOf(date)).getAllByRole("cell").map((c) => c.textContent)
-      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "RedCat", "6"]))
-      expect(cells("2026-09-18")).toEqual(["Ha", "Esprit", "7"])
+      await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "RedCat", "6", "2 verified duplicate copies · 3.0 MB"]))
+      expect(cells("2026-09-18")).toEqual(["Ha", "Esprit", "7", "1 verified duplicate copy · 1.5 MB"])
       // A suggested rig is not a confirmed one: left unnamed.
-      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "–", "9"])
+      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "–", "9", "–"])
       expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)
       expect(within(table).getAllByRole("row")).toHaveLength(4)
     },

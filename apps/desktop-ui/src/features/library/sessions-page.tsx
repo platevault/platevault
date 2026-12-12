@@ -25,7 +25,7 @@ import { EmptyState } from "@/components/app/feedback"
 import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount, formatExposure, formatNight } from "@/lib/format"
+import { formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
@@ -78,6 +78,11 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
 
 type Search = { filter?: string; issues?: string; q?: string; group?: string }
 
+/** LIB-FR-22: verified duplicate copies and their bytes; "–" when the session has none. */
+function duplicatesLabel(m: Messages, s: Pick<SessionSummary, "duplicateCopies" | "duplicateBytes">): string {
+  return s.duplicateCopies > 0 ? m.sessions_duplicates_cell({ count: s.duplicateCopies, size: formatBytes(s.duplicateBytes) }) : "–"
+}
+
 export function SessionsPage() {
   const m = useMessages()
   const follow = useFollowLink()
@@ -125,6 +130,7 @@ export function SessionsPage() {
     { id: "filter", header: m.run_field_filter(), sortValue: (s) => keyParts(s.session.key).filter, cell: (s) => keyParts(s.session.key).filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (s) => keyParts(s.session.key).exposure, cell: (s) => (keyParts(s.session.key).exposure !== null ? formatExposure(keyParts(s.session.key).exposure!) : "–") },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (s) => s.captureCount, cell: (s) => formatCount(s.captureCount) },
+    { id: "duplicates", header: m.sessions_column_duplicates(), align: "right", sortValue: (s) => s.duplicateCopies, cell: (s) => duplicatesLabel(m, s) },
     {
       id: "availability",
       header: m.session_column_availability(),

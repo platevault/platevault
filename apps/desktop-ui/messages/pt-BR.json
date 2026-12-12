@@ -886,6 +886,23 @@
   "sessions_column_rig": "Setup",
   "sessions_rig_needs_review": "Setup precisa de revisão",
   "sessions_column_frames": "Frames",
+  "sessions_column_duplicates": "Duplicatas",
+  "sessions_duplicates_cell": [
+    {
+      "declarations": [
+        "input count",
+        "input size",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} cópia duplicada verificada · {size}",
+        "countPlural=*": "{count} cópias duplicadas verificadas · {size}"
+      }
+    }
+  ],
   "sessions_no_project": "Sem Projeto",
   "sessions_light_count": [
     {
