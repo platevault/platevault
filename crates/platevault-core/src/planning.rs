@@ -300,6 +300,7 @@ pub fn night_sky(
         moon: NightMoon {
             illumination: moon_illumination(middle),
             phase: moon_phase(middle),
+            age_days: moon_phase_angle(middle).degrees() / 180.0 * HALF_SYNODIC_DAYS,
             rise_utc: rise.map(whole_second),
             set_utc: set.map(whole_second),
         },
