@@ -61,6 +61,28 @@ pub async fn calibration_reassign(
         .map_err(fail(Some(session_id)))
 }
 
+/// Remove the session's `kind` pin outright at the calibration generation the
+/// user saw: the kind returns to no input assigned (J11 S6). No file changes.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `Conflict` (with successors for a
+/// superseded session) for another generation than `expected_generation`;
+/// `InvalidInput` when the kind is not pinned or the session is in a Project.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_unassign(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    kind: InputKind,
+    expected_generation: Revision,
+) -> Reply<SessionCalibration> {
+    library
+        .catalog()
+        .unassign_calibration(session_id, kind, expected_generation)
+        .await
+        .map_err(fail(Some(session_id)))
+}
+
 /// Confirm the session's `kind` suggestion at the calibration generation the
 /// user saw: it is pinned as the user confirmed it.
 ///

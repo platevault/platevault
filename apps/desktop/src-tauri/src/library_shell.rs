@@ -271,6 +271,7 @@ macro_rules! library_commands {
             crate::commands::calibration_inputs::calibration_custody_facts,
             crate::commands::session_calibration::calibration_needs,
             crate::commands::session_calibration::calibration_reassign,
+            crate::commands::session_calibration::calibration_unassign,
             crate::commands::session_calibration::calibration_confirm,
             crate::commands::session_calibration::calibration_decline,
             crate::commands::session_calibration::calibration_hide_master,

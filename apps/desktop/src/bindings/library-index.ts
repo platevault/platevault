@@ -1274,6 +1274,16 @@ export const commands = {
 	 */
 	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration })),
 	/**
+	 *  Remove the session's `kind` pin outright at the calibration generation the
+	 *  user saw: the kind returns to no input assigned (J11 S6). No file changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
+	 *  superseded session) for another generation than `expected_generation`;
+	 *  `InvalidInput` when the kind is not pinned or the session is in a Project.
+	 */
+	calibrationUnassign: (sessionId: string, kind: InputKind, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_unassign", { sessionId, kind, expectedGeneration })),
+	/**
 	 *  Confirm the session's `kind` suggestion at the calibration generation the
 	 *  user saw: it is pinned as the user confirmed it.
 	 * 

@@ -2118,6 +2118,7 @@
   "calibration_no_masters": "Nenhum master",
   "calibration_assign_to_session": "Atribuir à sessão",
   "calibration_assign": "Atribuir",
+  "calibration_unassign": "Remover",
   "calibration_current": "Atual",
   "calibration_none_assigned": "Nenhum",
   "calibration_column_kind": "Tipo",

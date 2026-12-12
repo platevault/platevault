@@ -1974,6 +1974,7 @@
   "calibration_no_masters": "No masters",
   "calibration_assign_to_session": "Assign to session",
   "calibration_assign": "Assign",
+  "calibration_unassign": "Remove",
   "calibration_current": "Current",
   "calibration_none_assigned": "None",
   "calibration_column_kind": "Kind",

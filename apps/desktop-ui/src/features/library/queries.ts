@@ -32,7 +32,28 @@ export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) 
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 /** The adopted masters the Calibration page lists, every kind (`?master=` opens one); hidden masters stay out. */
-export const mastersQuery = () => libraryQuery("calibrationListInputs", null, "master", null, false, 0, SESSION_PAGE)
+export const mastersPageQuery = (offset: number) => libraryQuery("calibrationListInputs", null, "master", null, false, offset, SESSION_PAGE)
+
+/** Every row of a paged read: pages of `SESSION_PAGE` until one comes back short. */
+export async function readAllPages<T>(page: (offset: number) => Promise<T[]>): Promise<T[]> {
+  const all: T[] = []
+  for (;;) {
+    const rows = await page(all.length)
+    all.push(...rows)
+    if (rows.length < SESSION_PAGE) return all
+  }
+}
+
+/** Every light session, all pages; its key sits under `libraryListSessions`, so a library write refreshes it. */
+export const allSessionsQuery = (client: QueryClient) => ({
+  queryKey: ["library", "libraryListSessions", "all-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...sessionsPageQuery(null, offset), staleTime: 0 })),
+})
+/** Every adopted master, all pages; under `calibrationListInputs`, so a library write refreshes it. */
+export const allMastersQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...mastersPageQuery(offset), staleTime: 0 })),
+})
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
 export const devicesQuery = () => libraryQuery("importDevicesList")

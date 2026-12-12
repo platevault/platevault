@@ -388,6 +388,50 @@ impl Catalog {
         Ok(reassigned)
     }
 
+    /// Remove a kind's pin outright (J11 S6): the kind returns to no input
+    /// assigned and the session needs calibration again. No file is touched.
+    /// Refused for a session in a Project, which keeps only settled sessions
+    /// (PRJ-FR-09): reassign it there instead.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown session; `Conflict` (with successors for a
+    /// superseded session) for a generation other than `expected`;
+    /// `InvalidInput` when the kind is not pinned, or the session is in a
+    /// Project (the Projects are named).
+    pub async fn unassign_calibration(
+        &self,
+        session_id: Uuid,
+        kind: InputKind,
+        expected: Revision,
+    ) -> Result<SessionCalibration> {
+        let unassigned = write_txn!(self, |conn| {
+            let calibration = require_generation(conn, session_id, expected).await?;
+            if !matches!(calibration.kind(kind), PinState::Pinned { .. }) {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} has no {} pin to remove",
+                    kind.as_str()
+                )));
+            }
+            let projects: Vec<String> = sqlx::query_scalar(
+                "SELECT p.name FROM projects p JOIN project_sessions ps ON ps.project_id = p.id \
+                 WHERE ps.session_id = ?1 ORDER BY p.name, p.id",
+            )
+            .bind(session_id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+            if !projects.is_empty() {
+                return Err(LibraryError::InvalidInput(format!(
+                    "session {session_id} is in the Project(s) {}; reassign its {} instead",
+                    projects.join(", "),
+                    kind.as_str()
+                )));
+            }
+            write_kind(conn, session_id, kind, &PinState::Unresolved, &now()?).await?;
+            read_calibration(conn, session_id).await?
+        });
+        Ok(unassigned)
+    }
+
     /// The calibration changes the sessions of an open Project have since
     /// its installed View was applied (VSEL-FR-12, LIB-FR-25): computed on
     /// read from the installed basis and the sessions' current calibration,

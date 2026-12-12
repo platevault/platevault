@@ -50,28 +50,41 @@ afterEach(() => {
   clearMocks()
 })
 
-function open(calls: Record<string, unknown>[]) {
+interface World {
+  sessions?: unknown[]
+  masters?: unknown[]
+  admission?: (sessionId: string) => unknown
+}
+
+const intake = (dark: unknown) => ({ calibration: { sessionId: SESSION, generation: 7, matchingPending: false, dark, flat: { state: "unresolved" }, bias: { state: "unresolved" } } })
+
+function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibration?master=m-new") {
+  const masters = world.masters ?? [master("m-old", "old-dark.fits", "dark"), master("m-new", "right-dark.fits", "dark")]
+  const sessions = world.sessions ?? [summary]
   mockIPC((command, args) => {
     const fields = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return fields.handler
-    if (command === "calibration_list_inputs") return [master("m-old", "old-dark.fits", "dark"), master("m-new", "right-dark.fits", "dark")]
-    if (command === "library_list_sessions") return [summary]
-    if (command === "pix_session_intake") return { calibration: { sessionId: SESSION, generation: 7, matchingPending: false, dark: pinned("m-old"), flat: { state: "unresolved" }, bias: { state: "unresolved" } } }
-    if (command === "calibration_reassign") {
-      calls.push(fields)
+    const page = (rows: unknown[]) => rows.slice(fields.offset as number, (fields.offset as number) + (fields.limit as number))
+    if (command === "calibration_list_inputs") return page(masters)
+    if (command === "library_list_sessions") return page(sessions)
+    if (command === "pix_session_intake") return world.admission ? world.admission(fields.sessionId as string) : intake(pinned("m-old"))
+    if (command === "calibration_reassign" || command === "calibration_unassign") {
+      calls.push({ command, ...fields })
       return {}
     }
     return null
   })
   const root = createRootRoute()
   const route = createRoute({ getParentRoute: () => root, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch("/calibration") })
-  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ["/calibration?master=m-new"] }) })
+  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [at] }) })
   render(
     <QueryClientProvider client={createQueryClient()}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
 }
+
+const sessionAt = (i: number) => ({ ...summary, session: { ...summary.session, id: `s-${i}`, key: `night=2026-10-01|filter=F${i}|exposure_s=300` } })
 
 describe("Calibration masters", () => {
   it("opens the right master's detail and assigns it over the session's current master", async () => {
@@ -85,4 +98,38 @@ describe("Calibration masters", () => {
     await waitFor(() => expect(calls).toHaveLength(1))
     expect(calls[0]).toMatchObject({ sessionId: SESSION, kind: "dark", input: { form: "master", masterId: "m-new", revision: 2 }, expectedGeneration: 7 })
   })
+
+  it("names a suggestion as a suggestion, not as the session's master", async () => {
+    open([], { admission: () => intake({ state: "suggested", target: pinned("m-old").target }) })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    const row = await within(panel).findByRole("row", { name: /OIII/ })
+    await waitFor(() => expect(within(row).getByText("old-dark.fits (needs confirming)")).toBeInTheDocument())
+  })
+
+  it("shows a failed admission read as an error, not as None", async () => {
+    open([], { admission: () => Promise.reject({ code: "persistence_failure", message: "catalog unreadable" }) })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    const row = await within(panel).findByRole("row", { name: /OIII/ })
+    await waitFor(() => expect(within(row).getByText(/couldn't/)).toBeInTheDocument())
+    expect(within(row).queryByRole("button", { name: "Assign" })).not.toBeInTheDocument()
+    expect(within(row).queryByText("None")).not.toBeInTheDocument()
+  })
+
+  it("removes the session's pin of the open master", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, {}, "/calibration?master=m-old")
+    const panel = await screen.findByRole("complementary", { name: "old-dark.fits" })
+    const row = await within(panel).findByRole("row", { name: /OIII/ })
+    await userEvent.click(await within(row).findByRole("button", { name: "Remove" }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toMatchObject({ command: "calibration_unassign", sessionId: SESSION, kind: "dark", expectedGeneration: 7 })
+  })
+
+  it("lists the sessions and masters past the first page", async () => {
+    const sessions = Array.from({ length: 501 }, (_, i) => sessionAt(i))
+    const masters = [...Array.from({ length: 500 }, (_, i) => master(`m-${i}`, `dark-${i}.fits`, "dark")), master("m-new", "right-dark.fits", "dark")]
+    open([], { sessions, masters, admission: (id) => intake(id === "s-500" ? pinned("m-new") : { state: "unresolved" }) })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" }, { timeout: 10000 })
+    await waitFor(() => expect(within(panel).getByText("Used by").parentElement?.textContent).toMatch(/F500/), { timeout: 10000 })
+  }, 30000)
 })

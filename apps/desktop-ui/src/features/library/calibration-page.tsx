@@ -7,9 +7,15 @@
  * calibration generation, and the replaced pin leaves that session. A hard
  * mismatch is refused by the library with its reason.
  *
- * `?master=` opens one master. shortcut: the assignment list reads each
- * listed session's admission (one read per session, at most SESSION_PAGE),
- * since the library has no "used by" read; move it behind one when it does.
+ * Remove clears a pin outright (`calibration_unassign`): the kind returns to
+ * no input assigned. The Current column names a pin only; a suggestion, a
+ * No, a wait and a failed read each read as themselves.
+ *
+ * `?master=` opens one master. Masters and sessions are read page by page
+ * until a short page, so a library past one page is listed whole. shortcut:
+ * the assignment list reads each session's admission (one read per
+ * session), since the library has no "used by" read; move it behind one
+ * when it does.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
@@ -28,7 +34,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
-import { admissionQuery, homeWrite, mastersQuery, sessionsQuery } from "./queries"
+import { admissionQuery, allMastersQuery, allSessionsQuery, homeWrite } from "./queries"
 
 type Master = CalibrationInputSummary_Serialize
 
@@ -53,7 +59,8 @@ export function CalibrationPage() {
   const m = useMessages()
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as { master?: string }
-  const masters = useQuery(mastersQuery())
+  const client = useQueryClient()
+  const masters = useQuery(allMastersQuery(client))
   const [query, setQuery] = useState("")
   const all = (masters.data ?? []).filter((row) => row.input.form === "master")
   const rows = all.filter((row) => masterName(row).toLowerCase().includes(query.trim().toLowerCase()))
@@ -103,26 +110,51 @@ interface SessionRow {
   id: string
   label: string
   admission: SessionAdmission_Serialize | undefined
+  readError: unknown
+}
+
+function noKind(m: Messages, kind: InputKind): string {
+  return kind === "dark" ? m.calibration_no_darks() : kind === "flat" ? m.calibration_no_flats() : m.calibration_no_bias()
 }
 
 function MasterDetail({ master, names }: { master: Master; names: ReadonlyMap<string, string> }) {
   const m = useMessages()
   const client = useQueryClient()
   const id = masterId(master)
-  const sessions = useQuery(sessionsQuery(null))
+  const sessions = useQuery(allSessionsQuery(client))
   const admissions = useQueries({ queries: (sessions.data ?? []).map((s) => admissionQuery(s.session.id)) })
-  const rows: SessionRow[] = (sessions.data ?? []).map((s, i) => ({ id: s.session.id, label: sessionLabel(m, s.session), admission: admissions[i]?.data }))
+  const rows: SessionRow[] = (sessions.data ?? []).map((s, i) => ({ id: s.session.id, label: sessionLabel(m, s.session), admission: admissions[i]?.data, readError: admissions[i]?.error }))
   const pinOf = (row: SessionRow) => row.admission?.calibration[master.kind]
-  const target = (row: SessionRow) => pinOf(row)?.target?.input
-  const usedBy = rows.filter((row) => pinOf(row)?.state === "pinned" && (target(row) as { masterId?: string } | undefined)?.masterId === id)
+  const source = (input: { form: string; masterId?: string }) => (input.form === "master" ? (names.get(input.masterId ?? "") ?? m.calibration_master()) : m.calibration_raw_set())
+  const usesThis = (row: SessionRow) => {
+    const pin = pinOf(row)
+    return pin?.state === "pinned" && pin.target.input.form === "master" && pin.target.input.masterId === id
+  }
+  const usedBy = rows.filter(usesThis)
   const current = (row: SessionRow): string => {
-    const input = target(row)
-    if (!input) return m.calibration_none_assigned()
-    return input.form === "master" ? (names.get(input.masterId) ?? m.calibration_master()) : m.calibration_raw_set()
+    if (row.readError) return readError(m, row.readError)
+    const pin = pinOf(row)
+    if (!pin) return "–"
+    switch (pin.state) {
+      case "pinned":
+        return source(pin.target.input)
+      case "suggested":
+        return m.calibration_choices_offer_suggested({ source: source(pin.target.input) })
+      case "declined":
+        return noKind(m, master.kind)
+      case "unresolved":
+        return row.admission?.calibration.matchingPending ? m.calibration_choice_waiting() : m.calibration_none_assigned()
+    }
   }
   const assign = (row: SessionRow): Action | null => {
     const admission = row.admission
     if (!admission || master.input.form !== "master") return null
+    if (usesThis(row))
+      return {
+        id: `unassign-${row.id}`,
+        label: m.calibration_unassign(),
+        run: () => homeWrite(client, () => library.calibrationUnassign(row.id, master.kind, admission.calibration.generation)),
+      }
     const input = master.input
     return {
       id: `assign-${row.id}`,

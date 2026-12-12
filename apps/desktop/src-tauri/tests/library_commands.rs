@@ -111,6 +111,7 @@ impl Shell {
                 desktop_shell::commands::frame_review::pix_reopen_review,
                 desktop_shell::commands::session_calibration::calibration_needs,
                 desktop_shell::commands::session_calibration::calibration_reassign,
+                desktop_shell::commands::session_calibration::calibration_unassign,
                 desktop_shell::commands::session_calibration::calibration_confirm,
                 desktop_shell::commands::session_calibration::calibration_decline,
                 desktop_shell::commands::session_calibration::calibration_hide_master,
@@ -554,6 +555,12 @@ fn calibration_family_lists_the_queue_and_takes_reassign_arguments() {
             "input": { "form": "master", "masterId": Uuid::new_v4(), "revision": 1 },
             "expectedGeneration": 1,
         }),
+        NOT_FOUND,
+        session,
+    );
+    shell.refuses(
+        "calibration_unassign",
+        &json!({ "sessionId": session, "kind": "dark", "expectedGeneration": 1 }),
         NOT_FOUND,
         session,
     );
