@@ -1361,6 +1361,12 @@ pub struct Session {
     /// The framing the session was split by at intake; `None` without pointing.
     #[serde(default)]
     pub framing: Option<SessionFraming>,
+    /// The user's name for the session (LIB-FR-28); `None` reads as the derived label.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The user's notes; `None` is no notes.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
