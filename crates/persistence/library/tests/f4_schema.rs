@@ -472,6 +472,48 @@ async fn a_pinned_flat_on_an_offline_drive_is_named_offline() {
     assert_eq!(admission.offline, vec![InputKind::Flat]);
 }
 
+/// Health and offline come from one observation of each pin: while a scan
+/// flips the pinned flat between offline and missing, admission reads either
+/// Offline or Missing, never an intact pin that is not offline (Pinned).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_and_offline_are_one_observation_of_the_pin() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let mut writer = raw(&f4.world.fx.db).await;
+    let location = flats.id.to_string();
+    ok(
+        &mut writer,
+        "UPDATE assets SET availability = 'offline' WHERE location_id = ?1",
+        &[&location],
+    )
+    .await;
+    let flips = tokio::spawn(async move {
+        for _ in 0..400 {
+            ok(
+                &mut writer,
+                "UPDATE assets SET availability = CASE availability \
+                 WHEN 'offline' THEN 'missing' ELSE 'offline' END WHERE location_id = ?1",
+                &[&location],
+            )
+            .await;
+            tokio::task::yield_now().await;
+        }
+    });
+    let catalog = &f4.world.catalog;
+    while !flips.is_finished() {
+        let admission = catalog.session_admission(session).await.unwrap();
+        assert!(
+            admission.health.flat != PinHealth::Intact || admission.offline == [InputKind::Flat],
+            "an intact flat that is not offline reads Pinned: {:?} {:?}",
+            admission.health.flat,
+            admission.offline
+        );
+    }
+    flips.await.unwrap();
+}
+
 /// D-W113, LIB-FR-23: a settled session whose pinned flat changed or went
 /// missing still joins, through the contract function and in SQL; Apply,
 /// not admission, waits for the pin.

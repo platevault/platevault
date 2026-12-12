@@ -17,7 +17,7 @@ use platevault_model::{
     SessionCalibration, SessionIntake,
 };
 use sqlx::sqlite::SqliteConnection;
-use sqlx::Row;
+use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::{
@@ -36,7 +36,10 @@ impl Catalog {
     /// record.
     pub async fn session_admission(&self, session_id: Uuid) -> Result<SessionAdmission> {
         let mut conn = self.reader().await?;
-        read_admission(&mut conn, session_id).await
+        let mut snapshot = conn.begin().await?;
+        let admission = read_admission(&mut snapshot, session_id).await?;
+        snapshot.rollback().await?;
+        Ok(admission)
     }
 
     /// The full admission rule for adding `session_id` to `group_id` of
@@ -71,8 +74,7 @@ pub async fn read_admission(
 ) -> Result<SessionAdmission> {
     let intake = read_intake(conn, session_id).await?;
     let calibration = read_calibration(conn, session_id).await?;
-    let health = calibration::read_health(conn, &calibration).await?;
-    let offline = calibration::read_offline(conn, &calibration).await?;
+    let (health, offline) = calibration::read_observations(conn, &calibration).await?;
     let blockers = session_blockers(&intake, &calibration);
     Ok(SessionAdmission { intake, calibration, health, offline, blockers })
 }
