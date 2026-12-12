@@ -1655,6 +1655,8 @@
   ],
   "plan_show_all": "Show all",
   "plan_dark": "Dark",
+  "plan_criteria": "Criteria",
+  "plan_criteria_reset": "Use library default",
   "plan_dark_none": "none",
   "targets_browse_catalogues": "Browse catalogues",
   "tonight_night": "Night",

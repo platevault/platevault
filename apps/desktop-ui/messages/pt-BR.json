@@ -1783,6 +1783,8 @@
   ],
   "plan_show_all": "Mostrar tudo",
   "plan_dark": "Escuro",
+  "plan_criteria": "Critérios",
+  "plan_criteria_reset": "Usar padrão da biblioteca",
   "plan_dark_none": "nenhum",
   "targets_browse_catalogues": "Explorar catálogos",
   "tonight_night": "Noite",
