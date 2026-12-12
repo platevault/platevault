@@ -38,7 +38,7 @@ import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { startApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
-import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, pendingGroupName, sourceText } from "./apply-words"
+import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, sourceText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { modeText, pathText } from "./words"
 
@@ -395,26 +395,6 @@ function ChangesSection({ review, first, plan, onRefresh }: { review: ChangeRevi
       <BoxTable label={m.dialog_changes()} rows={shown} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => r.change} />
     </Section>
   )
-}
-
-/** A corrected capture field by its library name; an unknown one shows as the library names it. */
-function fieldText(m: Messages, field: string): string {
-  const label: Record<string, () => string> = {
-    object: m.run_field_target,
-    telescope: m.session_telescope,
-    camera: m.session_camera,
-    focalLengthMm: m.run_field_focal_length,
-    filter: m.run_field_filter,
-    exposureSeconds: m.run_field_exposure,
-    gain: m.session_field_gain,
-    offset: m.session_field_offset,
-    setTemperatureC: m.domain_token_set_temp,
-    equipment: m.run_field_equipment,
-    imageType: m.session_frame_type,
-    binningX: m.apply_field_binning_x,
-    binningY: m.apply_field_binning_y,
-  }
-  return label[field]?.() ?? field
 }
 
 /**
