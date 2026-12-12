@@ -1742,6 +1742,7 @@
   ],
   "targets_add_to_plan": "Adicionar ao Plano",
   "targets_remove_from_plan": "Remover do Plano",
+  "target_why_guidance": "Por que esta orientação",
   "target_no_open_project": "Nenhum Projeto aberto",
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
   "target_select_session": "Selecione uma sessão",

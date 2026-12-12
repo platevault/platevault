@@ -32,13 +32,14 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { CalendarArrowDown, CalendarClock, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
+import { CalendarArrowDown, Crosshair, FolderInput, FolderPlus, Star } from "lucide-react"
 import { useState } from "react"
 import {
   failureOf,
   type AngularSize,
   type DarknessWindow_Serialize,
   type GoalGap,
+  type MoonAvoidance,
   type NightMoon_Serialize,
   type NightPlan_Serialize,
   type NoWindowReason,
@@ -66,10 +67,11 @@ import { libraryQuery } from "@/api/query"
 import { keyParts, useSessionSummaries } from "@/components/domain/session-label"
 import { formatCount, formatDec, formatDegrees, formatHours, formatList, formatNight, formatRa, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { WhyGuidance } from "@/components/domain/why-guidance"
 import { AddToProjectDialog, openProjects, openProjectsQuery } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageSessions } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { favouriteAction, planAction as planActionFor, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
@@ -154,8 +156,9 @@ function TargetBody({
     run: () => setDialog("export"),
     unavailable: keys.length === 0 ? { action: m.actions_blocked({ action: m.plan_export_calendar() }), reason: m.plan_nothing_upcoming(), blockers: [] } : undefined,
   }
-  // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-  const planAction: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
+  const plan = useQuery(libraryQueryWhen("planningPlan", basis ? [basis.night] : null))
+  const planAction = planActionFor(m, client, target.id, basis?.night ?? null, plan)
+  const settings = useQuery(libraryQueryWhen("workflowSettingsGet", []))
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",
@@ -178,7 +181,7 @@ function TargetBody({
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 
   const sections: DetailSection[] = [
-    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades)} /> },
+    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, settings.data?.settings.moonAvoidance ?? null)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
     goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
@@ -245,6 +248,7 @@ function tonightItems(
   moon: NightMoon_Serialize | null,
   darkness: DarknessWindow_Serialize | null,
   grades: ReturnType<typeof goalGradesFor> | null,
+  curves: MoonAvoidance | null,
 ): KeyValueItem[] {
   const unknown = <Unknown reason={row.unknownReason} />
   const items: KeyValueItem[] = [
@@ -261,6 +265,7 @@ function tonightItems(
           <>
             <GradeBadges grades={bandGrades(row.bands)} wrap />
             {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
+            {curves ? <> <WhyGuidance m={m} bands={row.bands.map((b) => b.band)} curves={curves} /></> : null}
           </>
         ),
     },

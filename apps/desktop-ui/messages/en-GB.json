@@ -1616,6 +1616,7 @@
   ],
   "targets_add_to_plan": "Add to Plan",
   "targets_remove_from_plan": "Remove from Plan",
+  "target_why_guidance": "Why this guidance",
   "target_no_open_project": "No open Project",
   "target_no_available_session": "No session is available: every copy is offline",
   "target_select_session": "Select a session",

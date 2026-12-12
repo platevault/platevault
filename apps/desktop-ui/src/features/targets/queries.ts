@@ -71,6 +71,7 @@ const TARGET_READS: readonly LibraryCommand[] = [
   "planningTargetGaps",
   "planningTonight",
   "planningCalendar",
+  "planningPlan",
   "planningReminderStatus",
   "planningReviewReminders",
   "planningReviewPlanCalendarExport",
