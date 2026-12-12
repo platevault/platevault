@@ -96,6 +96,7 @@ impl Catalog {
         R: CalibrationRules + ?Sized,
         P: SourceProbe,
     {
+        let probe = self.verify_adopted_masters(probe).await?;
         let work = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
@@ -106,6 +107,53 @@ impl Catalog {
         let digests = hash_frames(work, probe).await?;
         let matched = write_txn!(self, |conn| reconcile(conn, rules, &digests).await?);
         Ok(matched)
+    }
+
+    /// Rehash each adopted master's indexed library copy against the
+    /// observation the catalog records, outside the writer, and record the
+    /// digest it holds now (CAL-FR-08, CAL-AC-10). A copy replaced in place
+    /// with its size and mtime kept reads its new digest, so the master lists
+    /// drifted and matching neither pins nor suggests it. When the bytes
+    /// return to the adoption digest the master matches again with no new
+    /// adoption, and the sessions still waiting are matched again. A copy
+    /// that can't be read, or whose identity changed while hashed, keeps the
+    /// digest it had. Returns `probe` for the reads that follow.
+    ///
+    /// shortcut: every Available copy is hashed on each call, which stays
+    /// cheap while a library holds few masters; upgrade to a last-verified
+    /// window if masters grow into the hundreds.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable or corrupt catalog.
+    pub async fn verify_adopted_masters<P: SourceProbe>(&self, probe: P) -> Result<P> {
+        let work = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let work = master_copy_work(&mut snapshot).await?;
+            snapshot.rollback().await?;
+            work
+        };
+        if work.is_empty() {
+            return Ok(probe);
+        }
+        let (hashed, probe) = blocking(move || {
+            let mut hashed = Vec::with_capacity(work.len());
+            for (adopted, frame, revision) in work {
+                let FrameWork { asset_id, root, relative, fingerprint } = frame;
+                if let Ok(sha256) = hash_recorded(&root, &relative, &fingerprint, &probe) {
+                    hashed.push((asset_id, revision, fingerprint, sha256, adopted));
+                }
+            }
+            Ok((hashed, probe))
+        })
+        .await?;
+        for (asset_id, revision, fingerprint, sha256, adopted) in hashed {
+            write_txn!(self, |conn| {
+                record_master_digest(conn, asset_id, revision, &fingerprint, sha256, &adopted)
+                    .await?;
+            });
+        }
+        Ok(probe)
     }
 
     /// Hash each file the sessions in `sessions` pin whose observation
@@ -1077,6 +1125,77 @@ async fn record_drift_digest(
         .bind(asset_id.to_string())
         .execute(&mut *conn)
         .await?;
+    Ok(())
+}
+
+/// Each adopted master's Available library copy in an Active location, with
+/// the master's adoption digest and the observation revision it was read at.
+async fn master_copy_work(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<(String, FrameWork, Revision)>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT m.content_sha256, a.id FROM adopted_masters m \
+         JOIN assets a ON a.location_id = m.location_id AND a.path_key = m.path_key \
+         JOIN locations l ON l.id = m.location_id \
+         WHERE a.availability = 'available' AND l.lifecycle = 'active' ORDER BY m.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut work = Vec::with_capacity(rows.len());
+    for (adopted, asset_id) in rows {
+        let ids = BTreeSet::from([parse_uuid(&asset_id)?]);
+        let Some(asset) = load_assets(conn, &ids).await?.into_iter().next() else { continue };
+        let location = load_location(conn, asset.location_id).await?;
+        let revision = asset.observation_revision;
+        work.push((
+            adopted,
+            FrameWork {
+                asset_id: asset.id,
+                relative: asset.relative_path.relative_path()?,
+                root: SourceRoot::new(location)?,
+                fingerprint: asset.fingerprint,
+            },
+            revision,
+        ));
+    }
+    Ok(work)
+}
+
+/// Record `sha256`, hashed from the observation `hashed` at `revision`, on
+/// the adopted master copy `asset_id` when it differs from the digest the
+/// asset carries, unless a scan observed it again since. Bytes back at the
+/// `adopted` digest match the master again: waiting sessions are marked for
+/// matching (CAL-AC-10).
+async fn record_master_digest(
+    conn: &mut SqliteConnection,
+    asset_id: Uuid,
+    revision: Revision,
+    hashed: &ObservationFingerprint,
+    sha256: String,
+    adopted: &str,
+) -> Result<()> {
+    let Some(asset) = load_assets(conn, &BTreeSet::from([asset_id])).await?.into_iter().next()
+    else {
+        return Ok(());
+    };
+    if asset.observation_revision != revision
+        || !fingerprint_matches(&asset.fingerprint, hashed)
+        || asset.fingerprint.content_sha256.as_deref() == Some(sha256.as_str())
+    {
+        return Ok(());
+    }
+    let restored = sha256 == adopted;
+    let mut fingerprint = asset.fingerprint;
+    fingerprint.content_sha256 = Some(sha256);
+    sqlx::query("UPDATE assets SET fingerprint = ?1, last_verified_at = ?2 WHERE id = ?3")
+        .bind(to_json(&fingerprint)?)
+        .bind(now()?)
+        .bind(asset_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    if restored {
+        calibration_arrived(conn).await?;
+    }
     Ok(())
 }
 

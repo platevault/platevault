@@ -35,6 +35,13 @@ const CURRENT_ASSETS: &str = "SELECT a.id, a.session_id FROM live_assets a \
     JOIN locations l ON l.id = a.location_id JOIN sessions s ON s.id = a.session_id \
     WHERE s.superseded_by IS NULL AND l.lifecycle = 'active' ORDER BY a.session_id, a.id";
 
+/// Adopted masters whose library copy holds other bytes than the adoption
+/// digest: an Available copy at the master's location and path records
+/// another digest (CAL-FR-08). A copy with no recorded digest is not drifted.
+const DRIFTED_MASTERS: &str = "SELECT m.id FROM adopted_masters m WHERE EXISTS \
+    (SELECT 1 FROM assets a WHERE a.location_id = m.location_id AND a.path_key = m.path_key \
+    AND a.availability = 'available' AND a.content_sha256 <> m.content_sha256)";
+
 /// One listed input with the members it binds.
 pub struct Listed {
     pub summary: CalibrationInputSummary,
@@ -76,11 +83,14 @@ pub async fn list_inputs<R: CalibrationRules + ?Sized>(
         masters.iter().map(|m| (m.location_id, path_key(&m.relative_path))).collect();
     let sources: BTreeSet<Uuid> =
         masters.iter().filter_map(|m| m.provenance.source.asset_id).collect();
+    let drifted: Vec<String> = sqlx::query_scalar(DRIFTED_MASTERS).fetch_all(&mut *conn).await?;
+    let drifted: BTreeSet<Uuid> = drifted.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?;
     let mut listed = Vec::new();
     for master in masters {
         let location = cached_location(conn, &mut locations, master.location_id).await?;
         if location.lifecycle == LocationLifecycle::Active {
-            listed.push(master_listed(master, &location, today, old_after_days));
+            let drifted = drifted.contains(&master.id);
+            listed.push(master_listed(master, &location, drifted, today, old_after_days));
         }
     }
 
@@ -371,10 +381,12 @@ async fn candidate(
     Ok(Listed { summary, members, excluded: Vec::new() })
 }
 
-/// An adopted master: header evidence of the copied bytes only (R8, R16).
+/// An adopted master: header evidence of the copied bytes only (R8, R16);
+/// `drifted` while its library copy holds other bytes (CAL-FR-08).
 fn master_listed(
     master: AdoptedMaster,
     location: &Location,
+    drifted: bool,
     today: time::Date,
     old_after_days: u32,
 ) -> Listed {
@@ -394,7 +406,7 @@ fn master_listed(
             available_members: u64::from(available),
             excluded_members: 0,
             superseded: false,
-            drifted: false,
+            drifted,
             hidden: master.hidden,
         },
         evidence,
