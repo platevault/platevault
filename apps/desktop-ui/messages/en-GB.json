@@ -1345,6 +1345,11 @@
   "project_col_field": "Field",
   "project_camera_osc": "OSC",
   "project_camera_mono": "Mono",
+  "project_add_col_overlap": "Overlap",
+  "project_add_exposure_from": "Exposure from",
+  "project_add_exposure_to": "Exposure to",
+  "project_add_start_from": "Start from",
+  "project_add_start_to": "Start to",
   "project_add_suggested": [
     {
       "declarations": [
@@ -7083,6 +7088,57 @@
   "project_add_other": "Other Target or rig",
   "project_add_sessions_title": "Add sessions to {name}",
   "project_add_sessions": "Add sessions",
+  "project_add_col_footprint": "Footprint",
+  "project_add_col_start": "Start",
+  "project_add_confirm": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Add {n} session",
+        "countPlural=*": "Add {n} sessions"
+      }
+    }
+  ],
+  "project_add_focal_length": "Effective focal length",
+  "project_add_fov_equipment": "FOV from confirmed equipment",
+  "project_add_fov_header": "FOV from headers",
+  "project_add_image_size": "Image size",
+  "project_add_last_observed": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} last-observed frame",
+        "countPlural=*": "{n} last-observed frames"
+      }
+    }
+  ],
+  "project_add_locate": "Locate a copy",
+  "project_add_more_filters": "More filters",
+  "project_add_no_unresolved": "No unresolved input",
+  "project_add_pointing_only": "Pointing only",
+  "project_add_reconnect": "Reconnect",
+  "project_add_select_matching": "Select matching",
+  "project_add_select_none": "No session selected",
+  "project_add_selected_outside": "Selected outside current filters: {n}",
+  "project_add_selection": "Selection",
+  "project_add_sky": "Sky coverage",
+  "project_add_total": "Total",
+  "project_add_unresolved": "Unresolved inputs",
+  "project_add_with_object": "With OBJECT",
   "project_add_waiting_review": [
     {
       "declarations": [
