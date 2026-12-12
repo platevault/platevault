@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { describe, it } from "node:test"
-import { actionLabelKeys, copyFindings, headerKeys, SPEC_LONG_BUTTONS, sourceActionLabelKeys } from "../../scripts/check-copy.mjs"
+import { actionLabelKeys, copyFindings, headerKeys, SPEC_LONG_BUTTONS, sourceActionLabelKeys, sourcesKeys } from "../../scripts/check-copy.mjs"
 
 const SOURCE = `
 const m = useMessages()
@@ -63,6 +63,16 @@ describe("check-copy column headers", () => {
   it("fails a column header that starts in lower case, and only a header", () => {
     const catalog = { fixture_col_kind: "refused", fixture_col_size: "Size", fixture_not_a_column: "lower case is fine here", fixture_col_oiii: "oiii", fixture_col_project: "project" }
     assert.deepEqual(copyFindings(catalog, new Set(), headerKeys("fixture.tsx", COLUMNS))["header-case"], ["fixture_col_kind", "fixture_col_oiii", "fixture_col_project"])
+  })
+  it("resolves a helper to the declaration the column's file can call, never another module's of the same name", () => {
+    const column = (head) => `${head}\nconst columns = [{ id: "a", header: metricLabel(m, "a"), cell: (r) => r.a }]\n`
+    const other = `function metricLabel(m: Messages) { return m.fixture_not_header() }\n`
+    const local = sourcesKeys([["a/columns.tsx", column(`function metricLabel(m: Messages) { return m.fixture_header() }`)], ["b/other.tsx", other]])
+    assert.deepEqual([...local.headers], ["fixture_header"])
+    const imported = sourcesKeys([["a/columns.tsx", column(`import { metricLabel } from "@/a/labels"`)], ["a/labels.ts", `export function metricLabel(m: Messages) { return m.fixture_header() }`], ["b/other.tsx", other]])
+    assert.deepEqual([...imported.headers], ["fixture_header"])
+    const relative = sourcesKeys([["a/columns.tsx", column(`import { metricLabel as label } from "./labels"`).replace("header: metricLabel", "header: label")], ["a/labels.ts", `export const metricLabel = (m: Messages) => m.fixture_header()`]])
+    assert.deepEqual([...relative.headers], ["fixture_header"])
   })
   it("reaches the shipped Frame table's metric headers, worded by metricLabel", () => {
     const { headers } = sourceActionLabelKeys()

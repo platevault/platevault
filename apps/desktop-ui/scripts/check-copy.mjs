@@ -52,7 +52,8 @@ function messagesIn(node, keys = new Set()) {
 }
 
 /** The messages each named function of a file calls, by its name: `function f() {}` and `const f = () => {}`. */
-export function helperMessages(fileName, source, into = new Map()) {
+export function helperMessages(fileName, source) {
+  const into = new Map()
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const add = (name, body) => into.set(name, new Set([...(into.get(name) ?? []), ...messagesIn(body)]))
   const visit = (node) => {
@@ -124,21 +125,45 @@ function productionSources() {
 }
 
 /**
- * Action label and column header keys over every production source. A header's helper is resolved by name across
- * files, so a helper imported from another file counts too.
+ * Action label and column header keys over every production source. A header's helper resolves to the declaration its
+ * own file can call: one it declares, or one it imports by name from another production file.
  */
 export function sourceActionLabelKeys() {
-  const sources = productionSources()
-  const helpers = new Map()
-  for (const [relative, text] of sources) helperMessages(relative, text, helpers)
+  return sourcesKeys(productionSources())
+}
+
+/** `sourceActionLabelKeys` over the given `[path under src, text]` sources. */
+export function sourcesKeys(sources) {
+  const declared = new Map(sources.map(([relative, text]) => [relative, helperMessages(relative, text)]))
   const keys = new Set()
   const headers = new Set()
   for (const [relative, text] of sources) {
+    const helpers = new Map(declared.get(relative))
+    for (const [local, from, imported] of namedImports(relative, text)) {
+      const target = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((ext) => `${from}${ext}`).find((candidate) => declared.has(candidate))
+      const messages = target ? declared.get(target).get(imported) : undefined
+      if (messages) helpers.set(local, messages)
+    }
     const found = sourceKeys(relative, text, helpers)
     for (const key of found.labels) keys.add(key)
     for (const key of found.headers) headers.add(key)
   }
   return { keys, headers }
+}
+
+/** A file's named imports as `[local name, module path under src without extension, imported name]`; `@/` and relative paths only. */
+function namedImports(fileName, source) {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  const found = []
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
+    const spec = statement.moduleSpecifier.text
+    const from = spec.startsWith("@/") ? spec.slice(2) : spec.startsWith(".") ? path.posix.normalize(path.posix.join(path.posix.dirname(fileName), spec)) : null
+    const bindings = statement.importClause?.namedBindings
+    if (!from || !bindings || !ts.isNamedImports(bindings)) continue
+    for (const element of bindings.elements) found.push([element.name.text, from, (element.propertyName ?? element.name).text])
+  }
+  return found
 }
 
 const FUNCTION_WORDS = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "per", "the", "to", "via", "vs", "with"])
