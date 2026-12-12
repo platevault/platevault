@@ -587,6 +587,25 @@ async fn history(world: &World, session: Uuid, kind: InputKind) -> Vec<(PinState
         .collect()
 }
 
+/// Who made each recorded change to `kind` of `session`, in order.
+async fn actors(world: &World, session: Uuid, kind: InputKind) -> Vec<String> {
+    use sqlx::Connection as _;
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&world.db),
+    )
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "SELECT actor FROM session_calibration_history \
+         WHERE session_id = ?1 AND kind = ?2 ORDER BY sequence",
+    )
+    .bind(session.to_string())
+    .bind(kind.as_str())
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+}
+
 /// J11 S6: a mis-assigned pin is replaced or removed outright. Removal returns
 /// the kind to no input assigned, the session needs calibration again, the
 /// history keeps the replaced and the removed pin, and no file changes.
@@ -649,6 +668,12 @@ async fn removing_a_pin_leaves_the_kind_unassigned_and_the_history_keeps_each_pi
         "each change records the pin it replaced and the new one"
     );
     assert_eq!(changes.last().unwrap().1, PinState::Unresolved);
+    let actors = actors(&world, light, InputKind::Dark).await;
+    assert_eq!(
+        actors[actors.len() - 3..],
+        ["user", "user", "user"],
+        "an assign, a replacement and a removal are each the user's"
+    );
     assert_eq!(files(), bytes, "no calibration file changes");
 }
 

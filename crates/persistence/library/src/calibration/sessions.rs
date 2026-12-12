@@ -294,7 +294,7 @@ impl Catalog {
                 )));
             };
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
-            write_kind(conn, session_id, kind, &state, &now()?).await?;
+            write_kind_as(conn, session_id, kind, &state, &now()?, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(confirmed)
@@ -382,7 +382,7 @@ impl Catalog {
             let at = now()?;
             record_digests(conn, &target, &at).await?;
             let state = PinState::Pinned { target, origin: PinOrigin::Reassigned };
-            write_kind(conn, session_id, kind, &state, &at).await?;
+            write_kind_as(conn, session_id, kind, &state, &at, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(reassigned)
@@ -426,7 +426,7 @@ impl Catalog {
                     kind.as_str()
                 )));
             }
-            write_kind(conn, session_id, kind, &PinState::Unresolved, &now()?).await?;
+            write_kind_as(conn, session_id, kind, &PinState::Unresolved, &now()?, "user").await?;
             read_calibration(conn, session_id).await?
         });
         Ok(unassigned)
@@ -1597,6 +1597,26 @@ async fn write_kind(
     state: &PinState,
     at: &str,
 ) -> Result<()> {
+    write_kind_as(conn, session_id, kind, state, at, "system").await
+}
+
+/// `write_kind` for a change `actor` ("user" or "system") made, recorded in
+/// the session's calibration history when the pin changes (J11 S6).
+async fn write_kind_as(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    kind: InputKind,
+    state: &PinState,
+    at: &str,
+    actor: &str,
+) -> Result<()> {
+    let before: Option<String> = sqlx::query_scalar(
+        "SELECT pin FROM session_calibration_kinds WHERE session_id = ?1 AND kind = ?2",
+    )
+    .bind(session_id.to_string())
+    .bind(to_text(&kind)?)
+    .fetch_optional(&mut *conn)
+    .await?;
     if let Some(target) = state.target() {
         target.validate()?;
     }
@@ -1624,6 +1644,22 @@ async fn write_kind(
     .bind(at)
     .execute(&mut *conn)
     .await?;
+    let after = to_json(state)?;
+    if let Some(before) = before.filter(|before| *before != after) {
+        sqlx::query(
+            "INSERT INTO session_calibration_history \
+             (session_id, kind, before_pin, after_pin, actor, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(session_id.to_string())
+        .bind(to_text(&kind)?)
+        .bind(before)
+        .bind(after)
+        .bind(actor)
+        .bind(at)
+        .execute(&mut *conn)
+        .await?;
+    }
     sqlx::query("UPDATE session_calibration SET updated_at = ?2 WHERE session_id = ?1")
         .bind(session_id.to_string())
         .bind(at)

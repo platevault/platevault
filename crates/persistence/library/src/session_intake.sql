@@ -112,18 +112,15 @@ CREATE TABLE IF NOT EXISTS session_calibration_history (
     kind TEXT NOT NULL CHECK (kind IN ('bias', 'dark', 'flat')),
     before_pin TEXT NOT NULL,
     after_pin TEXT NOT NULL,
+    actor TEXT NOT NULL CHECK (actor IN ('user', 'system')),
     recorded_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS session_calibration_history_session
     ON session_calibration_history (session_id, sequence);
 
-CREATE TRIGGER IF NOT EXISTS session_calibration_kinds_history
-AFTER UPDATE OF pin ON session_calibration_kinds
-WHEN NEW.pin IS NOT OLD.pin
-BEGIN
-    INSERT INTO session_calibration_history (session_id, kind, before_pin, after_pin, recorded_at)
-    VALUES (NEW.session_id, NEW.kind, OLD.pin, NEW.pin, NEW.decided_at);
-END;
+-- The history row is written with the change (`write_kind`), which knows the
+-- actor: "user" for a decision the user made, "system" for matching.
+DROP TRIGGER IF EXISTS session_calibration_kinds_history;
 
 CREATE TRIGGER IF NOT EXISTS session_calibration_history_kept
 BEFORE UPDATE ON session_calibration_history
