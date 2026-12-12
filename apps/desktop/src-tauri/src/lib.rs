@@ -41,7 +41,7 @@ use crate::bootstrap::background::{
 use crate::bootstrap::menu::{install_native_menu, MENU_ID_QUIT, MENU_ID_SETTINGS};
 use crate::bootstrap::window::clamp_restored_window;
 #[cfg(feature = "dev-tools")]
-use crate::commands::dev::CallBuffer;
+use crate::commands::dev::{CallBuffer, ContractDigests};
 use crate::commands::lifecycle::AppState;
 
 pub const CRATE_NAME: &str = "desktop_shell";
@@ -527,6 +527,9 @@ pub fn run_app(
     // dependency, so it does not wait for `boot`.
     #[cfg(feature = "dev-tools")]
     app.manage(CallBuffer::new());
+    // FR-006 schema digests, computed once at startup (spec 021 T015).
+    #[cfg(feature = "dev-tools")]
+    app.manage(ContractDigests::compute());
 
     // Driven from a dedicated OS thread via the ambient runtime handle rather
     // than `tokio::spawn`, because `boot` is not provably `Send`: holding a
