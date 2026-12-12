@@ -40,25 +40,25 @@ export const SAMPLE_NOW = '2026-05-20T21:40:00Z';
 
 /** Registered root identities, matching the roots the library reports. */
 export const ROOT_RAW = 'root-001';
-export const ROOT_CALIBRATION = 'root-002';
-export const ROOT_PROJECTS = 'root-003';
+const ROOT_CALIBRATION = 'root-002';
+const ROOT_PROJECTS = 'root-003';
 /** An external drive that is registered but not currently attached. */
 export const ROOT_OFFLINE = 'root-004';
 export const ROOT_OFFLINE_PATH = '/Volumes/AstroArchive';
 
 /** Session identities reused across the ledger, calibration and planning. */
 export const SESSION_NGC7000_HA = '550e8400-e29b-41d4-a716-446655440001';
-export const SESSION_NGC7000_OIII = '550e8400-e29b-41d4-a716-446655440002';
-export const SESSION_IC1396_SII = '550e8400-e29b-41d4-a716-446655440003';
-export const SESSION_M31_LUM = '550e8400-e29b-41d4-a716-446655440004';
+const SESSION_NGC7000_OIII = '550e8400-e29b-41d4-a716-446655440002';
+const SESSION_IC1396_SII = '550e8400-e29b-41d4-a716-446655440003';
+const SESSION_M31_LUM = '550e8400-e29b-41d4-a716-446655440004';
 
 export const PROJECT_NGC7000_HOO = '550e8400-e29b-41d4-a716-446655440301';
-export const PROJECT_M31_LRGB = '550e8400-e29b-41d4-a716-446655440302';
+const PROJECT_M31_LRGB = '550e8400-e29b-41d4-a716-446655440302';
 
-export const TARGET_M31 = '550e8400-e29b-41d4-a716-446655440202';
+const TARGET_M31 = '550e8400-e29b-41d4-a716-446655440202';
 export const TARGET_IC1396 = '550e8400-e29b-41d4-a716-446655440203';
-export const TARGET_JUPITER = '550e8400-e29b-41d4-a716-446655440204';
-export const TARGET_UNRESOLVED = '550e8400-e29b-41d4-a716-446655440206';
+const TARGET_JUPITER = '550e8400-e29b-41d4-a716-446655440204';
+const TARGET_UNRESOLVED = '550e8400-e29b-41d4-a716-446655440206';
 
 /** Zero-padded ordinal, so a frame list sorts the way a capture run wrote it. */
 function seq(n: number): string {
@@ -111,7 +111,7 @@ function run(opts: {
  * frame list does not fit on screen, otherwise scrolling and the per-frame
  * footer are never exercised.
  */
-export const FRAMES_BY_SESSION: Record<string, InventoryFrame_Serialize[]> = {
+const FRAMES_BY_SESSION: Record<string, InventoryFrame_Serialize[]> = {
   [SESSION_NGC7000_HA]: run({
     sessionId: SESSION_NGC7000_HA,
     rootId: ROOT_RAW,
@@ -156,7 +156,7 @@ export const FRAMES_BY_SESSION: Record<string, InventoryFrame_Serialize[]> = {
 };
 
 /** Every frame in the library, in session then capture order. */
-export function allFrames(): InventoryFrame_Serialize[] {
+function allFrames(): InventoryFrame_Serialize[] {
   return Object.values(FRAMES_BY_SESSION).flat();
 }
 
