@@ -8035,5 +8035,7 @@
   "projects_wrap_up_close_without_archive": "Close without archive",
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
-  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "newproject_discard_title": "Discard this New Project draft?",
+  "newproject_discard_summary": "What you typed will be lost"
 }

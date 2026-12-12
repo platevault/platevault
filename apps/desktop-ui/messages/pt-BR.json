@@ -8585,5 +8585,7 @@
   "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
   "projects_wrap_up_archive_and_close": "Arquivar e fechar",
   "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
-  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la."
+  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la.",
+  "newproject_discard_title": "Descartar este rascunho de Novo Projeto?",
+  "newproject_discard_summary": "O que você digitou será perdido"
 }

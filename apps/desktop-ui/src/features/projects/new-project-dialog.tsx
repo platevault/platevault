@@ -20,6 +20,7 @@ import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fields"
+import { ConfirmDialog } from "@/components/app/confirm-dialog"
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
@@ -41,6 +42,7 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
   const [notes, setNotes] = useState("")
   const [subjects, setSubjects] = useState<Subject[]>(initialSubjects)
   const [rigIds, setRigIds] = useState<string[]>([])
+  const [asking, setAsking] = useState(false)
   const rigs = useQuery(equipmentQuery())
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null
   // Goals are set once for the sheet and copied to every subject on Create; a template copies its values in (PRJ-FR-01/03).
@@ -55,6 +57,8 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
   const label = m.newproject_create()
   // The library refuses a Project without a subject or a rig (project_create), so Create says so first.
   const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : rigIds.length === 0 ? m.project_rig_required() : (goalError ?? null)
+  // Escape, an outside click or Cancel on a typed draft asks before it is thrown away.
+  const dirty = name.trim() !== "" || notes.trim() !== "" || rigIds.length > 0 || goals.values.length > 0 || subjects.length !== initialSubjects.length || subjects.some((s, i) => s.targetId !== initialSubjects[i]?.targetId)
   const create: Action = {
     id: "create-project",
     label,
@@ -75,7 +79,8 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
     },
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.newproject_title()} size="md" confirm={create}>
+    <>
+    <FormDialog open onOpenChange={(next) => !next && (dirty ? setAsking(true) : onClose())} title={m.newproject_title()} size="md" confirm={create}>
       <TextField label={m.newproject_field_name()} value={name} onChange={setName} placeholder={m.newproject_name_placeholder()} autoFocus required />
       <SubjectsField subjects={subjects} onChange={setSubjects} />
       {rigs.error ? (
@@ -103,5 +108,16 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
       ) : null}
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
     </FormDialog>
+    {asking ? (
+      <ConfirmDialog
+        open
+        onOpenChange={(next) => !next && setAsking(false)}
+        title={m.newproject_discard_title()}
+        summary={m.newproject_discard_summary()}
+        confirm={{ label: m.naming_discard(), kind: "destructive" }}
+        onConfirm={() => onClose()}
+      />
+    ) : null}
+    </>
   )
 }

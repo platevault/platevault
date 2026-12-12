@@ -33,10 +33,10 @@ const rig = (id: string, name: string): Equipment => ({
 const RIGS = [rig("rig-esprit", "Esprit 100"), rig("rig-redcat", "RedCat 51")]
 
 /** The dialog at `/`, with `/settings/equipment` registered only when `withEquipmentSettings`. */
-function renderDialog({ withEquipmentSettings = false } = {}) {
+function renderDialog({ withEquipmentSettings = false, onOpenChange = () => undefined }: { withEquipmentSettings?: boolean; onOpenChange?: (open: boolean) => void } = {}) {
   const root = createRootRoute()
   const routes = [
-    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={() => undefined} /> }),
+    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={onOpenChange} /> }),
     createRoute({ getParentRoute: () => root, path: "/projects/$projectId", component: () => <h1>project page</h1> }),
     ...(withEquipmentSettings ? [createRoute({ getParentRoute: () => root, path: "/settings/equipment", component: () => <h1>equipment</h1> })] : []),
   ]
@@ -143,6 +143,33 @@ describe("New Project", () => {
     await waitFor(() => expect(created).toHaveLength(1))
     expect(created[0]).toEqual({ name: "Cygnus HOO", notes: null, subjects: [{ targetId: "t-ngc7000" }], rigIds: ["rig-redcat"], goals: [] })
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p-new"))
+  })
+
+  it("asks before dropping a typed draft on Escape, and keeps it on Cancel", async () => {
+    host()
+    const closed: boolean[] = []
+    const { user } = renderDialog({ onOpenChange: (o) => closed.push(o) })
+    await nameIt(user)
+    await user.keyboard("{Escape}")
+    expect(await screen.findByText("Discard this New Project draft?")).toBeInTheDocument()
+    expect(screen.getByText("What you typed will be lost")).toBeInTheDocument()
+    expect(closed).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByText("Discard this New Project draft?")).not.toBeInTheDocument())
+    expect(screen.getByRole("textbox", { name: /Name/ })).toHaveValue("Cygnus HOO")
+    await user.keyboard("{Escape}")
+    await user.click(await screen.findByRole("button", { name: "Discard" }))
+    await waitFor(() => expect(closed).toEqual([false]))
+  })
+
+  it("closes an untouched dialog on Escape without asking", async () => {
+    host()
+    const closed: boolean[] = []
+    const { user } = renderDialog({ onOpenChange: (o) => closed.push(o) })
+    await screen.findByRole("textbox", { name: /Name/ })
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(closed).toEqual([false]))
+    expect(screen.queryByText("Discard this New Project draft?")).not.toBeInTheDocument()
   })
 
   it("keeps Create unavailable until a subject is picked", async () => {
