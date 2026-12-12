@@ -1112,11 +1112,33 @@ jobs:
   # job reporting a definitive conclusion on every PR regardless of the lane.
   ui-e2e-gate:
     name: UI mock-mode (Playwright)
-    needs: [changes, ui-e2e]
+    # Also gates the legs the merge queue runs but branch protection does not
+    # name (the macos-latest integration leg and the release-script matrix):
+    # on merge_group and main a failed or cancelled leg fails this context.
+    # On a PR those results are not read, so the PR lane is unchanged.
+    needs: [changes, ui-e2e, integration, release-scripts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Check the queue-only legs
+        if: github.event_name != 'pull_request'
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+          RELEASE_SCRIPTS: ${{ needs.release-scripts.result }}
+        run: |
+          echo "changes=$CHANGES integration=$INTEGRATION release-scripts=$RELEASE_SCRIPTS"
+          if [ "$CHANGES" != success ]; then
+            echo "::error::Detect changes (CI) concluded '$CHANGES'."
+            exit 1
+          fi
+          for result in "$INTEGRATION" "$RELEASE_SCRIPTS"; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::a queue leg concluded '$result'."; exit 1 ;;
+            esac
+          done
       - name: Check Playwright result
         env:
           RESULT: ${{ needs.ui-e2e.result }}
@@ -1190,40 +1212,6 @@ jobs:
         if: runner.os != 'Windows'
         run: node scripts/release/macos-check-app-signature.test.mjs
 
-  # Required gate for the legs the merge queue runs but branch protection does
-  # not name: the macos-latest integration leg and the release-script matrix.
-  # On a PR only their Linux legs run; in the queue and on main every leg does,
-  # and any failed or cancelled leg fails this context. `skipped` is accepted
-  # only for the path-routed skips behind a successful `changes`.
-  queue-legs-gate:
-    name: Queue legs (CI)
-    needs: [changes, integration, release-scripts]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Check integration and release-script legs
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          INTEGRATION: ${{ needs.integration.result }}
-          RELEASE_SCRIPTS: ${{ needs.release-scripts.result }}
-          DRAFT: ${{ github.event.pull_request.draft == true }}
-        run: |
-          echo "changes=$CHANGES integration=$INTEGRATION release-scripts=$RELEASE_SCRIPTS"
-          if [ "$DRAFT" = true ]; then
-            echo "::error::draft: CI did not run. Mark the PR ready."
-            exit 1
-          fi
-          if [ "$CHANGES" != success ]; then
-            echo "::error::Detect changes (CI) concluded '$CHANGES'."
-            exit 1
-          fi
-          for result in "$INTEGRATION" "$RELEASE_SCRIPTS"; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "::error::a leg concluded '$result'."; exit 1 ;;
-            esac
-          done
 
   dead-caller-main:
     name: Dead-caller ratchet (main)
