@@ -642,16 +642,27 @@ describe("Session intake", () => {
     expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
   })
 
-  it("shows no Corrections table when the confirmed Target is the recorded one", async () => {
-    mockIPC((command) => {
-      if (command === "library_session") {
-        const read = librarySession()
-        read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { subjectId: "t-ngc7000", state: "suggested", evidence: [], provenance: { source: "user" } } } as never]
-        return read
-      }
-      if (command === "pix_session_intake") return rigStep()
-      return null
-    })
+  it("shows the Corrections table only when the confirmed Target differs from the recorded one", async () => {
+    const associate = (recorded: { subjectId: string | null; state: string }) => {
+      mockIPC((command) => {
+        if (command === "library_session") {
+          const read = librarySession()
+          read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { ...recorded, evidence: [], provenance: { source: "user" } } } as never]
+          return read
+        }
+        if (command === "pix_session_intake") return rigStep()
+        return null
+      })
+    }
+    associate({ subjectId: null, state: "unresolved" })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "Recorded", "Corrected"])
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Target")
+    expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
+    cleanup()
+
+    associate({ subjectId: "t-ngc7000", state: "suggested" })
     renderAt(`/sessions/${SESSION_ID}?step=target`)
     await screen.findByText(m.session_chosen_target())
     expect(screen.queryByRole("heading", { name: "Corrections" })).toBeNull()
