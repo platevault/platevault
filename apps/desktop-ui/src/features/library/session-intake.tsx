@@ -97,6 +97,39 @@ function initialTarget(session: LibrarySession_Serialize): ChosenTarget | null {
   return suggested ? chosenFrom(suggested.candidate) : null
 }
 
+interface Correction {
+  recorded: string
+  corrected: string
+}
+
+/**
+ * What the user corrected in one association (LIB-FR-20): the value recorded before the confirmation beside the confirmed one.
+ * Null without a correction: no confirmation, no snapshot kept, or the confirmation kept the automatic subject.
+ * Only an automatic (suggested) subject counts as a recorded value; anything else reads "–".
+ */
+function correction(session: LibrarySession_Serialize, kind: "target" | "equipment", name: (subjectId: string) => string | null): Correction | null {
+  const association = session.detail.associations.find((a) => a.kind === kind && a.state === "confirmed" && a.subjectId !== null)
+  if (!association?.subjectId || !association.recorded) return null
+  const recordedId = association.recorded.state === "suggested" ? association.recorded.subjectId : null
+  if (recordedId === association.subjectId) return null
+  return { recorded: (recordedId && name(recordedId)) || "–", corrected: name(association.subjectId) ?? "–" }
+}
+
+function CorrectionsTable({ field, change }: { field: string; change: Correction | null }) {
+  const m = useMessages()
+  if (!change) return null
+  const columns: Column<Correction>[] = [
+    { id: "field", header: m.session_correction_field(), rowHeader: true, static: true, cell: () => field },
+    { id: "recorded", header: m.session_correction_recorded(), static: true, cell: (r) => r.recorded },
+    { id: "corrected", header: m.session_correction_corrected(), static: true, cell: (r) => r.corrected },
+  ]
+  return (
+    <Section title={m.session_corrections()}>
+      <BoxTable label={m.session_corrections()} rows={[change]} columns={columns} getRowId={() => field} rowLabel={() => field} empty="–" />
+    </Section>
+  )
+}
+
 /** The rigs the session's equipment evidence names: the confirmed one first. */
 function evidenceRigs(session: LibrarySession_Serialize): string[] {
   const rigs = session.detail.associations.filter((a) => a.kind === "equipment" && a.subjectId !== null)
@@ -177,7 +210,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     viewing === "target" ? (
       <TargetStep session={session} target={target} onTarget={setTarget} change={current !== "target" ? confirmTarget : null} />
     ) : viewing === "rig" ? (
-      <RigStep equipment={equipment} suggested={rigIds} rigId={chosenRig?.id ?? null} onRig={setRigId} locked={current === "target"} change={current !== "rig" && current !== "target" ? confirmRig : null} />
+      <RigStep session={session} equipment={equipment} suggested={rigIds} rigId={chosenRig?.id ?? null} onRig={setRigId} locked={current === "target"} change={current !== "rig" && current !== "target" ? confirmRig : null} />
     ) : (
       // A later step stays read-only until the current one is confirmed (C3); the footer and the workspace name it.
       <Review sessionId={sessionId} onFinished={onFinished} readOnly={current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null} />
@@ -226,6 +259,7 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
     },
     { id: "evidence", header: m.session_evidence(), truncate: true, static: true, cell: (r) => evidenceText(m, r.evidence) },
   ]
+  const designation = (id: string) => session.targetAssessments.find((t) => t.candidate.id === id)?.candidate.designation ?? null
   return (
     <>
       <Section title={m.session_chosen_target()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
@@ -241,6 +275,7 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
           if (hit) onTarget(chosenFrom(hit.candidate))
         }}
       />
+      <CorrectionsTable field={m.sessions_column_target()} change={correction(session, "target", designation)} />
       <Section title={m.session_target_sources({ name: sessionLabel(m, session.detail.summary.session) })}>
         <BoxTable
           label={m.session_target_sources({ name: sessionLabel(m, session.detail.summary.session) })}
@@ -281,7 +316,7 @@ function evidenceText(m: Messages, evidence: EvidenceItem[]): string {
 // Rig --------------------------------------------------------------------------
 
 /** Every saved rig to choose from: the ones the session's evidence names under Suggested, the rest after them. */
-function RigStep({ equipment, suggested, rigId, onRig, locked, change }: { equipment: UseQueryResult<Equipment[]>; suggested: string[]; rigId: string | null; onRig: (id: string | null) => void; locked: boolean; change: Action | null }) {
+function RigStep({ session, equipment, suggested, rigId, onRig, locked, change }: { session: LibrarySession_Serialize; equipment: UseQueryResult<Equipment[]>; suggested: string[]; rigId: string | null; onRig: (id: string | null) => void; locked: boolean; change: Action | null }) {
   const m = useMessages()
   const saved = equipment.data ?? []
   const option = (rig: Equipment) => ({ value: rig.id, label: rig.name })
@@ -302,17 +337,21 @@ function RigStep({ equipment, suggested, rigId, onRig, locked, change }: { equip
       description={equipment.isPending || named.length > 0 ? undefined : m.session_no_rig_evidence()}
     />
   )
+  const rigName = (id: string) => saved.find((rig) => rig.id === id)?.name ?? null
   return (
-    <Section title={m.session_rig_status()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
-      {equipment.error ? (
-        <ActionError message={readError(m, equipment.error)} onRetry={() => void equipment.refetch()} />
-      ) : equipment.isPending ? (
-        field(true, m.common_loading())
-      ) : saved.length === 0 ? (
-        <NoSavedRigs />
-      ) : (
-        field(locked)
-      )}
-    </Section>
+    <>
+      <Section title={m.session_rig_status()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
+        {equipment.error ? (
+          <ActionError message={readError(m, equipment.error)} onRetry={() => void equipment.refetch()} />
+        ) : equipment.isPending ? (
+          field(true, m.common_loading())
+        ) : saved.length === 0 ? (
+          <NoSavedRigs />
+        ) : (
+          field(locked)
+        )}
+      </Section>
+      <CorrectionsTable field={m.settings_equipment()} change={correction(session, "equipment", rigName)} />
+    </>
   )
 }

@@ -625,6 +625,66 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.session_no_target_chosen())).toBeNull()
   })
 
+  it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") {
+        const read = librarySession()
+        read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { subjectId: null, state: "unresolved", evidence: [], provenance: { source: "user" } } } as never]
+        return read
+      }
+      if (command === "pix_session_intake") return rigStep()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "Recorded", "Corrected"])
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Target")
+    expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
+  })
+
+  it("shows the Corrections table only when the confirmed Target differs from the recorded one", async () => {
+    const associate = (recorded: { subjectId: string | null; state: string }) => {
+      mockIPC((command) => {
+        if (command === "library_session") {
+          const read = librarySession()
+          read.detail.associations = [{ sessionId: SESSION_ID, kind: "target", subjectId: "t-ngc7000", state: "confirmed", recorded: { ...recorded, evidence: [], provenance: { source: "user" } } } as never]
+          return read
+        }
+        if (command === "pix_session_intake") return rigStep()
+        return null
+      })
+    }
+    associate({ subjectId: null, state: "unresolved" })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "Recorded", "Corrected"])
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Target")
+    expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "NGC 7000"])
+    cleanup()
+
+    associate({ subjectId: "t-ngc7000", state: "suggested" })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    await screen.findByText(m.session_chosen_target())
+    expect(screen.queryByRole("heading", { name: "Corrections" })).toBeNull()
+  })
+
+  it("shows the rig correction as Equipment, recorded – and corrected by name", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") {
+        const read = librarySession()
+        read.detail.associations = [{ sessionId: SESSION_ID, kind: "equipment", subjectId: "rig-redcat", state: "confirmed", recorded: { subjectId: "rig-redcat", state: "needs_review", evidence: [], provenance: { source: "user" } } } as never]
+        return read
+      }
+      if (command === "pix_session_intake") return { ...rigStep(), intake: { ...rigStep().intake, rigId: "rig-redcat" } }
+      if (command === "library_list_equipment") return SAVED_RIGS
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=rig`)
+    const section = (await screen.findByRole("heading", { name: "Corrections" })).closest("section")!
+    expect(within(section).getByRole("rowheader")).toHaveTextContent("Equipment")
+    await waitFor(() => expect(within(section).getAllByRole("cell").map((c) => c.textContent)).toEqual(["–", "RedCat 51"]))
+  })
+
   it("confirms a saved rig the headers don't name, at the session's revisions as read", async () => {
     const confirmed: unknown[] = []
     mockIPC((command, args) => {
