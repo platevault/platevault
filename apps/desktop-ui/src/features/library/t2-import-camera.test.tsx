@@ -23,19 +23,19 @@ const cameras = [
   { cameraId: "cam-a", name: "Cam A" },
   { cameraId: "cam-b", name: "Cam B" },
 ]
-const dark = (seq: number, chosen: string | null) =>
-  ({ seq, relativePath: encode(`darks/dark-${seq}.fits`), classification: "dark", userType: null, sizeBytes: 10, excluded: false, phase: "ready", camera: { model: "ASI294", choices: cameras, chosen }, omitted: [], fallbacks: [] }) as unknown as ImportItem
+const dark = (seq: number, chosen: string | null, choices = cameras) =>
+  ({ seq, relativePath: encode(`darks/dark-${seq}.fits`), classification: "dark", userType: null, sizeBytes: 10, excluded: false, phase: "ready", camera: { model: "ASI294", choices, chosen }, omitted: [], fallbacks: [] }) as unknown as ImportItem
 
-function importOp(revision: number, chosen: string | null): ImportOperation_Serialize {
+function importOp(revision: number, chosen: string | null, state: ImportOperation_Serialize["state"] = "previewed", choices = cameras): ImportOperation_Serialize {
   return {
     id: "imp-1",
     sourceId: null,
     sourcePath: encode("/Volumes/Card-1"),
     sourceAvailability: "available",
     mode: null,
-    state: "previewed",
+    state,
     revision,
-    items: [dark(1, chosen), dark(2, chosen)],
+    items: [dark(1, chosen, choices), dark(2, chosen, choices)],
     destinations: [],
     summary: { ready: 2, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: [],
@@ -57,7 +57,7 @@ function renderReview() {
     ),
   })
   const tree = root.addChildren([createRoute({ getParentRoute: () => root, path: "/behind", component: () => <h1>behind</h1> }), importRoute(root, () => behind())])
-  const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/behind", "/import?import=imp-1&step=review"], initialIndex: 1 }) })
+  const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/behind", "/import?import=imp-1"], initialIndex: 1 }) })
   function behind(): AnyRouter["state"]["resolvedLocation"] {
     return router.state.resolvedLocation
   }
@@ -80,9 +80,10 @@ afterEach(() => {
 describe("Import review camera question (LIB-FR-26)", () => {
   it("names the unanswered files, takes one camera for both and then starts", async () => {
     let chosen: string | null = null
+    let started = false
     const calls: { command: string; args: unknown }[] = []
     mockIPC((command, args) => {
-      if (command === "import_status") return importOp(chosen ? 4 : 3, chosen)
+      if (command === "import_status") return started ? importOp(5, chosen, "running") : importOp(chosen ? 4 : 3, chosen)
       calls.push({ command, args })
       if (command === "import_choose_camera") {
         chosen = (args as { cameraId: string }).cameraId
@@ -90,12 +91,13 @@ describe("Import review camera question (LIB-FR-26)", () => {
       }
       if (command === "import_start") {
         if (!chosen) throw refused
-        return importOp(5, chosen)
+        started = true
+        return importOp(5, chosen, "running")
       }
       return null
     })
     const user = renderReview()
-    expect(await screen.findByText("dark-1.fits, dark-2.fits")).toBeInTheDocument()
+    expect(await screen.findByText("darks/dark-1.fits, darks/dark-2.fits")).toBeInTheDocument()
     expect(screen.getAllByText(m.import_camera_needed())).toHaveLength(2)
     await user.click(await screen.findByRole("checkbox", { name: m.table_select_row({ name: "dark-1.fits" }) }))
     await user.click(await screen.findByRole("checkbox", { name: m.table_select_row({ name: "dark-2.fits" }) }))
@@ -106,5 +108,32 @@ describe("Import review camera question (LIB-FR-26)", () => {
     await user.click(await screen.findByRole("button", { name: m.import_import_frames({ count: 2, frames: "2" }) }))
     await user.click(await screen.findByRole("button", { name: m.import_copy() }))
     await waitFor(() => expect(calls.some((c) => c.command === "import_start")).toBe(true))
+    expect(started).toBe(true)
+    // Start was accepted: the review is gone and the Run step is open.
+    await waitFor(() => expect(screen.queryByText(m.import_camera_needed_title())).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(m.import_copy_or_move())).not.toBeInTheDocument())
+    expect((await screen.findAllByRole("heading", { name: m.import_flow_title() })).length).toBeGreaterThan(1)
+    expect(screen.queryByRole("button", { name: m.import_import_frames({ count: 2, frames: "2" }) })).not.toBeInTheDocument()
+  })
+
+  it("names files whose chosen camera is gone, and reads the review again when Start refuses them", async () => {
+    let reads = 0
+    mockIPC((command) => {
+      if (command === "import_status") {
+        reads += 1
+        return importOp(3, null, "previewed", [])
+      }
+      if (command === "import_start") throw refused
+      return null
+    })
+    const user = renderReview()
+    expect(await screen.findByText("darks/dark-1.fits, darks/dark-2.fits")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.equipment_add_camera() })).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: m.apps_check_again() })).toHaveLength(2)
+    await waitFor(() => expect(reads).toBeGreaterThan(0))
+    const before = reads
+    await user.click(await screen.findByRole("button", { name: m.import_import_frames({ count: 2, frames: "2" }) }))
+    await user.click(await screen.findByRole("button", { name: m.import_copy() }))
+    await waitFor(() => expect(reads).toBeGreaterThan(before))
   })
 })

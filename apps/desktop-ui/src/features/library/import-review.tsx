@@ -21,6 +21,7 @@
  * keeps it.
  */
 import { useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { type ImportCameraOption, type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -40,7 +41,7 @@ import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
 import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
 
 /** A Ready dark or bias the library cannot tie to one camera: Start refuses it until the user picks (LIB-FR-26). */
-const needsCamera = (i: ImportItem) => !i.excluded && i.phase === "ready" && i.camera != null && i.camera.chosen === null && i.camera.choices.length > 1
+const needsCamera = (i: ImportItem) => !i.excluded && i.phase === "ready" && i.camera != null && i.camera.chosen === null
 
 const TYPES: NamingFrameType[] = ["light", "flat", "dark", "bias", "master_flat", "master_dark", "master_bias"]
 
@@ -68,6 +69,7 @@ export function startAction(m: Messages, op: ImportOperation_Serialize, mode: Im
 export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation_Serialize; mode: ImportMode; onMode: (mode: ImportMode) => void; editable: boolean }) {
   const m = useMessages()
   const client = useQueryClient()
+  const navigate = useNavigate()
   const write = (call: () => ReturnType<typeof library.importRecheck>) => importWrite(client, op.id, call)
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
@@ -98,8 +100,21 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
       </Section>
       <Section title={m.import_column_files()}>
         {op.items.some(needsCamera) ? (
-          <Notice tone="warning" title={m.import_camera_needed_title()}>
-            {op.items.filter(needsCamera).map((i) => fileName(i.relativePath.display)).join(", ")}
+          <Notice
+            tone="warning"
+            title={m.import_camera_needed_title()}
+            actions={
+              editable ? (
+                <ActionBar
+                  actions={[
+                    { id: "camera-recheck", label: m.apps_check_again(), run: () => write(() => library.importRecheck(op.id, op.revision)) },
+                    ...(op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0) ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/equipment" }) }] : []),
+                  ]}
+                />
+              ) : undefined
+            }
+          >
+            {op.items.filter(needsCamera).map((i) => i.relativePath.display).join(", ")}
           </Notice>
         ) : null}
         <Items op={op} editable={editable} write={write} locationName={locationName} />
