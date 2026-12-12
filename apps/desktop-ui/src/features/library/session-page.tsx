@@ -30,6 +30,7 @@ import { fileName, formatCount, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
+import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
 import { admissionQuery, rigQuery, sessionQuery } from "./queries"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
@@ -87,6 +88,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
   const follow = useFollowLink()
   const [correcting, setCorrecting] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState(false)
   const { summary, assets } = session.detail
   const label = sessionLabel(m, summary.session)
   const { intake } = admission
@@ -98,6 +100,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
   const intakeLink = (step: IntakeStep) => ({ to: "/sessions/$sessionId", params: { sessionId: summary.session.id }, search: { step } })
   const review: Action = { id: "review", label: m.session_review_frames(), icon: ListChecks, kind: readiness === "needs_review" ? "primary" : "standard", run: () => follow(intakeLink("review")) }
   const menu: MenuItem[] = superseded || trashed ? [] : [
+    { id: "edit", label: m.session_edit_name_notes(), icon: PencilLine, opensDialog: true, run: () => setEditing(true) },
     { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
     { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
   ]
@@ -142,10 +145,12 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
               </>
             ),
           },
+          ...(summary.session.notes ? [{ id: "notes", title: m.newproject_notes(), content: summary.session.notes }] : []),
           { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} /> },
         ]}
       />
       <CorrectMetadataDialog session={session} open={correcting} onOpenChange={setCorrecting} />
+      <EditSessionDialog session={session} open={editing} onOpenChange={setEditing} />
       {adding ? <AddToProjectDialog session={expectedSession(session)} sessionName={label} open onOpenChange={setAdding} /> : null}
     </>
   )

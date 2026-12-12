@@ -1435,3 +1435,58 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })
+
+describe("Edit session name and notes (LIB-FR-28)", () => {
+  function named(over: { name?: string | null; notes?: string | null } = {}): LibrarySession_Serialize {
+    const read = librarySession()
+    Object.assign(read.detail.summary.session, over)
+    return read
+  }
+  async function openEdit(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: "Session" }))
+    await user.click(await screen.findByRole("menuitem", { name: /^Edit details/ }))
+    return await screen.findByRole("dialog", { name: /Edit details of/ })
+  }
+
+  it("saves the typed name and notes at the decision revision the page read", async () => {
+    const sent: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "library_session") return named()
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update") {
+        sent.push(args)
+        return named({ name: "Rosette run", notes: "Clear sky" })
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}`)
+    const dialog = await openEdit(user)
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Rosette run")
+    await user.type(within(dialog).getByRole("textbox", { name: "Notes" }), "Clear sky")
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toEqual({ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: "Rosette run", notes: "Clear sky" })
+  })
+
+  it("clears the name and notes when both are blanked, and shows the name as the title", async () => {
+    const sent: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "library_session") return named({ name: "Rosette run", notes: "Clear sky" })
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update") {
+        sent.push(args)
+        return named()
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}`)
+    expect(await screen.findByRole("heading", { level: 1, name: "Rosette run" })).toBeInTheDocument()
+    expect(screen.getByText("Clear sky")).toBeInTheDocument()
+    const dialog = await openEdit(user)
+    await user.clear(within(dialog).getByRole("textbox", { name: "Name" }))
+    await user.clear(within(dialog).getByRole("textbox", { name: "Notes" }))
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toEqual({ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: null, notes: null })
+  })
+})

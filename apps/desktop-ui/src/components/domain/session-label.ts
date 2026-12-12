@@ -22,8 +22,9 @@ export function keyParts(key: string): { night: string | null; filter: string | 
   return { night, filter: filter && filter !== "?" ? filter : null, exposure: Number.isFinite(exposure) ? exposure : null }
 }
 
-/** "18 Sep · Ha · 300 s · framing 2"; a dash for an unnamed night, "{night} no filter" without a filter. */
+/** The session's own name when it has one (LIB-FR-28); else "18 Sep · Ha · 300 s · framing 2"; a dash for an unnamed night, "{night} no filter" without a filter. */
 export function sessionLabel(m: Messages, session: Session): string {
+  if (session.name) return session.name
   const { night, filter, exposure } = keyParts(session.key)
   const nightText = night ? formatNight(night) : "–"
   const ordinal = session.framing?.ordinal ?? 1

@@ -7364,6 +7364,8 @@
   "session_correction_targets_pending": "Correction applied.",
   "session_edit_value": "Edit value",
   "session_correct_metadata_of": "Correct metadata of {name}",
+  "session_edit_name_notes": "Edit details",
+  "session_edit_name_notes_of": "Edit details of {name}",
   "import_reason_trash_unsupported": "The volume has no OS Trash; the source was kept",
   "import_reason_trash_failed": "The OS refused the move to its Trash; the source is still in place",
   "import_reason_source_drift": "The source changed since it was checked",

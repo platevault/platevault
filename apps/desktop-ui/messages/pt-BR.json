@@ -7870,6 +7870,8 @@
   "session_correction_targets_pending": "Correção aplicada.",
   "session_edit_value": "Editar valor",
   "session_correct_metadata_of": "Corrigir metadados de {name}",
+  "session_edit_name_notes": "Editar detalhes",
+  "session_edit_name_notes_of": "Editar detalhes de {name}",
   "import_reason_trash_unsupported": "O volume não tem Lixeira; a origem foi mantida",
   "import_reason_trash_failed": "O sistema recusou mover para a Lixeira; a origem continua no lugar",
   "import_reason_source_drift": "A origem mudou desde a verificação",
