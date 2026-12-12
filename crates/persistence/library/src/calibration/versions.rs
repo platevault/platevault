@@ -149,9 +149,12 @@ async fn require_same_camera(
         (MatchCamera::Known { camera_id: a }, MatchCamera::Known { camera_id: b }) if a == b => {}
         (MatchCamera::Unlinked, MatchCamera::Unlinked) => {}
         (MatchCamera::Ambiguous, _) | (_, MatchCamera::Ambiguous) => {
+            // Name the master whose camera is unresolved, not the other one.
+            let ambiguous =
+                if matches!(cameras.0, MatchCamera::Ambiguous) { master_id } else { version_id };
             return Err(refused(
                 MasterRefusalReason::CameraAmbiguous,
-                version_id,
+                ambiguous,
                 format!(
                     "the rigs hold several cameras of this model; name the camera of \
                      {master_id} and {version_id} before adding a version"
