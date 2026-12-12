@@ -51,7 +51,7 @@ describe("counterPages on the Sessions page", () => {
     // One session needs calibration and has drifted: three sessions, not four issues (J38 S2, "Sessions · 3").
     const v = view([library("needs-target", "warning", 2), library("needs-calibration", "warning", 1), sessionOwned("pin-drift", "warning"), sessionOwned("pin-drift", "danger")], 3)
     const warning = counterPages(m, v, "warning", () => true)
-    expect(warning[0]?.label).toBe(m.status_bar_issue_page({ page: m.nav_sessions(), count: "3" }))
+    expect(warning[0]?.label).toBe("Sessions · 3")
     expect(warning.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "warning", library: "1" }, { filter: "needs-target" }, { filter: "needs-calibration" }, { issues: "with-issues", severity: "warning" }])
     const danger = counterPages(m, v, "danger", () => true)
     expect(danger.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "danger" }])
