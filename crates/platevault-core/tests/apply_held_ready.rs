@@ -518,15 +518,15 @@ async fn a_correction_after_the_last_apply_is_a_pending_change_until_apply() {
     let view = world.view();
     let was = untouched(&world, world.project, &view).await;
 
-    world.correct(SEP24, &[("offset", serde_json::json!(30.0))]).await;
+    world.correct(SEP24, &[("offset", serde_json::json!(30))]).await;
     assert_eq!(world.session_of(&world.captures, SEP24).await.id, ha, "the session stays whole");
     let corrected = PendingChange::ValueCorrected {
         session_id: ha,
         field: "offset".into(),
-        value: Some("30.0".into()),
+        value: Some("30".into()),
     };
     let changes = pending().await;
-    assert_eq!(changes, [corrected.clone()], "{changes:#?}");
+    assert_eq!(changes, std::slice::from_ref(&corrected), "{changes:#?}");
     assert_eq!(corrected.source(), ChangeSource::Library);
     assert!(!corrected.discardable(), "a Library change is fixed at its source");
     assert_eq!(untouched(&world, world.project, &view).await, was, "the View keeps the old value");
