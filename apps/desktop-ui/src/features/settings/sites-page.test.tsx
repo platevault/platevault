@@ -26,6 +26,13 @@ function serve(sites: ObservingSite[], defaultSiteId: string | null) {
   const state = catalog({ sites, defaultSiteId, settingsRevision: 3 })
   const host = settingsHost(state)
   mockIPC((command, args) => {
+    if (command === "planning_save_site") {
+      host.calls.push({ command, args: args as Record<string, unknown> })
+      const { siteId, site: input } = args as { siteId: string | null; site: Partial<ObservingSite> & { name: string } }
+      const saved = { ...site(siteId ?? "new", input.name), ...input, obstructionFloorDeg: input.obstructionFloorDeg ?? 0 } as ObservingSite
+      state.sites = [...state.sites.filter((s) => s.id !== saved.id), saved]
+      return { site: saved, needsReconfirmation: [] }
+    }
     if (command !== "planning_remove_site") return host.handler(command, args)
     host.calls.push({ command, args: args as Record<string, unknown> })
     const { siteId } = args as { siteId: string }
@@ -78,6 +85,23 @@ function defaultRow(): string | undefined {
 
 describe("Settings › Observing sites", () => {
   it(
+    "says there is no default site when sites exist and none is the default, and drops the notice once one is (J15 S5a)",
+    async () => {
+      serve([site("z", "Test Zeta")], null)
+      const user = renderAt("/settings/sites")
+      expect(await screen.findByText(m.site_no_default())).toBeInTheDocument()
+      expect(defaultRow()).toBeUndefined()
+      const row = screen.getByRole("rowheader", { name: "Test Zeta" }).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Test Zeta/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_make_default()}`) }))
+      await user.click(await screen.findByRole("button", { name: m.settings_make_default() }))
+      await waitFor(() => expect(defaultRow()).toBe("Test Zeta"))
+      expect(screen.queryByText(m.site_no_default())).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "removes the default site after its confirmation and makes the first remaining site by name the default (J15 S5c, S5d)",
     async () => {
       const host = serve([site("a", "Test Alpha"), site("mu", "Test Mu"), site("z", "Test Zeta")], "z")
@@ -122,6 +146,55 @@ describe("Settings › Observing sites", () => {
       expect(within(confirm).getByText(m.settings_joined({ first: m.project_remove_named({ name: removed }), second: m.settings_default_named({ name: next }) }))).toBeInTheDocument()
       await user.click(within(confirm).getByRole("button", { name: m.site_remove_confirm() }))
       await waitFor(() => expect(host.sent("planning_remove_site")).toEqual([{ siteId: removedId, expectedRevision: 1, expectedSettingsRevision: 3, expectedNextDefaultId: nextId }]))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "edits, validates, saves and reopens a site's obstruction floor",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      const open = async () => {
+        const row = (await screen.findByRole("rowheader", { name: "Test Alpha" })).closest("tr") as HTMLElement
+        await user.click(within(row).getByRole("button", { name: /Test Alpha/ }))
+        await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_edit()}`) }))
+        const dialog = await screen.findByRole("dialog")
+        return { dialog, floor: within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_obstruction_floor_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }) }
+      }
+      let { dialog, floor } = await open()
+      expect(floor).toHaveValue(0)
+      await user.clear(floor)
+      await user.type(floor, "95")
+      expect(await within(dialog).findByText(m.site_error_obstruction_floor())).toBeInTheDocument()
+      expect(host.sent("planning_save_site")).toEqual([])
+      await user.clear(floor)
+      await user.type(floor, "15")
+      await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
+      await waitFor(() => expect(host.sent("planning_save_site")).toHaveLength(1))
+      expect((host.sent("planning_save_site")[0] as { site: { obstructionFloorDeg: number } }).site.obstructionFloorDeg).toBe(15)
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      ;({ dialog, floor } = await open())
+      expect(floor).toHaveValue(15)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "refuses an obstruction floor of 90 before save, because the site model needs it below 90",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      const row = (await screen.findByRole("rowheader", { name: "Test Alpha" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Test Alpha/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const floor = within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_obstruction_floor_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })
+      await user.clear(floor)
+      await user.type(floor, "90")
+      await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
+      expect(await within(dialog).findByText(m.site_error_obstruction_floor())).toBeInTheDocument()
+      expect(host.sent("planning_save_site")).toEqual([])
     },
     TEST_MS,
   )
