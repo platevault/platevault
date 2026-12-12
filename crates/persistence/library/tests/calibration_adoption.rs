@@ -955,7 +955,91 @@ async fn a_match_planned_before_a_restore_does_not_clear_its_requeue() {
     assert_pinned_automatically(&lib, session).await;
 }
 
-/// CAL-FR-08, CAL-AC-10: an indexed copy the rehash recorded Missing lists
+/// CAL-FR-08: a Reassign planned while the master read verified, but written
+/// after a rehash found its copy unreadable, is refused and pins nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reassign_planned_before_a_rehash_does_not_pin_an_unreadable_master() {
+    use platevault_model::PinState;
+
+    let lib = std::sync::Arc::new(Box::pin(adopted_flat()).await);
+    // No optical train in the light's headers: the flat waits as a suggestion.
+    let session =
+        lib.light_session(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")).await;
+    let seen = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert!(matches!(seen.flat, PinState::Suggested { .. }), "{:?}", seen.flat);
+
+    let (paused_tx, paused) = std::sync::mpsc::channel();
+    let (resume, resume_rx) = std::sync::mpsc::channel();
+    let rules = GatedRules {
+        gate: std::sync::Mutex::new(Some(Gate { paused: paused_tx, resume: resume_rx })),
+    };
+    let reassign = {
+        let lib = std::sync::Arc::clone(&lib);
+        let input = lib.input();
+        tokio::spawn(async move {
+            lib.catalog
+                .reassign_calibration(
+                    session,
+                    InputKind::Flat,
+                    input,
+                    seen.generation,
+                    &rules,
+                    DiskProbe,
+                )
+                .await
+        })
+    };
+    tokio::task::spawn_blocking(move || paused.recv().unwrap()).await.unwrap();
+
+    std::fs::remove_file(&lib.copy).unwrap();
+    std::fs::create_dir(&lib.copy).unwrap();
+    lib.catalog.verify_adopted_masters(DiskProbe).await.unwrap();
+    resume.send(()).unwrap();
+    let reassigned = reassign.await.unwrap();
+
+    assert!(refused(&reassigned), "{reassigned:?}");
+    let now = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert!(!matches!(now.flat, PinState::Pinned { .. }), "{:?}", now.flat);
+}
+
+/// CAL-FR-08: a Confirm that read the master checks before a rehash found
+/// the suggested master's copy unreadable, and writes after it, is refused
+/// and pins nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    not(feature = "test-counters"),
+    ignore = "needs the Confirm pause: run with --features test-counters"
+)]
+async fn a_confirm_read_before_a_rehash_does_not_pin_an_unreadable_master() {
+    #[cfg(feature = "test-counters")]
+    {
+        use platevault_model::PinState;
+
+        let lib = Box::pin(adopted_flat()).await;
+        // No optical train in the light's headers: the flat match is a suggestion.
+        let session =
+            lib.light_session(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")).await;
+        let seen = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+        assert!(matches!(seen.flat, PinState::Suggested { .. }), "{:?}", seen.flat);
+
+        let (reached, resume) = Catalog::pause_confirm_write_for_test(session);
+        let rehash = async {
+            reached.await.expect("Confirm reaches its pause");
+            std::fs::remove_file(&lib.copy).unwrap();
+            std::fs::create_dir(&lib.copy).unwrap();
+            lib.catalog.verify_adopted_masters(DiskProbe).await.unwrap();
+            resume.send(()).unwrap();
+        };
+        let (confirmed, ()) = tokio::join!(
+            lib.catalog.confirm_calibration(session, InputKind::Flat, seen.generation, DiskProbe),
+            rehash
+        );
+
+        assert!(refused(&confirmed), "{confirmed:?}");
+        let now = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+        assert!(!matches!(now.flat, PinState::Pinned { .. }), "{:?}", now.flat);
+    }
+}
 /// Available and pins again once its adopted bytes return, with no scan.
 #[tokio::test]
 async fn an_indexed_copy_recorded_missing_matches_again_when_its_bytes_return() {

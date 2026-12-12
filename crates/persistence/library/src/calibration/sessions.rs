@@ -252,6 +252,31 @@ impl Catalog {
         Ok(())
     }
 
+    /// Refuse, inside the writer, a master pin planned from checks a newer
+    /// rehash replaced, as matching does: the master's current check must
+    /// read it verified ([`require_usable_master`]), and the checks must
+    /// still be at `revision` or the refusal is a `Conflict`. A raw set passes.
+    async fn require_current_master(
+        &self,
+        conn: &mut SqliteConnection,
+        input: &InputRef,
+        revision: u64,
+    ) -> Result<()> {
+        if !matches!(input, InputRef::Master { .. }) {
+            return Ok(());
+        }
+        let (checked, current) = self.master_checks_at();
+        require_usable_master(conn, input, &checked).await?;
+        if current != revision {
+            return Err(LibraryError::Conflict {
+                id: input.id(),
+                current: input.revision(),
+                successors: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+
     /// Hash each file the sessions in `sessions` pin whose observation
     /// drifted from its pin without a digest, outside the writer, only when
     /// [`pin_matches`] needs its bytes. Each file is hashed from one handle
@@ -424,7 +449,8 @@ impl Catalog {
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `Conflict` (with successors for a
-    /// superseded session) when the generation is not `expected`;
+    /// superseded session) when the generation is not `expected`, and with
+    /// none when a rehash changed the master checks after they were read;
     /// `InvalidInput` when the kind has no suggestion or its master's copy
     /// is missing or drifted.
     pub async fn confirm_calibration<P: SourceProbe>(
@@ -435,7 +461,9 @@ impl Catalog {
         probe: P,
     ) -> Result<SessionCalibration> {
         self.verify_adopted_masters(probe).await?;
-        let checked = self.master_checks();
+        let revision = self.master_revision();
+        #[cfg(feature = "test-counters")]
+        pause::before_confirm_write(session_id).await;
         let confirmed = write_txn!(self, |conn| {
             let calibration = require_generation(conn, session_id, expected).await?;
             let PinState::Suggested { target } = calibration.kind(kind) else {
@@ -444,7 +472,7 @@ impl Catalog {
                     kind.as_str()
                 )));
             };
-            require_usable_master(conn, &target.input, &checked).await?;
+            self.require_current_master(conn, &target.input, revision).await?;
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
             write_kind(conn, session_id, kind, &state, &now()?).await?;
             read_calibration(conn, session_id).await?
@@ -489,7 +517,8 @@ impl Catalog {
     /// # Errors
     /// `NotFound` for an unknown session or input; `Conflict` (with
     /// successors for a superseded session) for a generation other than
-    /// `expected`; `InvalidInput` for an input of another kind, one a hard
+    /// `expected`, and with none when a rehash changed the master checks
+    /// while the pin was planned; `InvalidInput` for an input of another kind, one a hard
     /// check refuses, or a master whose library copy is missing or drifted
     /// (rehashed first); `SourceUnavailable` when a frame to hash can't be
     /// read.
@@ -510,7 +539,7 @@ impl Catalog {
             InputRef::Master { .. } => self.verify_adopted_masters(probe).await?,
             InputRef::RawSet { .. } => probe,
         };
-        let checked = self.master_checks();
+        let (checked, revision) = self.master_checks_at();
         let work = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
@@ -538,6 +567,7 @@ impl Catalog {
         }
         let reassigned = write_txn!(self, |conn| {
             require_generation(conn, session_id, expected).await?;
+            self.require_current_master(conn, &input, revision).await?;
             let target =
                 reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
             if !hashed(&target) {
@@ -1613,6 +1643,59 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
             kind.as_str()
         ))
     })
+}
+
+// ── Test hooks ───────────────────────────────────────────────────────────────
+
+/// Test hook: hold one session's `confirm_calibration` after it read the
+/// master checks and before it takes the writer, so a test can rehash the
+/// masters inside that window.
+#[cfg(feature = "test-counters")]
+mod pause {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    use uuid::Uuid;
+
+    type Pause = (Uuid, oneshot::Sender<()>, oneshot::Receiver<()>);
+    static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
+
+    pub(super) fn arm(session: Uuid) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, reached_rx) = oneshot::channel();
+        let (resume, resume_rx) = oneshot::channel();
+        *PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((session, reached, resume_rx));
+        (reached_rx, resume)
+    }
+
+    pub(super) async fn before_confirm_write(session: Uuid) {
+        let armed = {
+            let mut slot = PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match slot.take() {
+                Some((id, reached, resume)) if id == session => Some((reached, resume)),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        };
+        if let Some((reached, resume)) = armed {
+            let _ = reached.send(());
+            let _ = resume.await;
+        }
+    }
+}
+
+#[cfg(feature = "test-counters")]
+impl Catalog {
+    /// Arm the pause for session `id`'s next Confirm. The first receiver
+    /// fires once it read the master checks; Confirm resumes when the sender
+    /// is used or dropped.
+    #[must_use]
+    pub fn pause_confirm_write_for_test(
+        id: Uuid,
+    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        pause::arm(id)
+    }
 }
 
 // ── Facts ────────────────────────────────────────────────────────────────────
