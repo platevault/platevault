@@ -2004,6 +2004,26 @@
   "activity_reminder_sending": "Enviando",
   "activity_reminder_submitted": "Enviado ao sistema",
   "activity_transfer": "Transferência",
+  "activity_regroup": "Reagrupamento",
+  "activity_regroup_move": "{from} → {to} · {count} ({frames})",
+  "activity_regroup_detail": [
+    {
+      "declarations": [
+        "input count",
+        "input moved",
+        "input from",
+        "input to",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{moved} quadro movido · {from} → {to} sessões",
+        "countPlural=*": "{moved} quadros movidos · {from} → {to} sessões"
+      }
+    }
+  ],
   "storage_sha256": "SHA-256",
   "storage_scan_again": "Varrer de novo",
   "storage_scan": "Procurar duplicatas",

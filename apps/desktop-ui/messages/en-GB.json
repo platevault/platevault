@@ -1866,6 +1866,26 @@
   "activity_reminder_sending": "Sending",
   "activity_reminder_submitted": "Sent to the system",
   "activity_transfer": "Transfer",
+  "activity_regroup": "Regroup",
+  "activity_regroup_move": "{from} → {to} · {count} ({frames})",
+  "activity_regroup_detail": [
+    {
+      "declarations": [
+        "input count",
+        "input moved",
+        "input from",
+        "input to",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{moved} frame moved · {from} → {to} sessions",
+        "countPlural=*": "{moved} frames moved · {from} → {to} sessions"
+      }
+    }
+  ],
   "storage_sha256": "SHA-256",
   "storage_scan_again": "Scan again",
   "storage_scan": "Scan for duplicates",
