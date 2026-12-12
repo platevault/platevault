@@ -422,7 +422,11 @@ export function TargetsPage() {
     ) : pending || !plan.data || !nights ? (
       <TableSkeleton rows={2} columns={PLAN_NIGHTS} label={m.common_loading()} />
     ) : plan.data.planned.length === 0 || (kept && nights.every((n) => n.lines.length === 0)) ? (
-      <EmptyState icon={CalendarClock} title={emptyTitle(plan.data)} action={null} />
+      <EmptyState
+        icon={CalendarClock}
+        title={emptyTitle(plan.data)}
+        action={plan.data.planned.length === 0 ? <ActionButton action={{ id: "plan-my-targets", label: m.project_search_my_targets(), run: () => setParams({ ...viewSearch("my"), saved: undefined }) }} /> : null}
+      />
     ) : (
       <PlannedCalendar label={m.targets_planned_windows()} nights={nights} onOpenTarget={openTarget} />
     )

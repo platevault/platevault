@@ -303,6 +303,9 @@ describe("Targets list", () => {
         expect(button).toHaveAttribute("aria-disabled", "true")
       }
       expect(lib.sent("planning_set_planned")).toEqual([])
+      await userEvent.setup().click(screen.getByRole("button", { name: m.project_search_my_targets() }))
+      expect(await screen.findByText("M 31")).toBeInTheDocument()
+      expect(screen.queryByText(m.targets_planned_empty())).toBeNull()
     },
     TEST_MS,
   )
