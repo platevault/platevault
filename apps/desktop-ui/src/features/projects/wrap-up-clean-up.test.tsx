@@ -283,7 +283,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
           viewRemoved: true,
           results: [
             { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "trashed" } },
-            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "" } } },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "", nowAt: null } } },
           ],
         }
       },
@@ -299,6 +299,39 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("library_reveal")).toHaveLength(1))
     expect(sent("library_reveal")[0]!.args.path).toEqual(path("/Astro/Processing/NGC 7000/View (previous)"))
     expect(sent("project_view_reveal")).toHaveLength(0)
+  })
+
+  it("names where an entry that took a path and couldn't be put back is now, by its native bytes, and reveals it there", async () => {
+    const user = userEvent.setup()
+    // Not UTF-8: its display text is lossy, so Reveal opens it by its bytes.
+    const stranded: NativePathWire = { encoding: "unix-bytes", payload: [...new TextEncoder().encode("/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-returned-"), 255], display: "/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-returned-\uFFFD" }
+    let current: WrapUpStatus = status
+    const { sent } = host({
+      project_wrap_up_status: () => current,
+      project_trash_review: () => ({ projectId: P, desiredRevision: 4, digest: "t", groups: [], protectedMasters: [] }),
+      project_apply_preview: () => ({ projectFolder: path("/Astro/Processing/NGC 7000") }),
+      project_clean_up_review: () => review([free, { ...leftover, preselected: true }]),
+      project_clean_up: () => {
+        current = { ...status, current: "trash", records: [{ step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" }] }
+        return {
+          record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+          viewRemoved: false,
+          results: [
+            { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "kept", reason: { code: "put_back_failed", detail: "lossy", nowAt: stranded } } },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "stopped", detail: "", nowAt: null } } },
+          ],
+        }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done({ deleted: 0, trashed: 0, kept: 2 }) })
+    expect(within(result).getByText("View/Ha/Light_002.fits").closest("tr")!.textContent).toContain(m.library_cleanup_not_put_back({ at: stranded.display }))
+    await user.click(await within(dialog).findByRole("button", { name: m.ds_reveal_location() }))
+    await waitFor(() => expect(sent("library_reveal")).toHaveLength(1))
+    expect(sent("library_reveal")[0]!.args.path).toEqual(stranded)
   })
 
   it("never offers a link with no original on record: it stays, with why, and is not sent", async () => {

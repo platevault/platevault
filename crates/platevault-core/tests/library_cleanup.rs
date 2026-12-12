@@ -444,6 +444,7 @@ async fn extra_copies(world: &World, path: &str, count: usize) -> Vec<Asset> {
 
 /// An OS Trash whose first move leaves an entry that took the path out of
 /// place, beside it at `stranded`, and that counts its moves.
+#[cfg(unix)]
 struct StrandingTrash {
     stranded: PathBuf,
     calls: std::sync::atomic::AtomicUsize,
@@ -470,10 +471,14 @@ impl OsTrash for StrandingTrash {
 /// STO-FR-18: an entry that took a copy's path and could not be put back is
 /// reported failed with where it is, never as stayed, and the clean-up
 /// stops: no later copy is asked to move.
+#[cfg(unix)] // The stranded name is not UTF-8, which only Unix paths can hold.
 #[tokio::test]
 async fn a_failed_put_back_is_reported_failed_and_stops_the_clean_up() {
+    use std::os::unix::ffi::OsStrExt as _;
     let world = copies().await;
-    let stranded = world.temp.path().join("Disk B/M31/.light_001.fits.staged");
+    // A name that is not UTF-8: its display text alone could name another file.
+    let name = std::ffi::OsStr::from_bytes(b"light_001.fits.platevault-returned-\xff");
+    let stranded = world.temp.path().join("Disk B/M31").join(name);
     let trash = Arc::new(StrandingTrash {
         stranded: stranded.clone(),
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -492,6 +497,7 @@ async fn a_failed_put_back_is_reported_failed_and_stops_the_clean_up() {
     let [failed] = report.failed.as_slice() else { panic!("{report:#?}") };
     assert_eq!(failed.reason.code, ReasonCode::PutBackFailed);
     assert_eq!(failed.reason.detail, stranded.display().to_string());
+    assert_eq!(failed.reason.now_at, Some(NativePath::from_path(&stranded)), "native bytes");
     let [stopped] = report.refused.as_slice() else { panic!("{report:#?}") };
     assert_eq!(stopped.reason.code, ReasonCode::Stopped, "{}", stopped.reason.detail);
     assert_ne!(stopped.path, failed.path);

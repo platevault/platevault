@@ -89,7 +89,14 @@ pub struct SystemTrash {
     /// `$XDG_DATA_HOME`, then `$HOME/.local/share`.
     #[cfg(target_os = "linux")]
     data_home: Option<std::path::PathBuf>,
+    /// Test-only: before each rename the adapter makes, may act on the
+    /// files or answer an error instead of renaming.
+    #[cfg(all(test, target_os = "linux"))]
+    fault: Option<RenameFault>,
 }
+
+#[cfg(all(test, target_os = "linux"))]
+type RenameFault = Box<dyn Fn(&Path, &Path) -> Option<rustix::io::Errno> + Send + Sync>;
 
 impl SystemTrash {
     /// The host Trash with its freedesktop home Trash under `data_home`
@@ -97,7 +104,20 @@ impl SystemTrash {
     #[cfg(target_os = "linux")]
     #[must_use]
     pub fn with_data_home(data_home: std::path::PathBuf) -> Self {
-        Self { data_home: Some(data_home) }
+        Self {
+            data_home: Some(data_home),
+            #[cfg(test)]
+            fault: None,
+        }
+    }
+
+    /// Rename `from` to `to`, never over another entry, after the fault.
+    #[cfg(all(test, target_os = "linux"))]
+    fn rename(&self, from: &Path, to: &Path) -> rustix::io::Result<()> {
+        if let Some(errno) = self.fault.as_ref().and_then(|fault| fault(from, to)) {
+            return Err(errno);
+        }
+        rename_noreplace(from, to)
     }
 }
 
@@ -174,10 +194,10 @@ pub(crate) fn retire(
     let refused = match trash.move_to_trash(&path, &reviewed) {
         Ok(()) => None,
         Err(MoveRefused::NotPutBack { at, .. }) => {
-            return Retirement::NotPutBack(ItemReason::new(
-                ReasonCode::PutBackFailed,
-                at.display().to_string(),
-            ));
+            return Retirement::NotPutBack(
+                ItemReason::new(ReasonCode::PutBackFailed, at.display().to_string())
+                    .now_at(crate::NativePath::from_path(&at)),
+            );
         }
         Err(MoveRefused::Refused(refusal)) => Some(refusal),
     };
@@ -213,31 +233,74 @@ fn unsupported(reason: TrashUnsupported, detail: impl Into<String>) -> TrashSupp
     TrashSupport::Unsupported { reason, detail: detail.into() }
 }
 
-/// Return an entry that was not the reviewed one from `moved` to `entry`,
-/// never over another entry, and refuse the move: as put back, or as not put
-/// back and still at `moved`.
+/// Rename `from` to `to` without ever replacing an entry at `to`: a
+/// no-replace rename, or, where the volume does not take that flag, a hard
+/// link then an unlink of `from`. Never a copy.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn put_back(moved: &Path, entry: &Path) -> MoveRefused {
-    let back = rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        moved,
-        rustix::fs::CWD,
-        entry,
-        rustix::fs::RenameFlags::NOREPLACE,
-    );
-    match back {
+fn rename_noreplace(from: &Path, to: &Path) -> rustix::io::Result<()> {
+    use rustix::fs::{AtFlags, CWD};
+    match rustix::fs::renameat_with(CWD, from, CWD, to, rustix::fs::RenameFlags::NOREPLACE) {
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {
+            rustix::fs::linkat(CWD, from, CWD, to, AtFlags::empty())?;
+            rustix::fs::unlink(from).inspect_err(|_| {
+                let _ = rustix::fs::unlink(to);
+            })
+        }
+        other => other,
+    }
+}
+
+/// Return an entry that left `entry` from `moved`, never over another
+/// entry: to `entry`, else to a free name beside it. `Err` names where the
+/// entry is (that free name, or still `moved`) and why it is not at `entry`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn return_entry(
+    rename: &dyn Fn(&Path, &Path) -> rustix::io::Result<()>,
+    moved: &Path,
+    entry: &Path,
+) -> Result<(), (std::path::PathBuf, String)> {
+    let first = match rename(moved, entry) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let (Some(folder), Some(name)) = (entry.parent(), entry.file_name()) else {
+        return Err((moved.to_path_buf(), first.to_string()));
+    };
+    for attempt in 1_u32..=1_000 {
+        let mut free = name.to_owned();
+        free.push(format!(".platevault-returned-{attempt}"));
+        let free = folder.join(free);
+        match rename(moved, &free) {
+            Ok(()) => return Err((free, first.to_string())),
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => return Err((moved.to_path_buf(), format!("{first}; {error}"))),
+        }
+    }
+    Err((moved.to_path_buf(), format!("{first}; no free name beside it")))
+}
+
+/// Return an entry that was not the reviewed one from `moved` to `entry`,
+/// or beside it, never over another entry, and refuse the move: as put
+/// back, or as not put back and where it now is.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn put_back(
+    rename: &dyn Fn(&Path, &Path) -> rustix::io::Result<()>,
+    moved: &Path,
+    entry: &Path,
+) -> MoveRefused {
+    match return_entry(rename, moved, entry) {
         Ok(()) => MoveRefused::Refused(format!(
             "another entry took {} before it moved; it was put back",
             entry.display()
         )),
-        Err(error) => MoveRefused::NotPutBack {
-            at: moved.to_path_buf(),
+        Err((at, error)) => MoveRefused::NotPutBack {
             detail: format!(
                 "another entry took {} before it moved; it could not be put back ({error}) and \
                  is at {}",
                 entry.display(),
-                moved.display()
+                at.display()
             ),
+            at,
         },
     }
 }
@@ -332,7 +395,7 @@ mod platform {
         if reviewed(&moved) {
             return Ok(());
         }
-        Err(super::put_back(&moved, entry))
+        Err(super::put_back(&super::rename_noreplace, &moved, entry))
     }
 }
 
@@ -418,29 +481,39 @@ mod platform {
         // private name in its own folder and the entry staged there is
         // checked, so only the reviewed entry enters the Trash, and one that
         // took the path is put back from beside it, never from the Trash.
-        let staged = stage(&source)?;
+        #[cfg(test)]
+        let rename = |from: &Path, to: &Path| system.rename(from, to);
+        #[cfg(not(test))]
+        let rename = super::rename_noreplace;
+        let staged = stage(&rename, &source)?;
         if !reviewed(&staged) {
-            let back = super::put_back(&staged, &source);
+            let back = super::put_back(&rename, &staged, &source);
             let _ = sync_folder(folder_of(&source));
             return Err(back);
         }
-        let outcome = match into_trash(&staged, &files, &info, &name, &encoded, &date) {
+        let outcome = match into_trash(&rename, &staged, &files, &info, &name, &encoded, &date) {
             Ok((destination, info_path)) => {
                 // The rename out of the stage is by path too: check the entry
                 // it took, and put back one that took the staged name.
                 if reviewed(&destination) {
                     Ok(())
                 } else {
-                    let back = super::put_back(&destination, &source);
-                    // Only a put-back proves the entry left the Trash; a
-                    // failed lookup does not, so otherwise the record stays.
-                    if matches!(back, super::MoveRefused::Refused(_)) {
+                    // Out of the Trash to its path or a free name beside
+                    // it: an entry nobody chose is never left for Empty
+                    // Trash to delete. Only a rename out of the Trash proves
+                    // it left, so otherwise the record stays.
+                    let back = super::put_back(&rename, &destination, &source);
+                    let left = match &back {
+                        super::MoveRefused::Refused(_) => true,
+                        super::MoveRefused::NotPutBack { at, .. } => *at != destination,
+                    };
+                    if left {
                         let _ = fs::remove_file(&info_path);
                     }
                     Err(back)
                 }
             }
-            Err(refusal) => Err(restore(&staged, &source, &refusal)),
+            Err(refusal) => Err(restore(&rename, &staged, &source, &refusal)),
         };
         let _ = sync_folder(&files);
         let _ = sync_folder(folder_of(&source));
@@ -453,20 +526,14 @@ mod platform {
 
     /// Rename `source` to a free private name in its own folder, never over
     /// another entry, and return that name.
-    fn stage(source: &Path) -> Result<PathBuf, String> {
+    fn stage(rename: &Rename<'_>, source: &Path) -> Result<PathBuf, String> {
         let name = source.file_name().ok_or("the entry has no name")?;
         for attempt in 0_u32..1_000 {
             let mut staged = OsString::from(".");
             staged.push(name);
             staged.push(format!(".platevault-trash-{}-{attempt}", std::process::id()));
             let staged = folder_of(source).join(staged);
-            match rustix::fs::renameat_with(
-                rustix::fs::CWD,
-                source,
-                rustix::fs::CWD,
-                &staged,
-                rustix::fs::RenameFlags::NOREPLACE,
-            ) {
+            match rename(source, &staged) {
                 Ok(()) => return Ok(staged),
                 Err(rustix::io::Errno::EXIST) => {}
                 // Never copy and delete: a rename the volume refuses leaves
@@ -482,24 +549,26 @@ mod platform {
         Err(format!("no free name beside {}", source.display()))
     }
 
-    /// Return the staged reviewed entry to `source` after the Trash refused
-    /// it, never over another entry.
-    fn restore(staged: &Path, source: &Path, refusal: &str) -> super::MoveRefused {
-        match rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            staged,
-            rustix::fs::CWD,
-            source,
-            rustix::fs::RenameFlags::NOREPLACE,
-        ) {
+    /// A rename that never replaces an entry.
+    type Rename<'a> = dyn Fn(&Path, &Path) -> rustix::io::Result<()> + 'a;
+
+    /// Return the staged reviewed entry to `source`, or beside it, after the
+    /// Trash refused it, never over another entry.
+    fn restore(
+        rename: &Rename<'_>,
+        staged: &Path,
+        source: &Path,
+        refusal: &str,
+    ) -> super::MoveRefused {
+        match super::return_entry(rename, staged, source) {
             Ok(()) => super::MoveRefused::Refused(refusal.to_owned()),
-            Err(error) => super::MoveRefused::NotPutBack {
-                at: staged.to_path_buf(),
+            Err((at, error)) => super::MoveRefused::NotPutBack {
                 detail: format!(
                     "{refusal}; it could not be returned to {} ({error}) and is at {}",
                     source.display(),
-                    staged.display()
+                    at.display()
                 ),
+                at,
             },
         }
     }
@@ -507,6 +576,7 @@ mod platform {
     /// Move the staged entry into `files` under a free name with its
     /// `.trashinfo` record for `encoded`, the original path; return both.
     fn into_trash(
+        rename: &Rename<'_>,
         staged: &Path,
         files: &Path,
         info: &Path,
@@ -542,13 +612,7 @@ mod platform {
                 return Err(format!("{}: {error}", info_path.display()));
             }
             let destination = files.join(&stem);
-            match rustix::fs::renameat_with(
-                rustix::fs::CWD,
-                staged,
-                rustix::fs::CWD,
-                &destination,
-                rustix::fs::RenameFlags::NOREPLACE,
-            ) {
+            match rename(staged, &destination) {
                 Ok(()) => return Ok((destination, info_path)),
                 Err(rustix::io::Errno::EXIST) => {
                     let _ = fs::remove_file(&info_path);
@@ -1304,6 +1368,8 @@ mod tests {
         };
         assert_eq!(reason.code, ReasonCode::PutBackFailed, "{}", reason.detail);
         assert_eq!(std::fs::read(&reason.detail).unwrap(), b"other", "{}", reason.detail);
+        let at = reason.now_at.as_ref().expect("the reason names where the entry is");
+        assert_eq!(std::fs::read(at.to_path_buf().unwrap()).unwrap(), b"other");
         assert_eq!(std::fs::read(&entry).unwrap(), b"third");
         assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
     }
@@ -1329,5 +1395,232 @@ mod tests {
         assert_eq!(reason.code, ReasonCode::SourceDrift, "{}", reason.detail);
         assert_eq!(std::fs::read(&entry).unwrap(), b"other");
         assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
+    }
+
+    /// Every regular file under `root` (the Trash included, its records
+    /// not): its path and contents.
+    #[cfg(target_os = "linux")]
+    fn files_under(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        for item in std::fs::read_dir(root).unwrap() {
+            let path = item.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                found.extend(files_under(&path));
+            } else if path.extension().is_none_or(|ext| ext != "trashinfo") {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+        found
+    }
+
+    /// Where a rename in a failure case runs, from the paths it names.
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Step {
+        Stage,
+        IntoTrash,
+        OutOfTrash,
+        OutOfStage,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn step_of(from: &Path, to: &Path) -> Step {
+        let staged = |path: &Path| path.to_string_lossy().contains(".platevault-trash-");
+        if to.components().any(|part| part.as_os_str() == "Trash") {
+            Step::IntoTrash
+        } else if from.components().any(|part| part.as_os_str() == "Trash") {
+            Step::OutOfTrash
+        } else if staged(to) {
+            Step::Stage
+        } else {
+            Step::OutOfStage
+        }
+    }
+
+    /// One failure point of a Trash move: what another program does, or
+    /// which error a rename answers, at each step.
+    #[cfg(target_os = "linux")]
+    struct FailureCase {
+        name: &'static str,
+        /// Swap the stranger in at the path before the move starts.
+        swapped: bool,
+        /// At this step, swap the stranger in for the staged reviewed entry.
+        swap_staged_at: Option<Step>,
+        /// At this step, a third entry takes the original path first.
+        occupy_at: Option<Step>,
+        /// At this step, the first rename to the original path fails.
+        fail_at: Option<(Step, rustix::io::Errno)>,
+        /// Whether the reviewed entry is in the Trash afterwards.
+        reviewed_trashed: bool,
+    }
+
+    /// Each failure point leaves every user file somewhere, nothing nobody
+    /// chose in the Trash, a Trash record for each trashed entry only, and
+    /// any entry not put back at the very path the refusal names.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_move_failure_points_lose_nothing_and_name_the_real_path() {
+        let problems: Vec<String> = failure_cases().iter().flat_map(run_failure_case).collect();
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn failure_cases() -> [FailureCase; 7] {
+        use rustix::io::Errno;
+        [
+            FailureCase {
+                name: "fails before staging",
+                swapped: false,
+                swap_staged_at: None,
+                occupy_at: None,
+                fail_at: Some((Step::Stage, Errno::IO)),
+                reviewed_trashed: false,
+            },
+            FailureCase {
+                name: "stranger found after staging, path taken again",
+                swapped: true,
+                swap_staged_at: None,
+                occupy_at: Some(Step::OutOfStage),
+                fail_at: None,
+                reviewed_trashed: false,
+            },
+            FailureCase {
+                name: "Trash refuses the reviewed entry, path taken again",
+                swapped: false,
+                swap_staged_at: None,
+                occupy_at: Some(Step::OutOfStage),
+                fail_at: Some((Step::IntoTrash, Errno::IO)),
+                reviewed_trashed: false,
+            },
+            FailureCase {
+                name: "stranger found after the Trash, path taken again",
+                swapped: false,
+                swap_staged_at: Some(Step::IntoTrash),
+                occupy_at: Some(Step::OutOfTrash),
+                fail_at: None,
+                reviewed_trashed: false,
+            },
+            FailureCase {
+                name: "stranger found after the Trash, put-back fails",
+                swapped: false,
+                swap_staged_at: Some(Step::IntoTrash),
+                occupy_at: None,
+                fail_at: Some((Step::OutOfTrash, Errno::IO)),
+                reviewed_trashed: false,
+            },
+            FailureCase {
+                name: "stranger found after staging, put-back fails",
+                swapped: true,
+                swap_staged_at: None,
+                occupy_at: None,
+                fail_at: Some((Step::OutOfStage, Errno::IO)),
+                reviewed_trashed: false,
+            },
+            FailureCase {
+                name: "no failure",
+                swapped: false,
+                swap_staged_at: None,
+                occupy_at: None,
+                fail_at: None,
+                reviewed_trashed: true,
+            },
+        ]
+    }
+
+    /// Run one failure case; return what it got wrong.
+    #[cfg(target_os = "linux")]
+    fn run_failure_case(case: &FailureCase) -> Vec<String> {
+        let mut problems: Vec<String> = Vec::new();
+        macro_rules! check {
+            ($holds:expr, $($why:tt)+) => {
+                if !$holds {
+                    problems.push(format!($($why)+));
+                }
+            };
+        }
+        let (temp, entry, stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let aside = root.join("aside.fits");
+        if case.swapped {
+            std::fs::rename(&entry, &aside).unwrap();
+            std::fs::rename(&stranger, &entry).unwrap();
+        }
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let (entry_at, stranger_at, aside_at) = (entry.clone(), stranger, aside);
+        let swap_staged_at = case.swap_staged_at;
+        let occupy_at = case.occupy_at;
+        let fail_at = case.fail_at;
+        let fault = move |from: &Path, to: &Path| {
+            let step = step_of(from, to);
+            if swap_staged_at == Some(step) {
+                // The staged check passed; another program swaps it.
+                std::fs::rename(from, &aside_at).unwrap();
+                std::fs::rename(&stranger_at, from).unwrap();
+            }
+            if occupy_at == Some(step) && to == entry_at {
+                std::fs::write(&entry_at, b"third").unwrap();
+            }
+            match fail_at {
+                Some((at, errno))
+                    if at == step
+                        && (to == entry_at || step != Step::OutOfTrash)
+                        && !failed.swap(true, std::sync::atomic::Ordering::SeqCst) =>
+                {
+                    Some(errno)
+                }
+                _ => None,
+            }
+        };
+        let trash =
+            SystemTrash { data_home: Some(root.join("share")), fault: Some(Box::new(fault)) };
+        let reviewed = |at: &Path| super::super::reviewed_at(&source, at);
+
+        let outcome = trash.move_to_trash(&entry, &reviewed);
+
+        let files = files_under(&root);
+        let contents: Vec<&[u8]> = files.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+        for expected in [&b"frame"[..], b"other"] {
+            check!(contents.contains(&expected), "{}: {expected:?} lost: {files:?}", case.name);
+        }
+        let in_trash: Vec<_> =
+            files.iter().filter(|(path, _)| path.starts_with(root.join("share"))).collect();
+        for (path, bytes) in &in_trash {
+            check!(bytes == b"frame", "{}: unchosen {} in the Trash", case.name, path.display());
+        }
+        check!(
+            in_trash.len() == usize::from(case.reviewed_trashed),
+            "{}: {} in the Trash",
+            case.name,
+            in_trash.len()
+        );
+        let records = std::fs::read_dir(root.join("share/Trash/info"))
+            .map(Iterator::count)
+            .unwrap_or_default();
+        check!(records == in_trash.len(), "{}: {records} Trash records", case.name);
+        match outcome {
+            Ok(()) => check!(case.reviewed_trashed, "{}: moved", case.name),
+            Err(MoveRefused::NotPutBack { at, .. }) => {
+                check!(
+                    !at.starts_with(root.join("share")),
+                    "{}: named {}",
+                    case.name,
+                    at.display()
+                );
+                let named = at.file_name().unwrap().to_string_lossy().into_owned();
+                check!(!named.starts_with('.'), "{}: hidden {named}", case.name);
+                check!(
+                    files.iter().any(|(path, _)| *path == at),
+                    "{}: nothing at {}",
+                    case.name,
+                    at.display()
+                );
+            }
+            Err(MoveRefused::Refused(detail)) => {
+                check!(!case.reviewed_trashed, "{}: {detail}", case.name);
+                check!(std::fs::symlink_metadata(&entry).is_ok(), "{}: {detail}", case.name);
+            }
+        }
+        problems
     }
 }

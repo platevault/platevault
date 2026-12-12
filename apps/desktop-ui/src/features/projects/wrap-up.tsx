@@ -285,11 +285,20 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   const noTrash = report?.results.find((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
   const folder = useQuery({ ...applyPreviewQuery(projectId), enabled: noTrash !== undefined }).data?.projectFolder ?? null
   if (!report || report.results.length === 0) return null
-  const kept = noTrash && folder ? keptFolder(folder, noTrash.path) : null
-  const reveal: Action | null = kept ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(kept) } : null
+  // An entry that took a path and could not be put back: Reveal opens it where it is now, by its native bytes.
+  const stranded = report?.results.flatMap((r) => (r.outcome.outcome === "kept" && r.outcome.reason.nowAt ? [r.outcome.reason.nowAt] : []))[0] ?? null
+  const kept = stranded ?? (noTrash && folder ? keptFolder(folder, noTrash.path) : null)
+  const reveal: Action | null = kept ? { id: stranded ? "reveal-not-put-back" : "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(kept) } : null
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
-    outcome: r.outcome.outcome === "deleted" ? m.wrapup_cleanup_outcome_deleted() : r.outcome.outcome === "trashed" ? m.wrapup_cleanup_outcome_trashed() : reasonText(m, r.outcome.reason.code),
+    outcome:
+      r.outcome.outcome === "deleted"
+        ? m.wrapup_cleanup_outcome_deleted()
+        : r.outcome.outcome === "trashed"
+          ? m.wrapup_cleanup_outcome_trashed()
+          : r.outcome.reason.nowAt
+            ? m.library_cleanup_not_put_back({ at: r.outcome.reason.nowAt.display })
+            : reasonText(m, r.outcome.reason.code),
   }))
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },

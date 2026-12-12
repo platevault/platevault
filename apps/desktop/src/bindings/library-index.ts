@@ -6416,6 +6416,12 @@ export type ItemReason = {
 	code: ReasonCode,
 	/**  Diagnostic text, not user-facing: the client words `code`. */
 	detail: string,
+	/**
+	 *  Where an entry that left its path now is, when it could not be put
+	 *  back: native bytes, so the client can name and reveal it exactly.
+	 *  A record written before this field reads as `None`.
+	 */
+	nowAt: NativePathWire | null,
 };
 
 /**

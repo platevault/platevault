@@ -24,8 +24,8 @@ const REVIEW: LibraryCleanupReview = {
       items: [{ id: "frame-u1", files: [path("/Lights/U-1.fit"), path("/Spare/U-1.fit")], sizeBytes: 2000, kept: null }],
       sizeBytes: 2000,
       refused: [
-        { id: "frame-u2", path: path("/Lights/U-2.fit"), reason: { code: "pinned_by_calibration", detail: "pinned" } },
-        { id: "frame-u3", path: path("/Lights/U-3.fit"), reason: { code: "in_project_view", detail: "View of M31" } },
+        { id: "frame-u2", path: path("/Lights/U-2.fit"), reason: { code: "pinned_by_calibration", detail: "pinned", nowAt: null } },
+        { id: "frame-u3", path: path("/Lights/U-3.fit"), reason: { code: "in_project_view", detail: "View of M31", nowAt: null } },
       ],
       preselected: false,
     },
@@ -36,7 +36,7 @@ const REVIEW: LibraryCleanupReview = {
         { id: "asset-c2", files: [path("/Spare/C-2.fit")], sizeBytes: 1000, kept: path("/Cold/C-2.fit") },
       ],
       sizeBytes: 2000,
-      refused: [{ id: "asset-s1", path: path("/Scratch/S-1.fit"), reason: { code: "trash_unsupported", detail: "" } }],
+      refused: [{ id: "asset-s1", path: path("/Scratch/S-1.fit"), reason: { code: "trash_unsupported", detail: "", nowAt: null } }],
       preselected: false,
     },
   ],
@@ -178,10 +178,10 @@ describe("Clean up library (STO-FR-18)", () => {
       if (command === "library_cleanup")
         return {
           moved: [path("/Lights/U-1.fit"), path("/Spare/C-2.fit")],
-          refused: [{ id: "frame-u3", path: path("/Lights/U-3.fit"), reason: { code: "in_project_view", detail: "" } }],
-          partial: [{ id: "frame-u1", path: path("/Spare/U-1.fit"), reason: { code: "trash_failed", detail: "" } }],
-          uncertain: [{ id: "asset-c1", path: path("/Spare/C-1.fit"), reason: { code: "interrupted", detail: "" } }],
-          unrecorded: [{ id: "asset-c2", path: path("/Spare/C-2.fit"), reason: { code: "interrupted", detail: "" } }],
+          refused: [{ id: "frame-u3", path: path("/Lights/U-3.fit"), reason: { code: "in_project_view", detail: "", nowAt: null } }],
+          partial: [{ id: "frame-u1", path: path("/Spare/U-1.fit"), reason: { code: "trash_failed", detail: "", nowAt: null } }],
+          uncertain: [{ id: "asset-c1", path: path("/Spare/C-1.fit"), reason: { code: "interrupted", detail: "", nowAt: null } }],
+          unrecorded: [{ id: "asset-c2", path: path("/Spare/C-2.fit"), reason: { code: "interrupted", detail: "", nowAt: null } }],
           failed: [],
         } satisfies LibraryCleanupReport
       return null
@@ -200,17 +200,24 @@ describe("Clean up library (STO-FR-18)", () => {
   })
 
   it("reports a copy whose path another file took and couldn't be put back as failed, with where that file is, and the clean-up as stopped", async () => {
-    mockIPC((command) => {
+    // Not UTF-8: its display text is lossy, so Reveal opens it by its bytes.
+    const stranded: NativePathWire = { encoding: "unix-bytes", payload: [...new TextEncoder().encode("/Spare/C-1.fit.platevault-returned-"), 255], display: "/Spare/C-1.fit.platevault-returned-\uFFFD" }
+    const revealed: NativePathWire[] = []
+    mockIPC((command, args) => {
       if (command === "library_cleanup_review") return REVIEW
       if (command === "library_cleanup")
         return {
           moved: [],
-          refused: [{ id: "asset-c2", path: path("/Spare/C-2.fit"), reason: { code: "stopped", detail: "" } }],
+          refused: [{ id: "asset-c2", path: path("/Spare/C-2.fit"), reason: { code: "stopped", detail: "", nowAt: null } }],
           partial: [],
           uncertain: [],
           unrecorded: [],
-          failed: [{ id: "asset-c1", path: path("/Spare/C-1.fit"), reason: { code: "put_back_failed", detail: "/Spare/.C-1.fit.platevault-trash-7-0" } }],
+          failed: [{ id: "asset-c1", path: path("/Spare/C-1.fit"), reason: { code: "put_back_failed", detail: "lossy", nowAt: stranded } }],
         } satisfies LibraryCleanupReport
+      if (command === "library_reveal") {
+        revealed.push((args as { path: NativePathWire }).path)
+        return { kind: "item" }
+      }
       return null
     })
     const user = renderDialog()
@@ -218,8 +225,10 @@ describe("Clean up library (STO-FR-18)", () => {
     await user.click(within((await within(dialog).findByText("/Spare/C-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
     await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
     const table = await screen.findByRole("table", { name: "Clean-up stopped · 1 not put back · 0 moved to the Trash · 1 stayed" })
-    expect(within(within(table).getByText("/Spare/C-1.fit").closest("tr") as HTMLElement).getByText("Not put back · now at /Spare/.C-1.fit.platevault-trash-7-0")).toBeInTheDocument()
+    expect(within(within(table).getByText("/Spare/C-1.fit").closest("tr") as HTMLElement).getByText("Not put back · now at /Spare/C-1.fit.platevault-returned-\uFFFD")).toBeInTheDocument()
     expect(within(within(table).getByText("/Spare/C-2.fit").closest("tr") as HTMLElement).getByText("refused · Stopped before it moved")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Reveal location" }))
+    await waitFor(() => expect(revealed).toEqual([stranded]))
   })
 
   it("tells apart two moved files whose names display alike, and marks only the unrecorded one", async () => {
@@ -232,7 +241,7 @@ describe("Clean up library (STO-FR-18)", () => {
           refused: [],
           partial: [],
           uncertain: [],
-          unrecorded: [{ id: "asset-c2", path: lossy(255), reason: { code: "interrupted", detail: "" } }],
+          unrecorded: [{ id: "asset-c2", path: lossy(255), reason: { code: "interrupted", detail: "", nowAt: null } }],
           failed: [],
         } satisfies LibraryCleanupReport
       return null

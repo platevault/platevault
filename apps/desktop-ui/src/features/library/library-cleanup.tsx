@@ -188,12 +188,14 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
     ...report.refused.map(row(m.wrapup_refused())),
     ...report.partial.map(row(m.library_cleanup_partial())),
     ...report.uncertain.map(row(m.library_cleanup_uncertain())),
-    // The entry that took the path is out of place: its row names where it is now.
-    ...report.failed.map((r) => ({ key: pathKey(r.path), path: r.path.display, outcome: m.library_cleanup_not_put_back({ at: r.reason.detail }) })),
+    // The entry that took the path is out of place: its row names where it is now, by its native path.
+    ...report.failed.map((r) => ({ key: pathKey(r.path), path: r.path.display, outcome: m.library_cleanup_not_put_back({ at: r.reason.nowAt?.display ?? r.reason.detail }) })),
   ]
   const stayed = report.refused.length + report.partial.length
   const unproven = report.uncertain.length
   const failed = report.failed.length
+  // Display text can name two files alike: Reveal opens the entry by its native bytes.
+  const stranded = report.failed.find((r) => r.reason.nowAt)?.reason.nowAt ?? null
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
     { id: "outcome", header: m.dialog_col_status(), cell: (r) => r.outcome, sortValue: (r) => r.outcome, truncate: true },
@@ -208,6 +210,11 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
     tone: failed + stayed + unproven + unrecorded.size > 0 ? "warning" : "info",
     title,
     detail: <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => `${r.key}:${r.outcome}`} />,
-    actions: <ActionButton action={{ id: "dismiss-cleanup-report", label: m.verb_close(), run: onDismiss }} />,
+    actions: (
+      <>
+        {stranded ? <ActionButton action={{ id: "reveal-not-put-back", label: m.ds_reveal_location(), run: () => library.libraryReveal(stranded) }} /> : null}
+        <ActionButton action={{ id: "dismiss-cleanup-report", label: m.verb_close(), run: onDismiss }} />
+      </>
+    ),
   }
 }
