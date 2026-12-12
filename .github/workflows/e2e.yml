@@ -1020,6 +1020,10 @@ jobs:
             echo "::error::Detect changes (E2E) concluded '$CHANGES'."
             exit 1
           fi
+          case "$RUN" in
+            true|false) ;;
+            *) echo "::error::Detect changes (E2E) gave run='$RUN', not true or false."; exit 1 ;;
+          esac
           if [ "$EVENT" = pull_request ]; then
             echo "PR run: the smoke tier runs in the merge queue, not on pull requests."
             exit 0
