@@ -710,7 +710,7 @@ fn ingest_exact_ids(
 
 /// Insert (or keep) the base row for an object, returning its oid.
 fn insert_base(by_oid: &mut BTreeMap<i64, Found>, row: &str) -> Option<i64> {
-    let (oid, main_id, ra, dec, otype, v_mag) = parse_basic_row(row)?;
+    let (oid, main_id, ra, dec, otype, v_mag, _, _, _) = parse_basic_row(row)?;
     let cols = split_tsv(row);
     let column = |i: usize| -> Option<f64> {
         unquote(cols.get(i)?).parse::<f64>().ok().filter(|v| v.is_finite())

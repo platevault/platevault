@@ -38,7 +38,7 @@ csv.workspace = true
 base64 = "0.22.1"
 # Import previews each destination volume's free space (STO-IMP-FR-03).
 fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
-simbad-resolver = "0.5.0"
+simbad-resolver = "0.5.1"
 skymath = "0.7.2"
 target-match = "0.5.1"
 # Spec 072 R3: the bundled IANA database only, so every platform and test

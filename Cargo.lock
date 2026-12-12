@@ -6216,9 +6216,9 @@ dependencies = [
 
 [[package]]
 name = "simbad-resolver"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19f3c4fbbf054a7f0c07b4658750b296f33afcc86bca69c3b62810764fc3fac3"
+checksum = "4320cfe8d28ee7182cd74db56f5bfa3101eabfed94bdda98db9500a07ab5b5fb"
 dependencies = [
  "async-trait",
  "redb",
