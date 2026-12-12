@@ -306,8 +306,6 @@ impl MyTargetMarks {
 pub enum PlanningUnknownReason {
     /// "Add an observing site in Settings".
     NoSite,
-    /// Home's criteria are not set yet; the planning values wait for them.
-    NoCriteria,
     /// "This target has no catalogued coordinates, so visibility can't be computed."
     TargetCoordinatesUnknown,
     UnsupportedCoordinateFrame,
