@@ -20,7 +20,7 @@
  *   focus back on the row after a menu or dialog (P-KBD1).
  */
 import { Check, CircleSlash } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, type RefObject, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { BOXED_TABLE_FRAME } from "@/components/app/box"
 import type { Action, Column, MenuItem, StepLink } from "@/components/app/contracts"
@@ -208,10 +208,11 @@ interface Reviewing {
  * match, its cautions and every check, then Confirm pins it. Cancel or Escape
  * writes nothing, so the pin stays as it was.
  */
-function ReviewPick({ reviewing, name, onClose, onPick }: { reviewing: Reviewing | null; name: (r: CalibrationChoiceRow) => string; onClose: () => void; onPick: CalibrationChoicesProps["onPick"] }) {
+function ReviewPick({ reviewing, name, onClose, onPick, table }: { reviewing: Reviewing | null; name: (r: CalibrationChoiceRow) => string; onClose: () => void; onPick: CalibrationChoicesProps["onPick"]; table: RefObject<HTMLDivElement | null> }) {
   const m = useMessages()
   // Back to the row it was chosen on: the menu item that opened the review is gone once the menu closes.
-  const toRow = () => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(reviewing ? choiceRowId(reviewing.row) : "")}"]`)
+  // Row ids are unique only within one table: look in the table it was chosen in.
+  const toRow = () => table.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(reviewing ? choiceRowId(reviewing.row) : "")}"]`)
   const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit({ open: reviewing !== null, onOpenChange: (open) => (open ? undefined : onClose()), focusAfterConfirm: toRow, focusAfterCancel: toRow })
   if (!reviewing) return null
   const { row, offer } = reviewing
@@ -236,6 +237,7 @@ function ReviewPick({ reviewing, name, onClose, onPick }: { reviewing: Reviewing
 export function CalibrationChoices({ label, rows, groupBySession, changeable = true, onConfirm, onPick, onNo, onAddFiles, selection, loading, error, empty, boxed = false }: CalibrationChoicesProps) {
   const m = useMessages()
   const [reviewing, setReviewing] = useState<Reviewing | null>(null)
+  const table = useRef<HTMLDivElement>(null)
   const order = [...new Set(rows.map((r) => r.sessionId))]
   const grouped = groupBySession ?? order.length > 1
   const pick = (r: CalibrationChoiceRow): SessionKind => ({ sessionId: r.sessionId, kind: r.kind })
@@ -302,7 +304,7 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
     ]
   }
   return (
-    <>
+    <div ref={table} className="contents">
     <DataTable
       label={label}
       rows={rows}
@@ -329,7 +331,7 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
       error={error}
       empty={empty ?? m.calibration_choices_empty()}
     />
-    <ReviewPick reviewing={reviewing} name={name} onClose={() => setReviewing(null)} onPick={onPick} />
-    </>
+    <ReviewPick reviewing={reviewing} name={name} onClose={() => setReviewing(null)} onPick={onPick} table={table} />
+    </div>
   )
 }

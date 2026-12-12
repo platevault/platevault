@@ -76,7 +76,7 @@ function admission(): SessionAdmission_Serialize {
   } as unknown as SessionAdmission_Serialize
 }
 
-function renderSession() {
+function renderSession(flats: { current: unknown[] } = { current: [TWIN_A, TWIN_B] }) {
   const calls: string[] = []
   const writes: { command: string; args: unknown }[] = []
   mockIPC((command, args) => {
@@ -87,7 +87,7 @@ function renderSession() {
     if (command === "calibration_candidates") {
       const kind = (args as { kind: string }).kind
       if (kind === "dark") return [{ target: DARK.target, cautions: [] }, { target: CLOSER_DARK, cautions: [] }]
-      if (kind === "flat") return [TWIN_A, TWIN_B]
+      if (kind === "flat") return flats.current
       return []
     }
     if (command === "calibration_better_matches") return [{ sessionId: LIGHTS, kind: "dark", pinned: DARK.target!.input, better: [{ target: CLOSER_DARK, cautions: [] }] }]
@@ -101,12 +101,13 @@ function renderSession() {
   const root = createRootRoute()
   const tree = root.addChildren([createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={() => null} /> })])
   const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: [`/sessions/${LIGHTS}`] }) })
+  const client = createQueryClient()
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
-  return { calls, writes, user: userEvent.setup() }
+  return { calls, writes, client, user: userEvent.setup() }
 }
 
 const rowOf = (table: HTMLElement, name: string) => within(table).getByRole("rowheader", { name }).closest("tr") as HTMLElement
@@ -236,6 +237,36 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     expect(writes).toEqual([])
     await user.click(within(review).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "flat", input: TWIN_B.target.input, expectedGeneration: 5 } }]))
+  })
+
+  it("never pins a newer raw set than the one reviewed: Confirm is refused once the offer changed", async () => {
+    const raw = (groupingRevision: number) => ({ target: { input: { form: "raw_set" as const, sessionId: RAW_FLATS, groupingRevision }, captured: "2026-09-12", files: [], evaluation: evaluation([["rotation", "unknown", null, "91.2"]]) }, cautions: [{ caution: "rotation_warning", degrees: "4" }] })
+    const flats = { current: [TWIN_A, raw(3)] as unknown[] }
+    const { writes, client, user } = renderSession(flats)
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    const name = say(m, KIND_NAME.flat)
+    rowOf(table, name).focus()
+    await user.keyboard("{Shift>}{F10}{/Shift}")
+    const menu = await screen.findByRole("menu", { name })
+    const choose = within(menu).getByRole("menuitem", { name: m.verb_choose() })
+    await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== choose; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(choose).toHaveFocus())
+    await user.keyboard("{ArrowRight}")
+    const sub = await screen.findByRole("menu", { name: m.verb_choose() })
+    const items = within(sub).getAllByRole("menuitem")
+    const cautioned = items.find((i) => i.textContent?.includes(m.calibration_caution_rotation({ degrees: "4" })))!
+    await waitFor(() => expect(sub).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== cautioned; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(cautioned).toHaveFocus())
+    await user.keyboard("{Enter}")
+    const review = await screen.findByRole("alertdialog")
+    // The raw set is regrouped while the review is open.
+    flats.current = [TWIN_A, raw(4)]
+    await act(() => client.invalidateQueries({ queryKey: ["library", "calibrationCandidates"] }))
+    await user.click(within(review).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(within(screen.getByRole("alertdialog")).getByRole("alert")).toBeInTheDocument())
+    expect(writes).toEqual([])
   })
 
   it("shows the cautions a suggestion was recorded with (CAL-AC-26)", async () => {
