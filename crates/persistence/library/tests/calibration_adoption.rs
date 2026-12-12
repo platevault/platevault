@@ -852,6 +852,22 @@ async fn confirm_refuses_a_suggested_master_whose_copy_is_a_directory() {
     assert!(refused(&reassigned), "{reassigned:?}");
 }
 
+/// CAL-FR-08: automatic matching neither pins nor suggests a master whose
+/// copy is a directory.
+#[tokio::test]
+async fn automatic_matching_ignores_a_master_whose_copy_is_a_directory() {
+    use platevault_model::PinState;
+
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    std::fs::remove_file(&lib.copy).unwrap();
+    std::fs::create_dir(&lib.copy).unwrap();
+    let session = trained_light(&lib).await;
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    let now = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert_eq!(now.flat, PinState::Unresolved, "{:?}", now.flat);
+}
+
 /// CAL-FR-08, CAL-AC-10: an indexed copy the rehash recorded Missing lists
 /// Available and pins again once its adopted bytes return, with no scan.
 #[tokio::test]

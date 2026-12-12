@@ -1513,6 +1513,12 @@ async fn record_digests(conn: &mut SqliteConnection, target: &PinTarget, at: &st
     Ok(())
 }
 
+/// Whether the last rehash read the master's copy as the adopted bytes of a
+/// regular file. Every path that pins or suggests a master requires it.
+fn master_verified(checked: &MasterChecks, master_id: Uuid) -> bool {
+    checked.get(&master_id) == Some(&CopyCheck::Verified)
+}
+
 /// Refuse an adopted master whose library copy is missing or drifted
 /// (CAL-FR-08), or that the last rehash did not read as the adopted bytes of
 /// a regular file; a raw set passes.
@@ -1525,7 +1531,7 @@ async fn require_usable_master(
     let problem = match inventory::copy_states(conn, checked).await?.get(&master_id) {
         Some(CopyCheck::Missing) => "is missing",
         Some(CopyCheck::Drifted) => "holds other bytes than it was adopted with",
-        _ if checked.get(&master_id) == Some(&CopyCheck::Verified) => return Ok(()),
+        _ if master_verified(checked, master_id) => return Ok(()),
         _ => "could not be read as a file",
     };
     Err(LibraryError::InvalidInput(format!("the library copy of {} {problem}", input_label(input))))
@@ -1687,6 +1693,11 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
             continue;
         }
         let Some(input) = summary.input.input() else { continue };
+        if let InputRef::Master { master_id, .. } = input {
+            if !master_verified(checked, master_id) {
+                continue;
+            }
+        }
         let side = match input {
             InputRef::RawSet { session_id, .. } => {
                 raw_set_side(conn, session_id, &listed, cameras, digests).await?
