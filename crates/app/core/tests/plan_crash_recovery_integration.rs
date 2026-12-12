@@ -64,6 +64,18 @@ async fn seed_running_plan(
     root_id: &str,
     items: &[Item<'_>],
 ) -> (Vec<String>, String) {
+    seed_plan(pool, plan_id, root_id, items, true).await
+}
+
+/// Insert an approved plan with `items`, as [`seed_running_plan`] does, and
+/// start its run only when `start_run` is set.
+async fn seed_plan(
+    pool: &SqlitePool,
+    plan_id: &str,
+    root_id: &str,
+    items: &[Item<'_>],
+    start_run: bool,
+) -> (Vec<String>, String) {
     plans_repo::insert_plan(
         pool,
         &plans_repo::InsertPlan {
@@ -109,6 +121,9 @@ async fn seed_running_plan(
     }
     plans_repo::update_plan_state(pool, plan_id, "ready_for_review").await.expect("ready");
     support::set_approved(pool, plan_id, "2026-12-01T00:00:00Z", TOKEN).await.expect("approve");
+    if !start_run {
+        return (ids, String::new());
+    }
     let run_id = Uuid::new_v4().to_string();
     let n = i64::try_from(items.len()).expect("count");
     apply_repo::cas_approved_to_applying(pool, plan_id, &run_id, TOKEN, n, n)
@@ -578,4 +593,249 @@ async fn interrupted_message_warns_and_promises_no_unavailable_action() {
     .await
     .expect("the finished plan's failed items are retryable");
     assert_eq!(retry.items_total, 1, "the retry carries the interrupted item");
+}
+
+// ── PR-B: durable start claim (I2) ───────────────────────────────────────────
+
+/// A database on disk, so two runtimes (before and after the crash) can open it.
+async fn open_file_db(path: &Path) -> persistence_core::Database {
+    let url = format!("sqlite://{}?mode=rwc", path.to_str().expect("utf-8 db path"));
+    let db = persistence_core::Database::connect(&url).await.expect("open db");
+    db.migrate().await.expect("migrate");
+    db
+}
+
+/// Run `apply_plan` on its own runtime until `finished` moves are done on disk
+/// and the executor parks at the next item, then drop the runtime without a
+/// flush: what a crash leaves. Returns the item ids and the gate, which
+/// stays installed until the caller drops it.
+fn apply_then_crash(
+    db_path: &Path,
+    dir: &Path,
+    plan: &str,
+    moves: usize,
+) -> (Vec<String>, fs_executor::run::pacing::ItemGate) {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let (ids, gate) = rt.block_on(async {
+        let db = open_file_db(db_path).await;
+        let bus = audit::bus::EventBus::with_pool(db.pool().clone());
+        let root = register_root(db.pool(), dir).await;
+        let names: Vec<(String, String)> =
+            (0..=moves).map(|i| (format!("raw/{i}.fits"), format!("out/{i}.fits"))).collect();
+        for (from, _) in &names {
+            write(&dir.join(from), from.as_bytes());
+        }
+        let items: Vec<Item<'_>> =
+            names.iter().map(|(f, t)| Item::new("move", f.as_str(), t.as_str())).collect();
+        let (ids, _) = seed_plan(db.pool(), plan, &root, &items, false).await;
+
+        let gate = fs_executor::run::pacing::ItemGate::install(plan);
+        // The crash must find every outcome still buffered, however slow the
+        // runner: only a mandatory flush may write them, and none runs.
+        gate.hold_timed_flush();
+        // Let the first `moves` items through; the next one parks.
+        gate.release(moves);
+        app_core::plan_apply::apply_plan(db.pool(), &bus, plan, TOKEN, None).await.expect("apply");
+        for _ in 0..=moves {
+            gate.wait_for_arrival().await;
+        }
+        for (_, to) in names.iter().take(moves) {
+            assert!(dir.join(to).exists(), "move to {to} ran before the crash");
+        }
+        // The crash: the gate stays installed, so the executor stays parked
+        // until the runtime drops it, with its buffered outcomes unflushed.
+        (ids, gate)
+    });
+    rt.shutdown_background();
+    (ids, gate)
+}
+
+/// Crash after the move ran but before its outcome flushed. The start claim
+/// left the item `applying`, so recovery marks it interrupted. On main it read
+/// `pending`, as if it never started.
+#[test]
+fn item_in_flight_at_crash_is_interrupted_not_pending() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("crash.db");
+    let plan = Uuid::new_v4().to_string();
+    let (ids, _gate) = apply_then_crash(&db_path, dir.path(), &plan, 1);
+
+    tokio::runtime::Runtime::new().expect("runtime").block_on(async {
+        let db = open_file_db(&db_path).await;
+        boot(db.pool()).await;
+        assert_interrupted(db.pool(), &plan, &ids[0]).await;
+        assert_no_succeeded(db.pool(), &plan).await;
+        assert_eq!(plan_state(db.pool(), &plan).await, "paused");
+    });
+}
+
+/// Five moves done, none flushed, then a crash. Recovery marks all five
+/// interrupted and resume does not run them again: their sources are gone and
+/// their destinations stay as the moves left them. On main they read `pending`
+/// and resume re-ran them.
+#[test]
+fn finished_but_unflushed_items_are_interrupted_not_rerun() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("crash.db");
+    let plan = Uuid::new_v4().to_string();
+    let (ids, gate) = apply_then_crash(&db_path, dir.path(), &plan, 5);
+
+    tokio::runtime::Runtime::new().expect("runtime").block_on(async {
+        let db = open_file_db(&db_path).await;
+        let bus = audit::bus::EventBus::with_pool(db.pool().clone());
+        boot(db.pool()).await;
+        for id in ids.iter().take(5) {
+            assert_interrupted(db.pool(), &plan, id).await;
+        }
+        let run_id = apply_repo::get_active_run(db.pool(), &plan)
+            .await
+            .expect("run")
+            .expect("an open run")
+            .id;
+        // Any event resume writes for an interrupted item means it ran again,
+        // whatever the outcome: a replayed move fails, its source is gone.
+        let item_events = |all: Vec<EventRow>| {
+            all.into_iter()
+                .filter(|e| ids.iter().take(5).any(|id| e.0.as_deref() == Some(id)))
+                .count()
+        };
+        let before = item_events(events(db.pool(), &plan).await);
+        // Item 5 never started, so it reads `pending` and resume runs it:
+        // lift the crashed run's gate first.
+        drop(gate);
+        app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
+        support::wait_plan_terminal(db.pool(), &plan).await;
+
+        for (i, id) in ids.iter().take(5).enumerate() {
+            assert_eq!(item_row(db.pool(), id).await.0, "failed", "item {i} not re-run");
+            assert!(dir.path().join(format!("out/{i}.fits")).exists());
+        }
+        let after = item_events(events(db.pool(), &plan).await);
+        assert_eq!(after, before, "resume wrote no event for an interrupted item");
+    });
+}
+
+// ── x21gg review 2119-4 #3: a queued retry survives a crash ──────────────────
+
+/// A Retry was queued but had not started when the app stopped: the row reads
+/// `failed` and its latest event `retry_queued`, and the in-memory queue is
+/// gone. Resume re-queues it from that event, so the retry runs.
+#[tokio::test]
+async fn a_retry_queued_at_the_crash_runs_after_resume() {
+    let (db, bus, plan, ids, run_id, dir) = retry_queued_at_crash().await;
+    app_core::plan_apply::resume_plan(db.pool(), &bus, &plan, &run_id).await.expect("resume");
+    support::wait_plan_terminal(db.pool(), &plan).await;
+
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "succeeded", "the queued retry ran");
+    assert!(dir.path().join("out/a.fits").exists());
+}
+
+/// Review 2119-10: the same crash, then Cancel instead of resume. A queued
+/// retry is pending work, so Cancel cancels it: none is left queued.
+#[tokio::test]
+async fn cancel_after_a_crash_cancels_the_queued_retry() {
+    let (db, bus, plan, ids, _run_id, _dir) = retry_queued_at_crash().await;
+    sqlx::query("UPDATE plans SET items_failed = 1 WHERE id = ?")
+        .bind(&plan)
+        .execute(db.pool())
+        .await
+        .expect("count the failure");
+    let response = app_core::plan_apply::cancel_plan(db.pool(), &bus, &plan).await.expect("cancel");
+
+    assert_eq!(plan_state(db.pool(), &plan).await, "cancelled");
+    assert!(
+        apply_repo::list_queued_retries(db.pool(), &plan).await.expect("read").is_empty(),
+        "no queued retry is left"
+    );
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "cancelled");
+    assert_eq!(response.items_cancelled, 1);
+    let row = plans_repo::get_plan(db.pool(), &plan, false).await.expect("plan");
+    assert_eq!((row.items_failed, row.items_cancelled), (0, 1));
+}
+
+/// Review 2119-11: two Cancels overlap on the same crash-paused plan. The
+/// second settles no retry; its terminal write must not put back the counts
+/// it read before the first committed. The overlap depends on scheduling, so
+/// the case runs on several fresh plans.
+#[tokio::test]
+async fn overlapping_cancels_keep_the_retry_counter_move() {
+    for _ in 0..5 {
+        overlapping_cancels_once().await;
+    }
+}
+
+async fn overlapping_cancels_once() {
+    let (db, bus, plan, ids, _run_id, _dir) = retry_queued_at_crash().await;
+    sqlx::query("UPDATE plans SET items_failed = 1 WHERE id = ?")
+        .bind(&plan)
+        .execute(db.pool())
+        .await
+        .expect("count the failure");
+    let (a, b) = tokio::join!(
+        app_core::plan_apply::cancel_plan(db.pool(), &bus, &plan),
+        app_core::plan_apply::cancel_plan(db.pool(), &bus, &plan),
+    );
+    assert!(a.is_ok() || b.is_ok(), "one Cancel succeeds");
+
+    assert_eq!(plan_state(db.pool(), &plan).await, "cancelled");
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "cancelled");
+    let row = plans_repo::get_plan(db.pool(), &plan, false).await.expect("plan");
+    assert_eq!((row.items_failed, row.items_cancelled), (0, 1));
+}
+
+/// A plan whose one item failed and has a Retry queued, booted after a crash:
+/// the plan reads `paused`.
+async fn retry_queued_at_crash() -> (
+    persistence_core::Database,
+    audit::bus::EventBus,
+    String,
+    Vec<String>,
+    String,
+    tempfile::TempDir,
+) {
+    let (db, _repo, bus) = support::setup().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = register_root(db.pool(), dir.path()).await;
+    write(&dir.path().join("raw/a.fits"), b"a");
+    let plan = Uuid::new_v4().to_string();
+    let (ids, run_id) = seed_running_plan(
+        db.pool(),
+        &plan,
+        &root,
+        &[Item::new("move", "raw/a.fits", "out/a.fits")],
+    )
+    .await;
+    sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = ?")
+        .bind(&ids[0])
+        .execute(db.pool())
+        .await
+        .expect("mark failed");
+    let failure = apply_repo::EventFailure {
+        code: "io.permission_denied",
+        message: "denied",
+        recoverable: true,
+    };
+    for (prior, new, at, fail) in [
+        ("applying", "failed", "2026-12-01T00:00:01Z", Some(&failure)),
+        ("failed", "retry_queued", "2026-12-01T00:00:02Z", None),
+    ] {
+        apply_repo::append_event(
+            db.pool(),
+            &Uuid::new_v4().to_string(),
+            &run_id,
+            &plan,
+            Some(&ids[0]),
+            prior,
+            new,
+            at,
+            fail,
+            None,
+        )
+        .await
+        .expect("event");
+    }
+
+    boot(db.pool()).await;
+    assert_eq!(plan_state(db.pool(), &plan).await, "paused");
+    (db, bus, plan, ids, run_id, dir)
 }

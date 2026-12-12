@@ -42,11 +42,38 @@ pub async fn execute_plan<C: ExecutorCallbacks>(
     skip_set: &SkipSet,
     retry_queue: &RetryQueue,
 ) -> ApplyOutcome {
-    let outcome = drive_plan(items, callbacks, cancel, skip_set, retry_queue).await;
+    let mut outcome = drive_plan(items, callbacks, cancel, skip_set, retry_queue).await;
     // Idempotent: the `Completed` path already closed the queue jointly with
     // its final drain. This covers the cancel and pause exits, where remaining
-    // ids become orphans instead.
-    retry_queue.close();
+    // ids become orphans instead. It closes through the plan's close barrier,
+    // like the final close: a Retry between its commit and its push finishes
+    // first and its entry becomes an orphan the caller restores, and one that
+    // starts later sees the close and refuses before committing. A retry the
+    // record still lists as queued is pulled in under the barrier too, so the
+    // caller settles it with the rest (review 2119-9).
+    if !retry_queue.is_closed() {
+        let _barrier = retry_queue.hold_close().await;
+        match callbacks.queued_retries().await {
+            Ok(queued) => {
+                for (item_id, queued) in queued {
+                    let _ = retry_queue.push_queued(&item_id, &queued);
+                }
+            }
+            // A pause already leaves the run recoverable. A cancel does not:
+            // `Cancelled` would end the plan over a retry the record still
+            // holds, so the run pauses for recovery instead (review 2119-10).
+            Err(error) => {
+                tracing::error!(%error, "queued retries unreadable at a halting close");
+                if let ApplyOutcome::Cancelled(counts) = outcome {
+                    outcome = ApplyOutcome::Paused {
+                        reason: super::QUEUED_RETRIES_UNREADABLE.to_owned(),
+                        counts,
+                    };
+                }
+            }
+        }
+        retry_queue.close();
+    }
     outcome
 }
 
@@ -87,8 +114,9 @@ async fn drive_plan<C: ExecutorCallbacks>(
             break;
         }
 
-        // Check user-requested skip.
-        if skip_set.take(&item.id) {
+        // Check user-requested skip. Atomically with a late `try_skip`: once
+        // this marks the item started, a skip is refused (astro_plan-x21gg).
+        if skip_set.take_or_start(&item.id) {
             tracing::debug!(item_id = %item.id, "user-skipped item");
             callbacks
                 .on_item_progress(ItemProgressEvent::terminal(
@@ -103,7 +131,7 @@ async fn drive_plan<C: ExecutorCallbacks>(
             continue;
         }
 
-        match process_single_item(item, callbacks, &mut counts, true).await {
+        match process_single_item(item, callbacks, &mut counts, true, Attempt::Forward).await {
             ItemOutcome::Pause(reason) => return ApplyOutcome::Paused { reason, counts },
             ItemOutcome::Continue => {}
         }
@@ -115,7 +143,9 @@ async fn drive_plan<C: ExecutorCallbacks>(
         // every item — the same boundary already used for cancel/skip —
         // picks up a retry filed against ANY already-passed item, matching
         // this loop's "never mid-item" invariant.
-        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel).await {
+        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel, skip_set)
+            .await
+        {
             DrainOutcome::Continue => {}
             DrainOutcome::Cancelled => {
                 cancelled = true;
@@ -132,12 +162,41 @@ async fn drive_plan<C: ExecutorCallbacks>(
     // Close the queue jointly with a final drain. A retry pushed at any point
     // before the close is executed here; one arriving after is refused at
     // `push`. There is no interval in which an accepted retry has no executor
-    // (astro-plan-ts1z windows b and c).
+    // (astro-plan-ts1z windows b and c). Before each close, a retry the
+    // database still records as queued is re-queued from it, each
+    // `(item, event)` pair at most once, so the loop ends (review 2119-7).
+    // The read and the close run under the run's close barrier, which every
+    // Retry holds across its commit and push: no Retry commits between them
+    // (review 2119-8 #3). A read that fails pauses the run for recovery
+    // rather than completing over a retry it could not see (#2).
+    let mut requeued: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     loop {
+        let barrier = retry_queue.hold_close().await;
+        let queued = match callbacks.queued_retries().await {
+            Ok(queued) => queued,
+            Err(error) => {
+                tracing::error!(%error, "queued retries unreadable; pausing for recovery");
+                return ApplyOutcome::Paused {
+                    reason: super::QUEUED_RETRIES_UNREADABLE.to_owned(),
+                    counts,
+                };
+            }
+        };
+        for (item_id, queued) in queued {
+            if item_by_id.contains_key(item_id.as_str())
+                && requeued.insert((item_id.clone(), queued.clone()))
+            {
+                let _ = retry_queue.push_queued(&item_id, &queued);
+            }
+        }
         if retry_queue.close_if_empty() {
             break;
         }
-        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel).await {
+        drop(barrier);
+        match drain_retries(retry_queue, &item_by_id, callbacks, &mut counts, cancel, skip_set)
+            .await
+        {
             DrainOutcome::Continue => {}
             DrainOutcome::Cancelled => return ApplyOutcome::Cancelled(counts),
             DrainOutcome::Pause(reason) => return ApplyOutcome::Paused { reason, counts },
@@ -222,28 +281,41 @@ async fn drain_retries<C: ExecutorCallbacks>(
     callbacks: &C,
     counts: &mut TerminalCounts,
     cancel: &CancellationToken,
+    skip_set: &SkipSet,
 ) -> DrainOutcome {
-    let drained = retry_queue.drain_all();
+    let drained = retry_queue.drain_queued();
     let mut remaining = drained.iter();
 
-    while let Some(retry_id) = remaining.next() {
+    while let Some(entry) = remaining.next() {
+        let (retry_id, queued_event) = entry;
         if cancel.is_cancelled() {
-            retry_queue.orphan(std::iter::once(retry_id.clone()).chain(remaining.cloned()));
+            retry_queue.orphan_queued(std::iter::once(entry.clone()).chain(remaining.cloned()));
             return DrainOutcome::Cancelled;
         }
 
         let Some(retry_item) = item_by_id.get(retry_id.as_str()) else {
             tracing::warn!(item_id = %retry_id, "retry queued for unknown item id; ignored");
-            retry_queue.orphan(std::iter::once(retry_id.clone()));
+            retry_queue.orphan_queued(std::iter::once(entry.clone()));
             continue;
         };
-        // `retry_plan_item` already transitioned the DB row `failed ->
-        // applying` before queuing, so `on_item_start` (which would
-        // double-decrement `items_pending`) must NOT run again, and the
-        // gate/terminal events' prior_state is "applying", not "pending".
-        match process_single_item(retry_item, callbacks, counts, false).await {
+        // Mark the attempt started, so a later Skip reservation refuses. Skip
+        // never reserves a queued retry: its own transaction owns the
+        // `failed -> skipped` move, so nothing here flushes a skip outcome
+        // (review 2119-5). A stray reservation is the Skip of a pending row,
+        // which its own compare-and-set refuses, so the retry runs.
+        let _ = skip_set.take_or_start(retry_id);
+        // A retry claims its slot here, under the same start journal and claim
+        // limit as the forward pass: `retry_plan_item` left the row `failed`
+        // and only recorded the retry (astro_plan-x21gg B5).
+        let attempt = Attempt::Retry(queued_event.as_deref());
+        match process_single_item(retry_item, callbacks, counts, true, attempt).await {
             ItemOutcome::Pause(reason) => {
-                retry_queue.orphan(remaining.cloned());
+                // A retry its start journal did not claim never ran: it is
+                // an orphan too.
+                let unclaimed =
+                    reason == super::CLAIM_WINDOW_FULL || reason == super::ITEM_START_UNSAVED;
+                let current = unclaimed.then(|| entry.clone());
+                retry_queue.orphan_queued(current.into_iter().chain(remaining.cloned()));
                 return DrainOutcome::Pause(reason);
             }
             ItemOutcome::Continue => {}
@@ -278,6 +350,7 @@ async fn drain_retries<C: ExecutorCallbacks>(
 #[cfg(feature = "test-pacing")]
 pub mod pacing {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
@@ -295,6 +368,9 @@ pub mod pacing {
         /// Loses a permit each time the loop leaves an item boundary. Closed by
         /// [`ItemGate`]'s drop, which releases every later boundary at once.
         release: Semaphore,
+        /// Set by [`ItemGate::hold_timed_flush`]; read by the caller's flush
+        /// timer through [`super::super::timed_flush_held`].
+        hold_flush: AtomicBool,
     }
 
     static GATES: Mutex<Option<HashMap<String, Arc<GateState>>>> = Mutex::new(None);
@@ -341,8 +417,11 @@ pub mod pacing {
         /// If a gate is already installed for `plan_id`.
         #[must_use]
         pub fn install(plan_id: &str) -> Self {
-            let state =
-                Arc::new(GateState { arrived: Semaphore::new(0), release: Semaphore::new(0) });
+            let state = Arc::new(GateState {
+                arrived: Semaphore::new(0),
+                release: Semaphore::new(0),
+                hold_flush: AtomicBool::new(false),
+            });
             let prior = registry()
                 .get_or_insert_with(HashMap::new)
                 .insert(plan_id.to_owned(), Arc::clone(&state));
@@ -371,6 +450,21 @@ pub mod pacing {
         pub fn release(&self, n: usize) {
             self.state.release.add_permits(n);
         }
+
+        /// Hold the caller's timed flush for this plan while the gate is
+        /// installed, so buffered outcomes reach the database only at a
+        /// mandatory flush, never because a slow runner passed the interval.
+        pub fn hold_timed_flush(&self) {
+            self.state.hold_flush.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether an installed gate holds `plan_id`'s timed flush.
+    pub(in crate::run) fn timed_flush_held(plan_id: &str) -> bool {
+        registry()
+            .as_ref()
+            .and_then(|g| g.get(plan_id))
+            .is_some_and(|gate| gate.hold_flush.load(Ordering::SeqCst))
     }
 
     impl Drop for ItemGate {
@@ -394,31 +488,82 @@ enum ItemOutcome {
 /// Journal the item's start. `None` lets the item run; `Some` is what the
 /// caller returns instead of running it. A Skip that committed first is
 /// recorded here, once, with no disk work; a write that did not commit pauses.
+/// For a queued retry (`retry`, with the queued event its entry carries) that
+/// Skip's own transaction already moved the row and its counters, so no
+/// outcome is flushed (review 2119-5). A retry the run no longer owns is
+/// dropped: nothing runs, nothing is counted or recorded (review 2119-6).
 async fn journal_start<C: ExecutorCallbacks>(
     item: &ExecutorItem,
     callbacks: &C,
     counts: &mut TerminalCounts,
+    attempt: Attempt<'_>,
 ) -> Option<ItemOutcome> {
-    match callbacks.on_item_start(&item.id).await {
+    match attempt.start(item, callbacks).await {
         Ok(super::ItemStart::Started) => None,
         Ok(super::ItemStart::Skipped) => {
-            tracing::debug!(item_id = %item.id, "skip committed before start; item not run");
-            callbacks
-                .on_item_progress(ItemProgressEvent::terminal(
-                    item.id.clone(),
-                    "pending",
-                    "skipped",
-                    None,
-                    None,
-                ))
-                .await;
+            skipped_before_start(item, callbacks, attempt.is_retry()).await;
             counts.skipped += 1;
             Some(ItemOutcome::Continue)
         }
-        Err(error) => {
-            tracing::error!(item_id = %item.id, %error, "item start not saved; item not run, pausing");
-            Some(ItemOutcome::Pause(super::ITEM_START_UNSAVED.to_owned()))
+        Ok(super::ItemStart::Dropped) => {
+            tracing::debug!(item_id = %item.id, "queued retry no longer current; dropped");
+            Some(ItemOutcome::Continue)
         }
+        not_started => {
+            let (reason, error) = match not_started {
+                Err(error) => (super::ITEM_START_UNSAVED, error),
+                _ => (super::CLAIM_WINDOW_FULL, "claim limit reached".to_owned()),
+            };
+            tracing::error!(item_id = %item.id, %error, "item start not saved; item not run, pausing");
+            Some(ItemOutcome::Pause(reason.to_owned()))
+        }
+    }
+}
+
+/// Which start an item makes: the forward pass, or a drained retry with the
+/// queued event its entry carries.
+#[derive(Clone, Copy)]
+enum Attempt<'a> {
+    Forward,
+    Retry(Option<&'a str>),
+}
+
+impl Attempt<'_> {
+    const fn is_retry(self) -> bool {
+        matches!(self, Self::Retry(_))
+    }
+
+    async fn start<C: ExecutorCallbacks>(
+        self,
+        item: &ExecutorItem,
+        callbacks: &C,
+    ) -> Result<super::ItemStart, String> {
+        match self {
+            Self::Forward => callbacks.on_item_start(&item.id).await,
+            Self::Retry(queued_event) => callbacks.on_retry_start(&item.id, queued_event).await,
+        }
+    }
+}
+
+/// A Skip committed before the start journal. A forward item's skip outcome
+/// is flushed from `pending`; a queued retry's Skip already moved the row and
+/// its counters in its own transaction, so nothing is flushed (review 2119-5).
+async fn skipped_before_start<C: ExecutorCallbacks>(
+    item: &ExecutorItem,
+    callbacks: &C,
+    retry: bool,
+) {
+    tracing::debug!(item_id = %item.id, retry, "skip committed before start; item not run");
+    if !retry {
+        callbacks
+            .on_item_progress(ItemProgressEvent::terminal(
+                item.id.clone(),
+                "pending",
+                "skipped",
+                None,
+                None,
+            ))
+            .await;
     }
 }
 
@@ -430,20 +575,20 @@ async fn journal_start<C: ExecutorCallbacks>(
 /// either wins the claim (one skip, no disk work) or is refused; every outcome
 /// after the claim is written from `applying`.
 ///
-/// Shared by the main forward pass (`emit_start: true`) and mid-run retry
-/// re-execution (`emit_start: false` — the DB row is already `applying` via
-/// `retry_plan_item`, and calling `on_item_start` again would find no
-/// `pending` row and pause the run).
+/// Shared by the main forward pass and mid-run retry re-execution; both pass
+/// `emit_start: true`, so a retry claims `failed -> applying` under the same
+/// claim limit (astro_plan-x21gg B5).
 #[allow(clippy::too_many_lines)]
 async fn process_single_item<C: ExecutorCallbacks>(
     item: &ExecutorItem,
     callbacks: &C,
     counts: &mut TerminalCounts,
     emit_start: bool,
+    attempt: Attempt<'_>,
 ) -> ItemOutcome {
     // Claim the item before any refusal (astro_plan-sg106).
     if emit_start {
-        if let Some(outcome) = journal_start(item, callbacks, counts).await {
+        if let Some(outcome) = journal_start(item, callbacks, counts, attempt).await {
             return outcome;
         }
     }

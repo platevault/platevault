@@ -46,10 +46,27 @@ mod loop_;
 mod tests;
 
 pub use loop_::execute_plan;
+
 /// Test-only forward-pass item gate. Absent unless the `test-pacing` feature is
 /// on.
 #[cfg(feature = "test-pacing")]
 pub use loop_::pacing;
+
+/// Whether a test holds the caller's timed flush for `plan_id` (see
+/// `pacing::ItemGate::hold_timed_flush`). Always `false` without the
+/// `test-pacing` feature, so a release build never delays a flush.
+#[must_use]
+pub fn timed_flush_held(plan_id: &str) -> bool {
+    #[cfg(feature = "test-pacing")]
+    {
+        loop_::pacing::timed_flush_held(plan_id)
+    }
+    #[cfg(not(feature = "test-pacing"))]
+    {
+        let _ = plan_id;
+        false
+    }
+}
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -142,6 +159,11 @@ pub enum ApplyOutcome {
 /// an item; the item was not run.
 pub const ITEM_START_UNSAVED: &str = "persist.item_start_failed";
 
+/// Pause reason when the final close could not read the run's queued
+/// retries: the run is left for recovery, never reported complete over a
+/// retry it could not see (review 2119-8 #2).
+pub const QUEUED_RETRIES_UNREADABLE: &str = "persist.queued_retries_unreadable";
+
 /// What [`ExecutorCallbacks::on_item_start`] journaled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemStart {
@@ -149,7 +171,17 @@ pub enum ItemStart {
     Started,
     /// A Skip committed before the journal; the item must not run.
     Skipped,
+    /// The claim limit is reached even after a flush: the item must not run
+    /// and the run pauses with [`CLAIM_WINDOW_FULL`].
+    WindowFull,
+    /// A queued retry the run no longer owns (a Skip or an earlier attempt
+    /// took it): the entry is dropped, nothing runs, nothing is recorded.
+    Dropped,
 }
+
+/// Pause reason when [`ExecutorCallbacks::on_item_start`] found every claim
+/// slot taken by outcomes that could not be saved; the item was not run.
+pub const CLAIM_WINDOW_FULL: &str = "persist.claim_window_full";
 
 /// Callbacks injected by the use case layer for persistence + audit.
 ///
@@ -171,6 +203,35 @@ pub trait ExecutorCallbacks: Send + Sync {
         &self,
         item_id: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>;
+
+    /// Called instead of [`ExecutorCallbacks::on_item_start`] for a drained
+    /// retry, with the queued event its entry was pushed under. The caller
+    /// claims it only while that event is still current, and answers
+    /// [`ItemStart::Dropped`] otherwise. Defaults to `on_item_start`.
+    fn on_retry_start<'a>(
+        &'a self,
+        item_id: &'a str,
+        queued_event: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + 'a>>
+    {
+        let _ = queued_event;
+        self.on_item_start(item_id)
+    }
+
+    /// The run's queued retries as the durable record holds them: each item
+    /// whose latest event is a `retry_queued` the drain has not claimed, with
+    /// that event's id. The final drain re-queues these before it closes the
+    /// queue, so a retry the database still holds is never closed over
+    /// (review 2119-7). An `Err` means the record could not be read: the run
+    /// pauses with [`QUEUED_RETRIES_UNREADABLE`]. Defaults to none.
+    #[allow(clippy::type_complexity)]
+    fn queued_retries(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<(String, String)>, String>> + Send + '_>,
+    > {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     /// Called when an item resolves (succeeded, failed, skipped, stale).
     fn on_item_progress(
@@ -307,40 +368,149 @@ impl Default for CancellationToken {
 /// The use case injects skip requests between items; the executor checks
 /// before picking up each pending item.
 ///
+/// One set lives exactly as long as one executor run: it carries that run's
+/// generation, and [`SkipSet::close`] ends it when the executor returns. A
+/// resume builds a new set, so a Skip still holding an old set can tell its
+/// run is gone and refuse instead of writing over the new run's claims
+/// (astro_plan-x21gg R3).
+///
 /// Access is synchronous: each operation takes a `std::sync::Mutex` for a
 /// brief, non-blocking critical section (a `HashSet` insert/remove), so there
 /// is no need for an async lock — the guard is never held across an `.await`.
 #[derive(Clone, Debug, Default)]
 pub struct SkipSet {
-    inner: Arc<Mutex<HashSet<String>>>,
+    inner: Arc<Mutex<SkipSetInner>>,
+}
+
+#[derive(Debug, Default)]
+struct SkipSetInner {
+    /// Ids the user asked to skip that the executor has not reached yet. Each
+    /// reservation has one owner: the Skip call that made it.
+    skipped: HashSet<String>,
+    /// Ids the executor has reached in their current attempt. A skip can no
+    /// longer stop them. A retry starts a new attempt ([`SkipSet::rearm`]).
+    started: HashSet<String>,
+    /// Set once the run that owns this set has stopped executing.
+    closed: bool,
+}
+
+/// What [`SkipSet::try_skip`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipReservation {
+    /// This caller now owns the reservation.
+    Reserved,
+    /// Another Skip call already owns a reservation for the item.
+    AlreadyReserved,
+    /// The executor already reached the item in its current attempt.
+    Started,
+    /// The run that owned this set has stopped; nothing will consume a skip.
+    Closed,
 }
 
 impl SkipSet {
     #[must_use]
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(HashSet::new())) }
+        Self::default()
     }
 
-    /// Add an item id to the skip set.
+    /// Add an item id to the skip set, whether or not it has started.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned (only if another thread
     /// panicked while holding the lock — not reachable in normal operation).
     pub fn insert(&self, item_id: &str) {
-        self.inner.lock().expect("skip-set mutex poisoned").insert(item_id.to_owned());
+        self.inner.lock().expect("skip-set mutex poisoned").skipped.insert(item_id.to_owned());
     }
 
-    /// Remove and return true if the item was in the skip set.
+    /// Reserve a skip for an item the executor has not reached, atomically
+    /// with [`SkipSet::take_or_start`]. Only [`SkipReservation::Reserved`]
+    /// records anything; the caller then owns the reservation and is the only
+    /// one that may [`SkipSet::withdraw`] it.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     #[must_use]
-    pub fn take(&self, item_id: &str) -> bool {
-        self.inner.lock().expect("skip-set mutex poisoned").remove(item_id)
+    pub fn try_skip(&self, item_id: &str) -> SkipReservation {
+        let mut inner = self.inner.lock().expect("skip-set mutex poisoned");
+        if inner.closed {
+            return SkipReservation::Closed;
+        }
+        if inner.started.contains(item_id) {
+            return SkipReservation::Started;
+        }
+        let reserved = inner.skipped.insert(item_id.to_owned());
+        drop(inner);
+        if reserved {
+            SkipReservation::Reserved
+        } else {
+            SkipReservation::AlreadyReserved
+        }
+    }
+
+    /// Withdraw the caller's own reservation made by [`SkipSet::try_skip`].
+    /// Returns `false` when the executor had already consumed it.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn withdraw(&self, item_id: &str) -> bool {
+        self.inner.lock().expect("skip-set mutex poisoned").skipped.remove(item_id)
+    }
+
+    /// The executor's check before it runs an item: `true` when the user
+    /// skipped it (the reservation is consumed), otherwise the item is marked
+    /// started. Either way the item is reached, so a later
+    /// [`SkipSet::try_skip`] refuses until a retry re-arms it.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn take_or_start(&self, item_id: &str) -> bool {
+        let mut inner = self.inner.lock().expect("skip-set mutex poisoned");
+        inner.started.insert(item_id.to_owned());
+        inner.skipped.remove(item_id)
+    }
+
+    /// Start a new attempt for a queued retry: the item may be skipped again
+    /// until the executor reaches it.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    pub fn rearm(&self, item_id: &str) {
+        self.inner.lock().expect("skip-set mutex poisoned").started.remove(item_id);
+    }
+
+    /// End this set's run: every later [`SkipSet::try_skip`] refuses and
+    /// [`SkipSet::is_open`] reads `false`. Call once the executor returned.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    pub fn close(&self) {
+        self.inner.lock().expect("skip-set mutex poisoned").closed = true;
+    }
+
+    /// Whether the run that owns this set may still consume a skip.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        !self.inner.lock().expect("skip-set mutex poisoned").closed
     }
 }
 
-/// A shared retry queue: item ids to re-attempt (per-item retry, US4).
+/// A queued retry: the item id and the queued event it was pushed under
+/// (`None` for an entry with no durable event).
+pub type QueuedRetry = (String, Option<String>);
+
+/// A shared retry queue: item ids to re-attempt (per-item retry, US4), each
+/// with the queued event it was pushed under. The queue is advisory: the
+/// drain claims an entry only while that event is still current.
+///
+/// Entries are distinct `(item_id, queued_event)` pairs: a push adds one and
+/// never replaces another, so a late push of a stale retry cannot erase a
+/// newer one; the drain's claim drops the stale entry (review 2119-7). The
+/// same pair is held at most once.
 ///
 /// Access is synchronous for the same reason as [`SkipSet`]: the critical
 /// section is a single `HashSet` operation, never held across an `.await`.
@@ -357,27 +527,68 @@ impl SkipSet {
 #[derive(Clone, Debug)]
 pub struct RetryQueue {
     inner: Arc<Mutex<RetryQueueInner>>,
+    /// The plan's close barrier (reviews 2119-8, 2119-9). A Retry holds it
+    /// shared across its database commit and its push; every close of a
+    /// queue (the final close, and the halting close on pause or cancel)
+    /// holds it exclusively across its database read and the close. So no
+    /// Retry commits between that read and the close, and a Retry that starts
+    /// after the close sees it and refuses before writing anything. It belongs
+    /// to the plan, not to one queue: a resumed segment's queue shares the
+    /// paused one's (see [`RetryQueue::with_barrier`]), so a Retry still
+    /// holding the old segment's barrier also holds off the new one's close.
+    barrier: CloseBarrier,
 }
+
+/// A plan's close barrier, shared by every queue segment of the plan.
+pub type CloseBarrier = Arc<tokio::sync::RwLock<()>>;
 
 #[derive(Debug)]
 struct RetryQueueInner {
     /// `None` once closed.
-    queue: Option<HashSet<String>>,
+    queue: Option<HashSet<QueuedRetry>>,
     /// Ids that were accepted while open but closed before any drain reached
     /// them. Their database row is already `applying` (flipped by the caller
     /// before the enqueue), so whoever closed the queue owns restoring them.
-    orphaned: Vec<String>,
+    orphaned: Vec<QueuedRetry>,
 }
 
 impl RetryQueue {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_barrier(CloseBarrier::default())
+    }
+
+    /// An open queue that closes through `barrier`, the plan's close barrier
+    /// (review 2119-9). Pass the same barrier for every segment of a plan.
+    #[must_use]
+    pub fn with_barrier(barrier: CloseBarrier) -> Self {
         Self {
             inner: Arc::new(Mutex::new(RetryQueueInner {
                 queue: Some(HashSet::new()),
                 orphaned: Vec::new(),
             })),
+            barrier,
         }
+    }
+
+    /// Hold the close barrier shared, for a Retry's commit and push. Retries
+    /// do not wait on each other, only on a close.
+    pub async fn hold_open(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.barrier.clone().read_owned().await
+    }
+
+    /// Hold the close barrier exclusively, for the final read and close.
+    pub async fn hold_close(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        self.barrier.clone().write_owned().await
+    }
+
+    /// Whether the queue is closed and refuses every push.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().expect("retry-queue mutex poisoned").queue.is_none()
     }
 
     /// Enqueue an item for retry. Returns `false` when the queue is closed,
@@ -388,28 +599,41 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn push(&self, item_id: &str) -> bool {
+        self.push_entry(item_id, None)
+    }
+
+    /// [`RetryQueue::push`], bound to the `retry_queued` event the caller
+    /// committed: the drain claims the entry only while that event is current.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn push_queued(&self, item_id: &str, queued_event: &str) -> bool {
+        self.push_entry(item_id, Some(queued_event))
+    }
+
+    fn push_entry(&self, item_id: &str, queued_event: Option<&str>) -> bool {
         let mut guard = self.inner.lock().expect("retry-queue mutex poisoned");
         match guard.queue.as_mut() {
             Some(set) => {
-                set.insert(item_id.to_owned());
+                set.insert((item_id.to_owned(), queued_event.map(str::to_owned)));
                 true
             }
             None => false,
         }
     }
 
-    /// Remove and return true if the item is queued for retry.
+    /// Remove every entry of the item; return true if it had one.
     ///
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn take(&self, item_id: &str) -> bool {
-        self.inner
-            .lock()
-            .expect("retry-queue mutex poisoned")
-            .queue
-            .as_mut()
-            .is_some_and(|set| set.remove(item_id))
+        self.inner.lock().expect("retry-queue mutex poisoned").queue.as_mut().is_some_and(|set| {
+            let before = set.len();
+            set.retain(|(id, _)| id != item_id);
+            set.len() != before
+        })
     }
 
     /// Remove and return every queued item id (order unspecified).
@@ -423,6 +647,15 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn drain_all(&self) -> Vec<String> {
+        self.drain_queued().into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// [`RetryQueue::drain_all`] with each entry's queued event.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn drain_queued(&self) -> Vec<QueuedRetry> {
         self.inner
             .lock()
             .expect("retry-queue mutex poisoned")
@@ -480,7 +713,15 @@ impl RetryQueue {
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     pub fn orphan<I: IntoIterator<Item = String>>(&self, item_ids: I) {
-        self.inner.lock().expect("retry-queue mutex poisoned").orphaned.extend(item_ids);
+        self.orphan_queued(item_ids.into_iter().map(|id| (id, None)));
+    }
+
+    /// [`RetryQueue::orphan`] for drained entries, keeping their queued event.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    pub fn orphan_queued<I: IntoIterator<Item = QueuedRetry>>(&self, entries: I) {
+        self.inner.lock().expect("retry-queue mutex poisoned").orphaned.extend(entries);
     }
 
     /// Take the ids accepted but never executed, so their `applying` database
@@ -491,6 +732,15 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn take_orphaned(&self) -> Vec<String> {
+        self.take_orphaned_queued().into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// [`RetryQueue::take_orphaned`] with each entry's queued event.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn take_orphaned_queued(&self) -> Vec<QueuedRetry> {
         std::mem::take(&mut self.inner.lock().expect("retry-queue mutex poisoned").orphaned)
     }
 }
