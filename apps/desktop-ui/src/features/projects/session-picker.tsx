@@ -67,7 +67,7 @@ function blockerText(m: Messages, s: ProjectSuggestion): string | null {
   }
 }
 
-function availabilityBadge(availability: Availability): ReactNode {
+export function availabilityBadge(availability: Availability): ReactNode {
   const value = availability === "available" ? "available" : availability === "offline" ? "offline" : availability === "retired" ? "retired" : availability === "missing" ? "absent" : "unreadable"
   return <StatusBadge kind="availability" value={value} />
 }

@@ -20,7 +20,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
-import { Fragment, useState } from "react"
+import { Fragment, useRef, useState } from "react"
 import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -38,8 +38,10 @@ import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { inputsQuery, invalidateProjectReads, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices } from "./held-captures"
+import { HeldStatusCell } from "./held-status-cell"
 import { SessionPicker } from "./session-picker"
 import { framingFootprint } from "./session-picker-model"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
@@ -140,6 +142,8 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
           add={writes.addSessions}
           onClose={() => setDialog(null)}
         />
+      ) : dialog?.kind === "frames" ? (
+        <FramesDialog ctx={ctx} sessionId={dialog.sessionId} staged={dialog.staged} onClose={() => setDialog(null)} />
       ) : dialog ? (
         <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
       ) : null}
@@ -160,11 +164,14 @@ interface Writes {
   renameGroup: (groupId: string, name: string) => Promise<ActionResult<unknown>>
   setPanel: (groupId: string, panel: boolean) => Promise<ActionResult<unknown>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
-  setFrames: (captureKeys: string[], choice: "exclude" | "include" | "follow_library") => Promise<ActionResult<unknown>>
+  setFrameChoices: SetFrameChoices
 }
 
 function useWrites(projectId: string, revision: number): Writes {
   const client = useQueryClient()
+  // The last revision a frames write returned, so a Retry after a partly saved Confirm names it before the re-read lands.
+  const latest = useRef({ read: revision, written: revision })
+  if (latest.current.read !== revision) latest.current = { read: revision, written: Math.max(revision, latest.current.written) }
   const write = <T,>(call: () => Promise<ActionResult<T>>) => projectWrite(client, call)
   return {
     removeSessions: (sessions) => write(() => library.projectRemoveSessions(projectId, revision, sessions)),
@@ -176,11 +183,29 @@ function useWrites(projectId: string, revision: number): Writes {
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
     setPanel: (groupId, panel) => write(() => library.projectSetGroupPanel(projectId, revision, groupId, panel, null)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
-    setFrames: (captureKeys, choice) => write(() => library.projectSetFrames(projectId, revision, captureKeys, choice)),
+    // Each write moves the revision on, so the next batch names the one the last write returned.
+    // A failure after a saved batch still refreshes the reads, and each saved batch is reported, so it is never sent again.
+    setFrameChoices: (batches, onSaved) =>
+      write(async () => {
+        let result: ActionResult<unknown> = { ok: true, data: null }
+        let savedAny = false
+        for (const { captureKeys, choice } of batches) {
+          const reply = await library.projectSetFrames(projectId, latest.current.written, captureKeys, choice)
+          if (!reply.ok) {
+            if (savedAny) await invalidateProjectReads(client)
+            return reply
+          }
+          latest.current.written = reply.data.revision
+          savedAny = true
+          onSaved(captureKeys, choice)
+          result = reply
+        }
+        return result
+      }),
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" } | { kind: "frames"; sessionId: string; staged?: ReadonlyMap<string, FrameChoice> }
 
 interface SectionContext {
   m: Messages
@@ -315,6 +340,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       sortValue: (r) => r.count.included,
       align: "right",
     },
+    { id: "status", header: m.dialog_col_status(), static: true, cell: (r) => <HeldStatusCell member={r.member} captures={r.captures} /> },
     { id: "added", header: m.project_pending_added(), cell: (r) => formatDateTime(r.member.addedAt), sortValue: (r) => r.member.addedAt },
   ]
   const remove = (ids: string[]): Action => ({
@@ -364,17 +390,20 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
   }
   const rowActions = (r: HeldRow): MenuItem[] => {
     const unusable = r.captures.filter((_, i) => r.decisions[i] === "unusable").map((c) => c.captureKey)
-    const userExcluded = r.captures.filter((_, i) => r.decisions[i] === "user").map((c) => c.captureKey)
-    const all = r.captures.map((c) => c.captureKey)
+    const overridden = r.captures.filter((c) => overrides(c.inclusion)).map((c) => c.captureKey)
+    const included = r.captures.filter((_, i) => r.decisions[i] !== "user").map((c) => c.captureKey)
+    // Each shortcut opens Frames with its choice staged: nothing is saved before Confirm.
+    const stage = (keys: string[], choice: FrameChoice) => () => ctx.open({ kind: "frames", sessionId: r.member.sessionId, staged: new Map(keys.map((k) => [k, choice])) })
     return [
       { id: "open", label: m.project_open_session(), icon: Eye, run: () => open(r) },
+      { id: "frames", label: `${m.project_frames_open()}…`, opensDialog: true, run: () => ctx.open({ kind: "frames", sessionId: r.member.sessionId }) },
       ...(ctx.locked
         ? []
         : [
             { separator: true as const },
-            ...(unusable.length > 0 ? [{ id: "include-unusable", label: m.project_use_unusable(), run: () => ctx.writes.setFrames(unusable, "include") }] : []),
-            ...(userExcluded.length > 0 ? [{ id: "follow-library", label: m.project_follow_library(), run: () => ctx.writes.setFrames(userExcluded, "follow_library") }] : []),
-            { id: "exclude", label: m.project_leave_out_frames(), run: () => ctx.writes.setFrames(all, "exclude") },
+            ...(unusable.length > 0 ? [{ id: "include-unusable", label: m.project_use_unusable(), opensDialog: true, run: stage(unusable, "include") }] : []),
+            ...(overridden.length > 0 ? [{ id: "follow-library", label: m.project_follow_library(), opensDialog: true, run: stage(overridden, "follow_library") }] : []),
+            ...(included.length > 0 ? [{ id: "exclude", label: m.project_leave_out_frames(), opensDialog: true, run: stage(included, "exclude") }] : []),
             remove([r.member.sessionId]),
           ]),
     ]
@@ -551,7 +580,12 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 // Dialogs: rename, split, new group
 // ---------------------------------------------------------------------------
 
-function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" }>; onClose: () => void }) {
+function FramesDialog({ ctx, sessionId, staged, onClose }: { ctx: SectionContext; sessionId: string; staged: ReadonlyMap<string, FrameChoice> | undefined; onClose: () => void }) {
+  const row = heldRows(ctx).find((r) => r.member.sessionId === sessionId)
+  return row ? <HeldCaptures projectName={ctx.header.name} sessionId={sessionId} sessionLabel={row.label} captures={row.captures} live={ctx.liveQuality(sessionId)} locked={ctx.locked} setFrames={ctx.writes.setFrameChoices} initial={staged} onClose={onClose} /> : null
+}
+
+function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" | "frames" }>; onClose: () => void }) {
   const { m } = ctx
   const initial = dialog.kind === "rename" ? dialog.group.name : ""
   const [name, setName] = useState(initial)

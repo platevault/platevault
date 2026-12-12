@@ -7793,6 +7793,32 @@
   "project_leave_out_frames": "Leave out frames",
   "project_unusable_excluded": "{count} Unusable excluded",
   "project_use_unusable": "Use Unusable frames",
+  "project_held_last_observed": "Last observed: {count}",
+  "project_held_target_changed": "Target changed: {target}",
+  "project_held_regrouped": "Regrouped",
+  "project_held_status_unavailable": "Status unavailable",
+  "project_frames_open": "Frames",
+  "project_frames_selected": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} frame selected",
+        "countPlural=*": "{count} frames selected"
+      }
+    }
+  ],
+  "project_frames_title": "Frames of {name}",
+  "project_frames_col_frame": "Frame",
+  "project_frames_partial": "Saved: {saved}. Not saved: {remaining}.",
+  "project_frame_state_included": "Included",
+  "project_frame_state_unusable": "Unusable",
+  "project_frame_state_other": "Excluded",
   "view_open_unavailable": "PlateVault can't open the View in an application yet",
   "wrapup_closing_state": "Closing: the archive finishes, or resumes when PlateVault next starts",
   "wrapup_close_title": "Close",

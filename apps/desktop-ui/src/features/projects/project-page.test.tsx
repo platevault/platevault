@@ -990,7 +990,7 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     await screen.findByText("1 / 2")
     fireEvent.contextMenu(screen.getByText("1 / 2"))
-    expect(await screen.findByRole("menuitem", { name: m.project_use_unusable() })).toBeInTheDocument()
+    expect(await screen.findByRole("menuitem", { name: `${m.project_use_unusable()}…` })).toBeInTheDocument()
   })
 
   it("does not count a pending recheck of an Unusable mark as Unusable", async () => {
