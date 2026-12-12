@@ -2106,6 +2106,35 @@ async fn archive_review_names_an_unwritable_destination_beside_a_naming_error() 
     assert_eq!(status.lifecycle, ProjectLifecycle::Open);
 }
 
+/// A frame whose value the template refuses holds only its own session; the
+/// other sessions of the review stay offered.
+#[tokio::test]
+async fn archive_review_holds_only_the_session_whose_frame_the_template_refuses() {
+    let world = world(ViewMode::Copies).await;
+    let refused = world.session_of(&world.captures, OIII[0]).await.id;
+    let asset = world.asset_at(&world.captures, OIII[0]).await.id.to_string();
+    world
+        .sql(
+            "UPDATE assets SET effective = json_set(effective, '$.filter', 'CON') WHERE id = ?1",
+            &[&asset],
+        )
+        .await;
+    let (archive, _root) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+
+    for offer in &review.sessions {
+        if offer.session_id == refused {
+            let hold = offer.hold.as_ref().expect("the refused frame holds its session");
+            assert!(hold.detail.starts_with("naming: "), "{hold:#?}");
+        } else {
+            assert_eq!(offer.hold, None, "{offer:#?}");
+        }
+    }
+}
+
 /// STO-FR-06/07 (C5): the destination root is checked again before each
 /// write. A folder replaced while Close was stopped receives nothing: every
 /// file is Blocked with its source catalogued and its links unchanged, and
