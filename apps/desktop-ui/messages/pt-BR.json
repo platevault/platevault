@@ -1277,6 +1277,8 @@
   "wrapup_files_to_archive": "Arquivos para arquivar: {count}",
   "wrapup_entries_to_clean": "Entradas para limpar: {count}",
   "wrapup_action": "Encerrar",
+  "wrapup_reopen": "Reabrir",
+  "wrapup_reopen_off": "Reabrir este projeto está desativado por enquanto.",
   "trash_title": "Lixeira",
   "projects_count": [
     {

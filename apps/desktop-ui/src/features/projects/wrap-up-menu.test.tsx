@@ -385,3 +385,26 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
   })
 })
+
+describe("Reopen on a locked Project (J12 S1)", { timeout: TEST_MS }, () => {
+  it.each(["closed", "archived"] as const)("names why Reopen is refused on a %s Project, in state-neutral words", async (lifecycle) => {
+    const user = userEvent.setup()
+    const refused: WrapUpStatus["transitions"] = [
+      { from: lifecycle, to: "open", trigger: "reopen", refusal: { kind: "reopen_off" } },
+      { from: lifecycle, to: "archived", trigger: null, refusal: { kind: "forbidden" } },
+    ]
+    host({
+      project_list: () => [{ ...summary, lifecycle }],
+      project_wrap_up_status: () => ({ ...status, lifecycle, current: null, transitions: refused }),
+    })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.project_noun() }))
+    const item = await screen.findByRole("menuitem", { name: m.wrapup_reopen() })
+    expect(item).toHaveAttribute("aria-disabled", "true")
+    expect(item).toHaveAccessibleDescription(m.wrapup_reopen_off())
+    // The same words fit both states: neither names "closed".
+    expect(m.wrapup_reopen_off()).not.toMatch(/closed|fechado/i)
+    // A forbidden move is never offered.
+    expect(screen.queryByRole("menuitem", { name: m.wrapup_action() })).toBeNull()
+  })
+})
