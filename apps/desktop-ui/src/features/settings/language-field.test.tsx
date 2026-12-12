@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
+import { SettingsSection } from "@/components/app/settings"
 import { LanguageField } from "./language-field"
 
 describe("LanguageField (061 FR-007)", () => {
@@ -15,5 +16,16 @@ describe("LanguageField (061 FR-007)", () => {
     const portuguese = await screen.findByRole("option", { name: "Português (Brasil)" })
     expect(portuguese.querySelector("svg[data-flag='pt-BR']")).not.toBeNull()
     expect(screen.getByRole("option", { name: "English (UK)" }).querySelector("svg[data-flag='en-GB']")).not.toBeNull()
+  })
+
+  it("puts the machine-translation note under the select, not in the label column", () => {
+    render(
+      <SettingsSection title="Language">
+        <LanguageField />
+      </SettingsSection>,
+    )
+    const note = screen.getByText("Português (Brasil): Machine-generated")
+    expect(note.closest("[id$='-help']")).toBeNull()
+    expect(screen.getByRole("combobox").getAttribute("aria-describedby")).toBeNull()
   })
 })
