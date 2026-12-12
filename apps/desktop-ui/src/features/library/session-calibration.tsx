@@ -15,7 +15,7 @@
  * text. A superseded or trashed session offers no write.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ActionResult, type BetterMatch_Serialize, type InputRef, library, type LibrarySession_Serialize, type MatchOffer_Serialize, type SessionAdmission_Serialize, type SessionCalibration_Serialize } from "@/api/ipc"
+import { type ActionResult, type BetterMatch_Serialize, type ErrorResponse, type InputRef, library, type LibrarySession_Serialize, type MatchOffer_Serialize, type SessionAdmission_Serialize, type SessionCalibration_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { Notice } from "@/components/app/feedback"
@@ -39,12 +39,13 @@ function sameInput(a: InputRef, b: InputRef): boolean {
   return b.form === "raw_set" && a.sessionId === b.sessionId && a.groupingRevision === b.groupingRevision
 }
 
-function sameSource(a: CalibrationSource, b: CalibrationSource): boolean {
-  if (a.type === "master") return b.type === "master" && a.masterId === b.masterId && a.versionId === b.versionId
-  return b.type === "raw" && a.sessionId === b.sessionId
-}
-
 const inputKey = (input: InputRef) => (input.form === "master" ? `master:${input.masterId}:${input.revision}` : `raw:${input.sessionId}:${input.groupingRevision}`)
+
+/** The offer chosen is no longer one matching makes: refused as stale, for review, the way the library refuses a stale pick. */
+function goneOffer(sessionId: string, generation: number): ActionResult<unknown> {
+  const error: ErrorResponse = { code: "conflict", identity: sessionId, scope: null, retry: "review", currentRevision: generation, successors: [], window: null, correction: null, field: null, drift: null }
+  return { ok: false, failure: { source: "library", command: "calibrationReassign", error } }
+}
 
 /** What Choose ▸ offers a kind: every input matching offers but the one pinned. Each names its cautions, so a cautioned choice is taken knowingly; two that would read the same also name their master. */
 function offerChoices(kind: PinKind, pinned: InputRef | null, candidates: readonly MatchOffer_Serialize[], night: string | null, rawName: (sessionId: string) => MessageRef): CalibrationOffer[] {
@@ -140,9 +141,10 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
     const result = await homeWrite(client, () => library.calibrationDecline([[pick.sessionId, expected]], pick.kind))
     return result.ok ? { ok: true, data: result.data[0]! } : result
   }
-  const reassign = (pick: SessionKind & { source: CalibrationSource; expectRevision: number }) => {
-    const offer = (offers.candidates[pick.kind] ?? []).find((o) => sameSource(sourceOf(o.target.input), pick.source))
-    if (!offer) return undefined
+  const reassign = (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string }): Promise<ActionResult<unknown>> => {
+    // The exact offer the user chose, raw-set revision included: a refreshed list never swaps in a newer one.
+    const offer = (offers.candidates[pick.kind] ?? []).find((o) => inputKey(o.target.input) === pick.offerKey)
+    if (!offer) return Promise.resolve(goneOffer(pick.sessionId, admission.calibration.generation))
     return homeWrite(client, () => library.calibrationReassign(pick.sessionId, pick.kind, offer.target.input, pick.expectRevision))
   }
   return (
