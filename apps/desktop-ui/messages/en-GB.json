@@ -2854,6 +2854,7 @@
   "review_unknown_location": "Unknown location",
   "review_close_inspector": "Close the inspector",
   "review_no_pixels": "No pixels",
+  "review_pixels_missing": "The file is missing from its location.",
   "review_tab_values": "Values",
   "review_tab_stars": "Stars",
   "review_detected_stars": "Detected stars, {count} brightest",

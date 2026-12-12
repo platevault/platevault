@@ -3050,6 +3050,7 @@
   "review_unknown_location": "Local desconhecido",
   "review_close_inspector": "Fechar o inspetor",
   "review_no_pixels": "Sem pixels",
+  "review_pixels_missing": "O arquivo está ausente do local.",
   "review_tab_values": "Valores",
   "review_tab_stars": "Estrelas",
   "review_detected_stars": "Estrelas detectadas, as {count} mais brilhantes",

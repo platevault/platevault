@@ -254,6 +254,8 @@ export interface FramePixels {
   preview: FramePreview_Serialize | null
   /** The level-0 detail tiles the zoom or the corner inspector asked for: `image` falls back to the overview where one is missing. */
   detail: DetailTiles
+  /** Reads again whichever of the open and overview reads failed. */
+  retry: () => void
 }
 
 export interface DetailTiles {
@@ -311,5 +313,8 @@ export function useFramePixels(asset: Asset_Serialize | null, stretch: Stretch, 
       for (const q of failedTiles) void q.refetch()
     },
   }
-  return { image, loading: asset !== null && failed === null && image === null, error: failed, preview, detail: detailTiles }
+  const retry = () => {
+    for (const q of [open, auto, overview]) if (q.isError) void q.refetch()
+  }
+  return { image, loading: asset !== null && failed === null && image === null, error: failed, preview, detail: detailTiles, retry }
 }
