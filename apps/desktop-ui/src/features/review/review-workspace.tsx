@@ -53,7 +53,7 @@ import { FRAME_METRICS, formatMetric, frameColumns, metricLabel, metricOf, Quali
 import { FrameInspector } from "./frame-inspector"
 import { FramePlate } from "./frame-plate"
 import { REVIEW_KEYS, reviewKey } from "./keys"
-import { admitted, afterHeightKey, currentAfterMark, currentIn, FILTER_ORDER, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
+import { admitted, afterHeightKey, bucketOf, countOf, currentAfterMark, currentIn, FILTER_CHOICES, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
 import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
 import { grayBmpUrl, grayTile } from "./pixels"
@@ -76,7 +76,7 @@ function popupOpen(): boolean {
 const withKey = (m: Messages, label: string, shortcut: string) => m.shell_with_shortcut({ label, shortcut })
 
 function filterLabel(m: Messages, filter: ReviewFilter): string {
-  return filter === "all" ? m.review_filter_all() : filter === "picked" ? m.review_picked() : filter === "rejected" ? m.review_rejected() : m.status_unreviewed()
+  return filter === "all" ? m.review_filter_all() : filter === "picked" ? m.review_picked() : filter === "rejected" ? m.review_rejected() : filter === "changed_content" ? m.status_changed_content() : m.status_unreviewed()
 }
 
 function viewLabel(m: Messages, view: ListView): string {
@@ -142,7 +142,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const frames = useMemo(() => review.data?.frames ?? [], [review.data])
   const frameIds = useMemo(() => frames.map((f) => f.asset.id), [frames])
   const byId = useMemo(() => new Map(frames.map((f) => [f.asset.id, f])), [frames])
-  const counts = review.data?.counts ?? { all: 0, picked: 0, rejected: 0, unreviewed: 0 }
+  const counts = review.data?.counts ?? { all: 0, picked: 0, rejected: 0, unreviewed: 0, changedContent: 0 }
   const columns = useMemo(() => frameColumns(m), [m])
   const ordered = useMemo(() => sortRows(admitted(frames, filter), columns, sort), [frames, filter, columns, sort])
   const orderedIds = useMemo(() => ordered.map((f) => f.asset.id), [ordered])
@@ -227,7 +227,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const marksFor = (list: readonly Frame[]) => (["usable", "unusable", "unreviewed"] as const).map((quality) => markAction(quality, list))
 
   // Mark rest usable (PIX-FR-14, PIX-AC-20): every Unreviewed frame of the session, whatever the filter shows; it always asks and names the count.
-  const rest = frames.filter((f) => f.label === "unreviewed")
+  const rest = frames.filter((f) => bucketOf(f) === "unreviewed")
   const restLabel = m.review_mark_rest_usable()
   const restSaid = { count: rest.length, n: rest.length, quality: qualityName(m, "usable") }
   const restAction: Action = {
@@ -301,8 +301,18 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       ? { action: finishLabel, reason: readOnly.reason, blockers: [] }
       : !review.data
         ? { action: finishLabel, reason: m.review_no_frame(), blockers: [] }
-        : counts.unreviewed > 0
-          ? { action: finishLabel, reason: m.flow_frames_unreviewed({ count: counts.unreviewed }), blockers: [] }
+        : counts.unreviewed + counts.changedContent > 0
+          ? {
+              action: finishLabel,
+              // Two buckets, two counts (LIB-FR-09): a drifted frame is Changed content, not Unreviewed.
+              reason: [
+                counts.unreviewed > 0 ? m.flow_frames_unreviewed({ count: counts.unreviewed }) : null,
+                counts.changedContent > 0 ? m.flow_frames_changed_content({ count: counts.changedContent }) : null,
+              ]
+                .filter((x) => x !== null)
+                .join(" · "),
+              blockers: [],
+            }
           : undefined,
     run: async () => {
       const result = await writes.finish(review.data!.groupingRevision)
@@ -313,7 +323,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
 
   function chooseFilter(next: ReviewFilter) {
     setFilter(next)
-    announce(m.review_announce_filter({ label: filterLabel(m, next), frames: m.review_frames_count({ count: counts[next] }) }))
+    announce(m.review_announce_filter({ label: filterLabel(m, next), frames: m.review_frames_count({ count: countOf(counts, next) }) }))
   }
 
   const refocusFrame = useRef(false)
@@ -596,7 +606,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     ]
   }
 
-  const emptyTitle = frames.length === 0 || filter === "all" ? m.review_empty_none() : filter === "picked" ? m.review_empty_picked() : filter === "rejected" ? m.review_empty_rejected() : m.review_empty_unreviewed()
+  const emptyTitle = frames.length === 0 || filter === "all" ? m.review_empty_none() : filter === "picked" ? m.review_empty_picked() : filter === "rejected" ? m.review_empty_rejected() : filter === "changed_content" ? m.review_empty_changed_content() : m.review_empty_unreviewed()
   const emptyList = <EmptyState icon={ImageOff} title={emptyTitle} action={filter !== "all" ? <ActionButton action={{ id: "show-all", label: m.review_show_all(), run: () => chooseFilter("all") }} /> : null} />
   const loadFailure = review.error ? failureOf(review.error) : null
 
@@ -801,7 +811,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
                     label: m.review_col_quality(),
                     kind: "single",
                     value: filter === "all" ? "" : filter,
-                    options: FILTER_ORDER.filter((f) => f !== "all").map((f) => ({ value: f, label: filterLabel(m, f), count: counts[f] })),
+                    options: FILTER_CHOICES.filter((f) => f !== "all").map((f) => ({ value: f, label: filterLabel(m, f), count: countOf(counts, f) })),
                   },
                 ],
                 onChange: (patch) => {

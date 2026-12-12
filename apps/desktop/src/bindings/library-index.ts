@@ -9174,10 +9174,24 @@ export type ReviewCounts = {
 	picked: number,
 	rejected: number,
 	unreviewed: number,
+	/**
+	 *  Frames the `ChangedContent` filter admits. They count in no other
+	 *  bucket but `all`, though their label reads Unreviewed (LIB-FR-09).
+	 */
+	changedContent: number,
 };
 
-/**  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14). */
-export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed";
+/**
+ *  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14), and `ChangedContent`:
+ *  only the frames whose bytes drifted from their review (LIB-FR-09).
+ */
+export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed" | 
+/**
+ *  Frames whose applicable quality is `ChangedContent`; each keeps its
+ *  historical decision in `quality.previous` and its Unreviewed label,
+ *  and the `Unreviewed` filter leaves it out.
+ */
+"changed_content";
 
 /**
  *  One listed frame: a logical capture (D16) shown, previewed and marked

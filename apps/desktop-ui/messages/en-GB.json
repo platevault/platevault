@@ -3018,6 +3018,7 @@
   "review_empty_none": "No frames",
   "review_empty_usable": "No Usable frames",
   "review_empty_unreviewed": "No Unreviewed frames",
+  "review_empty_changed_content": "No Changed content frames",
   "review_show_all": "Show all",
   "review_frame_position": "Frame {index} of {total}",
   "review_cfa": "CFA {cfa}",
@@ -5242,6 +5243,21 @@
       "match": {
         "countPlural=one": "{count} frame unreviewed",
         "countPlural=*": "{count} frames unreviewed"
+      }
+    }
+  ],
+  "flow_frames_changed_content": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} frame with changed content",
+        "countPlural=*": "{count} frames with changed content"
       }
     }
   ],
