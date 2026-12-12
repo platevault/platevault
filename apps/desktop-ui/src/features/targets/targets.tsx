@@ -129,8 +129,9 @@ export function TargetsPage() {
   const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null } : {}) }
   // The previous page stays while a filter change reads the next one.
   const page = useQuery({ ...libraryQueryWhen("planningTargetRows", asked ? null : [listQuery]), placeholderData: keepPreviousData })
-  // A search that finds nothing in My targets reads the bundled catalogues too, without waiting for "Search online" (J09 S1).
-  const searching = asked || (query.length >= MIN_QUERY && !planned && !page.isFetching && !page.isPlaceholderData && page.data?.rows.length === 0)
+  // From two characters the bundled catalogues are searched beside My targets, without waiting for "Search online" (PLAN-TGT-AC-03, FR-03).
+  // Not tied to the saved page: an add refreshes it, and the search must stay open (J35 S5).
+  const searching = asked || (query.length >= MIN_QUERY && !planned)
   const pageBasis = page.data?.basis ?? null
   const planQuery: PlanCalendarQuery_Deserialize | null =
     planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
