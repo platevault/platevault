@@ -773,6 +773,48 @@ async fn clean_up_refuses_a_review_once_another_project_references_a_copy() {
     assert!(world.folder().join(held.path.to_path_buf().unwrap()).exists());
 }
 
+/// Consent given for one Project never executes against another: two
+/// Projects whose empty reviews share revision and generation still differ
+/// in digest, so executing A's review for B conflicts and leaves B as it was.
+#[tokio::test]
+async fn clean_up_consent_for_one_project_conflicts_for_another() {
+    let world = world(ViewMode::Copies).await;
+    let trash = bin(&world);
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let mut ids = Vec::new();
+    for name in ["Twin A", "Twin B"] {
+        let input = ProjectInput {
+            name: name.into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        };
+        ids.push(catalog.create_project(&input).await.unwrap().id);
+    }
+    let (a, b) = (ids[0], ids[1]);
+    let review_a = world.library.clean_up_review(a, trash.dyn_trash()).await.unwrap();
+    let review_b = world.library.clean_up_review(b, trash.dyn_trash()).await.unwrap();
+    assert!(review_a.entries.is_empty() && review_b.entries.is_empty());
+    assert_eq!(review_a.desired_revision, review_b.desired_revision);
+    assert_eq!(review_a.generation, review_b.generation);
+    let before = catalog.project_desired(b).await.unwrap().revision;
+
+    let request = CleanUpRequest {
+        project_id: b,
+        desired_revision: review_a.desired_revision,
+        generation: review_a.generation,
+        digest: review_a.digest.clone(),
+        selected: Vec::new(),
+    };
+    let refused = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(catalog.project_desired(b).await.unwrap().revision, before);
+    let again = world.library.clean_up_review(b, trash.dyn_trash()).await.unwrap();
+    assert_eq!(again.digest, review_b.digest, "B's review is unchanged");
+}
+
 /// STO-FR-04/05: a copy Clean up could never prove, here one with no
 /// identity recorded when it was written, is blocked at review, named,
 /// unticked and never counted as movable.

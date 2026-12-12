@@ -449,8 +449,14 @@ fn consent_digest(
             )
         })
         .collect();
-    let encoded = serde_json::to_vec(&(inputs.desired_revision, generation, locations, rows))
-        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    let encoded = serde_json::to_vec(&(
+        inputs.project_id,
+        inputs.desired_revision,
+        generation,
+        locations,
+        rows,
+    ))
+    .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
     Ok(hex::encode(Sha256::digest(encoded)))
 }
 
