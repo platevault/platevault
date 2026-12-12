@@ -2,7 +2,7 @@
 id: J03
 title: Catalogue an already-organized folder without moving files
 version: 6
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [inbox-confirm, plans, sessions, audit]

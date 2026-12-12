@@ -47,6 +47,7 @@ const NO_WINDOW: Record<NoWindowReason, (m: Messages) => string> = {
   moon_excluded: (m) => m.targets_no_window_moon(),
   shorter_than_minimum: (m) => m.targets_no_window_short(),
   no_overlap: (m) => m.targets_no_window_no_overlap(),
+  below_minimum_altitude: (m) => m.targets_no_window_below_minimum(),
 }
 
 const NO_POSITION = {

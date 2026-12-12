@@ -901,6 +901,65 @@ async fn close_locks_with_its_calibration_and_duplicate_takes_current_pins() {
     assert_eq!(frozen_flat(&snapshot.basis), before, "the original keeps its snapshot");
 }
 
+/// PRJ-FR-25, PRJ-AC-34: a Closed Project reads the goals recorded at Close.
+/// A later Library rejection or calibration reassignment changes neither its
+/// numbers nor its pending changes; an open Project stays live.
+#[tokio::test]
+async fn a_closed_project_reads_its_goals_frozen_at_close() {
+    let world = world(ViewMode::Symlinks).await;
+    let project = world.catalog().project(world.project).await.unwrap();
+    let goals = [GoalInput {
+        target_id: project.subjects[0].target_id,
+        group_id: None,
+        goal: GoalSpec::FrameCount {
+            channel: Some("Ha".into()),
+            goal_frames: 1_000,
+            quality_bars: Vec::new(),
+        },
+    }];
+    world.catalog().set_project_goals(project.id, project.revision, &goals).await.unwrap();
+    world.apply().await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let request = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(&world).await,
+        archive: None,
+    };
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let frozen = report.snapshot.goals.clone();
+    assert!(frozen[0].in_project.frames > 0, "{frozen:#?}");
+
+    let ha = world.session_of(&world.captures, HA[0]).await;
+    world.mark(&ha, Quality::Unusable).await;
+    world.pin(ha.id, "flat", &world.raw_set(OIII_FLATS[0], "2026-10-13").await).await;
+
+    let progress = world.library.project_progress(world.project).await.unwrap();
+    assert_eq!(progress.goals, frozen, "a Closed Project keeps the goals of its Close");
+    let pending = world.library.catalog().project_pending_changes(world.project).await.unwrap();
+    assert_eq!(pending, Vec::<PendingChange>::new(), "Library changes never touch it");
+
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    let open = world
+        .library
+        .duplicate_project(&DuplicateRequest {
+            project_id: world.project,
+            name: "NGC 7000 · 2".into(),
+            sessions: vec![ha.id, oiii.id],
+            goals: true,
+            notes: true,
+            settings: true,
+        })
+        .await
+        .unwrap();
+    let live = world.library.project_progress(open.id).await.unwrap();
+    assert!(
+        live.goals[0].in_project.frames < frozen[0].in_project.frames,
+        "an open Project counts live: {live:#?}"
+    );
+}
+
 /// STO-FR-06/13, D-W111, PRJ-AC-31: Close with Archive moves the sessions'
 /// files to the archive, repoints the kept View's links to the verified
 /// copies and records it beside the frozen manifest; the snapshot, sessions
@@ -1075,6 +1134,7 @@ async fn archive_refuses_a_session_another_open_project_holds() {
     let offer = |id: Uuid| review.sessions.iter().find(|offer| offer.session_id == id).unwrap();
     assert_eq!(offer(ha).kept_by, ["Sadr region".to_owned()], "{review:#?}");
     assert!(offer(oiii).kept_by.is_empty() && offer(oiii).hold.is_none(), "{review:#?}");
+    assert_eq!(review.empty_reason, None, "OIII can move");
     let close = |sessions: Vec<Uuid>, desired_revision: u64| CloseRequest {
         project_id: world.project,
         desired_revision,
@@ -1125,6 +1185,53 @@ async fn archive_refuses_a_session_another_open_project_holds() {
         .items
         .iter()
         .all(|item| item.destination.as_ref().is_some_and(|destination| destination.root == root)));
+}
+
+/// J12 S1/S2: Wrap up status names each lifecycle move and why Close can't
+/// happen yet, and an archive review with nothing to move says why.
+#[tokio::test]
+async fn wrap_up_names_why_close_waits_and_why_an_archive_review_is_empty() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let close = |status: &WrapUpStatus| {
+        status.transitions.iter().find(|edge| edge.to == ProjectLifecycle::Closed).cloned()
+    };
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    assert_eq!(
+        close(&status).and_then(|edge| edge.refusal),
+        Some(TransitionRefusal::StepOutstanding { step: WrapUpStep::CleanUp }),
+        "{status:#?}"
+    );
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let status = world.library.wrap_up_status(world.project).await.unwrap();
+    let edge = close(&status).unwrap();
+    assert_eq!((edge.trigger, edge.refusal), (Some(TransitionTrigger::CloseProject), None));
+
+    let (archive, _) = archive_location(&world).await;
+    let ha = world.session_of(&world.captures, HA[0]).await.id;
+    let kept = world.library.sessions_archive_review(&[ha], archive.id).await.unwrap();
+    assert_eq!(
+        kept.empty_reason,
+        Some(ArchiveEmptyReason::NoneMovable { kept: 1, held: 0 }),
+        "{kept:#?}"
+    );
+
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let empty = catalog
+        .create_project(&ProjectInput {
+            name: "Empty".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let review = world.library.wrap_up_archive_review(empty.id, archive.id).await.unwrap();
+    assert!(review.sessions.is_empty(), "{review:#?}");
+    assert_eq!(review.empty_reason, Some(ArchiveEmptyReason::NoSessions));
 }
 
 /// LIB-FR-18, LIB-AC-19 (astro_plan-efr8w): a frame trashed while a Closed or an
