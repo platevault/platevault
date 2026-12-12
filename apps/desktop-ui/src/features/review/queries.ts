@@ -141,6 +141,8 @@ const queues = new Map<string, Promise<unknown>>()
 /** What a mark did: how many frames it marked before it finished or was refused. */
 export interface MarkOutcome {
   marked: number
+  /** The frame the library refused, when it refused one. */
+  failed?: ReviewFrame_Serialize
   result: ActionResult<number>
 }
 
@@ -182,7 +184,7 @@ export function useReviewWrites(sessionId: string) {
         if (!result.ok) {
           // A refusal (often a stale revision) waits for the re-read, so the next mark names what the library holds now.
           await refresh()
-          return { marked, result }
+          return { marked, failed: frame, result }
         }
         // A re-read still in flight began before this mark: drop it, so it cannot put back the revision this mark replaced.
         await client.cancelQueries({ queryKey: listsKey })
