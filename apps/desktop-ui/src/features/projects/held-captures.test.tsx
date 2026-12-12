@@ -1,0 +1,160 @@
+/**
+ * Held sessions on the Sessions step (066 VSEL-FR-10/15, J25 S2/S2a/S7c/S7d,
+ * J22 S15a): the row shows availability, readiness and last-observed counts,
+ * and Frames… lists the logical frames so single ones can be left out and
+ * restored, each write naming only the ticked capture keys.
+ */
+import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import type { NativePathWire, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
+import { setLocale } from "@/app/preferences"
+import { formatDateTime } from "@/lib/format"
+import { m } from "@/lib/i18n"
+import { createShellRouter } from "@/routes"
+import { resetApplyRuns } from "./apply-run"
+import { ProjectPage } from "./project-page"
+
+const P = "11111111-1111-1111-1111-111111111111"
+const G1 = "33333333-3333-3333-3333-333333333333"
+const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+const TEST_MS = 30_000
+const summary: ProjectSummary = { id: P, name: "NGC 7000 HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
+
+const copy = (id: string) => ({ assetId: id, decisionRevision: 1, fingerprint: {} })
+const capture = (i: number, inclusion: object) => ({ captureKey: `a${i}`, sessionId: "s1", copies: [copy(`a${i}`)], inclusion, qualityWhenAdded: "usable" })
+/** a0 included, a1 left out by the user, a2 included with no live copy. */
+let captures = [capture(0, { state: "included", basis: "library" }), capture(1, { state: "excluded", basis: "user" }), capture(2, { state: "included", basis: "library" })]
+
+function inputs(): ProjectInputs_Serialize {
+  return {
+    desired: {
+      projectId: P,
+      revision: 4,
+      lifecycle: "open",
+      settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
+      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      sessions: [{ sessionId: "s1", groupId: G1, placement: "framing", targetId: "t-old", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-09-20T00:00:00Z" }],
+      captures,
+    },
+    keywords: { group: "GROUP", panel: "PANEL" },
+    folders: [],
+    pending: [],
+    suggestions: [],
+    panels: [],
+    panelOffers: [],
+    heldFrames: [],
+  } as unknown as ProjectInputs_Serialize
+}
+
+const asset = (i: number, availability: string) => ({ id: `a${i}`, availability, relativePath: path(`light_${i}.fits`), lastObservedAt: "2026-10-01T00:00:00Z", effective: {} })
+const detail = () => ({
+  detail: {
+    summary: { session: { id: "s1", key: "capture-v1|type=light|night=2026-09-18|filter=Ha|exposure_s=300", framing: null, dateBasis: null }, locationIds: ["loc-1"], availability: "offline", lastObservedAt: "2026-10-01T00:00:00Z", assetCount: 3, captureCount: 3, provisional: false, successors: [] },
+    assets: [asset(0, "available"), asset(1, "available"), asset(2, "offline")],
+    members: [0, 1, 2].map((i) => ({ copies: [`a${i}`], contentSha256: null, applicableQuality: "usable", duplicateCandidate: false })),
+    associations: [{ sessionId: "s1", kind: "target", subjectId: "t-new", state: "confirmed", evidence: [], provenance: "user", observationBasis: {}, decisionRevision: 1 }],
+    lineage: [],
+  },
+  targetAssessments: [],
+})
+const admission = { intake: { sessionId: "s1", groupingRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig", reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 }, blockers: [] }
+const record = { id: P, name: "NGC 7000 HOO", notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", subjects: [{ id: "sub", targetId: "t-ngc7000", designation: "NGC 7000", name: null }], rigIds: ["rig-redcat"], goals: [] }
+
+function host() {
+  const calls: { command: string; args: Record<string, unknown> }[] = []
+  mockIPC((command, args) => {
+    const fields = (args ?? {}) as Record<string, unknown>
+    if (command === "plugin:event|listen") return fields.handler
+    if (command === "plugin:event|unlisten") return null
+    calls.push({ command, args: fields })
+    switch (command) {
+      case "library_issues":
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      case "library_list_locations":
+      case "library_list_operations":
+      case "project_previous_items":
+      case "prepare_profiles":
+        return []
+      case "project_list":
+        return [summary]
+      case "project_get":
+        return record
+      case "project_inputs":
+        return inputs()
+      case "project_progress":
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "library_session":
+        return detail()
+      case "pix_session_intake":
+        return admission
+      case "project_set_frames":
+        return { ...inputs().desired, revision: 5 }
+      default:
+        return null
+    }
+  })
+  return { sent: (command: string) => calls.filter((c) => c.command === command) }
+}
+
+function renderSessions() {
+  const history = createMemoryHistory({ initialEntries: [`/projects/${P}`] })
+  const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage })]
+  render(<AppRoot router={createShellRouter(history, pages)} client={createQueryClient()} />)
+}
+
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Element.prototype.scrollIntoView = () => {}
+})
+afterAll(() => {
+  globalThis.ResizeObserver = original.resizeObserver
+  Element.prototype.scrollIntoView = original.scrollIntoView
+})
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  resetApplyRuns()
+  act(() => setLocale("en-GB"))
+})
+
+describe("held sessions (J25 S2/S2a, J22 S15a)", { timeout: TEST_MS }, () => {
+  it("shows availability, last-observed frames and the changed Target on the held row", async () => {
+    host()
+    renderSessions()
+    expect(await screen.findByText(`${m.project_held_last_observed({ count: "1" })} · ${formatDateTime("2026-10-01T00:00:00Z")}`)).toBeInTheDocument()
+    expect(screen.getByText(m.project_held_target_changed())).toBeInTheDocument()
+    expect(screen.getByText(m.status_offline())).toBeInTheDocument()
+  })
+
+  it("leaves out two ticked frames and restores one, naming only those capture keys", async () => {
+    const h = host()
+    renderSessions()
+    const user = userEvent.setup()
+    const row = (await screen.findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
+    await user.click(within(row).getByRole("button", { name: /actions/i }))
+    await user.click(await screen.findByRole("menuitem", { name: `${m.project_frames_open()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_frames_title({ name: "s1" }), hidden: false }).catch(() => screen.findByRole("dialog"))
+    await within(dialog).findByText("light_0.fits")
+    expect(within(dialog).getByText(m.import_phase_excluded())).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("checkbox", { name: /light_0\.fits/ }))
+    await user.click(within(dialog).getByRole("checkbox", { name: /light_2\.fits/ }))
+    await user.click(await within(dialog).findByRole("button", { name: m.project_leave_out_frames() }))
+    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(1))
+    expect(h.sent("project_set_frames")[0]!.args).toMatchObject({ captureKeys: ["a0", "a2"], choice: "exclude" })
+    await waitFor(() => expect(within(dialog).queryByText(m.project_frames_selected({ count: 2 }))).not.toBeInTheDocument())
+    await user.click(within(dialog).getByRole("checkbox", { name: /light_1\.fits/ }))
+    await user.click(await within(dialog).findByRole("button", { name: m.project_follow_library() }))
+    await waitFor(() => expect(h.sent("project_set_frames")).toHaveLength(2))
+    expect(h.sent("project_set_frames")[1]!.args).toMatchObject({ captureKeys: ["a1"], choice: "follow_library" })
+  })
+})

@@ -40,6 +40,8 @@ import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { HeldCaptures } from "./held-captures"
+import { HeldStatusCell } from "./held-status-cell"
 import { SessionPicker } from "./session-picker"
 import { framingFootprint } from "./session-picker-model"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
@@ -140,6 +142,8 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
           add={writes.addSessions}
           onClose={() => setDialog(null)}
         />
+      ) : dialog?.kind === "frames" ? (
+        <FramesDialog ctx={ctx} sessionId={dialog.sessionId} onClose={() => setDialog(null)} />
       ) : dialog ? (
         <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
       ) : null}
@@ -180,7 +184,7 @@ function useWrites(projectId: string, revision: number): Writes {
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" } | { kind: "frames"; sessionId: string }
 
 interface SectionContext {
   m: Messages
@@ -315,6 +319,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       sortValue: (r) => r.count.included,
       align: "right",
     },
+    { id: "status", header: m.dialog_col_status(), static: true, cell: (r) => <HeldStatusCell member={r.member} captures={r.captures} /> },
     { id: "added", header: m.project_pending_added(), cell: (r) => formatDateTime(r.member.addedAt), sortValue: (r) => r.member.addedAt },
   ]
   const remove = (ids: string[]): Action => ({
@@ -368,6 +373,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
     const all = r.captures.map((c) => c.captureKey)
     return [
       { id: "open", label: m.project_open_session(), icon: Eye, run: () => open(r) },
+      { id: "frames", label: `${m.project_frames_open()}…`, opensDialog: true, run: () => ctx.open({ kind: "frames", sessionId: r.member.sessionId }) },
       ...(ctx.locked
         ? []
         : [
@@ -551,7 +557,12 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 // Dialogs: rename, split, new group
 // ---------------------------------------------------------------------------
 
-function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" }>; onClose: () => void }) {
+function FramesDialog({ ctx, sessionId, onClose }: { ctx: SectionContext; sessionId: string; onClose: () => void }) {
+  const row = heldRows(ctx).find((r) => r.member.sessionId === sessionId)
+  return row ? <HeldCaptures projectName={ctx.header.name} sessionId={sessionId} sessionLabel={row.label} captures={row.captures} decisions={row.decisions} locked={ctx.locked} setFrames={ctx.writes.setFrames} onClose={onClose} /> : null
+}
+
+function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" | "frames" }>; onClose: () => void }) {
   const { m } = ctx
   const initial = dialog.kind === "rename" ? dialog.group.name : ""
   const [name, setName] = useState(initial)

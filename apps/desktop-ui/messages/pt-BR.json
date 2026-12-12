@@ -8341,6 +8341,34 @@
     }
   ],
   "project_use_unusable": "Usar quadros Inutilizáveis",
+  "project_held_last_observed": "Última observação: {count}",
+  "project_held_target_changed": "Alvo alterado",
+  "project_held_regrouped": "Reagrupada",
+  "project_held_evidence": "{agrees} concordam · {conflicts} conflitam",
+  "project_held_status_unavailable": "Status indisponível",
+  "project_frames_open": "Quadros",
+  "project_frames_selected": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} quadros selecionados",
+        "count=*, countPlural=one": "{count} quadro selecionado",
+        "count=*, countPlural=*": "{count} quadros selecionados"
+      }
+    }
+  ],
+  "project_frames_title": "Quadros de {name}",
+  "project_frames_col_frame": "Quadro",
+  "project_frame_state_included": "Incluído",
+  "project_frame_state_unusable": "Inutilizável",
+  "project_frame_state_other": "Excluído",
   "view_open_unavailable": "O PlateVault ainda não abre a View em um aplicativo",
   "wrapup_closing_state": "Encerrando: o arquivamento termina ou é retomado na próxima abertura do PlateVault",
   "wrapup_close_title": "Encerrar",
