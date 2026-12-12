@@ -164,6 +164,7 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_developer_mode,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,
+            crate::commands::sessions_browse::library_sessions_browse,
             crate::commands::session_filters::project_prefill_from_session,
             crate::commands::session_filters::project_create_from_session,
             crate::commands::session_filters::project_preview_session_addition,

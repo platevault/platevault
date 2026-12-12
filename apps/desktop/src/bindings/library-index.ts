@@ -343,6 +343,15 @@ export const commands = {
 	 */
 	librarySessionFilterCounts: () => typedError<SessionFilterCounts, ErrorResponse>(__TAURI_INVOKE("library_session_filter_counts")),
 	/**
+	 *  One Sessions browse page: rows, matched-set total, group totals and facet
+	 *  counts, all from one snapshot, after the drifted pins it reads are hashed
+	 *  (LIB-AC-33). Writes only those digests.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or the issue set cannot be read.
+	 */
+	librarySessionsBrowse: (query: SessionBrowseQuery) => typedError<SessionBrowse, ErrorResponse>(__TAURI_INVOKE("library_sessions_browse", { query })),
+	/**
 	 *  Create Project's prefill from a session: its confirmed Target as the one
 	 *  subject and its confirmed rig. Nothing is saved;
 	 *  `project_create_from_session` saves.
@@ -5495,6 +5504,12 @@ export type GroupName = string;
  */
 export type GroupOrigin = "framing" | "user";
 
+/**  One group's size over the whole matched set. */
+export type GroupTotal = {
+	key: string | null,
+	count: number,
+};
+
 /**  One copy a Project holds and whether it resolves to a live frame. */
 export type HeldFrame = {
 	captureKey: string,
@@ -9371,6 +9386,19 @@ export type Rig = {
 	fieldOfView: FieldOfView | null,
 };
 
+/**  One Rig facet option's count; `None` id is No rig. */
+export type RigCount = {
+	equipmentId: string | null,
+	name: string | null,
+	count: number,
+};
+
+/**  The Rig facet: any of these rigs, or No rig; an unknown id is ignored. */
+export type RigFacet = {
+	equipmentIds?: string[],
+	includeNoRig?: boolean,
+};
+
 /**  One filter on a rig's list. */
 export type RigFilter = {
 	id: string,
@@ -9727,6 +9755,31 @@ export type SessionAdmission_Serialize = {
 	blockers: AdmissionBlocker[],
 };
 
+/**  A Sessions browse page. */
+export type SessionBrowse = {
+	rows: SessionSummary[],
+	total: number,
+	groups: GroupTotal[],
+	facets: SessionFacets,
+};
+
+/**
+ *  One Sessions browse read. `status` `None` is All; `search` is trimmed,
+ *  case-insensitive and blank means none; `limit` 0 reads a full page.
+ */
+export type SessionBrowseQuery = {
+	locationId?: string | null,
+	includeSuperseded?: boolean,
+	status?: SessionFilter | null,
+	rig?: RigFacet | null,
+	withIssues?: boolean,
+	search?: string | null,
+	sort?: SessionSort,
+	group?: SessionGroup,
+	offset: number,
+	limit: number,
+};
+
 /**
  *  One light session's calibration. `generation` 0 means no record yet:
  *  every kind reads unresolved.
@@ -9785,6 +9838,13 @@ export type SessionDetail_Serialize = {
 	members: SessionMember[],
 	associations: Association_Serialize[],
 	lineage: SessionLineage[],
+};
+
+/**  Every facet count; each leaves out only its own narrowing (EQB-FR-04). */
+export type SessionFacets = {
+	status: StatusCounts,
+	rig: RigCount[],
+	withIssues: number,
 };
 
 /**  A Sessions filter (LIB-FR-17, LIB-FR-18). */
@@ -9863,6 +9923,9 @@ export type SessionFraming = {
 	 */
 	splitLimits: SplitLimits,
 };
+
+/**  How Sessions groups its rows. */
+export type SessionGroup = "none" | "night" | "rig";
 
 /**  The facts readiness is computed from, read in one catalog snapshot. */
 export type SessionIntake = {
@@ -9953,6 +10016,21 @@ export type SessionReviewList_Serialize = {
 	frames: ReviewFrame_Serialize[],
 };
 
+/**  A session's confirmed rig, named as it is now (EQB-FR-11). */
+export type SessionRig = {
+	equipmentId: string,
+	name: string,
+};
+
+/**  A Sessions sort: column and direction. */
+export type SessionSort = {
+	column: SessionSortColumn,
+	descending: boolean,
+};
+
+/**  A Sessions sort column; `rig` puts No rig last in both directions. */
+export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "availability" | "provisional" | "rig";
+
 export type SessionSummary = {
 	session: Session,
 	locationIds: string[],
@@ -9965,6 +10043,8 @@ export type SessionSummary = {
 	provisional: boolean,
 	/**  Successor sessions when this record was superseded by a regroup. */
 	successors: string[],
+	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
+	rig?: SessionRig | null,
 };
 
 /**
@@ -10204,6 +10284,15 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  The Status facet's five options' counts. */
+export type StatusCounts = {
+	all: number,
+	needsTarget: number,
+	notInAnyProject: number,
+	needsCalibration: number,
+	trashed: number,
+};
 
 /**  One step's state, when it last read Done, and why it is not Done. */
 export type StepRecord = {

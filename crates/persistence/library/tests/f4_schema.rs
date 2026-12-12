@@ -27,7 +27,7 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, InputQuery, SessionFilter, SessionQuery};
+use persistence_library::{Catalog, InputQuery, SessionBrowseQuery, SessionFilter, SessionQuery};
 use platevault_model::{
     counts_as_confirmed, AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState,
     EvidenceItem, ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
@@ -483,6 +483,19 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
     }
 }
 
+/// Whether the Sessions browse lists `session` under Needs calibration, and
+/// that facet's count.
+async fn browse_calibration(catalog: &Catalog, session: Uuid) -> (bool, u64) {
+    let query = SessionBrowseQuery {
+        status: Some(SessionFilter::NeedsCalibration),
+        limit: 100,
+        ..Default::default()
+    };
+    let browse = catalog.sessions_browse_hashed(&query, DiskProbe).await.unwrap();
+    let rowed = browse.rows.iter().any(|row| row.session.id == session);
+    (rowed, browse.facets.status.needs_calibration)
+}
+
 /// LIB-AC-33, LIB-FR-17: a session waits in Needs calibration, in the queue,
 /// its rows and its count, while its pinned flat is changed or missing, with
 /// the pin kept, and leaves all three once the recorded bytes return and a
@@ -491,9 +504,12 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
 async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
     // Which read loads first after the restore: each must resolve the pin
     // itself, without another read warming the digest.
-    for (drift, lead) in
-        [(PinHealth::Changed, "queue"), (PinHealth::Missing, "count"), (PinHealth::Changed, "rows")]
-    {
+    for (drift, lead) in [
+        (PinHealth::Changed, "queue"),
+        (PinHealth::Missing, "count"),
+        (PinHealth::Changed, "rows"),
+        (PinHealth::Changed, "browse"),
+    ] {
         let mut f4 = F4::new().await;
         f4.admissible().await;
         let session: Uuid = f4.session.parse().unwrap();
@@ -556,6 +572,8 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
             let rows = catalog.list_sessions_hashed(&query, DiskProbe).await.unwrap();
             rows.iter().any(|row| row.session.id == session)
         };
+        let browsed =
+            if lead == "browse" { Some(browse_calibration(catalog, session).await) } else { None };
         let (listed, counted, rowed) = match lead {
             "queue" => {
                 let listed = in_queue().await;
@@ -570,6 +588,12 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
                 (in_queue().await, count().await, rowed)
             }
         };
+        let (browse_rowed, browse_count) = match browsed {
+            Some(first) => first,
+            None => browse_calibration(catalog, session).await,
+        };
+        assert!(!browse_rowed, "{drift:?}, {lead} first: the session leaves the browse rows");
+        assert_eq!(browse_count, settled_count, "{drift:?}, {lead} first: and its browse count");
         assert!(!rowed, "{drift:?}, {lead} first: the session leaves the rows");
         assert!(!listed, "{drift:?}, {lead} first: the session leaves the queue");
         assert_eq!(counted, settled_count, "{drift:?}, {lead} first: and its count");
