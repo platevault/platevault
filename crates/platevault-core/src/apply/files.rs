@@ -1191,7 +1191,7 @@ pub fn held_by_a_tool(error: &io::Error) -> bool {
 /// none does, when asking fails, and on every other target.
 #[cfg(windows)]
 pub fn holder_of(held: &Path) -> Option<String> {
-    let files = files_below(held);
+    let files = files_below_for_holders(held);
     files.chunks(HOLDER_BATCH).find_map(|batch| match fs_holders_windows::holders(batch) {
         Ok(holders) => holders.into_iter().map(|holder| holder.name).find(|name| !name.is_empty()),
         Err(error) => {
@@ -1214,7 +1214,7 @@ const HOLDER_BATCH: usize = 1024;
 /// The files below `root`, not following links: no directories, which
 /// Restart Manager refuses.
 #[cfg(windows)]
-fn files_below(root: &Path) -> Vec<PathBuf> {
+fn files_below_for_holders(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
