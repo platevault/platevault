@@ -401,14 +401,14 @@ interface SessionRow {
   rowId: string
   sessionId: string
   locationId: string
-  channels: string[]
+  channel: string
   available: boolean
   lastObservedAt: string
 }
 
-/** Each session and location the coverage names, once, with the channels it contributed to. */
+/** Each session, location and channel the coverage names, once. */
 function sessionRowsOf(coverage: Parameters<typeof coverageCopies>[0]): SessionRow[] {
-  return coverageCopies(coverage).map((c) => ({ ...c, rowId: `${c.sessionId}|${c.locationId}` }))
+  return coverageCopies(coverage).map((c) => ({ ...c, rowId: JSON.stringify([c.sessionId, c.locationId, c.channel]) }))
 }
 
 /** The Target's sessions by night, filter, rig and frames; a session or rig not read yet shows a dash. */
@@ -432,7 +432,7 @@ function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRo
   }
   const columns: Column<SessionRow>[] = [
     { id: "night", header: m.session_observing_night(), rowHeader: true, sortValue: night, cell: (r) => (night(r) ? formatNight(night(r)!, true) : "–") },
-    { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channels.join(", "), cell: (r) => [formatList(r.channels), ...(r.available ? [] : [m.status_offline()])].join(" · ") },
+    { id: "channel", header: m.run_field_filter(), sortValue: (r) => r.channel, cell: (r) => [r.channel, ...(r.available ? [] : [m.status_offline()])].join(" · ") },
     { id: "location", header: m.home_column_location(), sortValue: locationName, cell: locationName },
     {
       id: "observed",
