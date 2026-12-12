@@ -456,3 +456,124 @@ async fn adoption_refuses_existing_destination_file() {
     );
     assert_eq!(std::fs::read(&occupant).unwrap(), b"someone else's master");
 }
+
+/// Overwrite `path` in place with `bytes` of its own length and give it back
+/// its modification time, so its size and mtime read unchanged.
+fn rewrite_in_place(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    let before = std::fs::metadata(path).unwrap();
+    assert_eq!(before.len(), bytes.len() as u64, "same size");
+    let mut file = std::fs::File::options().write(true).open(path).unwrap();
+    file.write_all(bytes).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    drop(file);
+    let after = std::fs::metadata(path).unwrap();
+    assert_eq!(
+        (after.len(), after.modified().unwrap()),
+        (before.len(), before.modified().unwrap())
+    );
+}
+
+/// CAL-AC-10, CAL-FR-08: an adopted master's copy replaced in place with its
+/// size and mtime kept reads drifted against its adoption digest. A new
+/// session is neither pinned nor suggested it and custody still protects it;
+/// restoring the adopted bytes pins it automatically with no new adoption.
+#[tokio::test]
+async fn an_adopted_master_changed_in_place_reads_drifted_until_its_bytes_return() {
+    use persistence_library::SessionQuery;
+    use platevault_model::{CustodyKind, InputRef, PinOrigin, PinState};
+
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let rules = TestRules;
+    let (results, results_root) =
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+    let mut flat = with_train(calibration_frame("Flat", Some("Ha"), 2.0, "2026-09-20"));
+    flat.stack_count = Some(30);
+    scan_frames(&catalog, &results, vec![frame(&results_root, MASTER, flat.clone())]).await;
+    let (calibration, calibration_root) =
+        location_at(&catalog, &fx, "Astro-T7/Calibration", LocationRole::Calibration).await;
+    std::fs::create_dir_all(calibration_root.join("masters")).unwrap();
+    let source = asset_at(&catalog, &results, MASTER).await;
+    let review = catalog
+        .review_adoption(
+            &AdoptionSource::Asset { asset_id: source.id, expected: expected(&source) },
+            &into(&calibration, "masters/master_flat_Ha.fit"),
+            &rules,
+            DiskProbe,
+        )
+        .await
+        .unwrap();
+    let operation = catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap();
+    let master = operation.master.expect("the adoption completed");
+    let copy = calibration_root.join("masters/master_flat_Ha.fit");
+    scan_frames(
+        &catalog,
+        &calibration,
+        vec![frame(&calibration_root, "masters/master_flat_Ha.fit", flat)],
+    )
+    .await;
+    let destination = asset_at(&catalog, &calibration, "masters/master_flat_Ha.fit").await;
+    catalog.verify_digest(destination.id, DiskProbe).await.unwrap();
+
+    let adopted = std::fs::read(&copy).unwrap();
+    let mut other = adopted.clone();
+    for byte in &mut other {
+        *byte = !*byte;
+    }
+    rewrite_in_place(&copy, &other);
+
+    let (captures, captures_root) =
+        location_at(&catalog, &fx, "Astro-T7/Captures", LocationRole::Captures).await;
+    let light = with_train(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20"));
+    scan_frames(&catalog, &captures, vec![frame(&captures_root, "lights/Ha_001.fits", light)])
+        .await;
+    let light = asset_at(&catalog, &captures, "lights/Ha_001.fits").await;
+    let session = catalog
+        .list_sessions(&SessionQuery::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.session.asset_ids.contains(&light.id))
+        .unwrap()
+        .session
+        .id;
+    catalog.match_pending_calibration(&rules, DiskProbe).await.unwrap();
+
+    let master_row = || async {
+        let query = InputQuery { form: Some(InputForm::Master), ..InputQuery::default() };
+        catalog
+            .calibration_inputs(&query, &rules)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.input.id() == master.id)
+            .expect("the master lists")
+    };
+    let drifted = master_row().await;
+    assert!(drifted.state.drifted, "the copy no longer holds the adoption digest");
+    assert_eq!(drifted.provenance.as_ref(), Some(&master.provenance), "provenance is kept");
+    let waiting = catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert_eq!(waiting.flat, PinState::Unresolved, "neither pinned nor suggested");
+    let custody = catalog.calibration_custody_facts(&rules).await.unwrap();
+    assert!(
+        custody.iter().any(|fact| fact.kind == CustodyKind::AdoptedMaster
+            && fact.master_id == Some(master.id)
+            && fact.relative_path == master.relative_path),
+        "custody still protects the drifted master: {custody:#?}"
+    );
+
+    rewrite_in_place(&copy, &adopted);
+    catalog.match_pending_calibration(&rules, DiskProbe).await.unwrap();
+
+    assert!(!master_row().await.state.drifted, "the adopted bytes returned");
+    let pinned = catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    let PinState::Pinned { target, origin } = &pinned.flat else {
+        panic!("the restored master pins automatically: {:?}", pinned.flat);
+    };
+    assert_eq!(target.input, InputRef::Master { master_id: master.id, revision: master.revision });
+    assert_eq!(*origin, PinOrigin::Automatic);
+    let operations = catalog.list_adoptions(None, 0, 0).await.unwrap();
+    assert_eq!(operations.len(), 1, "no new adoption");
+    assert_eq!(dump_tables(&fx.db, &["adopted_masters"]).await["adopted_masters"].len(), 1);
+}

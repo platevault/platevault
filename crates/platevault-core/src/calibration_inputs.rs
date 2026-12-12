@@ -18,7 +18,9 @@ use crate::{
 };
 
 impl Library {
-    /// Raw sets, adopted masters and detected candidates in group order.
+    /// Raw sets, adopted masters and detected candidates in group order. Each
+    /// adopted master's copy is rehashed first, so one changed in place lists
+    /// drifted ([`persistence_library::Catalog::verify_adopted_masters`]).
     ///
     /// # Errors
     /// See [`persistence_library::Catalog::calibration_inputs`].
@@ -26,6 +28,7 @@ impl Library {
         &self,
         query: &InputQuery,
     ) -> Result<Vec<CalibrationInputSummary>, LibraryError> {
+        self.catalog().verify_adopted_masters(InventoryProbe::default()).await?;
         self.catalog().calibration_inputs(query, &Rules).await
     }
 
@@ -37,6 +40,7 @@ impl Library {
         &self,
         input: &CandidateRef,
     ) -> Result<CalibrationInputDetail, LibraryError> {
+        self.catalog().verify_adopted_masters(InventoryProbe::default()).await?;
         self.catalog().calibration_input(input, &Rules).await
     }
 
