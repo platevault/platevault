@@ -1432,6 +1432,61 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
     assert_eq!(tree(&fx.root), before, "headers unchanged");
 }
 
+/// Regroup keeps a shared confirmation but inherits the recorded snapshot only
+/// when every predecessor recorded the same one; otherwise history is unknown.
+#[tokio::test]
+async fn regroup_inherits_the_recorded_association_only_when_predecessors_agree() {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "OIII_001.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let sessions = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    let ha = sessions.iter().find(|s| s.session.asset_ids.len() == 2).unwrap().session.clone();
+    let oiii = sessions.iter().find(|s| s.session.asset_ids.len() == 1).unwrap().session.clone();
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let ic = catalog.save_target(&target("IC 5070", "ic 5070"), None).await.unwrap();
+
+    // The Ha session had recorded IC 5070; the OIII session recorded nothing.
+    let assessed = assessment(&catalog, ha.id).await;
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: ha.id,
+            grouping_revision: ha.grouping_revision,
+            kind: AssociationKind::Target,
+            subject_id: Some(ic.candidate.id),
+            state: AssociationState::Suggested,
+            evidence: vec![EvidenceItem::Alias { normalized: "ic 5070".into(), agrees: true }],
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+        }])
+        .await
+        .unwrap();
+    let ha = catalog.session(ha.id).await.unwrap().summary.session;
+    catalog.associate_target(&[expected_session(&ha)], ngc.candidate.id).await.unwrap();
+    catalog.associate_target(&[expected_session(&oiii)], ngc.candidate.id).await.unwrap();
+
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let moved = by_name(&assets, "OIII_001.fits").clone();
+    let correction =
+        vec![CorrectionInput { asset_id: moved.id, field: "filter".into(), value: "Ha".into() }];
+    let outcome = catalog
+        .apply_correction_and_regroup(&[expected(&moved)], &correction, group)
+        .await
+        .unwrap();
+    let merged = catalog.session(outcome.sessions[0].id).await.unwrap();
+    let target_row =
+        merged.associations.iter().find(|a| a.kind == AssociationKind::Target).unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(ngc.candidate.id));
+    assert!(target_row.recorded.is_none(), "mixed history is not inherited: {target_row:?}");
+}
+
 fn registration_at(path: &Path) -> LocationRegistration {
     LocationRegistration {
         name: path.file_name().unwrap().to_string_lossy().into_owned(),
@@ -3475,4 +3530,88 @@ async fn activity_running_scan_reads_running_with_its_failure() {
     assert_eq!(row.status, OperationStatus::Running);
     assert_eq!(row.settled_at, None);
     assert_eq!(item_reasons(&row), one_denied(&location));
+}
+
+/// J19 S10 / LIB-FR-20: a confirmation keeps the association the library had
+/// recorded before it, apart from the current one: unresolved → confirmed,
+/// same detected rig → confirmed, and changed rig → confirmed.
+#[tokio::test]
+async fn confirmation_keeps_the_recorded_association_apart_from_the_current_one() {
+    let fx = Fixture::new();
+    fx.write("Ha_001.fits", b"OBJECT = 'NGC 7000'");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &["Ha_001.fits"]).await;
+    let mut seed = target("NGC 7000", "ngc 7000");
+    seed.provenance = Provenance::Seed { dataset: "bundled-seed".into() };
+    catalog.record_seed_target(&seed).await.unwrap();
+    let detected = saved_equipment(&catalog).await;
+    let other = {
+        let mut rig = detected.clone();
+        rig.id = Uuid::new_v4();
+        rig.name = "ASI2600MM on EdgeHD".into();
+        catalog.save_equipment(&rig, None).await.unwrap()
+    };
+    let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+    let assessed = assessment(&catalog, session.id).await;
+    let qualified = vec![
+        EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
+        EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+    ];
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            kind: AssociationKind::Equipment,
+            subject_id: Some(detected.id),
+            state: AssociationState::Suggested,
+            evidence: qualified.clone(),
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+        }])
+        .await
+        .unwrap();
+    let current = |kind| {
+        let catalog = &catalog;
+        async move {
+            catalog
+                .session(session.id)
+                .await
+                .unwrap()
+                .associations
+                .into_iter()
+                .find(|a| a.kind == kind)
+        }
+    };
+    let live = || async { catalog.session(session.id).await.unwrap().summary.session };
+
+    // Detected, not yet confirmed: the record is the association itself.
+    let before = current(AssociationKind::Equipment).await.unwrap();
+    assert!(before.recorded.is_none());
+
+    // Unresolved → confirmed.
+    catalog.associate_target(&[expected_session(&live().await)], seed.id).await.unwrap();
+    let target_row = current(AssociationKind::Target).await.unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(seed.id));
+    let recorded = target_row.recorded.expect("recorded kept");
+    assert_eq!((recorded.state, recorded.subject_id), (AssociationState::Unresolved, None));
+
+    // Same detected rig → confirmed: recorded and current subject agree.
+    catalog.confirm_equipment(&[expected_session(&live().await)], detected.id).await.unwrap();
+    let same = current(AssociationKind::Equipment).await.unwrap();
+    let recorded = same.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, same.subject_id);
+    assert_eq!(recorded.state, AssociationState::Suggested);
+    assert_eq!(recorded.evidence, qualified);
+
+    // Changed rig → confirmed; the first record survives the second confirmation.
+    catalog.confirm_equipment(&[expected_session(&live().await)], other.id).await.unwrap();
+    let changed = current(AssociationKind::Equipment).await.unwrap();
+    assert_eq!(changed.subject_id, Some(other.id));
+    let recorded = changed.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, Some(detected.id));
+    assert_eq!(recorded.state, AssociationState::Suggested);
 }

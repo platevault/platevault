@@ -25,11 +25,12 @@ use platevault_model::{
     CorrectionInput, CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset,
     ExpectedSession, FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location,
     LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, PathSensitivity,
-    Provenance, Quality, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
-    RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
-    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
-    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
-    TargetCone, TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    Provenance, Quality, RecordedAssociation, ReferenceKind, RemapBlock, RemapBlockReason,
+    RemapItem, RemapReview, RetireAsset, RetireBlock, RetirePinProject, RetireReview,
+    RetireSession, Revision, ScanBatch, ScanFile, ScanIssue, ScanIssueKind, ScanObservation,
+    ScanOperation, ScanProgress, ScanState, Session, SessionCandidate, SessionFraming,
+    SessionLineage, StandingSession, TargetCandidate, TargetCone, TargetCoverage, TargetRecord,
+    VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -141,7 +142,7 @@ const SCHEMA: &str = schema_modules![
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2119,6 +2120,7 @@ impl Catalog {
                     provenance: Provenance::Inferred { rule: ASSESSMENT_CONFLICT_RULE.into() },
                     observation_basis: member_basis(conn, session_id).await?,
                     decision_revision: row.session.decision_revision,
+                    recorded: None,
                 };
                 upsert_association(conn, &association, &now()?).await?;
                 Some(association)
@@ -2872,6 +2874,11 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
+        32 => {
+            sqlx::query("ALTER TABLE associations ADD COLUMN recorded TEXT")
+                .execute(&mut *conn)
+                .await?;
+        }
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -5248,6 +5255,7 @@ impl Inheritance<'_> {
     ) -> Option<Association> {
         let mut first: Option<&Association> = None;
         let mut shared = true;
+        let mut recorded_agrees = true;
         let mut user_decided = false;
         let mut values = BTreeSet::new();
         for asset in self.members {
@@ -5264,6 +5272,7 @@ impl Inheritance<'_> {
                     );
                     let first = *first.get_or_insert(association);
                     shared &= association.subject_id == first.subject_id;
+                    recorded_agrees &= association.recorded == first.recorded;
                 }
                 // A conflict still waiting for the user's review is carried
                 // forward with its values; it never dissolves into a fresh guess.
@@ -5291,6 +5300,9 @@ impl Inheritance<'_> {
                 session_id: self.session_id,
                 observation_basis,
                 decision_revision: 0,
+                // Predecessors that recorded different histories leave the
+                // merged session's history unknown.
+                recorded: if recorded_agrees { first.recorded.clone() } else { None },
                 ..first.clone()
             });
         }
@@ -5306,6 +5318,7 @@ impl Inheritance<'_> {
             provenance: Provenance::Inferred { rule: INHERITANCE_RULE.into() },
             observation_basis,
             decision_revision: 0,
+            recorded: None,
         })
     }
 }
@@ -6501,8 +6514,25 @@ async fn confirm_one(
     updated_at: &str,
 ) -> Result<Association> {
     let decision_revision = session.decision_revision + 1;
-    let evidence = load_association(conn, session.id, kind)
-        .await?
+    let prior = load_association(conn, session.id, kind).await?;
+    // The first confirmation keeps what was recorded before it; a later one
+    // keeps that snapshot rather than the user's own earlier choice.
+    let recorded = match &prior {
+        Some(prior) if prior.state == AssociationState::Confirmed => prior.recorded.clone(),
+        Some(prior) => Some(RecordedAssociation {
+            subject_id: prior.subject_id,
+            state: prior.state.clone(),
+            evidence: prior.evidence.clone(),
+            provenance: prior.provenance.clone(),
+        }),
+        None => Some(RecordedAssociation {
+            subject_id: None,
+            state: AssociationState::Unresolved,
+            evidence: Vec::new(),
+            provenance: Provenance::Inferred { rule: "none-recorded".into() },
+        }),
+    };
+    let evidence = prior
         .filter(|prior| prior.subject_id == Some(subject))
         .map(|prior| prior.evidence)
         .unwrap_or_default();
@@ -6515,6 +6545,7 @@ async fn confirm_one(
         provenance: Provenance::User,
         observation_basis: member_basis(conn, session.id).await?,
         decision_revision,
+        recorded,
     };
     upsert_association(conn, &association, updated_at).await?;
     if kind == AssociationKind::Equipment {
@@ -6588,6 +6619,7 @@ async fn record_suggestion(
         provenance: item.provenance.clone(),
         observation_basis: basis,
         decision_revision: row.session.decision_revision,
+        recorded: None,
     };
     upsert_association(conn, &association, updated_at).await?;
     Ok(association)
@@ -6605,12 +6637,13 @@ async fn upsert_association(
     };
     sqlx::query(
         "INSERT INTO associations (session_id, kind, target_id, equipment_id, state, evidence, \
-         provenance, observation_basis, decision_revision, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (session_id, kind) DO UPDATE \
+         provenance, observation_basis, decision_revision, updated_at, recorded) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (session_id, kind) DO UPDATE \
          SET target_id = excluded.target_id, equipment_id = excluded.equipment_id, \
          state = excluded.state, evidence = excluded.evidence, provenance = excluded.provenance, \
          observation_basis = excluded.observation_basis, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at, \
+         recorded = excluded.recorded",
     )
     .bind(association.session_id.to_string())
     .bind(kind_text(association.kind))
@@ -6622,6 +6655,7 @@ async fn upsert_association(
     .bind(to_json(&association.observation_basis)?)
     .bind(db_revision(association.decision_revision)?)
     .bind(updated_at)
+    .bind(association.recorded.as_ref().map(to_json).transpose()?)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -6642,6 +6676,11 @@ fn association_from_row(row: &SqliteRow) -> Result<Association> {
         provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
         observation_basis: from_json(&row.try_get::<String, _>("observation_basis")?)?,
         decision_revision: revision(row.try_get("decision_revision")?)?,
+        recorded: row
+            .try_get::<Option<String>, _>("recorded")?
+            .as_deref()
+            .map(from_json)
+            .transpose()?,
     })
 }
 
