@@ -337,10 +337,12 @@ const archiveProgress: ArchiveProgress = {
   projectId: P,
   settled: false,
   moves: [
-    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null },
-    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null },
+    { seq: 1, sessionId: S1, file: { assetId: "asset", from: path("light.fit"), to: path("archive/light.fit"), sizeBytes: 1 }, repointed: false, outcome: "archived", reason: null, phase: "settled", itemRevision: 5, destinationVerified: true, references: [], retryable: false },
+    { seq: 2, sessionId: S1, file: { assetId: "asset-2", from: path("light-2.fit"), to: path("archive/light-2.fit"), sizeBytes: 1 }, repointed: false, outcome: null, reason: null, phase: "writing", itemRevision: 2, destinationVerified: false, references: [], retryable: false },
   ],
   repointedLinks: [],
+  expectedReclaimBytes: 2,
+  observedReclaimBytes: 1,
 }
 
 describe("Wrap up", { timeout: TEST_MS }, () => {

@@ -229,6 +229,7 @@ macro_rules! library_commands {
             // sessions archive (064 LIB-FR-17, 071 STO-FR-13)
             crate::commands::sessions_archive::sessions_archive_review,
             crate::commands::sessions_archive::sessions_archive,
+            crate::commands::sessions_archive::archive_retry,
             // library clean-ups (071 STO-FR-18, D-W156)
             crate::commands::library_cleanup::library_cleanup_review,
             crate::commands::library_cleanup::library_cleanup,

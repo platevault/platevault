@@ -110,9 +110,17 @@ CREATE INDEX IF NOT EXISTS archive_moves_project_operation
 CREATE INDEX IF NOT EXISTS archive_moves_in_flight
     ON archive_moves (from_location_id) WHERE repointed_at IS NOT NULL AND outcome IS NULL;
 
-CREATE TRIGGER IF NOT EXISTS archive_moves_settle_once
+-- A move settles once, except that a retry (STO-FR-08) reopens a blocked or
+-- source-retained one: its outcome and reason clear and nothing else changes
+-- (`Catalog::reopen_archive_move`). Recreated on every open, so an existing
+-- catalog takes the retry rule without a schema version.
+DROP TRIGGER IF EXISTS archive_moves_settle_once;
+CREATE TRIGGER archive_moves_settle_once
 BEFORE UPDATE ON archive_moves
-WHEN OLD.outcome IS NOT NULL
+WHEN (OLD.outcome IS NOT NULL AND NOT (
+        OLD.outcome IN ('blocked', 'source_retained')
+        AND NEW.outcome IS NULL AND NEW.reason IS NULL
+    ))
     OR NEW.storage_operation_id IS NOT OLD.storage_operation_id OR NEW.seq IS NOT OLD.seq
     OR NEW.asset_id IS NOT OLD.asset_id OR NEW.to_path IS NOT OLD.to_path
     OR (OLD.repointed_at IS NOT NULL AND NEW.repointed_at IS NOT OLD.repointed_at)

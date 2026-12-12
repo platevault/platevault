@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use platevault_core::apply::Unattended;
 use platevault_core::library::Library;
-use platevault_core::{ArchiveProgress, ArchiveReview, ArchiveSelection};
+use platevault_core::{ArchiveProgress, ArchiveRetryRequest, ArchiveReview, ArchiveSelection};
 use tauri::State;
 use uuid::Uuid;
 
@@ -57,4 +57,26 @@ pub async fn sessions_archive(
         .sessions_archive(&selection, trash.get(), &Unattended)
         .await
         .map_err(fail(Some(selection.destination)))
+}
+
+/// Retry one archive file, Wrap up's or Sessions > Archive's, that settled
+/// blocked or with its source retained (071 STO-FR-08): it resumes from its
+/// recorded journal work, unattended like Close. Returns the archive's
+/// progress once it settles.
+///
+/// # Errors
+/// `Conflict` when the file moved since the user saw it; `InvalidInput` while
+/// the archive runs or for a file with no recorded work to retry; `NotFound`
+/// for an unknown archive or file; journal and catalog failures.
+#[tauri::command]
+#[specta::specta]
+pub async fn archive_retry(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    request: ArchiveRetryRequest,
+) -> Reply<ArchiveProgress> {
+    library
+        .retry_archive_move(&request, trash.get(), &Unattended)
+        .await
+        .map_err(fail(Some(request.storage_operation_id)))
 }
