@@ -56,9 +56,9 @@ const ISSUES: IssueView = {
   dismissed: [],
   counts: { danger: 1, warning: 2, info: 0 },
   pages: [
-    { severity: "warning", page: { kind: "sessions" }, count: 3 },
-    { severity: "warning", page: { kind: "project", id: PROJECT }, count: 2 },
-    { severity: "danger", page: { kind: "locations" }, count: 1 },
+    { severity: "warning", page: { kind: "sessions" }, count: 3, rows: 3 },
+    { severity: "warning", page: { kind: "project", id: PROJECT }, count: 2, rows: 2 },
+    { severity: "danger", page: { kind: "locations" }, count: 1, rows: 1 },
   ],
 }
 

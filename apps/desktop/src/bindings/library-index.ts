@@ -6388,6 +6388,11 @@ export type IssuePageCount = {
 	severity: IssueSeverity,
 	page: IssuePage,
 	count: number,
+	/**
+	 *  The rows those issues are on: on Sessions each session once, even with
+	 *  several issues; on any other page, `count`.
+	 */
+	rows: number,
 };
 
 /**  A status-bar counter. */

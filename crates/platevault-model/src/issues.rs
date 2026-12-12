@@ -209,6 +209,11 @@ pub struct Issue {
     pub owner: IssueOwner,
     pub page: IssuePage,
     pub dismissable: bool,
+    /// The sessions a Library count covers, so a page can count each session
+    /// once; empty for every other issue. Not sent to the client.
+    #[serde(skip)]
+    #[cfg_attr(feature = "wire", schemars(skip))]
+    pub sessions: Vec<Uuid>,
 }
 
 impl Issue {
@@ -256,7 +261,15 @@ impl Issue {
             owner,
             page,
             dismissable: kind.dismissable(),
+            sessions: Vec::new(),
         }
+    }
+
+    /// This issue, covering `sessions`.
+    #[must_use]
+    pub fn covering(mut self, sessions: Vec<Uuid>) -> Self {
+        self.sessions = sessions;
+        self
     }
 
     /// The start every fingerprint of the issue of `kind` about `about`
@@ -287,6 +300,9 @@ pub struct IssuePageCount {
     pub severity: IssueSeverity,
     pub page: IssuePage,
     pub count: u64,
+    /// The rows those issues are on: on Sessions each session once, even with
+    /// several issues; on any other page, `count`.
+    pub rows: u64,
 }
 
 /// The status-bar counters: issues not dismissed, by severity.
@@ -320,6 +336,7 @@ impl IssueView {
     #[must_use]
     pub fn split(issues: Vec<Issue>, dismissed: &BTreeSet<String>) -> Self {
         let mut view = Self::default();
+        let mut sessions: Vec<BTreeSet<Uuid>> = Vec::new();
         for issue in issues {
             if issue.dismissable && dismissed.contains(&issue.fingerprint) {
                 view.dismissed.push(issue);
@@ -330,19 +347,33 @@ impl IssueView {
                 IssueSeverity::Warning => view.counts.warning += 1,
                 IssueSeverity::Info => view.counts.info += 1,
             }
-            match view
+            let at = view
                 .pages
-                .iter_mut()
-                .find(|page| page.severity == issue.severity && page.page == issue.page)
-            {
-                Some(page) => page.count += 1,
-                None => view.pages.push(IssuePageCount {
-                    severity: issue.severity,
-                    page: issue.page,
-                    count: 1,
-                }),
+                .iter()
+                .position(|page| page.severity == issue.severity && page.page == issue.page)
+                .unwrap_or_else(|| {
+                    view.pages.push(IssuePageCount {
+                        severity: issue.severity,
+                        page: issue.page,
+                        count: 0,
+                        rows: 0,
+                    });
+                    sessions.push(BTreeSet::new());
+                    view.pages.len() - 1
+                });
+            view.pages[at].count += 1;
+            sessions[at].extend(issue.sessions.iter().copied());
+            if let IssueOwner::Session { id } = issue.owner {
+                sessions[at].insert(id);
             }
             view.issues.push(issue);
+        }
+        for (page, seen) in view.pages.iter_mut().zip(&sessions) {
+            page.rows = if page.page == IssuePage::Sessions {
+                u64::try_from(seen.len()).unwrap_or(u64::MAX)
+            } else {
+                page.count
+            };
         }
         view
     }
@@ -413,9 +444,27 @@ mod tests {
             [IssuePageCount {
                 severity: IssueSeverity::Warning,
                 page: IssuePage::Sessions,
-                count: 1
+                count: 1,
+                rows: 0
             }]
         );
+    }
+
+    #[test]
+    fn a_session_with_two_issues_is_one_row() {
+        let one = Uuid::from_u128(1);
+        let two = Uuid::from_u128(2);
+        let on = |kind, id| Issue::new(kind, IssueOwner::Session { id }, Some(id), 1, None, None);
+        let view = IssueView::split(
+            vec![
+                library(IssueKind::NeedsTarget, 2, None).covering(vec![one, two]),
+                library(IssueKind::NeedsCalibration, 1, None).covering(vec![one]),
+                on(IssueKind::Drift, one),
+            ],
+            &BTreeSet::new(),
+        );
+        let sessions = view.pages.iter().find(|page| page.page == IssuePage::Sessions).unwrap();
+        assert_eq!((sessions.count, sessions.rows), (3, 2), "{view:#?}");
     }
 
     #[test]

@@ -14,7 +14,7 @@
  * is the one.
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
 import type { ArchiveProgress, SessionSummary } from "@/api/ipc"
@@ -76,7 +76,10 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   }
 }
 
-type Search = { filter?: string; issues?: string; q?: string; group?: string }
+type Search = { filter?: string; issues?: string; severity?: string; library?: string; q?: string; group?: string }
+
+/** The library issue kinds the Status filters stand for (J38 S2). */
+const LIBRARY_KIND_FILTERS = ["needs-target", "not-in-project", "needs-calibration"] as const
 
 export function SessionsPage() {
   const m = useMessages()
@@ -99,7 +102,13 @@ export function SessionsPage() {
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
 
-  const withIssue = new Set((issues.data?.issues ?? []).flatMap((issue) => (issue.owner.kind === "session" ? [issue.owner.id] : [])))
+  // `?severity=` keeps only that severity's issues; `?library=1` adds the sessions the library's own counts name at it (J38 S2).
+  const severity = search.severity
+  const liveIssues = (issues.data?.issues ?? []).filter((issue) => severity === undefined || issue.severity === severity)
+  const withIssue = new Set(liveIssues.flatMap((issue) => (issue.owner.kind === "session" ? [issue.owner.id] : [])))
+  const libraryFilters = search.library !== undefined ? LIBRARY_KIND_FILTERS.filter((f) => liveIssues.some((issue) => issue.owner.kind === "library" && issue.kind === f)) : []
+  const libraryRows = useQueries({ queries: libraryFilters.map((f) => sessionsQuery(FILTERS[f])) })
+  for (const read of libraryRows) for (const s of read.data ?? []) withIssue.add(s.session.id)
   const needle = query.trim().toLowerCase()
   const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!withIssues || withIssue.has(s.session.id)) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
   const count = (f: FilterParam): number | undefined => {

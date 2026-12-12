@@ -124,17 +124,44 @@ function issuesWords(m: Messages, view: IssueView): string {
   return counters.length > 0 ? formatList(counters) : m.issues_none()
 }
 
+/** The Sessions filter a library count opens; the other issues on Sessions are per-session rows, opened by the Issues facet. */
+const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-target" | "not-in-project" | "needs-calibration"; label: (m: Messages) => string }>> = {
+  "needs-target": { filter: "needs-target", label: (m) => m.sessions_filter_needs_target() },
+  "not-in-project": { filter: "not-in-project", label: (m) => m.sessions_filter_not_in_project() },
+  "needs-calibration": { filter: "needs-calibration", label: (m) => m.sessions_filter_needs_calibration() },
+}
+
+/** One severity's Sessions issues, one entry per filter its library counts name, the rest under the Issues facet (J37 S1, J38 S2). */
+function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity, rows: number): StatusCounterPage[] {
+  const groups = new Map<string, { link: StepLink; count: number; filter?: string }>()
+  for (const issue of view.issues) {
+    if (issue.severity !== severity || issue.page.kind !== "sessions") continue
+    const named = issue.owner.kind === "library" ? SESSION_FILTERS[issue.kind] : undefined
+    const key = named?.filter ?? "with-issues"
+    const group = groups.get(key) ?? { link: named ? { to: "/sessions", search: { filter: named.filter } } : { to: "/sessions", search: { ...WITH_ISSUES, severity } }, count: 0, filter: named?.label(m) }
+    group.count += named ? issue.count : 1
+    groups.set(key, group)
+  }
+  const lone = groups.size === 1
+  // J38 S2: several kinds share Sessions, so the menu also offers every affected row at once, counting each session once however many issues it has.
+  const combined: StatusCounterPage[] = lone || groups.size === 0 ? [] : [{ id: `${severity}:sessions:all`, link: { to: "/sessions", search: { ...WITH_ISSUES, severity, library: "1" } }, label: m.status_bar_issue_page({ page: m.nav_sessions(), count: formatCount(rows) }) }]
+  return [...combined, ...[...groups].map(([key, group]) => ({
+    id: `${severity}:sessions:${key}`,
+    link: group.link,
+    label: m.status_bar_issue_page({ page: lone || !group.filter ? m.nav_sessions() : m.status_bar_page_in({ area: m.nav_sessions(), page: group.filter }), count: formatCount(group.count) }),
+  }))]
+}
+
 /** The pages one severity's issues are on, in the library's order, each with its count; a page whose route is not registered yet is left out. */
 export function counterPages(m: Messages, view: IssueView, severity: IssueSeverity, routable: (to: string) => boolean): StatusCounterPage[] {
   return view.pages
     .filter((page) => page.severity === severity)
-    .map((page) => ({ page, link: issuePageLink(page.page) }))
+    .flatMap((page) =>
+      page.page.kind === "sessions"
+        ? sessionPages(m, view, severity, page.rows)
+        : [{ id: `${severity}:${JSON.stringify(page.page)}`, link: issuePageLink(page.page), label: m.status_bar_issue_page({ page: pageName(m, page.page, view.issues), count: formatCount(page.count) }) }],
+    )
     .filter(({ link }) => routable(link.to))
-    .map(({ page, link }) => ({
-      id: `${severity}:${JSON.stringify(page.page)}`,
-      link,
-      label: m.status_bar_issue_page({ page: pageName(m, page.page, view.issues), count: formatCount(page.count) }),
-    }))
 }
 
 function settled(event: ScanProgressEvent): boolean {
