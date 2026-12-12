@@ -195,3 +195,40 @@ async fn a_history_with_the_narrow_actor_check_takes_a_direct_pin_change() {
         "the saved row is unchanged and the direct change adds one unknown row"
     );
 }
+
+#[tokio::test]
+async fn a_deleted_highest_history_row_keeps_its_number_issued() {
+    let fx = Fixture::new();
+    create(&fx.db, &[FIXTURES[1].1, HISTORY_WITH_NARROW_ACTOR]).await;
+    let mut conn = raw(&fx.db).await;
+    sqlx::raw_sql(
+        "INSERT INTO session_calibration_history \
+         (session_id, kind, before_pin, after_pin, actor, recorded_at) \
+         VALUES ('00000000-0000-0000-0000-000000000001', 'dark', 'a', 'b', 'user', 'x'); \
+         DELETE FROM session_calibration_history WHERE sequence = 2;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+
+    let mut conn = raw(&fx.db).await;
+    sqlx::raw_sql("PRAGMA foreign_keys = OFF").execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO session_calibration (session_id, generation, matching_pending, updated_at) \
+         VALUES ('00000000-0000-0000-0000-000000000002', 1, 0, 'x'); \
+         UPDATE session_calibration_kinds SET state = 'declined', \
+         pin = '{\"state\":\"declined\",\"origin\":\"user\"}' \
+         WHERE session_id = '00000000-0000-0000-0000-000000000002' AND kind = 'dark'",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let newest: i64 = sqlx::query_scalar("SELECT MAX(sequence) FROM session_calibration_history")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    assert!(newest > 2, "the new row takes a number above the deleted 2, got {newest}");
+}

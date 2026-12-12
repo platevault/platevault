@@ -1631,6 +1631,13 @@ async fn widen_actor_check(conn: &mut SqliteConnection) -> Result<()> {
     if ddl.contains("'unknown'") {
         return Ok(());
     }
+    // AUTOINCREMENT's counter outlives the deleted highest row; the copy
+    // below only restores the highest surviving one.
+    let issued: Option<i64> = sqlx::query_scalar(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'session_calibration_history'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
     sqlx::raw_sql(
         "CREATE TABLE session_calibration_history_widened (
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1650,6 +1657,20 @@ async fn widen_actor_check(conn: &mut SqliteConnection) -> Result<()> {
     )
     .execute(&mut *conn)
     .await?;
+    if let Some(issued) = issued {
+        let raised = sqlx::query(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = 'session_calibration_history'",
+        )
+        .bind(issued)
+        .execute(&mut *conn)
+        .await?;
+        if raised.rows_affected() == 0 {
+            sqlx::query("INSERT INTO sqlite_sequence (name, seq) VALUES ('session_calibration_history', ?1)")
+                .bind(issued)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
     Ok(())
 }
 
