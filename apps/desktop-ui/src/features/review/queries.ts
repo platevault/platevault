@@ -17,7 +17,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { labelAfterMark } from "./model"
@@ -114,14 +114,35 @@ export function useSessionReview(sessionId: string) {
   return useQuery(sessionReviewQuery(sessionId, nameTemplate(namePreset)))
 }
 
-/** One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows. */
+/**
+ * One thumbnail state per frame under the view's display stretch; read only while a thumbnail view shows.
+ * Strong deepens each frame's own Auto result, so it reads Auto first, then each ready frame under its own
+ * Strong; a frame shows its Auto thumbnail until its Strong one lands. No measurement starts.
+ */
 export function useThumbnails(assetIds: readonly string[], stretch: Stretch, enabled: boolean) {
-  return useQuery({
-    // shortcut: Strong needs each frame's Auto result, so thumbnails read it as Auto until T3-E2 syncs it per frame.
-    ...libraryQuery("pixThumbnails", [...assetIds], wireStretch(stretch, null)),
+  const strong = stretch === "strong"
+  const refetchInterval = (query: { state: { data: ThumbnailEntry_Serialize[] | undefined } }) => (query.state.data?.some((entry) => entry.state === "pending") ? THUMBNAIL_POLL_MS : false)
+  const base = useQuery({
+    ...libraryQuery("pixThumbnails", [...assetIds], wireStretch(strong ? "auto" : stretch, null)),
     enabled: enabled && assetIds.length > 0,
-    refetchInterval: (query) => (query.state.data?.some((entry) => entry.state === "pending") ? THUMBNAIL_POLL_MS : false),
+    refetchInterval,
   })
+  const autoReady = strong ? (base.data ?? []).filter((entry): entry is Extract<ThumbnailEntry_Serialize, { state: "ready" }> => entry.state === "ready") : []
+  const perFrame = useQueries({
+    queries: autoReady.map((entry) => ({
+      ...libraryQuery("pixThumbnails", [entry.assetId], wireStretch("strong", entry.thumbnail.image.appliedStretch)),
+      enabled,
+      refetchInterval,
+    })),
+  })
+  const stamp = perFrame.map((q) => q.dataUpdatedAt).join(",")
+  const data = useMemo(() => {
+    if (!strong || !base.data) return base.data
+    const strongBy = new Map<string, ThumbnailEntry_Serialize>()
+    for (const q of perFrame) for (const entry of q.data ?? []) strongBy.set(entry.assetId, entry)
+    return base.data.map((entry) => strongBy.get(entry.assetId) ?? entry)
+  }, [strong, base.data, stamp])
+  return { data }
 }
 
 function expected(asset: Asset_Serialize): ExpectedAsset_Deserialize {
