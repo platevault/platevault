@@ -13,8 +13,8 @@ use crate::calibration::Rules;
 use crate::library::{InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, MatchOffer,
-    Revision, SessionCalibration,
+    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, MatchCaution,
+    MatchOffer, Revision, SessionCalibration,
 };
 
 impl Library {
@@ -160,7 +160,8 @@ impl Library {
     }
 
     /// Reassign a session's calibration kind to a raw set or master the
-    /// user picked, checked against the session with the calibration rules.
+    /// user picked, checked against the session with the calibration rules;
+    /// with `reviewed`, refused when the input's cautions are no longer those.
     ///
     /// # Errors
     /// See [`persistence_library::Catalog::reassign_calibration`].
@@ -170,6 +171,7 @@ impl Library {
         kind: InputKind,
         input: InputRef,
         expected: Revision,
+        reviewed: Option<&[MatchCaution]>,
     ) -> Result<SessionCalibration, LibraryError> {
         self.catalog()
             .reassign_calibration(
@@ -177,6 +179,7 @@ impl Library {
                 kind,
                 input,
                 expected,
+                reviewed,
                 &Rules,
                 InventoryProbe::default(),
             )

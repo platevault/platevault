@@ -208,7 +208,7 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     await waitFor(() => expect(closer).toHaveFocus())
     await user.keyboard("{Enter}")
     await waitFor(() =>
-      expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "dark", input: { form: "master", masterId: "master-dark-closer", revision: 1 }, expectedGeneration: 5 } }]),
+      expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "dark", input: { form: "master", masterId: "master-dark-closer", revision: 1 }, expectedGeneration: 5, cautions: [] } }]),
     )
   })
 
@@ -236,7 +236,7 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     const review = await screen.findByRole("alertdialog")
     expect(writes).toEqual([])
     await user.click(within(review).getByRole("button", { name: m.verb_confirm() }))
-    await waitFor(() => expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "flat", input: TWIN_B.target.input, expectedGeneration: 5 } }]))
+    await waitFor(() => expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "flat", input: TWIN_B.target.input, expectedGeneration: 5, cautions: TWIN_B.cautions } }]))
   })
 
   it("never pins a newer raw set than the one reviewed: Confirm is refused once the offer changed", async () => {
@@ -267,6 +267,44 @@ describe("Session › Calibration evidence and choices (CAL-FR-03, CAL-FR-05, CA
     await user.click(within(review).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(within(screen.getByRole("alertdialog")).getByRole("alert")).toBeInTheDocument())
     expect(writes).toEqual([])
+  })
+
+  it("refuses Confirm when the same offer's cautions changed while the review was open, keeping the old pin until a fresh Confirm", async () => {
+    const rotation = { caution: "rotation_warning", degrees: "4" }
+    const outside = { caution: "outside_window", days: 12, window: 1 }
+    const raw = (cautions: unknown[]) => ({ target: { input: { form: "raw_set" as const, sessionId: RAW_FLATS, groupingRevision: 3 }, captured: "2026-09-12", files: [], evaluation: evaluation([["rotation", "unknown", null, "91.2"]]) }, cautions })
+    const flats = { current: [TWIN_A, raw([rotation])] as unknown[] }
+    const { writes, client, user } = renderSession(flats)
+    const table = await screen.findByRole("table", { name: m.nav_calibration() })
+    const name = say(m, KIND_NAME.flat)
+    rowOf(table, name).focus()
+    await user.keyboard("{Shift>}{F10}{/Shift}")
+    const menu = await screen.findByRole("menu", { name })
+    const choose = within(menu).getByRole("menuitem", { name: m.verb_choose() })
+    await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== choose; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(choose).toHaveFocus())
+    await user.keyboard("{ArrowRight}")
+    const sub = await screen.findByRole("menu", { name: m.verb_choose() })
+    const cautioned = within(sub).getAllByRole("menuitem").find((i) => i.textContent?.includes(m.calibration_caution_rotation({ degrees: "4" })))!
+    await waitFor(() => expect(sub).toContainElement(document.activeElement as HTMLElement))
+    for (let i = 0; i < 10 && document.activeElement !== cautioned; i++) await user.keyboard("{ArrowDown}")
+    await waitFor(() => expect(cautioned).toHaveFocus())
+    await user.keyboard("{Enter}")
+    let review = await screen.findByRole("alertdialog")
+    const added = m.calibration_caution_outside_nights({ count: 1 })
+    expect(within(review).queryAllByText(added, { exact: false })).toEqual([])
+    // Same raw set, same revision, same generation: only an outside-window caution is added while the review is open.
+    flats.current = [TWIN_A, raw([rotation, outside])]
+    await act(() => client.invalidateQueries({ queryKey: ["library", "calibrationCandidates"] }))
+    await user.click(within(review).getByRole("button", { name: m.verb_confirm() }))
+    review = screen.getByRole("alertdialog")
+    await waitFor(() => expect(within(review).getByText(m.calibration_choices_review_changed())).toBeInTheDocument())
+    expect(within(review).getAllByText(added, { exact: false }).length).toBeGreaterThan(0)
+    expect(writes).toEqual([])
+    // A fresh Confirm on the warnings now shown pins it, with those cautions for the library to check.
+    await user.click(within(review).getByRole("button", { name: m.verb_confirm() }))
+    await waitFor(() => expect(writes).toEqual([{ command: "calibration_reassign", args: { sessionId: LIGHTS, kind: "flat", input: raw([]).target.input, expectedGeneration: 5, cautions: [rotation, outside] } }]))
   })
 
   it("shows the cautions a suggestion was recorded with (CAL-AC-26)", async () => {

@@ -552,6 +552,7 @@ fn calibration_family_lists_the_queue_and_takes_reassign_arguments() {
             "kind": "dark",
             "input": { "form": "master", "masterId": Uuid::new_v4(), "revision": 1 },
             "expectedGeneration": 1,
+            "cautions": [{ "caution": "rotation_warning", "degrees": "4" }],
         }),
         NOT_FOUND,
         session,

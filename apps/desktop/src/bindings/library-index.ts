@@ -1270,9 +1270,11 @@ export const commands = {
 	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
 	 *  superseded session) for another generation than `expected_generation`;
 	 *  `InvalidInput` for an input of another kind or one a hard check refuses;
-	 *  `SourceUnavailable` when a frame to hash can't be read.
+	 *  `SourceUnavailable` when a frame to hash can't be read; `Conflict` when
+	 *  the input's cautions are no longer `cautions`, the ones the user reviewed,
+	 *  so the old pin stays.
 	 */
-	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration })),
+	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number, cautions: MatchCaution[]) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration, cautions })),
 	/**
 	 *  Confirm the session's `kind` suggestion at the calibration generation the
 	 *  user saw: it is pinned as the user confirmed it.
