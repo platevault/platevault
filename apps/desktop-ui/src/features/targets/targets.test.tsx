@@ -132,6 +132,23 @@ describe("Targets list", () => {
     TEST_MS,
   )
 
+  it(
+    "lets the Suitable filters column give up width, so Projects, Sessions and Captured stay inside the frame (dyp25)",
+    async () => {
+      host({ planning_target_rows: () => targetsPage([row(M31)]) })
+      renderAt("/targets")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      const strip = [
+        { band: "L", grade: "good" },
+        { band: "Ha", grade: "marginal" },
+        { band: "OIII", grade: "poor" },
+      ] as const
+      const strong = await within(table).findByRole("img", { name: gradeStripLabel(m, strip) })
+      expect(strong.closest(".truncate")).toHaveClass("truncate")
+    },
+    TEST_MS,
+  )
+
   it.each(["en-GB", "pt-BR"] as const)(
     "shows the library's graded bands, altitude samples, darkness and Moon, and sends the URL's view, night, site and sort, in %s",
     async (locale) => {
