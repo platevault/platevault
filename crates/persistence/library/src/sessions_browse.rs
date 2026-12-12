@@ -1,0 +1,1008 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Sessions browse read (spec 073 EQB-FR-03..07, -10, -11, -16): one
+//! page of sessions with the matched-set total, group totals and every facet
+//! count, all from one read transaction. A session's rig is its confirmed
+//! equipment association only (EQB-FR-05, -20); nothing here is stored.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use platevault_model::{
+    CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, Quality, SessionFraming,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::sqlite::SqliteConnection;
+use sqlx::{Connection, Row};
+use uuid::Uuid;
+
+use super::{
+    admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
+    session_filters, session_quality_states, summarize_rows, Catalog, Members, Result,
+    SessionFilter, SessionSummary, MAX_PAGE,
+};
+
+/// A session's confirmed rig, named as it is now (EQB-FR-11).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SessionRig {
+    pub equipment_id: Uuid,
+    pub name: String,
+}
+
+/// The Rig facet: any of these rigs, or No rig; an unknown id is ignored.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RigFacet {
+    #[serde(default)]
+    pub equipment_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub include_no_rig: bool,
+}
+
+impl RigFacet {
+    fn narrows(&self) -> bool {
+        self.include_no_rig || !self.equipment_ids.is_empty()
+    }
+
+    fn holds(&self, rig: Option<&SessionRig>) -> bool {
+        match rig {
+            None => self.include_no_rig,
+            Some(rig) => self.equipment_ids.contains(&rig.equipment_id),
+        }
+    }
+}
+
+/// A Sessions sort column; `rig` puts No rig last in both directions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum SessionSortColumn {
+    Session,
+    #[default]
+    Night,
+    Filter,
+    Exposure,
+    Frames,
+    Availability,
+    Provisional,
+    Rig,
+}
+
+/// A Sessions sort: column and direction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SessionSort {
+    pub column: SessionSortColumn,
+    pub descending: bool,
+}
+
+impl Default for SessionSort {
+    fn default() -> Self {
+        Self { column: SessionSortColumn::Night, descending: true }
+    }
+}
+
+/// How Sessions groups its rows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum SessionGroup {
+    #[default]
+    None,
+    Night,
+    Rig,
+}
+
+/// One Sessions browse read. `status` `None` is All; `search` is trimmed,
+/// case-insensitive and blank means none; `limit` 0 reads a full page.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SessionBrowseQuery {
+    #[serde(default)]
+    pub location_id: Option<Uuid>,
+    #[serde(default)]
+    pub include_superseded: bool,
+    #[serde(default)]
+    pub status: Option<SessionFilter>,
+    #[serde(default)]
+    pub rig: Option<RigFacet>,
+    #[serde(default)]
+    pub with_issues: bool,
+    /// Sessions holding a capture in this quality state (VSEL-FR-05).
+    #[serde(default)]
+    pub quality: Option<Quality>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub sort: SessionSort,
+    #[serde(default)]
+    pub group: SessionGroup,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+/// One group's size over the whole matched set.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct GroupTotal {
+    pub key: Option<String>,
+    pub count: u64,
+}
+
+/// The Status facet's five options' counts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct StatusCounts {
+    pub all: u64,
+    pub needs_target: u64,
+    pub not_in_any_project: u64,
+    pub needs_calibration: u64,
+    pub trashed: u64,
+}
+
+/// One Rig facet option's count; `None` id is No rig.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RigCount {
+    pub equipment_id: Option<Uuid>,
+    pub name: Option<String>,
+    pub count: u64,
+}
+
+/// The quality-state facet's counts: sessions holding a capture in each state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct QualityFacet {
+    pub unreviewed: u64,
+    pub usable: u64,
+    pub unusable: u64,
+}
+
+/// Every facet count; each leaves out only its own narrowing (EQB-FR-04).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SessionFacets {
+    pub status: StatusCounts,
+    pub rig: Vec<RigCount>,
+    pub with_issues: u64,
+    pub quality: QualityFacet,
+}
+
+/// A Sessions browse page.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SessionBrowse {
+    pub rows: Vec<SessionSummary>,
+    pub total: u64,
+    pub groups: Vec<GroupTotal>,
+    pub facets: SessionFacets,
+}
+
+impl Catalog {
+    /// One Sessions browse page with its total, group totals and facet
+    /// counts, from one catalog snapshot. Read-only.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog, or the issue set, cannot be read.
+    pub async fn sessions_browse(&self, query: &SessionBrowseQuery) -> Result<SessionBrowse> {
+        let mut conn = self.reader().await?;
+        read_browse(&mut conn, query, || async {}).await
+    }
+}
+
+/// The browse read on `conn` in one transaction. `between` runs after the
+/// first listing; production passes a no-op.
+pub async fn read_browse<F, Fut>(
+    conn: &mut SqliteConnection,
+    query: &SessionBrowseQuery,
+    between: F,
+) -> Result<SessionBrowse>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut tx = conn.begin().await?;
+    let live = listed_sessions(&mut tx, query.include_superseded, query.location_id, Members::Live)
+        .await?;
+    between().await;
+    let trashed =
+        listed_sessions(&mut tx, query.include_superseded, query.location_id, Members::Trashed)
+            .await?;
+    // Core derives session issues over the default scope only.
+    let issue_scope = if !query.include_superseded && query.location_id.is_none() {
+        live.clone()
+    } else {
+        listed_sessions(&mut tx, false, None, Members::Live).await?
+    };
+    let facts = Facts::read(&mut tx, &live, &trashed, &issue_scope).await?;
+    // An unknown rig id is ignored (EQB-FR-07); a facet of only unknown ids
+    // does not narrow.
+    let rig = query.rig.clone().map(|mut rig| {
+        rig.equipment_ids.retain(|id| facts.rigs.iter().any(|(known, _)| known == id));
+        rig
+    });
+    let rig = rig.filter(RigFacet::narrows);
+    let search = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let search = search.map(str::to_lowercase);
+    let narrow = Narrowing {
+        rig: rig.as_ref(),
+        with_issues: query.with_issues,
+        quality: query.quality,
+        trashed: query.status == Some(SessionFilter::Trashed),
+        search,
+    };
+
+    let status = status_counts(&mut tx, &facts, &live, &trashed, &narrow).await?;
+    let selected = match query.status {
+        Some(SessionFilter::Trashed) => &trashed,
+        _ => &live,
+    };
+    let members = status_members(&mut tx, &facts, query.status, selected.clone()).await?;
+    let unrigged = Narrowing { rig: None, ..narrow.clone() };
+    let mut rig_counts: Vec<RigCount> = facts
+        .rigs
+        .iter()
+        .map(|(id, name)| RigCount {
+            equipment_id: Some(*id),
+            name: Some(name.clone()),
+            count: count(&members, |s| {
+                unrigged.holds(&facts, s) && facts.rig(s).is_some_and(|r| r.equipment_id == *id)
+            }),
+        })
+        .collect();
+    rig_counts.push(RigCount {
+        equipment_id: None,
+        name: None,
+        count: count(&members, |s| unrigged.holds(&facts, s) && facts.rig(s).is_none()),
+    });
+    let issued = Narrowing { with_issues: true, ..narrow.clone() };
+    let with_issues = count(&members, |s| issued.holds(&facts, s));
+    let of_quality = |quality| {
+        let only = Narrowing { quality: Some(quality), ..narrow.clone() };
+        count(&members, |s| only.holds(&facts, s))
+    };
+    let quality = QualityFacet {
+        unreviewed: of_quality(Quality::Unreviewed),
+        usable: of_quality(Quality::Usable),
+        unusable: of_quality(Quality::Unusable),
+    };
+
+    let order: HashMap<Uuid, usize> =
+        selected.iter().enumerate().map(|(index, id)| (*id, index)).collect();
+    let mut matched: Vec<Uuid> = members.into_iter().filter(|s| narrow.holds(&facts, *s)).collect();
+    let summary_member = Members::of(query.status);
+    let sort_by_summary = matches!(
+        query.sort.column,
+        SessionSortColumn::Frames
+            | SessionSortColumn::Availability
+            | SessionSortColumn::Provisional
+    );
+    let mut summaries: HashMap<Uuid, SessionSummary> = HashMap::new();
+    if sort_by_summary {
+        summaries = summarize(&mut tx, &matched, summary_member).await?;
+    }
+    let keys = SortKeys { facts: &facts, order: &order, summaries: &summaries };
+    matched.sort_by(|a, b| keys.compare(query.group, query.sort, *a, *b));
+    let groups = group_totals(&facts, query.group, &matched);
+    let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
+    let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
+    let page: Vec<Uuid> = matched
+        .into_iter()
+        .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .collect();
+    let rows = if sort_by_summary {
+        page.iter().filter_map(|id| summaries.remove(id)).collect()
+    } else {
+        let mut by_id = summarize(&mut tx, &page, summary_member).await?;
+        page.iter().filter_map(|id| by_id.remove(id)).collect()
+    };
+    tx.rollback().await?;
+    Ok(SessionBrowse {
+        rows,
+        total,
+        groups,
+        facets: SessionFacets { status, rig: rig_counts, with_issues, quality },
+    })
+}
+
+fn count(ids: &[Uuid], keep: impl Fn(Uuid) -> bool) -> u64 {
+    u64::try_from(ids.iter().filter(|id| keep(**id)).count()).unwrap_or(u64::MAX)
+}
+
+/// Each Status option over its own members with every other narrowing.
+async fn status_counts(
+    conn: &mut SqliteConnection,
+    facts: &Facts,
+    live: &[Uuid],
+    trashed: &[Uuid],
+    narrow: &Narrowing<'_>,
+) -> Result<StatusCounts> {
+    // Live buckets read the live copies' states whichever status is selected.
+    let live_only = Narrowing { trashed: false, ..narrow.clone() };
+    let counted = |ids: Vec<Uuid>| count(&ids, |s| live_only.holds(facts, s));
+    let apart = Narrowing { trashed: true, ..narrow.clone() };
+    let all = counted(live.to_vec());
+    let trashed = count(trashed, |s| apart.holds(facts, s));
+    let needs_target =
+        status_members(conn, facts, Some(SessionFilter::NeedsTarget), live.to_vec()).await?;
+    let not_in_any_project =
+        status_members(conn, facts, Some(SessionFilter::NotInAnyProject), live.to_vec()).await?;
+    let needs_calibration =
+        status_members(conn, facts, Some(SessionFilter::NeedsCalibration), live.to_vec()).await?;
+    Ok(StatusCounts {
+        all,
+        needs_target: counted(needs_target),
+        not_in_any_project: counted(not_in_any_project),
+        needs_calibration: counted(needs_calibration),
+        trashed,
+    })
+}
+
+/// `members` narrowed by the Status option, in order.
+async fn status_members(
+    conn: &mut SqliteConnection,
+    facts: &Facts,
+    status: Option<SessionFilter>,
+    members: Vec<Uuid>,
+) -> Result<Vec<Uuid>> {
+    match status {
+        Some(SessionFilter::NeedsCalibration) => {
+            Ok(members.into_iter().filter(|id| facts.needs_calibration.contains(id)).collect())
+        }
+        other => session_filters::retain(conn, other, members).await,
+    }
+}
+
+/// Summaries of `ids`, keyed by session id.
+async fn summarize(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+    members: Members,
+) -> Result<HashMap<Uuid, SessionSummary>> {
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.push(load_session_row(conn, *id).await?);
+    }
+    let summaries = summarize_rows(conn, rows, members).await?;
+    Ok(summaries.into_iter().map(|summary| (summary.session.id, summary)).collect())
+}
+
+/// The narrowings besides Status.
+#[derive(Clone)]
+struct Narrowing<'a> {
+    rig: Option<&'a RigFacet>,
+    with_issues: bool,
+    quality: Option<Quality>,
+    /// Read the Trashed copies' quality states, not the live ones'.
+    trashed: bool,
+    search: Option<String>,
+}
+
+impl Narrowing<'_> {
+    fn holds(&self, facts: &Facts, id: Uuid) -> bool {
+        if let Some(rig) = self.rig {
+            if !rig.holds(facts.rig(id)) {
+                return false;
+            }
+        }
+        if self.with_issues && !facts.issued.contains(&id) {
+            return false;
+        }
+        if let Some(quality) = self.quality {
+            let held = if self.trashed { &facts.quality_trashed } else { &facts.quality_live };
+            if !held.get(&id).is_some_and(|states| states.contains(&quality)) {
+                return false;
+            }
+        }
+        match &self.search {
+            Some(text) => facts
+                .text
+                .get(&id)
+                .is_some_and(|fields| fields.iter().any(|field| field.contains(text.as_str()))),
+            None => true,
+        }
+    }
+}
+
+/// What the narrowing, grouping and sorting read of each listed session.
+struct Facts {
+    /// Every saved rig, by name then id.
+    rigs: Vec<(Uuid, String)>,
+    rig_of: HashMap<Uuid, SessionRig>,
+    key_of: HashMap<Uuid, KeyParts>,
+    /// Lower-cased capture-key values, framing label and rig name.
+    /// Each searchable field, lowercased, kept apart.
+    text: HashMap<Uuid, Vec<String>>,
+    needs_calibration: HashSet<Uuid>,
+    /// Sessions with a session issue that is not dismissed.
+    issued: HashSet<Uuid>,
+    /// Each session's quality states over its live copies, and over its Trashed ones.
+    quality_live: HashMap<Uuid, HashSet<Quality>>,
+    quality_trashed: HashMap<Uuid, HashSet<Quality>>,
+}
+
+impl Facts {
+    /// `issue_scope` is the default Sessions listing core derives session
+    /// issues over (`Catalog::session_issue_sources`).
+    async fn read(
+        conn: &mut SqliteConnection,
+        live: &[Uuid],
+        trashed: &[Uuid],
+        issue_scope: &[Uuid],
+    ) -> Result<Self> {
+        let rigs: Vec<(Uuid, String)> = {
+            let rows = sqlx::query("SELECT id, name FROM equipment ORDER BY name, id")
+                .fetch_all(&mut *conn)
+                .await?;
+            let mut rigs = Vec::with_capacity(rows.len());
+            for row in &rows {
+                rigs.push((parse_uuid(&row.try_get::<String, _>("id")?)?, row.try_get("name")?));
+            }
+            rigs
+        };
+        let rig_of = confirmed_rigs(conn).await?;
+        let listed: BTreeSet<Uuid> = live.iter().chain(trashed).copied().collect();
+        let mut key_of = HashMap::with_capacity(listed.len());
+        let mut text = HashMap::with_capacity(listed.len());
+        let rows = sqlx::query("SELECT id, capture_key, framing FROM sessions")
+            .fetch_all(&mut *conn)
+            .await?;
+        for row in &rows {
+            let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+            if !listed.contains(&id) {
+                continue;
+            }
+            let key = CaptureKey(row.try_get("capture_key")?);
+            let framing: Option<String> = row.try_get("framing")?;
+            let framing: Option<SessionFraming> = framing.as_deref().map(from_json).transpose()?;
+            let parts = KeyParts::of(&key, framing.as_ref());
+            // Fields apart, so a search never matches across two of them.
+            let mut fields = vec![key.0.clone()];
+            fields.extend(parts.values.iter().cloned());
+            fields.extend(framing_label(framing.as_ref()));
+            fields.extend(rig_of.get(&id).map(|rig| rig.name.clone()));
+            text.insert(id, fields.iter().map(|field| field.to_lowercase()).collect());
+            key_of.insert(id, parts);
+        }
+        let dismissed = issues::dismissals(conn).await?;
+        let scoped: BTreeSet<Uuid> = live.iter().chain(issue_scope).copied().collect();
+        let scoped: Vec<Uuid> = scoped.into_iter().collect();
+        let needs_of = calibration::sessions_needs(conn, &scoped).await?;
+        let needs_calibration: HashSet<Uuid> =
+            live.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
+        let changed_of = admission::changed_frames(conn, issue_scope).await?;
+        let mut issued = HashSet::new();
+        for &id in issue_scope {
+            let needs = &needs_of[&id];
+            let pins = needs
+                .iter()
+                .filter(|need| matches!(need, CalibrationNeed::PinDrift { .. }))
+                .count();
+            let changed = changed_of.get(&id).copied().unwrap_or(0);
+            let open = |kind, count: u64| {
+                count > 0 && !dismissed.contains(&session_issue(kind, id, count).fingerprint)
+            };
+            if open(IssueKind::PinDrift, u64::try_from(pins).unwrap_or(u64::MAX))
+                || open(IssueKind::Drift, changed)
+            {
+                issued.insert(id);
+            }
+        }
+        let (quality_live, quality_trashed) = session_quality_states(conn).await?;
+        Ok(Self {
+            rigs,
+            rig_of,
+            key_of,
+            text,
+            needs_calibration,
+            issued,
+            quality_live,
+            quality_trashed,
+        })
+    }
+
+    fn rig(&self, id: Uuid) -> Option<&SessionRig> {
+        self.rig_of.get(&id)
+    }
+}
+
+/// The session issue core's issue list raises (`Library::issues`).
+fn session_issue(kind: IssueKind, id: Uuid, count: u64) -> Issue {
+    Issue::new(kind, IssueOwner::Session { id }, Some(id), count, None, None)
+}
+
+/// The label a framing shows: the user's label, or "framing N" past the first.
+fn framing_label(framing: Option<&SessionFraming>) -> Option<String> {
+    let framing = framing?;
+    match &framing.label {
+        Some(label) => Some(label.clone()),
+        None if framing.ordinal > 1 => Some(format!("framing {}", framing.ordinal)),
+        None => None,
+    }
+}
+
+/// Every session's confirmed rig, named as it is now.
+async fn confirmed_rigs(conn: &mut SqliteConnection) -> Result<HashMap<Uuid, SessionRig>> {
+    let rows = sqlx::query(
+        "SELECT a.session_id, e.id, e.name FROM associations a \
+         JOIN equipment e ON e.id = a.equipment_id \
+         WHERE a.kind = 'equipment' AND a.state = 'confirmed'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut rigs = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        rigs.insert(
+            parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+            SessionRig {
+                equipment_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                name: row.try_get("name")?,
+            },
+        );
+    }
+    Ok(rigs)
+}
+
+/// One session's confirmed rig (EQB-FR-05).
+pub async fn session_rig(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+) -> Result<Option<SessionRig>> {
+    let row = sqlx::query(
+        "SELECT e.id, e.name FROM associations a JOIN equipment e ON e.id = a.equipment_id \
+         WHERE a.session_id = ?1 AND a.kind = 'equipment' AND a.state = 'confirmed'",
+    )
+    .bind(session_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.map(|row| {
+        Ok(SessionRig {
+            equipment_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+            name: row.try_get("name")?,
+        })
+    })
+    .transpose()
+}
+
+/// The capture-key parts sorting and grouping read.
+struct KeyParts {
+    night: Option<String>,
+    filter: Option<String>,
+    exposure: Option<f64>,
+    ordinal: u32,
+    /// Every decoded key value, for search.
+    values: Vec<String>,
+}
+
+impl KeyParts {
+    fn of(key: &CaptureKey, framing: Option<&SessionFraming>) -> Self {
+        let mut fields: BTreeMap<&str, String> = BTreeMap::new();
+        let mut values = Vec::new();
+        for field in key.0.split('|').skip(1) {
+            if let Some((name, value)) = field.split_once('=') {
+                let value = value.replace("%7C", "|").replace("%25", "%");
+                values.push(value.clone());
+                fields.insert(name, value);
+            }
+        }
+        let night = fields
+            .get("night")
+            .map(|night| night.split_once('@').map_or(night.as_str(), |(date, _)| date).to_owned());
+        Self {
+            night,
+            filter: fields.get("filter").cloned(),
+            exposure: fields.get("exposure_s").and_then(|value| value.parse().ok()),
+            ordinal: framing.map_or(1, |framing| framing.ordinal),
+            values,
+        }
+    }
+}
+
+struct SortKeys<'a> {
+    facts: &'a Facts,
+    order: &'a HashMap<Uuid, usize>,
+    summaries: &'a HashMap<Uuid, SessionSummary>,
+}
+
+impl SortKeys<'_> {
+    fn compare(
+        &self,
+        group: SessionGroup,
+        sort: SessionSort,
+        a: Uuid,
+        b: Uuid,
+    ) -> std::cmp::Ordering {
+        self.group(group, a, b)
+            .then_with(|| self.column(sort, a, b))
+            .then_with(|| self.default_order(a, b))
+            .then_with(|| a.cmp(&b))
+    }
+
+    fn parts(&self, id: Uuid) -> Option<&KeyParts> {
+        self.facts.key_of.get(&id)
+    }
+
+    fn night(&self, id: Uuid) -> Option<&str> {
+        self.parts(id).and_then(|p| p.night.as_deref())
+    }
+
+    /// Newest night first, an unknown night last; ties by listing order.
+    fn default_order(&self, a: Uuid, b: Uuid) -> std::cmp::Ordering {
+        last_none(self.night(a), self.night(b), true).then_with(|| {
+            self.order.get(&a).unwrap_or(&usize::MAX).cmp(self.order.get(&b).unwrap_or(&usize::MAX))
+        })
+    }
+
+    /// Group order: newest night first, or rig name then id with No rig last.
+    fn group(&self, group: SessionGroup, a: Uuid, b: Uuid) -> std::cmp::Ordering {
+        match group {
+            SessionGroup::None => std::cmp::Ordering::Equal,
+            SessionGroup::Night => last_none(self.night(a), self.night(b), true),
+            SessionGroup::Rig => self.rig_order(a, b, false),
+        }
+    }
+
+    fn rig_order(&self, a: Uuid, b: Uuid, descending: bool) -> std::cmp::Ordering {
+        let key = |id| self.facts.rig(id).map(|rig| (rig.name.as_str(), rig.equipment_id));
+        last_none(key(a), key(b), descending)
+    }
+
+    fn column(&self, sort: SessionSort, a: Uuid, b: Uuid) -> std::cmp::Ordering {
+        let flip = |ordering: std::cmp::Ordering| {
+            if sort.descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        };
+        let d = sort.descending;
+        let (pa, pb) = (self.parts(a), self.parts(b));
+        let filter = |p: Option<&KeyParts>| p.and_then(|p| p.filter.clone());
+        let exposure = |p: Option<&KeyParts>| p.and_then(|p| p.exposure);
+        let summary = |id| self.summaries.get(&id);
+        match sort.column {
+            SessionSortColumn::Night => last_none(self.night(a), self.night(b), d),
+            SessionSortColumn::Filter => last_none(filter(pa), filter(pb), d),
+            SessionSortColumn::Exposure => {
+                last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d)
+            }
+            // Each field on its own, so an unknown comes last in both directions.
+            SessionSortColumn::Session => last_none(self.night(a), self.night(b), d)
+                .then_with(|| last_none(filter(pa), filter(pb), d))
+                .then_with(|| last_none(exposure(pa).map(OrdF64), exposure(pb).map(OrdF64), d))
+                .then_with(|| flip(pa.map(|p| p.ordinal).cmp(&pb.map(|p| p.ordinal)))),
+            SessionSortColumn::Frames => {
+                flip(summary(a).map(|s| s.capture_count).cmp(&summary(b).map(|s| s.capture_count)))
+            }
+            SessionSortColumn::Availability => flip(
+                summary(a)
+                    .map(|s| format!("{:?}", s.availability))
+                    .cmp(&summary(b).map(|s| format!("{:?}", s.availability))),
+            ),
+            SessionSortColumn::Provisional => {
+                flip(summary(a).map(|s| s.provisional).cmp(&summary(b).map(|s| s.provisional)))
+            }
+            SessionSortColumn::Rig => self.rig_order(a, b, sort.descending),
+        }
+    }
+}
+
+/// `a` against `b`, `descending` reversing the order of known values; a
+/// `None` comes last in both directions.
+fn last_none<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(a), Some(b)) if descending => b.cmp(&a),
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+/// An `f64` ordered by `total_cmp`.
+#[derive(PartialEq)]
+struct OrdF64(f64);
+
+impl Eq for OrdF64 {}
+
+impl PartialOrd for OrdF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdF64 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// Each group's size over `matched`, which is in group order.
+fn group_totals(facts: &Facts, group: SessionGroup, matched: &[Uuid]) -> Vec<GroupTotal> {
+    let key = |id: &Uuid| -> Option<String> {
+        match group {
+            SessionGroup::None => None,
+            SessionGroup::Night => facts.key_of.get(id).and_then(|p| p.night.clone()),
+            SessionGroup::Rig => facts.rig(*id).map(|rig| rig.equipment_id.to_string()),
+        }
+    };
+    if group == SessionGroup::None {
+        return Vec::new();
+    }
+    let mut groups: Vec<GroupTotal> = Vec::new();
+    for id in matched {
+        let key = key(id);
+        match groups.last_mut() {
+            Some(last) if last.key == key => last.count += 1,
+            _ => groups.push(GroupTotal { key, count: 1 }),
+        }
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::indexed_catalog;
+    use crate::SessionQuery;
+    use platevault_model::{FileIdentity, Location, ObservationFingerprint};
+    use std::path::Path;
+
+    /// No pinned source drifted, so no source is read.
+    struct UnusedProbe;
+    impl crate::SourceProbe for UnusedProbe {
+        fn fingerprint(&self, _: &Path) -> crate::Result<ObservationFingerprint> {
+            unreachable!("no pinned source is read")
+        }
+        fn root_identity(&self, _: &Location) -> crate::Result<FileIdentity> {
+            unreachable!("no pinned source is read")
+        }
+    }
+
+    /// S has changed content (one issue); S2 holds only Trashed copies. The
+    /// writer lists S2 again and, in the same transaction, ends S's issue by
+    /// `resolve` or dismisses it. A browse sees one side whole: `(1, 1)` or
+    /// `(2, 0)`, never a mix (EQB-FR-16).
+    async fn one_snapshot_across(end_issue: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 2).await;
+        let listed = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+        let (s, s2) = (listed[0].session.id, listed[1].session.id);
+        let fingerprint = session_issue(IssueKind::Drift, s, 2).fingerprint;
+        {
+            let mut writer = catalog.writer().await.unwrap();
+            sqlx::query(
+                "UPDATE assets SET quality = 'usable', quality_basis = NULL WHERE session_id = ?1",
+            )
+            .bind(s.to_string())
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE assets SET availability = 'trashed' WHERE session_id = ?1")
+                .bind(s2.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        }
+        let before = catalog.sessions_browse(&SessionBrowseQuery::default()).await.unwrap();
+        assert_eq!((before.total, before.facets.with_issues), (1, 1));
+
+        let mut conn = catalog.reader().await.unwrap();
+        let browse = read_browse(&mut conn, &SessionBrowseQuery::default(), || async {
+            let mut writer = catalog.writer().await.unwrap();
+            let mut txn = writer.begin().await.unwrap();
+            sqlx::query("UPDATE assets SET availability = 'available' WHERE session_id = ?1")
+                .bind(s2.to_string())
+                .execute(&mut *txn)
+                .await
+                .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(end_issue.to_owned()))
+                .bind(s.to_string())
+                .bind(&fingerprint)
+                .execute(&mut *txn)
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            drop(writer);
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!((browse.total, browse.facets.with_issues), (1, 1));
+        assert_eq!(browse.rows.len(), 1);
+
+        let after = catalog.sessions_browse(&SessionBrowseQuery::default()).await.unwrap();
+        assert_eq!((after.total, after.facets.with_issues), (2, 0));
+    }
+
+    #[tokio::test]
+    async fn a_browse_reads_one_snapshot_across_a_resolving_write() {
+        one_snapshot_across(
+            "UPDATE assets SET quality = 'unreviewed' WHERE session_id = ?1 AND ?2 IS NOT NULL",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_browse_reads_one_snapshot_across_a_dismissing_write() {
+        one_snapshot_across(
+            "INSERT INTO issue_dismissals (fingerprint, dismissed_at) \
+             SELECT ?2, '2026-12-10T00:00:00Z' WHERE ?1 IS NOT NULL",
+        )
+        .await;
+    }
+
+    fn facts_of(keys: &[(Uuid, &str)]) -> Facts {
+        Facts {
+            rigs: Vec::new(),
+            rig_of: HashMap::new(),
+            key_of: keys
+                .iter()
+                .map(|(id, key)| (*id, KeyParts::of(&CaptureKey((*key).into()), None)))
+                .collect(),
+            text: HashMap::new(),
+            needs_calibration: HashSet::new(),
+            issued: HashSet::new(),
+            quality_live: HashMap::new(),
+            quality_trashed: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn an_unknown_night_filter_or_exposure_sorts_last_both_ways() {
+        let (known, unknown) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let facts = facts_of(&[
+            (known, "light|filter=Ha|exposure_s=300|night=2026-09-01"),
+            (unknown, "light"),
+        ]);
+        let (order, summaries) = (HashMap::new(), HashMap::new());
+        let keys = SortKeys { facts: &facts, order: &order, summaries: &summaries };
+        for column in
+            [SessionSortColumn::Night, SessionSortColumn::Filter, SessionSortColumn::Exposure]
+        {
+            for descending in [false, true] {
+                let sort = SessionSort { column, descending };
+                let mut ids = vec![unknown, known];
+                ids.sort_by(|a, b| keys.compare(SessionGroup::None, sort, *a, *b));
+                assert_eq!(ids, [known, unknown], "{column:?} descending {descending}");
+            }
+        }
+    }
+
+    /// Core derives session issues over the default scope only
+    /// (`session_issue_sources`), so a superseded session the browse lists
+    /// carries no issue.
+    #[tokio::test]
+    async fn a_superseded_session_carries_no_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 2).await;
+        let listed = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+        let s = listed[0].session.id;
+        {
+            let mut writer = catalog.writer().await.unwrap();
+            sqlx::query(
+                "UPDATE assets SET quality = 'usable', quality_basis = NULL WHERE session_id = ?1",
+            )
+            .bind(s.to_string())
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+            drop(writer);
+        }
+        let issued = catalog.sessions_browse(&SessionBrowseQuery::default()).await.unwrap();
+        assert_eq!(issued.facets.with_issues, 1);
+        {
+            let mut writer = catalog.writer().await.unwrap();
+            let lineage: i64 = sqlx::query_scalar(
+                "INSERT INTO session_lineage (correction_id, cause, grouping_revision, \
+                 predecessors, successors, moved_assets, created_at) VALUES \
+                 ('c', 'correction', 1, '[]', '[]', '[]', '2026-12-10T00:00:00Z') RETURNING id",
+            )
+            .fetch_one(&mut *writer)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE sessions SET superseded_by = ?1 WHERE id = ?2")
+                .bind(lineage)
+                .bind(s.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            drop(writer);
+        }
+        let sources = catalog.session_issue_sources(UnusedProbe).await.unwrap();
+        assert!(sources.changed_frames.is_empty(), "core raises no issue for it");
+        let query = SessionBrowseQuery { include_superseded: true, ..Default::default() };
+        let all = catalog.sessions_browse(&query).await.unwrap();
+        assert_eq!(all.total, 2, "the superseded session is listed");
+        assert_eq!(all.facets.with_issues, 0);
+        let issued = SessionBrowseQuery { with_issues: true, ..query };
+        assert_eq!(catalog.sessions_browse(&issued).await.unwrap().total, 0);
+    }
+
+    /// EQB-SC-01: 5 000 light sessions over 6 rigs; one read with a rig
+    /// facet, a search and Group by Rig returns one page in under 500 ms.
+    /// The budget is for a release build; a debug build takes about 0.7 s.
+    #[tokio::test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "EQB-SC-01 times a release build: cargo test --release -p persistence_library five_thousand"
+    )]
+    async fn five_thousand_sessions_browse_within_500_ms() {
+        use platevault_model::{AssociationState, Equipment, Provenance};
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 5000).await;
+        let mut listed = Vec::new();
+        for offset in (0..5000).step_by(1000) {
+            let page = SessionQuery { offset, limit: 1000, ..Default::default() };
+            listed.extend(catalog.list_sessions(&page).await.unwrap());
+        }
+        assert_eq!(listed.len(), 5000);
+        let mut rigs = Vec::new();
+        for index in 0..6 {
+            let rig = Equipment {
+                id: Uuid::new_v4(),
+                name: format!("Rig {index}"),
+                camera: None,
+                telescope: None,
+                focal_length_mm: None,
+                pixel_size_um: None,
+                sensor_width_px: None,
+                sensor_height_px: None,
+                color_kind: None,
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            };
+            rigs.push(catalog.save_equipment(&rig, None).await.unwrap().id);
+        }
+        for (index, chunk) in listed.chunks(5000 / 6 + 1).enumerate() {
+            let expected: Vec<crate::ExpectedSession> = chunk
+                .iter()
+                .map(|s| crate::ExpectedSession {
+                    session_id: s.session.id,
+                    grouping_revision: s.session.grouping_revision,
+                    decision_revision: s.session.decision_revision,
+                })
+                .collect();
+            catalog.confirm_equipment(&expected, rigs[index]).await.unwrap();
+        }
+        let query = SessionBrowseQuery {
+            rig: Some(RigFacet { equipment_ids: rigs[..3].to_vec(), include_no_rig: true }),
+            search: Some("f1".into()),
+            group: SessionGroup::Rig,
+            limit: 100,
+            ..Default::default()
+        };
+        catalog.sessions_browse(&query).await.unwrap();
+        // The default night sort, then Frames and Availability, which
+        // summarize every match before the page is cut.
+        for column in
+            [SessionSortColumn::Night, SessionSortColumn::Frames, SessionSortColumn::Availability]
+        {
+            let query = SessionBrowseQuery {
+                sort: SessionSort { column, descending: false },
+                ..query.clone()
+            };
+            let started = std::time::Instant::now();
+            let browse = catalog.sessions_browse(&query).await.unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(browse.rows.len(), 100, "{column:?}");
+            assert!(browse.total > 100, "{column:?}");
+            assert!(elapsed.as_millis() < 500, "{column:?} browse took {elapsed:?}");
+        }
+    }
+}
