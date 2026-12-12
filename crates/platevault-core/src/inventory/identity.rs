@@ -152,7 +152,7 @@ impl VolumeProbe for OsVolumes {
         {
             use std::os::unix::fs::MetadataExt;
             let seen = linux_mount_seen(rustix::fs::CWD, path, meta)?;
-            let id = linux_uuid_of(Path::new(LINUX_BY_UUID), meta.dev()).ok().flatten()?;
+            let id = host_uuid_of(meta.dev()).ok().flatten()?;
             linux_handle(seen, id)
         }
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -798,7 +798,7 @@ fn linux_probe(root: &Path, meta: &Metadata) -> Result<(Probed, bool), LibraryEr
     }
     let filesystem = mount.filesystem;
 
-    let stable_id = linux_uuid_of(Path::new(LINUX_BY_UUID), device)
+    let stable_id = host_uuid_of(device)
         .map_err(|error| unqualified(root, &format!("{LINUX_BY_UUID} {error}")))?;
 
     let (file_ids_stable, case, normalization) = match filesystem.as_str() {
@@ -938,6 +938,18 @@ fn linux_handle(seen: MountSeen, id: String) -> Option<HandleVolume> {
 fn linux_key(seen: Option<MountSeen>, probed: &Probed, complete: bool) -> Option<HandleVolume> {
     let seen = seen.filter(|_| complete)?;
     linux_handle(seen, probed.volume.stable_id.clone()?)
+}
+
+/// [`linux_uuid_of`] over the host's `/dev/disk/by-uuid`. With the
+/// `test-volume-uuid` feature, `PLATEVAULT_TEST_VOLUME_UUID` names the UUID of
+/// every volume instead, for a container that has no `/dev/disk/by-uuid`.
+#[cfg(target_os = "linux")]
+fn host_uuid_of(device: u64) -> std::io::Result<Option<String>> {
+    #[cfg(feature = "test-volume-uuid")]
+    if let Ok(uuid) = std::env::var("PLATEVAULT_TEST_VOLUME_UUID") {
+        return Ok(Some(uuid.to_ascii_lowercase()));
+    }
+    linux_uuid_of(Path::new(LINUX_BY_UUID), device)
 }
 
 /// The lowercased filesystem UUID that `by_uuid` (udev's `/dev/disk/by-uuid`)

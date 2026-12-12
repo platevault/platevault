@@ -64,6 +64,12 @@ wire = [
 # (`apply::pacing`, the shell's IPC tests). Off by default and enabled only on
 # `[dev-dependencies]` edges, so no release binary can stall a real Apply.
 test-pacing = []
+# Lets a test name the UUID of every volume (`PLATEVAULT_TEST_VOLUME_UUID`)
+# where the host has no `/dev/disk/by-uuid`, such as a container (run its
+# tests with `-e PLATEVAULT_TEST_VOLUME_UUID=0000-test`, on a bind-mounted
+# TMPDIR whose file system has stable folder IDs). Off by default and enabled
+# only on `[dev-dependencies]` edges or `--features`.
+test-volume-uuid = []
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
