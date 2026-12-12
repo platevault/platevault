@@ -102,7 +102,8 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
     { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
   ]
   // LIB-FR-07/09: an unreadable folder keeps its last-observed values; say so rather than let them pass as verified.
-  const observedOnly = summary.availability !== "available" && !trashed
+  // A Trashed session is history too (064 inventory rule): never "readable now". The row labels folder access only; quality decisions stay history until reconfirmed (LIB-FR-09).
+  const observedOnly = summary.availability !== "available"
   const basis = !observedOnly ? m.session_basis_verified() : summary.lastObservedAt ? m.session_basis_observed({ date: formatDateTime(summary.lastObservedAt) }) : m.session_basis_observed_unknown()
   const intakeItems = [
     { label: m.session_basis_label(), value: basis },
