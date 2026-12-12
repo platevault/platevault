@@ -32,6 +32,7 @@ import { Square } from "lucide-react"
 import { Fragment, type ReactNode, useEffect, useState } from "react"
 import {
   type ArchiveDestinationCheck,
+  type ArchiveEmptyReason,
   type ArchiveProgress,
   type ArchiveFile,
   type ArchiveSessionOffer,
@@ -483,6 +484,20 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
   return m.wrapup_moves()
 }
 
+/** Why the review offers nothing (J12 S2); a refused destination is told by `refusal`. */
+function emptyText(m: Messages, reason: ArchiveEmptyReason, refusal: string | null): string {
+  switch (reason.kind) {
+    case "no_sessions":
+      return m.wrapup_empty_no_sessions()
+    case "no_files":
+      return m.wrapup_empty_no_files()
+    case "destination_refused":
+      return refusal ?? m.wrapup_nothing_to_archive()
+    case "none_movable":
+      return m.wrapup_empty_none_movable({ kept: formatCount(reason.kept), held: formatCount(reason.held) })
+  }
+}
+
 const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 
 /** The destination's own refusal, in its words: another volume at its path, not writable, or its reason code. */
@@ -572,7 +587,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const reason = offline ? m.wrapup_destination_not_online() : own && review ? destinationReason(m, own, review.destinationCheck) : null
   const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
-  const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
+  const why = review?.emptyReason ? emptyText(m, review.emptyReason, refusal) : null
   // Nothing checked, including nothing archivable: Archive never closes without archiving (STO-FR-13).
   const unmoved = review && picked.length === 0
   const unavailable: Action["unavailable"] = !locations.data
@@ -586,7 +601,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
           : refusal && (archivable.length > 0 || own)
             ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
             : unmoved
-              ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : firstHold ? reasonText(m, firstHold.code) : m.wrapup_nothing_to_archive())
+              ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : (why ?? m.wrapup_nothing_to_archive()))
               : undefined
   const moves = review ? review.sessions.filter((s) => picked.includes(s.sessionId)).flatMap((s) => s.files) : []
   const confirm: Action = {
@@ -658,6 +673,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
                 expand={{ render: (s) => sessionFiles(m, sessionName(s.sessionId), s), isExpandable: (s) => s.files.length > 0, defaultExpanded: data.sessions.map((s) => s.sessionId) }}
                 empty={m.wrapup_nothing_to_archive()}
               />
+              {data.emptyReason ? <Notice tone="warning" title={why ?? m.wrapup_nothing_to_archive()} /> : null}
               <p>{m.wrapup_files_to_archive({ count: formatCount(moves.length) })}</p>
               {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
               <KeptNotice kept={staying} />

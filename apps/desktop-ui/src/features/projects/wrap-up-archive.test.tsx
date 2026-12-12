@@ -246,6 +246,36 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-a", sessions: [OTHER], digest: "d" } })
   })
 
+  it("says why the review is empty when the Project has no sessions", async () => {
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a", { sessions: [], emptyReason: { kind: "no_sessions" } }),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    expect(await screen.findByText("The Project has no sessions")).toBeInTheDocument()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(archiveButton()).toHaveAccessibleDescription(/The Project has no sessions/)
+  })
+
+  it("counts the sessions another Project keeps and those on hold when none can move", async () => {
+    const held = { code: "write_failed" as const, detail: "naming" }
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () =>
+        review("loc-a", {
+          sessions: [
+            { sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: ["Other"], hold: null },
+            { sessionId: OTHER, files: [file("b1", "Archive/NGC7000")], keptBy: [], hold: held },
+          ],
+          emptyReason: { kind: "none_movable", kept: 1, held: 1 },
+        }),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    expect(await screen.findByText("1 used by other Projects · 1 held")).toBeInTheDocument()
+  })
+
   it("names an offline destination even when a session's source is offline too", async () => {
     const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
     const { sent } = host({
