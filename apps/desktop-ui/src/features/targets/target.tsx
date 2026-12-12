@@ -387,8 +387,9 @@ function identityItems(m: Messages, row: TargetRow_Serialize): KeyValueItem[] {
   ]
 }
 
+/** "0h 42m 43s +41° 16′ 12″ · ICRS": the frame is an acronym, so it reads in capitals. */
 function coordinatesText(c: SkyCoordinates): string {
-  return c.raDeg !== null && c.decDeg !== null ? `${formatRa(c.raDeg)} ${formatDec(c.decDeg)} · ${c.frame}` : "–"
+  return c.raDeg !== null && c.decDeg !== null ? `${formatRa(c.raDeg)} ${formatDec(c.decDeg)} · ${c.frame.toUpperCase()}` : "–"
 }
 
 /** "178′ × 140′", or the major axis alone. */
