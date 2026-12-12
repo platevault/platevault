@@ -1074,6 +1074,18 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
   })
 
+  it("sends one add call for a double click and disables Add while it is pending", async () => {
+    const { sent } = host({ ...withInputs(), project_add_sessions: () => new Promise(() => {}) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const add = await screen.findByRole("button", { name: "Add 1 session" })
+    fireEvent.click(add)
+    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    fireEvent.click(add)
+    expect(sent("project_add_sessions")).toHaveLength(1)
+    expect(add).toHaveAccessibleDescription(expect.stringContaining("Adding sessions"))
+  })
+
   it("shows the row Add reason only on hover or focus, not before", async () => {
     host({ ...withInputs(), project_list: () => [{ ...summary(), subjects: [] }] })
     renderAt(`/projects/${P}`)
