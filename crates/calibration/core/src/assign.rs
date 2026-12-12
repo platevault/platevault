@@ -1,15 +1,14 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Assignment logic (spec 007 US4, T025).
+//! Assignment logic.
 #![allow(clippy::must_use_candidate)]
 //!
 //! Determines whether a master can be assigned to a session given the active
 //! matching rule config and an optional override flag.
 //!
 //! This module is pure domain — no persistence writes happen here.
-//! The Tauri command layer hands the `AssignDecision` to the persistence
-//! repository to write the `calibration_assignment` row.
+//! The caller persists the returned `AssignDecision`.
 
 use crate::ranking::MatchingRuleConfig;
 use crate::{CalibrationKind, Dimension, MasterInfo, SessionInfo};
@@ -37,7 +36,7 @@ pub enum AssignError {
 }
 
 impl AssignError {
-    /// Contract error code string used in the Tauri response envelope.
+    /// Stable error code string for this error.
     #[must_use]
     pub fn error_code(&self) -> &'static str {
         match self {
@@ -185,7 +184,7 @@ fn compute_assign_confidence(
 
 // ── Mismatch dim helper for assign response DTOs ──────────────────────────────
 
-/// Extract dimension name strings for contract DTOs.
+/// Extract dimension name strings for callers.
 #[must_use]
 pub fn dimension_names(dims: &[Dimension]) -> Vec<String> {
     dims.iter().map(|d| d.as_str().to_owned()).collect()

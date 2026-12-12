@@ -1,11 +1,11 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Flat↔light rotation applicability matcher (spec 041 T080, FR-040).
+//! Flat↔light rotation applicability matcher.
 //!
 //! Distinct from the *soft, tolerance-scored* `rotation` dimension used in
 //! `rules::flat` for ranking confidence. This module implements the
-//! **applicability** check defined by research R-18 (real-FITS-verified):
+//! **applicability** check, verified against real FITS files:
 //!
 //! - Flat↔light applicability matches on the **mechanical** rotator angle
 //!   `ROTATANG` (= `ROTATOR`), NEVER `OBJCTROT` (sky PA, informational only).
@@ -60,7 +60,7 @@ pub struct RotationMatch {
     /// `flat_rotation_required` is ON.
     pub matched: bool,
     /// An optional non-blocking warning. Present even when `matched` is `true`
-    /// (a deviation warns but does not exclude — R-18: exact-but-warn).
+    /// (a deviation warns but does not exclude).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<RotationWarning>,
 }
@@ -83,7 +83,7 @@ impl RotationMatch {
     }
 }
 
-/// Evaluate flat↔light rotation applicability (FR-040, R-18).
+/// Evaluate flat↔light rotation applicability.
 ///
 /// Compares a flat group's mechanical rotator angle (`flat_rotang`) against the
 /// matched light group's (`light_rotang`). Both are `ROTATANG` (= `ROTATOR`),
@@ -93,7 +93,7 @@ impl RotationMatch {
 /// - **Both present**: exact comparison. Equal within [`ROTATION_EPSILON_DEG`]
 ///   → matched, no warning. Any larger deviation → matched **with** a
 ///   [`RotationWarning::Deviation`] carrying the absolute degree difference
-///   (R-18: near-exact, warn on any deviation, do NOT score/exclude).
+///   (near-exact: warn on any deviation, do NOT score or exclude).
 /// - **Either absent** and `flat_rotation_required == false` → matched with a
 ///   [`RotationWarning::RotationUnavailable`].
 /// - **Either absent** and `flat_rotation_required == true` → excluded

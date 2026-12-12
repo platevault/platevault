@@ -1,5 +1,5 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Proptest invariant suite for `SoftDimConfig::penalty`.
 //!
@@ -10,7 +10,7 @@
 //! `f64::ANY` spans POSITIVE|NEGATIVE over NORMAL, SUBNORMAL, ZERO, INFINITE,
 //! and `QUIET_NAN` — every class the guards discriminate.
 
-use calibration_core::ranking::SoftDimConfig;
+use calibration_match::ranking::SoftDimConfig;
 use proptest::num::f64::ANY;
 use proptest::prelude::*;
 

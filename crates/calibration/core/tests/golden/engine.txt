@@ -1,0 +1,618 @@
+## suggest s-1
+status match
+multi_status match
+[
+  {
+    "sessionId": "s-1",
+    "masterId": "d-exact",
+    "calibrationType": "dark",
+    "confidence": 0.9926027397260274,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "exposure",
+        "observed": 300.0,
+        "reference": 300.0,
+        "delta": 0.0
+      },
+      {
+        "dimension": "temperature",
+        "observed": -10.0,
+        "reference": -10.0,
+        "delta": 0.0
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 9.0,
+        "reference": 0.0,
+        "delta": 9.0
+      }
+    ],
+    "dimensionsMismatched": [],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-1",
+    "masterId": "d-warm",
+    "calibrationType": "dark",
+    "confidence": 0.5695890410958904,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "exposure",
+        "observed": 300.0,
+        "reference": 300.0,
+        "delta": 0.0
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 37.0,
+        "reference": 0.0,
+        "delta": 37.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "temperature",
+        "reason": "out_of_tolerance",
+        "delta": 4.0
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-1",
+    "masterId": "d-short",
+    "calibrationType": "dark",
+    "confidence": 0.29917808219178077,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 1.0,
+        "reference": 0.0,
+        "delta": 1.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "exposure",
+        "reason": "out_of_tolerance",
+        "delta": 150.0
+      },
+      {
+        "dimension": "temperature",
+        "reason": "out_of_tolerance",
+        "delta": 5.0
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-1",
+    "masterId": "f-ha",
+    "calibrationType": "flat",
+    "confidence": 1.0,
+    "dimensionsMatched": [
+      {
+        "dimension": "filter",
+        "observed": "Ha",
+        "reference": "Ha"
+      },
+      {
+        "dimension": "binning",
+        "observed": "1x1",
+        "reference": "1x1"
+      },
+      {
+        "dimension": "optic_train",
+        "observed": "ot-1",
+        "reference": "ot-1"
+      },
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "rotation",
+        "observed": 90.0,
+        "reference": 90.0,
+        "delta": 0.0
+      },
+      {
+        "dimension": "observing_night_proximity",
+        "observed": 0.0,
+        "reference": 0.0,
+        "delta": 0.0
+      }
+    ],
+    "dimensionsMismatched": [],
+    "selectionReason": "same_night"
+  },
+  {
+    "sessionId": "s-1",
+    "masterId": "f-ha-seam",
+    "calibrationType": "flat",
+    "confidence": 0.38571428571428573,
+    "dimensionsMatched": [
+      {
+        "dimension": "filter",
+        "observed": "Ha",
+        "reference": "Ha"
+      },
+      {
+        "dimension": "binning",
+        "observed": "1x1",
+        "reference": "1x1"
+      },
+      {
+        "dimension": "optic_train",
+        "observed": "ot-1",
+        "reference": "ot-1"
+      },
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "observing_night_proximity",
+        "observed": 2.0,
+        "reference": 0.0,
+        "delta": 2.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "rotation",
+        "reason": "out_of_tolerance",
+        "delta": 89.9
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-1",
+    "masterId": "b-1",
+    "calibrationType": "bias",
+    "confidence": 0.9556164383561644,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 54.0,
+        "reference": 0.0,
+        "delta": 54.0
+      }
+    ],
+    "dimensionsMismatched": [],
+    "selectionReason": "compatible_fallback"
+  }
+]
+## suggest s-2
+status match
+multi_status match
+[
+  {
+    "sessionId": "s-2",
+    "masterId": "d-short",
+    "calibrationType": "dark",
+    "confidence": 0.9991780821917808,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "exposure",
+        "observed": 120.0,
+        "reference": 120.0,
+        "delta": 0.0
+      },
+      {
+        "dimension": "temperature",
+        "observed": -5.0,
+        "reference": -5.0,
+        "delta": 0.0
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 1.0,
+        "reference": 0.0,
+        "delta": 1.0
+      }
+    ],
+    "dimensionsMismatched": [],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-2",
+    "masterId": "d-warm",
+    "calibrationType": "dark",
+    "confidence": 0.46958904109589034,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "temperature",
+        "observed": -5.0,
+        "reference": -6.0,
+        "delta": 1.0
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 37.0,
+        "reference": 0.0,
+        "delta": 37.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "exposure",
+        "reason": "out_of_tolerance",
+        "delta": 60.0
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-2",
+    "masterId": "d-exact",
+    "calibrationType": "dark",
+    "confidence": 0.29260273972602735,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 9.0,
+        "reference": 0.0,
+        "delta": 9.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "exposure",
+        "reason": "out_of_tolerance",
+        "delta": 60.0
+      },
+      {
+        "dimension": "temperature",
+        "reason": "out_of_tolerance",
+        "delta": 5.0
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-2",
+    "masterId": "f-ha-seam",
+    "calibrationType": "flat",
+    "confidence": 0.6857142857142982,
+    "dimensionsMatched": [
+      {
+        "dimension": "filter",
+        "observed": "Ha",
+        "reference": "Ha"
+      },
+      {
+        "dimension": "binning",
+        "observed": "1x1",
+        "reference": "1x1"
+      },
+      {
+        "dimension": "optic_train",
+        "observed": "ot-1",
+        "reference": "ot-1"
+      },
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "rotation",
+        "observed": 359.9,
+        "reference": 0.1,
+        "delta": 0.19999999999998755
+      },
+      {
+        "dimension": "observing_night_proximity",
+        "observed": 2.0,
+        "reference": 0.0,
+        "delta": 2.0
+      }
+    ],
+    "dimensionsMismatched": [],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-2",
+    "masterId": "f-ha",
+    "calibrationType": "flat",
+    "confidence": 0.5,
+    "dimensionsMatched": [
+      {
+        "dimension": "filter",
+        "observed": "Ha",
+        "reference": "Ha"
+      },
+      {
+        "dimension": "binning",
+        "observed": "1x1",
+        "reference": "1x1"
+      },
+      {
+        "dimension": "optic_train",
+        "observed": "ot-1",
+        "reference": "ot-1"
+      },
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "observing_night_proximity",
+        "observed": 0.0,
+        "reference": 0.0,
+        "delta": 0.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "rotation",
+        "reason": "out_of_tolerance",
+        "delta": 90.1
+      }
+    ],
+    "selectionReason": "same_night"
+  },
+  {
+    "sessionId": "s-2",
+    "masterId": "b-1",
+    "calibrationType": "bias",
+    "confidence": 0.9556164383561644,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "date_proximity",
+        "observed": 54.0,
+        "reference": 0.0,
+        "delta": 54.0
+      }
+    ],
+    "dimensionsMismatched": [],
+    "selectionReason": "compatible_fallback"
+  }
+]
+## suggest s-mixed
+error session.mixed_state
+## suggest s-sparse
+status ambiguous
+multi_status ambiguous
+[
+  {
+    "sessionId": "s-sparse",
+    "masterId": "d-exact",
+    "calibrationType": "dark",
+    "confidence": 0.6,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "exposure",
+        "observed": 300.0,
+        "reference": 300.0,
+        "delta": 0.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "temperature",
+        "reason": "metadata_missing"
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-sparse",
+    "masterId": "d-warm",
+    "calibrationType": "dark",
+    "confidence": 0.6,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      },
+      {
+        "dimension": "exposure",
+        "observed": 300.0,
+        "reference": 300.0,
+        "delta": 0.0
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "temperature",
+        "reason": "metadata_missing"
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-sparse",
+    "masterId": "d-short",
+    "calibrationType": "dark",
+    "confidence": 0.29999999999999993,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      }
+    ],
+    "dimensionsMismatched": [
+      {
+        "dimension": "exposure",
+        "reason": "out_of_tolerance",
+        "delta": 150.0
+      },
+      {
+        "dimension": "temperature",
+        "reason": "metadata_missing"
+      }
+    ],
+    "selectionReason": "compatible_fallback"
+  },
+  {
+    "sessionId": "s-sparse",
+    "masterId": "b-1",
+    "calibrationType": "bias",
+    "confidence": 1.0,
+    "dimensionsMatched": [
+      {
+        "dimension": "gain"
+      },
+      {
+        "dimension": "offset"
+      }
+    ],
+    "dimensionsMismatched": [],
+    "selectionReason": "compatible_fallback"
+  }
+]
+assign s-1 d-exact false Ok(AssignDecision { confidence: 0.9926027397260274, was_override: false, mismatched_dimensions: [] })
+assign s-1 d-exact true Ok(AssignDecision { confidence: 0.9926027397260274, was_override: false, mismatched_dimensions: [] })
+assign s-1 d-warm false Ok(AssignDecision { confidence: 0.5695890410958904, was_override: false, mismatched_dimensions: [] })
+assign s-1 d-warm true Ok(AssignDecision { confidence: 0.5695890410958904, was_override: false, mismatched_dimensions: [] })
+assign s-1 d-short false Ok(AssignDecision { confidence: 0.29917808219178077, was_override: false, mismatched_dimensions: [] })
+assign s-1 d-short true Ok(AssignDecision { confidence: 0.29917808219178077, was_override: false, mismatched_dimensions: [] })
+assign s-1 d-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-1 d-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
+assign s-1 f-ha false Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
+assign s-1 f-ha true Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
+assign s-1 f-ha-seam false Ok(AssignDecision { confidence: 0.38571428571428573, was_override: false, mismatched_dimensions: [] })
+assign s-1 f-ha-seam true Ok(AssignDecision { confidence: 0.38571428571428573, was_override: false, mismatched_dimensions: [] })
+assign s-1 f-oiii false Err(IncompatibleDimensions { dimensions: [Filter] })
+assign s-1 f-oiii true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
+assign s-1 b-1 false Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
+assign s-1 b-1 true Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
+assign s-1 b-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-1 b-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
+assign s-1 df-1 false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-1 df-1 true Ok(AssignDecision { confidence: 0.0, was_override: true, mismatched_dimensions: [Gain] })
+assign s-2 d-exact false Ok(AssignDecision { confidence: 0.29260273972602735, was_override: false, mismatched_dimensions: [] })
+assign s-2 d-exact true Ok(AssignDecision { confidence: 0.29260273972602735, was_override: false, mismatched_dimensions: [] })
+assign s-2 d-warm false Ok(AssignDecision { confidence: 0.46958904109589034, was_override: false, mismatched_dimensions: [] })
+assign s-2 d-warm true Ok(AssignDecision { confidence: 0.46958904109589034, was_override: false, mismatched_dimensions: [] })
+assign s-2 d-short false Ok(AssignDecision { confidence: 0.9991780821917808, was_override: false, mismatched_dimensions: [] })
+assign s-2 d-short true Ok(AssignDecision { confidence: 0.9991780821917808, was_override: false, mismatched_dimensions: [] })
+assign s-2 d-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-2 d-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
+assign s-2 f-ha false Ok(AssignDecision { confidence: 0.5, was_override: false, mismatched_dimensions: [] })
+assign s-2 f-ha true Ok(AssignDecision { confidence: 0.5, was_override: false, mismatched_dimensions: [] })
+assign s-2 f-ha-seam false Ok(AssignDecision { confidence: 0.6857142857142982, was_override: false, mismatched_dimensions: [] })
+assign s-2 f-ha-seam true Ok(AssignDecision { confidence: 0.6857142857142982, was_override: false, mismatched_dimensions: [] })
+assign s-2 f-oiii false Err(IncompatibleDimensions { dimensions: [Filter] })
+assign s-2 f-oiii true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
+assign s-2 b-1 false Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
+assign s-2 b-1 true Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
+assign s-2 b-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-2 b-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
+assign s-2 df-1 false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-2 df-1 true Ok(AssignDecision { confidence: 0.0, was_override: true, mismatched_dimensions: [Gain] })
+assign s-mixed d-exact false Err(SessionMixedState)
+assign s-mixed d-exact true Err(SessionMixedState)
+assign s-mixed d-warm false Err(SessionMixedState)
+assign s-mixed d-warm true Err(SessionMixedState)
+assign s-mixed d-short false Err(SessionMixedState)
+assign s-mixed d-short true Err(SessionMixedState)
+assign s-mixed d-gain false Err(SessionMixedState)
+assign s-mixed d-gain true Err(SessionMixedState)
+assign s-mixed f-ha false Err(SessionMixedState)
+assign s-mixed f-ha true Err(SessionMixedState)
+assign s-mixed f-ha-seam false Err(SessionMixedState)
+assign s-mixed f-ha-seam true Err(SessionMixedState)
+assign s-mixed f-oiii false Err(SessionMixedState)
+assign s-mixed f-oiii true Err(SessionMixedState)
+assign s-mixed b-1 false Err(SessionMixedState)
+assign s-mixed b-1 true Err(SessionMixedState)
+assign s-mixed b-gain false Err(SessionMixedState)
+assign s-mixed b-gain true Err(SessionMixedState)
+assign s-mixed df-1 false Err(SessionMixedState)
+assign s-mixed df-1 true Err(SessionMixedState)
+assign s-sparse d-exact false Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
+assign s-sparse d-exact true Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
+assign s-sparse d-warm false Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
+assign s-sparse d-warm true Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
+assign s-sparse d-short false Ok(AssignDecision { confidence: 0.29999999999999993, was_override: false, mismatched_dimensions: [] })
+assign s-sparse d-short true Ok(AssignDecision { confidence: 0.29999999999999993, was_override: false, mismatched_dimensions: [] })
+assign s-sparse d-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-sparse d-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
+assign s-sparse f-ha false Err(IncompatibleDimensions { dimensions: [Filter] })
+assign s-sparse f-ha true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
+assign s-sparse f-ha-seam false Err(IncompatibleDimensions { dimensions: [Filter] })
+assign s-sparse f-ha-seam true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
+assign s-sparse f-oiii false Err(IncompatibleDimensions { dimensions: [Filter] })
+assign s-sparse f-oiii true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
+assign s-sparse b-1 false Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
+assign s-sparse b-1 true Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
+assign s-sparse b-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-sparse b-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
+assign s-sparse df-1 false Err(IncompatibleDimensions { dimensions: [Gain] })
+assign s-sparse df-1 true Ok(AssignDecision { confidence: 0.0, was_override: true, mismatched_dimensions: [Gain] })
+rotation Some(90.0) Some(90.0) false RotationMatch { matched: true, warning: None }
+rotation Some(90.0) Some(91.5) false RotationMatch { matched: true, warning: Some(Deviation { deg: 1.5 }) }
+rotation None Some(90.0) false RotationMatch { matched: true, warning: Some(RotationUnavailable) }
+rotation None Some(90.0) true RotationMatch { matched: false, warning: None }
+dark_tolerance 0 1000
+dark_tolerance 1000000 1000
+dark_tolerance 300000000 100000
+dark_tolerance 600000000 100000
+dark_bias_age 0 Fresh
+dark_bias_age 30 Fresh
+dark_bias_age 90 Yellow
+dark_bias_age 200 Red
+flat_age 0 Fresh
+flat_age 1 Fresh
+flat_age 3 Yellow
+flat_age 8 Red
+night_distance 2026-03-10 2026-03-01 Some(9.0)
+night_distance 2026-03-10 bad None
+night_distance 2025-12-31 2026-01-01 Some(1.0)
