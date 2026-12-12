@@ -1636,6 +1636,96 @@ async fn activity_row(world: &World, id: Uuid) -> ActivityOperation {
     rows.into_iter().find(|row| row.id == id).expect("the operation is listed")
 }
 
+/// The Activity rows that record a kept-View repoint.
+async fn repoint_rows(world: &World) -> Vec<ActivityOperation> {
+    let rows = world.catalog().activity_operations(None, 0, 100).await.unwrap();
+    rows.into_iter().filter(|row| row.kind == ActivityKind::ViewRepoint).collect()
+}
+
+/// Each reviewed link, named by its path in `world`'s View, sorted.
+fn view_names(world: &World, links: &[KeptViewLink]) -> Vec<String> {
+    let view = world.view();
+    let mut names: Vec<String> = links
+        .iter()
+        .map(|link| {
+            let path = link.link.to_path_buf().unwrap();
+            path.strip_prefix(&view).unwrap().display().to_string()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The one repoint row records `world`'s Project and names each of `links`,
+/// each now reading a copy at `archive`.
+async fn assert_repoint_recorded(world: &World, archive: &Location, links: &[KeptViewLink]) {
+    let rows = repoint_rows(world).await;
+    let [row] = rows.as_slice() else { panic!("one repoint row: {rows:#?}") };
+    assert_eq!(row.status, OperationStatus::Succeeded, "{row:#?}");
+    assert!(row.settled_at.is_some(), "{row:#?}");
+    let subject = row.subject.as_ref().expect("the row names the Project");
+    assert_eq!((subject.kind.as_str(), subject.id), ("project", Some(world.project)));
+    let name = world.catalog().project(world.project).await.unwrap().name;
+    assert_eq!(subject.label, name);
+    let mut named: Vec<String> = row.item_outcomes.iter().map(|item| item.item.clone()).collect();
+    named.sort();
+    assert_eq!(named, view_names(world, links), "each repointed link is named");
+    for item in &row.item_outcomes {
+        assert_eq!(item.outcome, ActivityItemOutcomeKind::Succeeded, "{item:#?}");
+        assert_eq!(item.location_id, archive.id, "{item:#?}");
+    }
+}
+
+/// STO-FR-06, STO-AC-27: Wrap up's Close with archive repoints the kept
+/// View, and Activity records the repoint for the Project, naming each link.
+#[tokio::test]
+async fn close_with_archive_records_each_kept_view_repoint_in_activity() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    assert_eq!(review.links.len(), 4, "{review:#?}");
+    let request = close_all(&world, &archive, &review).await;
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Archived, "{report:#?}");
+    assert_repoint_recorded(&world, &archive, &review.links).await;
+}
+
+/// STO-FR-06/13, STO-AC-29: Sessions > Archive of a session only a Closed
+/// Project holds repoints that Project's kept View, and Activity records the
+/// repoint for it, naming each link.
+#[tokio::test]
+async fn sessions_archive_records_each_kept_view_repoint_in_activity() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let close = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(&world).await,
+        archive: None,
+    };
+    world.library.close_project(&close, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert!(repoint_rows(&world).await.is_empty(), "Close without archive repoints nothing");
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+    let review = world.library.sessions_archive_review(&[oiii], archive.id).await.unwrap();
+    assert!(!review.links.is_empty(), "{review:#?}");
+    let selection = ArchiveSelection {
+        destination: archive.id,
+        sessions: vec![oiii],
+        digest: review.digest.clone(),
+        originals: ArchiveOriginals::Trash,
+    };
+    let progress =
+        world.library.sessions_archive(&selection, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert!(progress.settled, "{progress:#?}");
+    assert_repoint_recorded(&world, &archive, &review.links).await;
+}
+
 /// D-W174: a request without `originals` trashes them, as before.
 #[test]
 fn an_archive_selection_without_originals_trashes_them() {

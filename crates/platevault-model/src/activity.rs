@@ -106,6 +106,9 @@ pub enum ActivityKind {
     Refusal,
     /// A save that did not commit.
     FailedSave,
+    /// The kept-View links of one Closed or Archived Project that an archive
+    /// repointed to its verified copies (STO-FR-06).
+    ViewRepoint,
 }
 
 impl From<ProjectOperationKind> for ActivityKind {
@@ -406,6 +409,33 @@ impl ActivityOperation {
         };
         let reasons = error.filter(|_| status == OperationStatus::Failed).into_iter().collect();
         Self::settled_row(id, ActivityKind::Adoption, status, started_at, finished_at, reasons)
+    }
+
+    /// The kept-View links of one Project one archive repointed (STO-FR-06):
+    /// `links` names each, and the row runs while the archive still moves
+    /// files, so a later link joins it.
+    #[must_use]
+    pub fn from_view_repoint(
+        id: Uuid,
+        project: ActivitySubject,
+        links: Vec<ActivityItemOutcome>,
+        running: bool,
+        started_at: String,
+        settled_at: String,
+    ) -> Self {
+        let status = if running { OperationStatus::Running } else { OperationStatus::Succeeded };
+        Self {
+            item_outcomes: links,
+            subject: Some(project),
+            ..Self::settled_row(
+                id,
+                ActivityKind::ViewRepoint,
+                status,
+                started_at,
+                Some(settled_at),
+                Vec::new(),
+            )
+        }
     }
 
     /// A refusal or failed save: it ended where it began, Failed.
