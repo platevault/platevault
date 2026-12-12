@@ -339,6 +339,13 @@ pub async fn library_pick_file(app: AppHandle) -> Result<Option<NativePath>, Err
     native(chosen)
 }
 
+/// File filters of the Copy to Output picker (RES-AC-25): the first is the one
+/// selected on open, the last leaves every file available.
+pub(crate) const OUTPUT_PICKER_FILTERS: [(&str, &[&str]); 2] = [
+    ("Images", &["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"]),
+    ("All files", &["*"]),
+];
+
 /// Pick a file, the picker opening in the Project's `Processing/` folder,
 /// which the library resolves from the Project's record (a folder that is
 /// missing, or a Project with no processing location, leaves the OS's own
@@ -358,6 +365,9 @@ pub async fn library_pick_file_in(
     let start =
         library.project_processing_folder(project_id).await.map_err(fail(Some(project_id)))?;
     let mut dialog = app.dialog().file();
+    for (name, extensions) in OUTPUT_PICKER_FILTERS {
+        dialog = dialog.add_filter(name, extensions);
+    }
     if let Some(start) = start.filter(|start| start.is_dir()) {
         dialog = dialog.set_directory(start);
     }
@@ -434,6 +444,16 @@ fn native(chosen: tauri::Result<Option<FilePath>>) -> Result<Option<NativePath>,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn output_picker_offers_images_first_then_all_files() {
+        assert_eq!(super::OUTPUT_PICKER_FILTERS[0].0, "Images");
+        assert_eq!(
+            super::OUTPUT_PICKER_FILTERS[0].1,
+            ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"]
+        );
+        assert_eq!(super::OUTPUT_PICKER_FILTERS[1], ("All files", &["*"][..]));
+    }
+
     use std::path::Path;
 
     use platevault_core::LibraryErrorCode;
