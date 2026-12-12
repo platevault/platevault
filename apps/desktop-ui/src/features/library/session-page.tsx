@@ -4,7 +4,8 @@
  * intake as a StepPage with `?step=` (session-intake.tsx).
  *
  * The detail shows where intake stands (Target, rig, review) as the
- * library's admission reads it, the session's darks, flats and bias pins,
+ * library's admission reads it, the session's darks, flats and bias pins
+ * with the evidence each was matched on (session-calibration.tsx),
  * its frames and their effective values. The Session ▾ menu offers Correct
  * metadata… (correct-metadata.tsx) and Add to Project…. A session a
  * regroup replaced reads so, with links to its successors: it takes no
@@ -21,7 +22,7 @@ import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, DetailSkeleton, EmptyState, Notice, type PageNotice } from "@/components/app/feedback"
+import { ActionError, DetailSkeleton, EmptyState, type PageNotice } from "@/components/app/feedback"
 import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
@@ -33,7 +34,8 @@ import { CorrectMetadataDialog } from "./correct-metadata"
 import { readError } from "./parts"
 import { admissionQuery, rigQuery, sessionQuery } from "./queries"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
-import { admissionReadiness, pinText } from "./words"
+import { SessionCalibration } from "./session-calibration"
+import { admissionReadiness } from "./words"
 import { sessionLabel } from "@/components/domain/session-label"
 
 function stepOf(value: string | undefined): IntakeStep | null {
@@ -114,12 +116,6 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
     { id: "target", label: target ? m.session_change_target() : m.session_choose_target(), run: () => follow(intakeLink("target")) },
     { id: "rig", label: intake.rigId ? m.session_change_rig() : m.session_choose_a_rig(), run: () => follow(intakeLink("rig")) },
   ]
-  const { calibration, health } = admission
-  const calibrationItems = (["dark", "flat", "bias"] as const).map((kind) => {
-    const name = kind === "dark" ? m.import_type_dark() : kind === "flat" ? m.import_type_flat() : m.import_type_bias()
-    const problem = health[kind] === "intact" ? "" : ` · ${health[kind] === "changed" ? m.project_pin_changed({ kind: name }) : m.project_pin_missing({ kind: name })}`
-    return { label: name, value: `${pinText(m, name, calibration[kind])}${problem}` }
-  })
   return (
     <>
       <DetailPage
@@ -132,16 +128,7 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
         notice={supersededNotice(m, session, admission, follow) ?? (trashed ? { tone: "warning", title: m.session_in_os_trash() } : null)}
         sections={[
           { id: "intake", title: m.session_intake(), actions: intakeActions, content: <KeyValueList items={intakeItems} columns={2} /> },
-          {
-            id: "calibration",
-            title: m.nav_calibration(),
-            content: (
-              <>
-                <KeyValueList items={calibrationItems} columns={2} />
-                {calibration.matchingPending ? <Notice tone="info" title={m.session_matching_pending()} /> : null}
-              </>
-            ),
-          },
+          { id: "calibration", title: m.nav_calibration(), flush: true, content: <SessionCalibration session={session} admission={admission} label={label} /> },
           { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} /> },
         ]}
       />

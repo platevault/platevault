@@ -32,6 +32,7 @@ export type MatchCriterionName =
   | "channel"
   | "optical-train"
   | "rig-version"
+  | "readout-mode"
   | "temperature"
   | "rotation"
   | "age"
@@ -49,8 +50,10 @@ export type CalibrationSource = { type: "master"; masterId: string; versionId: s
 
 /** Why this match (CAL-FR-03, CAL-FR-08): recorded with every pin and suggestion and kept after pinning. */
 export interface MatchEvidence {
-  /** The calibration's capture time; the lights' is the session's start. Null when the library records none. */
+  /** The calibration's capture: a calendar date (`YYYY-MM-DD`) as the library records it, or an instant. Null when the library records none. */
   capturedAt: string | null
+  /** The lights' observing night (`YYYY-MM-DD`), shown beside the calibration's capture; null when unknown, omitted where a host doesn't show it. */
+  lightsNight?: string | null
   /** Flats: observing nights apart; darks and bias: days apart. Either direction. Null when either date is unknown. */
   apart: number | null
   /** Flats: the ROTATANG difference to the lights; null when unknown. */
@@ -66,8 +69,8 @@ export interface MatchEvidence {
 export type CalibrationChoice =
   | { state: "waiting" }
   | { state: "suggested"; source: CalibrationSource; evidence: MatchEvidence }
-  | { state: "pinned"; source: CalibrationSource; evidence: MatchEvidence; at: string; by: "matching" | "user" }
-  | { state: "none"; at: string; by: "user" | "camera-default" }
+  | { state: "pinned"; source: CalibrationSource; evidence: MatchEvidence; at?: string; by: "matching" | "user" }
+  | { state: "none"; at?: string; by: "user" | "camera-default" }
 
 /** A pinned file now: intact, or changed, missing or unreadable (the pin stays). */
 export type PinHealth = "ok" | "changed" | "missing" | "unreadable"
@@ -103,6 +106,7 @@ export const CRITERION_NAME: Record<MatchCriterionName, MessageRef> = {
   channel: msg("domain_criterion_channel"),
   "optical-train": msg("domain_criterion_rig"),
   "rig-version": msg("domain_criterion_rig_version"),
+  "readout-mode": msg("settings_matching_check_readout"),
   temperature: msg("domain_criterion_temperature"),
   rotation: msg("domain_criterion_rotation"),
   age: msg("domain_criterion_age"),
