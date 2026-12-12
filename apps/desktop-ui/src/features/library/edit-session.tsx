@@ -2,8 +2,8 @@
  * Edit name and notes… (LIB-FR-28): the session's own name and notes, written
  * against the decision revision the page read (`library_session_update`).
  * A blank name clears it, and the session reads as its derived label again.
- * A stale edit is never sent again on the new revision: the dialog closes on
- * the re-read and says why.
+ * A refused or stale save keeps the dialog open with both typed fields and the
+ * refusal shown; it is never sent again on the newer revision by itself.
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
@@ -11,9 +11,7 @@ import { type LibrarySession_Serialize, library } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { TextAreaField, TextField } from "@/components/app/fields"
-import { toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
 import { sessionLabel } from "@/components/domain/session-label"
 import { homeWrite } from "./queries"
 
@@ -36,14 +34,7 @@ function EditForm({ session, onClose }: { session: LibrarySession_Serialize; onC
     id: "save-session",
     label: m.settings_save(),
     kind: "primary",
-    run: async () => {
-      const result = await homeWrite(client, () => library.librarySessionUpdate(id, decisionRevision, blankToNull(name), blankToNull(notes)))
-      if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
-        toast({ message: failureMessage(m, result.failure) })
-        onClose()
-      }
-      return result
-    },
+    run: () => homeWrite(client, () => library.librarySessionUpdate(id, decisionRevision, blankToNull(name), blankToNull(notes))),
   }
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.session_edit_name_notes_of({ name: sessionLabel(m, session.detail.summary.session) })} size="md" confirm={confirm}>

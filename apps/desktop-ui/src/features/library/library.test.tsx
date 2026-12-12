@@ -1489,4 +1489,35 @@ describe("Edit session name and notes (LIB-FR-28)", () => {
     await waitFor(() => expect(sent).toHaveLength(1))
     expect(sent[0]).toEqual({ sessionId: SESSION_ID, expectedDecisionRevision: 7, name: null, notes: null })
   })
+
+  it("keeps the dialog open with the typed name, notes and the refusal after a conflicting save", async () => {
+    let reads = 0
+    const sent: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "library_session") {
+        reads += 1
+        const read = named()
+        if (reads > 1) read.detail.summary.session.decisionRevision = 8
+        return read
+      }
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_session_update") {
+        sent.push(args)
+        throw conflict
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}`)
+    const dialog = await openEdit(user)
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Rosette run")
+    await user.type(within(dialog).getByRole("textbox", { name: "Notes" }), "Clear sky")
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+    expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
+    await waitFor(() => expect(reads).toBeGreaterThan(1))
+    const still = screen.getByRole("dialog", { name: /Edit details of/ })
+    expect(within(still).getByRole("textbox", { name: "Name" })).toHaveValue("Rosette run")
+    expect(within(still).getByRole("textbox", { name: "Notes" })).toHaveValue("Clear sky")
+    expect(within(still).getByText(m.action_failure_conflict())).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
+  })
 })
