@@ -329,6 +329,7 @@ fn save_rig(shell: &Shell) -> Value {
                 "colorKind": "mono",
             },
             "expectedRevision": null,
+            "submissionId": Uuid::new_v4(),
         }),
     )["id"]
         .clone()
@@ -574,7 +575,6 @@ fn assert_project_waits_for_confirmation(
 }
 
 #[test]
-#[ignore = "astro_plan-tj8y9: pointing alone must associate"]
 fn a_re_registered_archive_folder_inherits_nothing_retired() {
     let root = tempfile::tempdir().unwrap();
     let (archive, before) = build_archive(root.path());
