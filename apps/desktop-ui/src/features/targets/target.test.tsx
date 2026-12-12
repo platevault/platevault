@@ -639,6 +639,28 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "keeps the session rows a step below the channel lines and names the coordinate frame in capitals",
+    async () => {
+      host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      // The box body spaces its children, so the session table never touches the last channel line.
+      const body = table.closest("[data-box-body]")
+      expect(body).toHaveClass("space-y-3")
+      expect(body?.contains(within(box).getByText(m.coverage_captured()))).toBe(true)
+      const identity = screen.getByRole("region", { name: m.target_identity() })
+      expect(within(identity).getByText(/ · ICRS$/)).toBeInTheDocument()
+      expect(within(identity).queryByText(/icrs/)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "names each session by its night, channel and exposure, and adds the picked one at the revisions the preview read",
     async () => {
       const user = userEvent.setup()
