@@ -320,6 +320,57 @@ async fn transfer_rows_read_as_their_outcome_and_exclude_imports_and_unreviewed(
     assert_eq!(row(&rows, blocked).reasons, vec!["1 of 2 items did not land".to_string()]);
 }
 
+// J13 S3: a Project's archive is a storage move that `archive_moves` ties to the
+// Project, so its row names that Project as the subject. A move with no
+// Project (Sessions > Archive) stays a plain transfer with no subject.
+#[tokio::test]
+async fn a_project_archive_move_reads_as_a_project_archive_naming_its_project() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx).await;
+    let at = "2026-12-01T12:00:00Z";
+    let archive = transfer(&mut conn, "settled", &[Some("moved")], at).await;
+    let plain = transfer(&mut conn, "settled", &[Some("moved")], "2026-12-01T11:00:00Z").await;
+    let project = Uuid::new_v4();
+    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, name, revision, created_at, updated_at) \
+         VALUES (?1, 'NGC 7000', 1, ?2, ?2)",
+    )
+    .bind(project.to_string())
+    .bind(at)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for (op, project_id, project_op) in [
+        (archive, Some(project.to_string()), Some(Uuid::new_v4().to_string())),
+        (plain, None, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO archive_moves (storage_operation_id, seq, project_id, \
+             project_operation_id, session_id, asset_id, from_location_id, from_path, \
+             from_fingerprint, to_location_id, to_path, size_bytes, links) \
+             VALUES (?1, 0, ?2, ?3, 's', 'a', 'l1', x'01', 'f', 'l2', x'02', 1, '[]')",
+        )
+        .bind(op.to_string())
+        .bind(project_id)
+        .bind(project_op)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let rows = feed(&catalog).await;
+    let found = row(&rows, archive);
+    assert_eq!(found.kind, ActivityKind::ProjectArchive);
+    let subject = found.subject.as_ref().expect("an archive names its Project");
+    assert_eq!(
+        (subject.kind.as_str(), subject.id, subject.label.as_str()),
+        ("project", Some(project), "NGC 7000")
+    );
+    assert_eq!(row(&rows, plain).kind, ActivityKind::Transfer);
+    assert!(row(&rows, plain).subject.is_none());
+}
+
 #[tokio::test]
 async fn the_running_read_lists_every_running_transfer_however_old_and_nothing_else() {
     let fx = Fixture::new();
