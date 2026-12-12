@@ -153,4 +153,35 @@ describe('LibraryCriteria', () => {
     expect(save).not.toHaveBeenCalled();
     expect(input).toHaveValue(89.5);
   });
+
+  it('keeps newer typing when an earlier save returns late', async () => {
+    let release: (v: unknown) => void = () => {};
+    save.mockImplementationOnce(() => new Promise((r) => (release = r)));
+    render(<LibraryCriteria />);
+    const input = await screen.findByTestId('criteria-minAltitudeDeg');
+    fireEvent.change(input, { target: { value: '40' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    fireEvent.change(input, { target: { value: '45' } });
+    release(stored(4, 40));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(input).toHaveValue(45);
+  });
+
+  it.each([false, true])(
+    'keeps 89.995 exactly (edited: %s)',
+    async (edited) => {
+      load.mockResolvedValue(stored(3, edited ? 30 : 89.995));
+      save.mockResolvedValue(stored(4, 89.995));
+      render(<LibraryCriteria />);
+      const input = await screen.findByTestId('criteria-minAltitudeDeg');
+      if (edited) fireEvent.change(input, { target: { value: '89.995' } });
+      else fireEvent.focus(input);
+      fireEvent.blur(input);
+      await new Promise((r) => setTimeout(r, 20));
+      if (edited) expect(save.mock.calls[0][0].minAltitudeDeg).toBe(89.995);
+      else expect(save).not.toHaveBeenCalled();
+      expect(input).toHaveValue(89.995);
+    },
+  );
 });

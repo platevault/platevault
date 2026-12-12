@@ -83,8 +83,11 @@ export function LibraryCriteria() {
     void load();
   }, [load]);
 
-  const clearDraft = (key: string) =>
+  // With `only`, clear the draft just when it still holds the submitted text,
+  // so a slow save never erases newer typing.
+  const clearDraft = (key: string, only?: string) =>
     setDrafts((prev) => {
+      if (only !== undefined && prev[key] !== only) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
@@ -93,13 +96,14 @@ export function LibraryCriteria() {
   function save(
     mutate: (c: PlanCriteriaValues) => PlanCriteriaValues,
     draftKey?: string,
+    submitted?: string,
   ) {
     return enqueue(async () => {
       const cur = storedRef.current;
       if (cur === null) return;
       const next = mutate(cur.criteria);
       if (JSON.stringify(next) === JSON.stringify(cur.criteria)) {
-        if (draftKey) clearDraft(draftKey);
+        if (draftKey) clearDraft(draftKey, submitted);
         return;
       }
       try {
@@ -113,7 +117,7 @@ export function LibraryCriteria() {
         setError(errMessage(e));
         await load(true);
       }
-      if (draftKey) clearDraft(draftKey);
+      if (draftKey) clearDraft(draftKey, submitted);
     });
   }
 
@@ -155,8 +159,14 @@ export function LibraryCriteria() {
         clearDraft(key);
         return;
       }
-      const clamped = Math.max(lo, Math.min(hi, int ? Math.round(n) : n));
-      void save((cur) => ({ ...cur, [key]: clamped }), key);
+      // The model accepts any altitude in [0, 90): only 90 and above clamp.
+      const clamped =
+        key === 'minAltitudeDeg'
+          ? n >= 90
+            ? hi
+            : Math.max(lo, n)
+          : Math.max(lo, Math.min(hi, int ? Math.round(n) : n));
+      void save((cur) => ({ ...cur, [key]: clamped }), key, raw);
     };
     return (
       <input
@@ -200,6 +210,7 @@ export function LibraryCriteria() {
           },
         }),
         key,
+        raw,
       );
     };
     return (
