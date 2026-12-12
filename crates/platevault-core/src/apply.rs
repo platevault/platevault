@@ -70,8 +70,8 @@ use crate::{
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
     ItemReason, LibraryError, ManifestEntry, NativePath, OriginalChange, PinHealth, PreviousItem,
-    PreviousItemReview, ProfileKind, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
-    ViewManifest, ViewMode, ViewPlanEntry,
+    PreviousItemReview, ProfileKind, ProjectRoot, ReasonCode, Revision, SymlinkCapability,
+    ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -566,8 +566,9 @@ impl Library {
         };
         let previous_gone = checked.previous_gone;
         let kept_missing = checked.kept_missing;
+        let root = checked.root.unwrap_or(ProjectRoot::Unrelated);
         let folder = project.clone();
-        let expected = blocking(move || prepare_tree(&folder, previous_gone)).await?;
+        let expected = blocking(move || prepare_tree(&folder, previous_gone, root)).await?;
         let reserved = self
             .catalog()
             .reserve_apply(&ApplyReservation {
@@ -764,6 +765,8 @@ struct Checked {
     project: Option<PathBuf>,
     /// Held, included captures the build can't place (VSEL-FR-15).
     unresolved: Vec<crate::UnresolvedInput>,
+    /// What `project` is to the Project (PREP-FR-06).
+    root: Option<ProjectRoot>,
     /// `View (previous)/` is absent or holds nothing.
     previous_gone: bool,
     /// The kept files of `View (previous)/` gone from disk (D-W137).
@@ -808,6 +811,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         applied_generation: inputs.installed.as_ref().map(|manifest| manifest.generation),
         basis_digest: inputs.basis_digest.clone(),
         project_folder: checked.project.as_deref().map(NativePath::from_path),
+        project_root: checked.root,
         mode: inputs.basis.mode,
         entries,
         footprint,
@@ -945,12 +949,14 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         }
     }
     let mut project = None;
+    let mut root = None;
     let mut found = Found::default();
     match &inputs.parent {
         None => blockers.push(ApplyBlocker::NoProcessingLocation),
         Some(parent) => match location(parent, &inputs.name) {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
+                root = Some(project_root(inputs, &folder, &mut blockers));
                 found = folder_blockers(inputs, &folder, &mut blockers);
                 // Siril's sets are symlinks in either View mode (PREP-FR-17,
                 // PREP-AC-08): no copy of the View gives Siril its sets.
@@ -1010,6 +1016,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         plan,
         project,
         unresolved,
+        root,
         previous_gone: found.previous_gone,
         kept_missing: found.kept_missing,
         foreign: found.foreign,
@@ -1112,6 +1119,42 @@ fn symlink_blocker(
                 detail: "it can't hold a file".into(),
             })
         }
+    }
+}
+
+/// What the folder at the Project's path is to the Project (PREP-FR-06,
+/// PREP-AC-02). Nothing there is new. It is the Project's own when it holds
+/// the installed View or is the folder, by path and identity, an earlier
+/// Apply of this Project recorded as its own. Anything else is unrelated,
+/// even an empty folder or one holding only Project folder names, and
+/// refuses Apply.
+fn project_root(
+    inputs: &ApplyInputs,
+    folder: &Path,
+    blockers: &mut Vec<ApplyBlocker>,
+) -> ProjectRoot {
+    let root = root_of(inputs, folder);
+    if root == ProjectRoot::Unrelated {
+        blockers.push(ApplyBlocker::ProjectFolderOccupied { path: NativePath::from_path(folder) });
+    }
+    root
+}
+
+fn root_of(inputs: &ApplyInputs, folder: &Path) -> ProjectRoot {
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ProjectRoot::New,
+        Err(_) => return ProjectRoot::Unrelated,
+        Ok(_) if inputs.installed.is_some() => return ProjectRoot::Owned,
+        Ok(_) => {}
+    }
+    let recorded = inputs.owned_root.as_ref().is_some_and(|(path, identity)| {
+        path.to_path_buf().is_ok_and(|path| path == folder)
+            && observe_folder_identity(folder).is_ok_and(|now| same_identity(&now, identity))
+    });
+    if recorded {
+        ProjectRoot::Owned
+    } else {
+        ProjectRoot::Unrelated
     }
 }
 
@@ -1400,13 +1443,27 @@ fn pinned_digest(root: &Path, path: &Path, now: &crate::ObservationFingerprint) 
     evidence.sha256
 }
 
-/// Make the Project folder if it is missing, remove an empty
-/// `View (previous)/`, and record the identities the swap expects.
-fn prepare_tree(project: &Path, previous_gone: bool) -> Result<ExpectedTree, LibraryError> {
-    match fs::create_dir(project) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(LibraryError::from_io(project, &error)),
+/// Make a new Project folder, remove an empty `View (previous)/`, and
+/// record the identities the swap expects with the folder as the Project's
+/// own. A folder that appeared at a new Project's path since the check is
+/// never adopted (PREP-FR-06).
+fn prepare_tree(
+    project: &Path,
+    previous_gone: bool,
+    root: ProjectRoot,
+) -> Result<ExpectedTree, LibraryError> {
+    let occupied =
+        || refusal(&[ApplyBlocker::ProjectFolderOccupied { path: NativePath::from_path(project) }]);
+    match root {
+        ProjectRoot::New => match fs::create_dir(project) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(occupied());
+            }
+            Err(error) => return Err(LibraryError::from_io(project, &error)),
+        },
+        ProjectRoot::Owned => {}
+        ProjectRoot::Unrelated => return Err(occupied()),
     }
     if previous_gone {
         files::remove_empty_folders(&project.join(VIEW_PREVIOUS_FOLDER));
@@ -1421,6 +1478,7 @@ fn prepare_tree(project: &Path, previous_gone: bool) -> Result<ExpectedTree, Lib
             .transpose()?,
         building: None,
         previous: None,
+        root_owned: true,
     })
 }
 
@@ -2792,6 +2850,7 @@ mod tests {
             failed_building: None,
             installed_view: None,
             unresolved: Vec::new(),
+            owned_root: None,
         }
     }
 
