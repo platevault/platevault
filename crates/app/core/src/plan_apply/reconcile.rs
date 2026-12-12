@@ -179,6 +179,10 @@ pub(super) mod test_hook {
         BeforeWrite,
         /// Recovery committed, owner entry not yet dropped.
         AfterCommit,
+        /// `cancel_plan` on a paused plan: owner entry held, nothing written.
+        CancelHeld,
+        /// `resume_plan`: owner entry registered, plan not yet `applying`.
+        ResumeRegistered,
         /// `skip_plan_item`: reservation made, skip row not yet written.
         SkipReserved,
         /// `retry_plan_item`: item state checked `failed`, nothing else read.

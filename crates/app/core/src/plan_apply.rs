@@ -182,11 +182,41 @@ struct ActiveRun {
 /// skip set or retry queue, so Skip and Retry refuse while it is held.
 const RECOVERY_RUN_ID: &str = "boot-recovery";
 
+/// The `run_id` of the owner entry a paused plan's cancel holds while it
+/// writes (`lifecycle::cancel_plan`). Like boot recovery's entry it is no
+/// executor, so resume, Skip and Retry refuse while it is held
+/// (astro_plan-x21gg hazard 2).
+const CANCEL_RUN_ID: &str = "paused-cancel";
+
 impl ActiveRun {
     /// Whether this entry is boot recovery's, not a live executor's.
     fn is_recovery(&self) -> bool {
         self.run_id == RECOVERY_RUN_ID
     }
+
+    /// The refusal Skip and Retry return while this entry is held by an
+    /// operation that is no executor (boot recovery or a paused cancel), or
+    /// `None` for a live executor's entry.
+    fn holder_refusal(&self, plan_id: &str) -> Option<ContractError> {
+        if self.is_recovery() {
+            Some(recovery_holds_plan(plan_id))
+        } else if self.run_id == CANCEL_RUN_ID {
+            Some(cancel_holds_plan(plan_id))
+        } else {
+            None
+        }
+    }
+}
+
+/// The refusal an operation gets while a paused plan's cancel holds the plan.
+/// Nothing was written.
+fn cancel_holds_plan(plan_id: &str) -> ContractError {
+    ContractError::new(
+        ErrorCode::PlanInvalidState,
+        format!("plan {plan_id} is being cancelled; nothing was changed"),
+        ErrorSeverity::Blocking,
+        false,
+    )
 }
 
 /// The refusal Skip and Retry return while boot recovery holds the plan: the

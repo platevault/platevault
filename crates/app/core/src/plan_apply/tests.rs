@@ -5094,7 +5094,9 @@ async fn a_skip_that_loses_to_the_drain_claim_is_refused_and_writes_nothing() {
     assert_eq!(item_state_and_reason(&db, &item).await.0, "applying");
     assert_eq!(skip_events(&db, &item).await, 0, "no skip event on the claimed row");
     let after = plan_counters(&db, plan_id).await;
-    assert_eq!((after.2, after.3), (before.2, before.3), "skipped and pending unchanged");
+    // The claim moved the item back to pending (I5, x21gg hazard 8); the
+    // refused Skip changed nothing.
+    assert_eq!((after.2, after.3), (before.2, before.3 + 1), "only the claim counted");
     active_runs().remove(plan_id);
 }
 
@@ -5713,4 +5715,305 @@ async fn a_live_cancel_whose_settlement_fails_pauses() {
     assert_eq!(plan.state, "paused", "never cancelled over a queued retry");
     assert_eq!(apply_repo::list_queued_retries(db.pool(), plan_id).await.unwrap().len(), 1);
     assert_eq!(item_state_and_reason(&db, &item).await.0, "failed");
+}
+
+// ── x21gg PR-C: paused cancel owns the plan; counters follow the rows ────────
+
+/// A paused plan whose run left `pending` item rows: each is held by no
+/// executor. `seed_crashed_plan` leaves item 0 `applying` and item 1 `pending`.
+async fn seed_paused_plan(db: &Database, plan_id: &str, dir: &std::path::Path) -> (String, String) {
+    let (run_id, claimed) = seed_crashed_plan(db, plan_id, dir).await;
+    apply_repo::pause_run_with_counts(db.pool(), plan_id, &run_id, "crash", 0, 0, 0, 0, 2)
+        .await
+        .unwrap();
+    (run_id, claimed)
+}
+
+/// Hazard 2: an item a paused plan still reads `applying` has no owner and its
+/// move may be on disk. A cancel marks it interrupted (`failed`), never
+/// `cancelled`, and sets the counters from the rows.
+#[tokio::test]
+async fn paused_cancel_marks_ownerless_applying_interrupted_not_cancelled() {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (_run_id, claimed) = seed_paused_plan(&db, &plan_id, dir.path()).await;
+    let pending = format!("{plan_id}-item-1");
+
+    let response = cancel_plan(db.pool(), &bus, &plan_id).await.expect("cancel");
+
+    let (state, reason) = item_state_and_reason(&db, &claimed).await;
+    assert_eq!(state, "failed", "an ownerless applying item is never cancelled");
+    assert!(
+        reason.as_deref().is_some_and(|r| r.starts_with("plan_apply.interrupted")),
+        "{reason:?}"
+    );
+    assert_eq!(
+        item_events(&db, &claimed).await,
+        vec![("applying".to_owned(), "failed".to_owned())],
+        "one interrupted event"
+    );
+    assert_eq!(item_state_and_reason(&db, &pending).await.0, "cancelled");
+    assert_eq!(response.items_cancelled, 1);
+    let plan = repo::get_plan(db.pool(), &plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "cancelled");
+    assert_eq!(
+        (plan.items_failed, plan.items_cancelled, plan.items_pending),
+        (1, 1, 0),
+        "counters follow the rows"
+    );
+}
+
+/// Hazard 2: a cancel that starts while a resume holds the paused plan is
+/// refused with nothing written; the resume then goes ahead.
+#[tokio::test]
+async fn paused_cancel_refuses_while_resume_holds_the_plan() {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (run_id, _claimed) = seed_crashed_plan(&db, &plan_id, dir.path()).await;
+    assert!(apply_repo::recover_crashed_plan(db.pool(), &plan_id, "2026-12-12T00:00:00Z")
+        .await
+        .unwrap());
+    let pending = format!("{plan_id}-item-1");
+
+    let hold = HoldOwner::install_at(&plan_id, HoldStage::ResumeRegistered);
+    let (pool, resume_bus, id, run) = (db.pool().clone(), bus.clone(), plan_id.clone(), run_id);
+    let resume = tokio::spawn(async move { resume_plan(&pool, &resume_bus, &id, &run).await });
+    hold.wait_held().await;
+
+    let err = cancel_plan(db.pool(), &bus, &plan_id)
+        .await
+        .expect_err("cancel must not run while resume owns the plan");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState, "{err:?}");
+    assert_eq!(repo::get_plan(db.pool(), &plan_id, false).await.unwrap().state, "paused");
+    assert_eq!(item_state_and_reason(&db, &pending).await.0, "pending", "nothing was cancelled");
+
+    hold.release();
+    resume.await.unwrap().expect("resume goes ahead");
+    wait_until_not_applying(&db, &plan_id).await;
+    assert_ne!(item_state_and_reason(&db, &pending).await.0, "cancelled");
+}
+
+/// Hazard 2: resume and Skip are refused while a paused cancel holds the
+/// plan; the cancel then completes.
+#[tokio::test]
+async fn resume_refused_while_paused_cancel_runs() {
+    let (db, bus) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let plan_id = Uuid::new_v4().to_string();
+    let (run_id, _claimed) = seed_crashed_plan(&db, &plan_id, dir.path()).await;
+    assert!(apply_repo::recover_crashed_plan(db.pool(), &plan_id, "2026-12-12T00:00:00Z")
+        .await
+        .unwrap());
+    let pending = format!("{plan_id}-item-1");
+
+    let hold = HoldOwner::install_at(&plan_id, HoldStage::CancelHeld);
+    let (pool, cancel_bus, id) = (db.pool().clone(), bus.clone(), plan_id.clone());
+    let cancel = tokio::spawn(async move { cancel_plan(&pool, &cancel_bus, &id).await });
+    hold.wait_held().await;
+
+    let err = resume_plan(db.pool(), &bus, &plan_id, &run_id)
+        .await
+        .expect_err("resume must not run while cancel owns the plan");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState, "{err:?}");
+    assert!(skip_plan_item(db.pool(), &plan_id, &pending).await.is_err());
+    assert_eq!(repo::get_plan(db.pool(), &plan_id, false).await.unwrap().state, "paused");
+
+    hold.release();
+    cancel.await.unwrap().expect("cancel completes");
+    assert_eq!(repo::get_plan(db.pool(), &plan_id, false).await.unwrap().state, "cancelled");
+    assert_eq!(item_state_and_reason(&db, &pending).await.0, "cancelled");
+}
+
+/// Hazard 8: a retried item's outcome must not take another item off
+/// `items_pending`. #1 fails, #2 succeeds, #3 stays pending; #1 is retried
+/// and succeeds; one item is still pending.
+#[tokio::test]
+async fn retry_success_keeps_other_pending_count() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-x21gg-retry-pending";
+    let run_id = "run-x21gg-retry-pending";
+    insert_approved_plan_with_items(&db, plan_id, 3).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 3, 3)
+        .await
+        .unwrap();
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        run_id.to_owned(),
+        None,
+    );
+    let outcome = |item_id: &str, new_state: &str| ItemProgressEvent {
+        item_id: item_id.to_owned(),
+        prior_state: "applying".to_owned(),
+        new_state: new_state.to_owned(),
+        at: Timestamp::now_iso(),
+        failure: (new_state == "failed")
+            .then(|| PlanItemFailure::with_code(FailureCode::SourceMissing, "test")),
+        rollback_attempted: false,
+        rollback_outcome: RollbackOutcome::NotApplicable,
+        rollback_message: None,
+        audit_reason: None,
+    };
+    let (first, second) = (format!("{plan_id}-item-0"), format!("{plan_id}-item-1"));
+    assert_eq!(callbacks.on_item_start(&first).await, Ok(fs_executor::ItemStart::Started));
+    callbacks.on_item_progress(outcome(&first, "failed")).await;
+    assert_eq!(callbacks.on_item_start(&second).await, Ok(fs_executor::ItemStart::Started));
+    callbacks.on_item_progress(outcome(&second, "succeeded")).await;
+    callbacks.flush().await.expect("the flush commits");
+    assert_eq!(repo::get_plan(db.pool(), plan_id, false).await.unwrap().items_pending, 1);
+
+    let observed = apply_repo::latest_item_event(db.pool(), plan_id, &first).await.unwrap();
+    let queued = apply_repo::queue_retry(
+        db.pool(),
+        run_id,
+        plan_id,
+        &first,
+        observed.as_deref(),
+        "2026-12-12T00:00:00Z",
+    )
+    .await
+    .unwrap()
+    .expect("the retry is queued");
+    assert_eq!(
+        callbacks.on_retry_start(&first, Some(&queued)).await,
+        Ok(fs_executor::ItemStart::Started)
+    );
+    callbacks.on_item_progress(outcome(&first, "succeeded")).await;
+    callbacks.flush().await.expect("the flush commits");
+
+    let plan = repo::get_plan(db.pool(), plan_id, false).await.unwrap();
+    assert_eq!(
+        (plan.items_applied, plan.items_failed, plan.items_pending),
+        (2, 0, 1),
+        "item #3 is still pending"
+    );
+}
+
+/// I5: each counter equals the count of its item rows (`items_pending` counts
+/// `pending` and `applying`) after live retries of failed items, after boot
+/// recovery, and after a cancel of the recovered plan.
+#[test]
+fn recovery_counters_equal_item_counts() {
+    use proptest::prelude::*;
+
+    const STATES: [&str; 6] =
+        ["pending", "applying", "succeeded", "failed", "skipped", "cancelled"];
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let config = ProptestConfig { cases: 24, ..ProptestConfig::default() };
+    proptest!(config, |(
+        items in proptest::collection::vec((0..STATES.len(), any::<bool>(), any::<bool>()), 1..8),
+    )| {
+        runtime.block_on(async {
+            let (db, bus) = setup().await;
+            let plan_id = Uuid::new_v4().to_string();
+            let run_id = "run-prop";
+            let n = i64::try_from(items.len()).unwrap();
+            insert_approved_plan_with_items(&db, &plan_id, items.len()).await;
+            apply_repo::cas_approved_to_applying(db.pool(), &plan_id, run_id, "test-token", n, n)
+                .await
+                .unwrap();
+            let mut states: Vec<usize> = items.iter().map(|item| item.0).collect();
+            for (index, &state) in states.iter().enumerate() {
+                sqlx::query("UPDATE plan_items SET item_state = ? WHERE id = ?")
+                    .bind(STATES[state])
+                    .bind(format!("{plan_id}-item-{index}"))
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+            }
+            let count = |states: &[usize], wanted: &[usize]| {
+                i64::try_from(states.iter().filter(|s| wanted.contains(s)).count()).unwrap()
+            };
+            sqlx::query(
+                "UPDATE plans SET items_applied = ?, items_failed = ?, items_skipped = ?, \
+                 items_cancelled = ?, items_pending = ? WHERE id = ?",
+            )
+            .bind(count(&states, &[2]))
+            .bind(count(&states, &[3]))
+            .bind(count(&states, &[4]))
+            .bind(count(&states, &[5]))
+            .bind(count(&states, &[0, 1]))
+            .bind(&plan_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+            let counters = |plan: &persistence_plans::repositories::plans::PlanRow| {
+                (plan.items_applied, plan.items_failed, plan.items_skipped,
+                 plan.items_cancelled, plan.items_pending)
+            };
+
+            // Live retries: each chosen failed item is claimed again and its
+            // new outcome flushed, as the executor's retry drain does.
+            let callbacks = PlanApplyCallbacks::new(
+                db.pool().clone(), bus.clone(), plan_id.clone(), run_id.to_owned(), None,
+            );
+            for (index, &(_, retry, succeeds)) in items.iter().enumerate() {
+                if states[index] != 3 || !retry {
+                    continue;
+                }
+                let item_id = format!("{plan_id}-item-{index}");
+                append_failure_event(&db, &plan_id, &item_id).await;
+                let observed =
+                    apply_repo::latest_item_event(db.pool(), &plan_id, &item_id).await.unwrap();
+                let queued = apply_repo::queue_retry(
+                    db.pool(), run_id, &plan_id, &item_id, observed.as_deref(),
+                    "2026-12-12T00:00:00Z",
+                )
+                .await
+                .unwrap()
+                .expect("the retry is queued");
+                assert_eq!(
+                    callbacks.on_retry_start(&item_id, Some(&queued)).await,
+                    Ok(fs_executor::ItemStart::Started)
+                );
+                let new_state = if succeeds { "succeeded" } else { "failed" };
+                callbacks
+                    .on_item_progress(ItemProgressEvent {
+                        item_id,
+                        prior_state: "applying".to_owned(),
+                        new_state: new_state.to_owned(),
+                        at: Timestamp::now_iso(),
+                        failure: (!succeeds)
+                            .then(|| PlanItemFailure::with_code(FailureCode::SourceMissing, "t")),
+                        rollback_attempted: false,
+                        rollback_outcome: RollbackOutcome::NotApplicable,
+                        rollback_message: None,
+                        audit_reason: None,
+                    })
+                    .await;
+                callbacks.flush().await.expect("the flush commits");
+                states[index] = if succeeds { 2 } else { 3 };
+            }
+            let plan = repo::get_plan(db.pool(), &plan_id, false).await.unwrap();
+            assert_eq!(
+                counters(&plan),
+                (count(&states, &[2]), count(&states, &[3]), count(&states, &[4]),
+                 count(&states, &[5]), count(&states, &[0, 1])),
+                "after live retries: {items:?}"
+            );
+
+            assert!(apply_repo::recover_crashed_plan(db.pool(), &plan_id, "2026-12-12T00:00:00Z")
+                .await
+                .unwrap());
+            let plan = repo::get_plan(db.pool(), &plan_id, false).await.unwrap();
+            assert_eq!(
+                counters(&plan),
+                (count(&states, &[2]), count(&states, &[1, 3]), count(&states, &[4]),
+                 count(&states, &[5]), count(&states, &[0])),
+                "after recovery: {items:?}"
+            );
+
+            cancel_plan(db.pool(), &bus, &plan_id).await.expect("cancel");
+            let plan = repo::get_plan(db.pool(), &plan_id, false).await.unwrap();
+            assert_eq!(
+                counters(&plan),
+                (count(&states, &[2]), count(&states, &[1, 3]), count(&states, &[4]),
+                 count(&states, &[0, 5]), 0),
+                "after cancel: {items:?}"
+            );
+        });
+    });
 }

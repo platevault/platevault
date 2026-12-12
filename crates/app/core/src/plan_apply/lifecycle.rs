@@ -1,8 +1,8 @@
 use super::{
     active_runs, append_plan_transition, apply_repo, audit_item_cancelled, bus_err,
     check_overlap_and_register, compute_plan_path_set, db_err, item_row_to_executor_item,
-    log_item_cancelled, plans_repo, recovery_holds_plan, resolve_root_path, spawn_executor_run,
-    ActiveRun, CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
+    log_item_cancelled, plans_repo, resolve_root_path, spawn_executor_run, ActiveRun,
+    CancellationToken, CasSnapshot, ContractError, ErrorCode, ErrorSeverity, EventBus,
     ExecutorItem, HashMap, PlanApplyStatus, PlanApplyingResumed, PlanCancelResponse,
     PlanItemRetryResponse, PlanItemSkipResponse, PlanResumeResponse, SkipReservation, SkipSet,
     Source, SpawnExecutorParams, SqlitePool, Timestamp, Utf8Path, Utf8PathBuf,
@@ -48,6 +48,36 @@ pub async fn list_crash_interrupted_plans(
 
 // ── cancel_plan ───────────────────────────────────────────────────────────────
 
+/// The owner entry a paused plan's cancel holds while it writes. Like boot
+/// recovery's it claims no paths and no executor reads its skip set or retry
+/// queue: Skip and Retry see [`CANCEL_RUN_ID`](super::CANCEL_RUN_ID) and
+/// refuse, and the queue is closed as a second line.
+fn cancel_owner() -> ActiveRun {
+    let retry_queue = super::RetryQueue::new();
+    retry_queue.close();
+    ActiveRun {
+        cancel_token: CancellationToken::new(),
+        skip_set: SkipSet::new(),
+        retry_queue,
+        run_id: super::CANCEL_RUN_ID.to_owned(),
+        path_set: super::PlanPathSet::new(),
+    }
+}
+
+/// The refusal a paused plan's cancel gets while another operation (a resume,
+/// boot recovery, another cancel) holds the plan. Nothing was written.
+fn resume_holds_plan(plan_id: &str) -> ContractError {
+    ContractError::new(
+        ErrorCode::PlanInvalidState,
+        format!(
+            "plan {plan_id} is being resumed or recovered; nothing was changed. \
+             Wait for it to finish, then cancel again"
+        ),
+        ErrorSeverity::Blocking,
+        true,
+    )
+}
+
 /// Cancel an in-flight plan apply (US3, T032).
 ///
 /// Signals the cancellation token; the executor finishes the current item
@@ -68,6 +98,8 @@ pub async fn list_crash_interrupted_plans(
 ///
 /// - `plan.not_found` — plan not found.
 /// - `plan.not_in_apply` — plan is not in applying or paused state.
+/// - `plan.invalid_state` — another operation (a resume, boot recovery,
+///   another cancel) holds the plan; nothing was changed.
 /// - `internal.database` — a paused plan's cancel could not be persisted.
 #[expect(
     clippy::cognitive_complexity,
@@ -92,10 +124,22 @@ pub async fn cancel_plan(
         ));
     }
 
-    // Signal cancellation to the running executor (if one is live).
+    // An entry that is no executor (boot recovery, another paused cancel)
+    // must not see its token cancelled: refuse with nothing written. A paused
+    // plan with an executor entry is being resumed: its executor has not
+    // started, so refuse rather than race its claim (astro_plan-x21gg
+    // hazard 2). Otherwise signal the running executor (if one is live).
     let has_active_run = {
         let registry = active_runs();
         let entry = registry.get(plan_id);
+        let refusal = entry.as_ref().and_then(|run| {
+            run.holder_refusal(plan_id)
+                .or_else(|| (plan_row.state == "paused").then(|| resume_holds_plan(plan_id)))
+        });
+        if let Some(refusal) = refusal {
+            drop(entry);
+            return Err(refusal);
+        }
         if let Some(ref run) = entry {
             run.cancel_token.cancel();
         }
@@ -110,6 +154,25 @@ pub async fn cancel_plan(
     // state directly and emit per-item audit rows matching the executor's
     // Cancelled path.
     if !has_active_run && plan_row.state == "paused" {
+        // Own the plan for the whole cancel, as boot recovery does: a resume,
+        // Skip or Retry that starts meanwhile is refused, and this cancel is
+        // refused if one got the plan first (astro_plan-x21gg I1, §3.5).
+        let _owner = check_overlap_and_register(plan_id, cancel_owner())
+            .map_err(|_| resume_holds_plan(plan_id))?;
+        #[cfg(test)]
+        super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::CancelHeld)
+            .await;
+        // A resume may have taken and released the plan before the entry
+        // above: act only on a plan that still reads paused.
+        let state = plans_repo::get_plan(pool, plan_id, false).await.map_err(db_err)?.state;
+        if state != "paused" {
+            return Err(ContractError::new(
+                ErrorCode::PlanNotInApply,
+                format!("plan {plan_id} is no longer paused; current state is '{state}'"),
+                ErrorSeverity::Blocking,
+                false,
+            ));
+        }
         let at = Timestamp::now_iso();
         let run_id = apply_repo::get_active_run(pool, plan_id)
             .await
@@ -148,14 +211,23 @@ pub async fn cancel_plan(
             audit_item_cancelled(pool, bus, &run_id, plan_id, item_id, "pending", &at).await;
         }
 
-        // Sweep orphaned applying items (from retry_plan_item during pause).
-        let orphaned =
-            apply_repo::cancel_orphaned_applying_items(pool, plan_id).await.map_err(db_err)?;
-        for item_id in &orphaned {
-            audit_item_cancelled(pool, bus, &run_id, plan_id, item_id, "applying", &at).await;
+        // An item still `applying` on a paused plan has no owner: its move may
+        // have reached the disk. It is marked interrupted for review, never
+        // cancelled, and the counters are set from the item rows
+        // (astro_plan-x21gg hazard 2, I5, I7).
+        let interrupted =
+            apply_repo::interrupt_ownerless_applying_items(pool, plan_id, &run_id, &at)
+                .await
+                .map_err(db_err)?;
+        if !interrupted.is_empty() {
+            tracing::warn!(
+                plan_id,
+                count = interrupted.len(),
+                "paused-cancel: items with no recorded outcome marked interrupted"
+            );
         }
 
-        let cancelled_total = cancelled_count + i64::try_from(orphaned.len()).unwrap_or(i64::MAX);
+        let cancelled_total = cancelled_count;
         let settled_total = i64::try_from(settled.len()).unwrap_or(i64::MAX);
 
         // Transition plan state to cancelled (TIER-1 durability write). Every
@@ -548,6 +620,13 @@ pub async fn resume_plan(
         },
     )?;
 
+    #[cfg(test)]
+    super::reconcile::test_hook::hold(
+        plan_id,
+        super::reconcile::test_hook::Stage::ResumeRegistered,
+    )
+    .await;
+
     apply_repo::resume_run(pool, plan_id, run_id).await.map_err(db_err)?;
 
     let resumed_at = Timestamp::now_iso();
@@ -661,13 +740,16 @@ pub async fn skip_plan_item(
     let skip_set = {
         let registry = active_runs();
         let handle = registry.get(plan_id).map(|run| {
-            (run.is_recovery(), (run.skip_set.clone(), run.retry_queue.clone(), run.run_id.clone()))
+            (
+                run.holder_refusal(plan_id),
+                (run.skip_set.clone(), run.retry_queue.clone(), run.run_id.clone()),
+            )
         });
         drop(registry);
         handle
     };
-    if matches!(skip_set, Some((true, _))) {
-        return Err(recovery_holds_plan(plan_id));
+    if let Some((Some(refusal), _)) = skip_set {
+        return Err(refusal);
     }
     let (skip_set, retry_queue, run_id) = skip_set.map(|(_, run)| run).ok_or_else(|| {
         ContractError::new(
@@ -864,9 +946,9 @@ pub async fn retry_plan_item(
     // before the write below clears the item's failure reason (x21gg).
     let owner = active_runs()
         .get(plan_id)
-        .map(|run| (run.is_recovery(), run.run_id.clone(), run.retry_queue.clone()));
-    if matches!(owner, Some((true, _, _))) {
-        return Err(recovery_holds_plan(plan_id));
+        .map(|run| (run.holder_refusal(plan_id), run.run_id.clone(), run.retry_queue.clone()));
+    if let Some((Some(refusal), _, _)) = owner {
+        return Err(refusal);
     }
     let Some((_, run_id, run_queue)) = owner else {
         return Err(ContractError::new(

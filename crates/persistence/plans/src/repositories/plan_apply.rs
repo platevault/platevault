@@ -485,8 +485,9 @@ macro_rules! retry_queued {
 ///
 /// The row moves from `pending` (the forward pass), or from `failed` when its
 /// latest event is a queued retry ([`queue_retry`]); the retry case also
-/// takes the item off `items_failed`. Other counters are unchanged: the outcome
-/// flush moves them, and recovery counts `applying` as pending.
+/// moves one count from `items_failed` back to `items_pending`, since the item
+/// needs an outcome again. Other counters are unchanged: the outcome flush
+/// moves them, and recovery counts `applying` as pending.
 ///
 /// The one claim invariant lives here: the write commits only while fewer than
 /// [`CLAIM_LIMIT`] items of the plan read `applying`, so claimed minus settled
@@ -536,8 +537,12 @@ pub async fn item_start_applying(
         .rows_affected()
     };
     if retry == 1 {
+        // The item needs an outcome again: it counts as pending until its
+        // flush (I5), so the flush's pending decrement is right for a retry
+        // too (astro_plan-x21gg hazard 8).
         sqlx::query(
-            "UPDATE plans SET items_failed = items_failed - 1 WHERE id = ? AND items_failed > 0",
+            "UPDATE plans SET items_failed = MAX(0, items_failed - 1), \
+             items_pending = items_pending + 1 WHERE id = ?",
         )
         .bind(plan_id)
         .execute(&mut *tx)
@@ -624,8 +629,12 @@ pub async fn retry_start_applying(
     .await?
     .rows_affected();
     if moved == 1 {
+        // The item needs an outcome again: it counts as pending until its
+        // flush (I5), so the flush's pending decrement is right for a retry
+        // too (astro_plan-x21gg hazard 8).
         sqlx::query(
-            "UPDATE plans SET items_failed = items_failed - 1 WHERE id = ? AND items_failed > 0",
+            "UPDATE plans SET items_failed = MAX(0, items_failed - 1), \
+             items_pending = items_pending + 1 WHERE id = ?",
         )
         .bind(plan_id)
         .execute(&mut *tx)
@@ -1320,8 +1329,8 @@ pub async fn batch_flush_item_states(
     conn: &mut SqliteConnection,
     plan_id: &str,
     states: &[BatchItemState<'_>],
-    delta_applied: i64,
-    delta_failed: i64,
+    mut delta_applied: i64,
+    mut delta_failed: i64,
     delta_skipped: i64,
 ) -> DbResult<()> {
     if states.is_empty() {
@@ -1336,9 +1345,8 @@ pub async fn batch_flush_item_states(
         // A terminal row is never overwritten (astro_plan-x21gg I3): boot
         // recovery may have marked an item interrupted, and a late flush must
         // not turn that into an outcome the executor did not record under the
-        // current owner. The counter
-        // deltas below are still the caller's; PR-C keys them on the rows this
-        // loop changed.
+        // current owner. A row left unchanged takes its outcome off the
+        // caller's deltas.
         // 'refused' and 'stale' have no distinct item_state CHECK values —
         // both persist as 'failed'; item_stale=1 distinguishes stale items.
         let db_state =
@@ -1368,10 +1376,17 @@ pub async fn batch_flush_item_states(
                 new_state = db_state,
                 "flush found the item already terminal; row left unchanged"
             );
+            // The row did not move, so its outcome is not counted: the
+            // counters follow the rows (astro_plan-x21gg I5).
+            let delta =
+                if db_state == "succeeded" { &mut delta_applied } else { &mut delta_failed };
+            *delta = (*delta - 1).max(0);
         }
     }
 
-    // One aggregated counter statement for the whole batch.
+    // One aggregated counter statement for the whole batch. Every changed row
+    // left `pending` or `applying`, both counted in `items_pending` (a retry's
+    // claim adds it back, [`item_start_applying`]), so each takes one off.
     let delta_pending = delta_applied + delta_failed + delta_skipped;
     sqlx::query(
         "UPDATE plans SET \
@@ -1555,13 +1570,36 @@ async fn checkpoint_after_recovery(pool: &SqlitePool, plan_id: &str) {
     }
 }
 
+/// Mark every item of a paused plan still `applying` interrupted, with one
+/// event each, and set the plan's and run's counters to its item rows, in one
+/// transaction. A paused plan has no executor, so such an item has no owner:
+/// its move may or may not have reached the disk, and it is never recorded
+/// `cancelled` (astro_plan-x21gg I7). Returns the interrupted item ids.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure; the
+/// transaction is then rolled back whole.
+pub async fn interrupt_ownerless_applying_items(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
+    at: &str,
+) -> DbResult<Vec<String>> {
+    let mut tx = pool.begin().await?;
+    let ids = interrupt_applying_items(&mut tx, plan_id, run_id, at).await?;
+    recompute_counters(&mut tx, plan_id, run_id).await?;
+    tx.commit().await?;
+    Ok(ids)
+}
+
 /// Mark every `applying` item of `plan_id` interrupted, with one event each.
 async fn interrupt_applying_items(
     conn: &mut SqliteConnection,
     plan_id: &str,
     run_id: &str,
     at: &str,
-) -> DbResult<()> {
+) -> DbResult<Vec<String>> {
     let interrupted: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM plan_items WHERE plan_id = ? AND item_state = 'applying' \
          ORDER BY item_index ASC",
@@ -1595,7 +1633,7 @@ async fn interrupt_applying_items(
         .await?;
     }
 
-    Ok(())
+    Ok(interrupted)
 }
 
 /// Set the plan's counters, and its run's, to the counts of its item rows.
