@@ -7099,6 +7099,7 @@
     }
   ],
   "project_add_none": "No Ready sessions to add",
+  "project_add_pending": "Adding sessions",
   "project_add_no_match": "No sessions match the filters",
   "project_duplicate_part_count": "{part} ({count})",
   "project_sessions_need_calibration": [

@@ -7597,6 +7597,7 @@
     }
   ],
   "project_add_none": "Nenhuma sessão pronta para adicionar",
+  "project_add_pending": "Adicionando sessões",
   "project_add_no_match": "Nenhuma sessão corresponde aos filtros",
   "project_duplicate_part_count": "{part} ({count})",
   "project_sessions_need_calibration": [
