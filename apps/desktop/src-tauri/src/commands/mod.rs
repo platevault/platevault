@@ -78,6 +78,7 @@ pub mod session_filters;
 pub mod sessions;
 pub mod sessions_archive;
 pub mod settings;
+pub mod settings_activity;
 pub mod setup;
 pub mod status;
 pub(crate) mod stops;

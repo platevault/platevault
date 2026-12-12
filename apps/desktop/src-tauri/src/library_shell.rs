@@ -80,6 +80,7 @@ use crate::commands::library as ipc;
 use crate::commands::library_dialogs::DataDirectory;
 use crate::commands::project_apply::ApplyEvents;
 use crate::commands::project_wrap_up::{CloseRuns, WrapUpTrash};
+use crate::commands::settings_activity::ActivityEvents;
 
 /// Catalog and settings-store directory override, used verbatim. An `e2e`
 /// build requires it, so a test run never opens the catalog or the
@@ -433,6 +434,11 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("APPLY_WAITING_EVENT", crate::commands::project_apply::APPLY_WAITING_EVENT)
         .typ::<crate::commands::project_apply::ApplyWaiting>()
         .constant(
+            "ACTIVITY_RECORDED_EVENT",
+            crate::commands::settings_activity::ACTIVITY_RECORDED_EVENT,
+        )
+        .typ::<platevault_core::ActivityOperation>()
+        .constant(
             "NATIVE_QUIT_CONFIRM_EVENT",
             crate::native_shell_surfaces::NATIVE_QUIT_CONFIRM_EVENT,
         )
@@ -559,6 +565,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Apply's waiting event and Close's Stop (069 PREP-FR-18, 071 STO-FR-08).
     app.manage(ApplyEvents::emitting(app.handle().clone()));
     app.manage(CloseRuns::default());
+    app.manage(ActivityEvents::emitting(app.handle().clone()));
     // The menu bar and tray; Quit asks first while work runs (D-W157).
     crate::native_shell_surfaces::install(app.handle())?;
     // Windows ejects a Captures drive only once discovery's watcher lets go

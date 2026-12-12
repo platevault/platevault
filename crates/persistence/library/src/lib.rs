@@ -328,6 +328,9 @@ pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
+// Settings edits, refused and failed saves, recorded for Activity.
+mod settings_activity;
+pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;
@@ -2848,6 +2851,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
             Some(_) => {}
         }
     }
+    settings_activity::activity_records_upgrade(&mut txn).await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
     if fresh {
         plan_criteria::seed_library(&mut txn, None).await?;

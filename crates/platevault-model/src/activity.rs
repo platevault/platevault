@@ -106,6 +106,8 @@ pub enum ActivityKind {
     Refusal,
     /// A save that did not commit.
     FailedSave,
+    /// A settings save that committed a changed value.
+    SettingsEdit,
 }
 
 impl From<ProjectOperationKind> for ActivityKind {
@@ -142,6 +144,18 @@ pub struct ActivityOperation {
     pub subject: Option<ActivitySubject>,
     // How to try a refusal or failed save again; `None` when it has no retry.
     pub retry: Option<ActivityRetry>,
+    // The value a settings edit replaced and the one it committed; `None` for
+    // every other row.
+    pub change: Option<ActivityChange>,
+}
+
+/// A committed settings edit's value before and after, each as JSON text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityChange {
+    pub before: String,
+    pub after: String,
 }
 
 /// Where an Import or transfer stands.
@@ -249,6 +263,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            change: None,
         }
     }
 
@@ -375,6 +390,32 @@ impl ActivityOperation {
             action: Some(input.operation.clone()),
             subject: Some(input.subject.clone()),
             retry: input.retry.clone(),
+            change: None,
+        }
+    }
+
+    /// A committed settings edit: it ended where it began, Succeeded.
+    #[must_use]
+    pub fn from_settings_edit(
+        id: Uuid,
+        action: String,
+        subject: ActivitySubject,
+        change: ActivityChange,
+        recorded_at: String,
+    ) -> Self {
+        Self {
+            id,
+            kind: ActivityKind::SettingsEdit,
+            status: OperationStatus::Succeeded,
+            started_at: recorded_at.clone(),
+            settled_at: Some(recorded_at),
+            item_outcomes: Vec::new(),
+            progress: None,
+            reasons: Vec::new(),
+            action: Some(action),
+            subject: Some(subject),
+            retry: None,
+            change: Some(change),
         }
     }
 
@@ -400,6 +441,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            change: None,
         }
     }
 
@@ -419,6 +461,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            change: None,
         })
     }
 }

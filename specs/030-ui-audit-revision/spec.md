@@ -409,6 +409,16 @@ cleanup available, and storage health. Verify sidebar footer shows root health.
   lifecycle-transition record to a generic mutation record: timestamp,
   actor, action, entity (type + id), outcome + reason, plus an optional
   before→after value pair for settings/protection changes.
+  - *Amendment (astro_plan-bsgbt, owner ruling A on FR-131):* the library
+    catalog's one audit record is the Activity store, `activity_records`.
+    It holds refusals, failed saves and committed settings edits (kind
+    `settings_edit`, with the value before and after), and its Activity list
+    reads all three from that one table. A settings edit is written in the
+    same transaction as the edit. There is no `settings_edits` table, and
+    no `audit_log_entry` table, which belongs to the legacy shell. For the
+    library shell, FR-131/132 are met by one durable row in
+    `activity_records` plus an `activity_recorded` event carrying the same
+    row; one outcome is never written twice.
 - **FR-134**: Reads, navigation, UI state changes, and transient
   internal/periodic events MUST NOT be durably audited. UI-state settings
   keys (e.g. `rememberFollowLogs`, `plansListDefaultAgeCutoffDays`) fall

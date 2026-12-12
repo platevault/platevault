@@ -13,8 +13,8 @@
 use std::cmp::Reverse;
 
 use platevault_model::{
-    ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind, ActivityRetry,
-    ActivitySubject, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
+    ActivityChange, ActivityKind, ActivityOperation, ActivityRecordInput, ActivityRecordKind,
+    ActivityRetry, ActivitySubject, CountedState, LandCounts, LibraryError, ReasonCode, RunState,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -414,7 +414,8 @@ async fn adoption_rows(
 async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<ActivityOperation>> {
     let rows = sqlx::query(
         "SELECT id, kind, action, subject_kind, subject_id, subject_label, reason, \
-         retry_command, retry_payload, recorded_at FROM activity_records \
+         retry_command, retry_payload, recorded_at, before_value, after_value \
+         FROM activity_records \
          WHERE id IN (SELECT value FROM json_each(?1))",
     )
     .bind(id_list(ids)?)
@@ -433,8 +434,25 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
                 .try_get::<Option<String>, _>("subject_id")?
                 .map(|id| parse_uuid(&id))
                 .transpose()?;
+            let kind = row.try_get::<String, _>("kind")?;
+            if kind == "settings_edit" {
+                return Ok(ActivityOperation::from_settings_edit(
+                    parse_uuid(&row.try_get::<String, _>("id")?)?,
+                    row.try_get("action")?,
+                    ActivitySubject {
+                        kind: row.try_get("subject_kind")?,
+                        id: subject_id,
+                        label: row.try_get("subject_label")?,
+                    },
+                    ActivityChange {
+                        before: row.try_get("before_value")?,
+                        after: row.try_get("after_value")?,
+                    },
+                    row.try_get("recorded_at")?,
+                ));
+            }
             let input = ActivityRecordInput {
-                kind: match row.try_get::<String, _>("kind")?.as_str() {
+                kind: match kind.as_str() {
                     "refusal" => ActivityRecordKind::Refusal,
                     _ => ActivityRecordKind::FailedSave,
                 },

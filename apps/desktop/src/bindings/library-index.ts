@@ -2348,6 +2348,8 @@ export const commands = {
 };
 
 /* Constants */
+export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
+
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
@@ -2361,6 +2363,12 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
+/**  A committed settings edit's value before and after, each as JSON text. */
+export type ActivityChange = {
+	before: string,
+	after: string,
+};
+
 export type ActivityItemOutcome = {
 	item: string,
 	path: NativePathWire,
@@ -2377,7 +2385,9 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 /**  An operation the app refused before any effect. */
 "refusal" | 
 /**  A save that did not commit. */
-"failed_save";
+"failed_save" | 
+/**  A settings save that committed a changed value. */
+"settings_edit";
 
 export type ActivityOperation = {
 	id: string,
@@ -2391,6 +2401,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	change: ActivityChange | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */

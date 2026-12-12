@@ -11,11 +11,15 @@
 
 use std::sync::Arc;
 
+use persistence_library::SettingsAttempt;
 use platevault_core::library::Library;
-use platevault_core::{NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate};
+use platevault_core::{
+    ActivityRetry, NamingFrameType, NamingMetadata, NamingResolution, NamingTemplate,
+};
 use tauri::State;
 
 use super::library::{fail, Reply};
+use super::settings_activity::{record_error, ActivityEvents};
 
 /// Every frame type's effective template beside its default.
 ///
@@ -36,10 +40,25 @@ pub async fn naming_get(library: State<'_, Arc<Library>>) -> Reply<Vec<NamingTem
 #[specta::specta]
 pub async fn naming_save(
     library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
     frame_type: NamingFrameType,
     template: String,
 ) -> Reply<NamingTemplate> {
-    library.save_naming_template(frame_type, &template).await.map_err(fail(None))
+    // No retry: the template is text the user typed, which Activity does not keep.
+    let attempt = attempt("naming_save", None);
+    match library.save_naming_template_recorded(frame_type, &template, &attempt).await {
+        Ok((saved, row)) => {
+            // Announced after the commit that holds the row.
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(saved)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(None)(error))
+        }
+    }
 }
 
 /// Delete every override and return the per-type defaults.
@@ -50,8 +69,31 @@ pub async fn naming_save(
 #[specta::specta]
 pub async fn naming_restore_defaults(
     library: State<'_, Arc<Library>>,
+    events: State<'_, ActivityEvents>,
 ) -> Reply<Vec<NamingTemplate>> {
-    library.restore_naming_defaults().await.map_err(fail(None))
+    let attempt = attempt("naming_restore_defaults", Some(serde_json::json!({})));
+    match library.restore_naming_defaults_recorded(&attempt).await {
+        Ok((all, row)) => {
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(all)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(None)(error))
+        }
+    }
+}
+
+fn attempt(action: &str, retry_args: Option<serde_json::Value>) -> SettingsAttempt {
+    SettingsAttempt {
+        action: action.into(),
+        subject_id: None,
+        label: "Naming".into(),
+        retry: retry_args
+            .map(|args| ActivityRetry { command: action.into(), payload: args.to_string() }),
+    }
 }
 
 /// Live preview of an unsaved template against `sample`, or the frame type's
