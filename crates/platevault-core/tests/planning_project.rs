@@ -185,6 +185,70 @@ async fn project_planning_lists_only_its_subjects() {
     assert_eq!(by_default, planning, "the default site when none is chosen");
 }
 
+/// astro_plan-75azg (D-W175): Project planning computes its windows under
+/// the Project's effective Moon curves, the library's with the Project's
+/// override over them, never the workflow settings' copy. Near the full Moon
+/// of 2026-10-26 a 177° Ha curve leaves M 31 no Ha window; a 0° one does not.
+#[tokio::test]
+async fn project_planning_takes_the_effective_moon_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    let m31 = seed(&library, "M 31").await;
+    let catalog = library.catalog();
+    let esprit = catalog.save_equipment(&rig("Esprit 100"), None).await.unwrap().id;
+    let ha = RigFilter {
+        id: Uuid::new_v4(),
+        name: "Ha".into(),
+        match_values: vec!["Ha".into()],
+        bands: vec![Band::Ha],
+    };
+    library.save_rig_filters(esprit, &[ha], 0).await.unwrap();
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Andromeda".into(),
+            notes: None,
+            subjects: vec![subject(m31.id)],
+            rig_ids: vec![esprit],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let backyard = site(&library, "Backyard").await;
+    let query = ProjectPlanningQuery {
+        first_night: date!(2026 - 10 - 25),
+        nights: 1,
+        ..planning_query(project.id, Some(backyard))
+    };
+    let strict = MoonAvoidanceCurve { distance_deg: 177.0, width_days: 7.0 };
+    let loose = MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 };
+    let has_window = |planning: &ProjectPlanning| {
+        planning.subjects[0].windows.as_ref().unwrap().windows().next().is_some()
+    };
+    let before = library.workflow_settings().await.unwrap();
+
+    // A library-only save moves the Project's windows.
+    let saved = catalog.library_plan_criteria().await.unwrap();
+    let mut values = saved.criteria;
+    values.moon.set(Band::Ha, strict);
+    let saved = catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    assert_eq!(library.workflow_settings().await.unwrap(), before, "library-only save");
+    let planning = library.project_planning(&query).await.unwrap();
+    assert!(!has_window(&planning), "the library's strict Ha curve applies");
+    values.moon.set(Band::Ha, loose);
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    assert!(has_window(&library.project_planning(&query).await.unwrap()), "the loose curve");
+
+    // The Project's override wins over the library's band.
+    let over = PlanCriteriaOverride {
+        moon: MoonAvoidanceOverride { ha: Some(strict), ..Default::default() },
+        ..Default::default()
+    };
+    catalog.save_project_plan_criteria(project.id, 0, &over).await.unwrap();
+    let planning = library.project_planning(&query).await.unwrap();
+    assert!(!has_window(&planning), "the Project's Ha curve applies");
+    assert_eq!(library.workflow_settings().await.unwrap(), before);
+}
+
 // ---------------------------------------------------------------------------
 // Gaps
 // ---------------------------------------------------------------------------

@@ -1065,13 +1065,22 @@ pub(crate) fn library_band_curves(avoidance: &MoonAvoidance) -> Vec<(Band, MoonA
     BANDS.iter().map(|band| (*band, avoidance.curve(*band))).collect()
 }
 
-/// [`Library::strip_curves`] read in `snapshot`.
+/// [`Library::strip_curves`] read in `snapshot`: the Project's effective
+/// Moon curves for a Project selection, else the library's (D-W175), never
+/// the workflow settings' copy.
 pub(crate) async fn strip_curves_in(
     snapshot: &mut ReadSnapshot,
     selection: RigSelection,
 ) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
     let (_, strip) = targets_rigs_in(snapshot, selection).await?;
-    let avoidance = snapshot.workflow_settings().await?.0.moon_avoidance;
+    let avoidance = match selection {
+        RigSelection::Project { project_id } => {
+            snapshot.project_plan_criteria(project_id).await?.effective.values.moon
+        }
+        RigSelection::None | RigSelection::Rig { .. } => {
+            snapshot.library_plan_criteria().await?.criteria.moon
+        }
+    };
     Ok(strip.iter().map(|band| (*band, avoidance.curve(*band))).collect())
 }
 

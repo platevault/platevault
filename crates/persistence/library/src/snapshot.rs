@@ -9,14 +9,14 @@
 
 use platevault_model::{
     Equipment, HomeCriteria, LibraryPlanCriteria, MeasurementMethod, MyTargetMarks, ObservingSite,
-    Project, ProjectDesired, ProjectQuery, ProjectSummary, Revision, RigFilters, TargetRecord,
-    WorkflowSettings,
+    Project, ProjectDesired, ProjectPlanCriteria, ProjectQuery, ProjectSummary, Revision,
+    RigFilters, TargetRecord, WorkflowSettings,
 };
 use sqlx::{Sqlite, Transaction};
 use time::Date;
 use uuid::Uuid;
 
-use crate::plan_criteria::read_library;
+use crate::plan_criteria::{read_library, read_project};
 use crate::planning::{
     calendar_inputs_in, load_default_site, load_home_criteria, load_site, CalendarInputs,
 };
@@ -194,5 +194,14 @@ impl ReadSnapshot {
     /// As [`Catalog::library_plan_criteria`].
     pub async fn library_plan_criteria(&mut self) -> Result<LibraryPlanCriteria> {
         read_library(&mut self.tx).await
+    }
+
+    /// A Project's override and effective criteria, as
+    /// [`Catalog::project_plan_criteria`] for a Project known to exist.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for recorded rows that are not valid.
+    pub async fn project_plan_criteria(&mut self, project: Uuid) -> Result<ProjectPlanCriteria> {
+        read_project(&mut self.tx, project).await
     }
 }
