@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS measurement_run_issues (
     PRIMARY KEY (run_id, position)
 ) STRICT;
 
--- The latest record per asset and method name replaces the previous one.
+-- One row per asset and method name holds its latest record; the record JSON
+-- keeps the latest earlier record of each other content digest (`earlier`).
 CREATE TABLE IF NOT EXISTS measurement_records (
     id TEXT PRIMARY KEY NOT NULL,
     asset_id TEXT NOT NULL REFERENCES assets (id),

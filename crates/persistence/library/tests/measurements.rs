@@ -807,3 +807,76 @@ async fn a_refused_import_review_names_its_field() {
     let error = ix.catalog.create_import_review(&twice).await.unwrap_err();
     assert_eq!(field(error), "scope.2");
 }
+
+/// Rewrite `index`'s bytes in place and set its mtime back to `modified`.
+fn rewrite_keeping_mtime(
+    ix: &Indexed,
+    index: usize,
+    bytes: &[u8],
+    modified: std::time::SystemTime,
+) {
+    let path = ix.path(index);
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+}
+
+/// Measure `index` in a run of its own from its current bytes.
+async fn measure(ix: &Indexed, index: usize) -> MeasurementRecord {
+    let asset = &ix.assets[index];
+    let run = ix.catalog.begin_measurement_run(&method(), &[asset.id], 0).await.unwrap();
+    let measured = record(asset, run.operation_id, 1, &sha_of(&ix.path(index)), false);
+    ix.catalog.record_measurement(run.operation_id, &measured).await.unwrap();
+    ix.catalog.finish_measurement_run(run.operation_id, RunState::Completed).await.unwrap();
+    measured
+}
+
+/// PIX-FR-01, PIX-FR-06, J22 S15a/S15b: a re-measurement of changed bytes keeps
+/// the earlier record as history for the earlier digest, and restoring those
+/// bytes reads it valid again. Re-measuring the same bytes replaces it.
+#[tokio::test]
+async fn earlier_records_stay_history_per_content_digest_and_read_valid_when_bytes_return() {
+    let mut ix = indexed().await;
+    let original = std::fs::read(ix.path(0)).unwrap();
+    let modified = std::fs::metadata(ix.path(0)).unwrap().modified().unwrap();
+    let first = measure(&ix, 0).await;
+
+    // Replaced in place with equal size and mtime; the rehash records new bytes.
+    let mut replaced = original.clone();
+    replaced[0] ^= 0x01;
+    rewrite_keeping_mtime(&ix, 0, &replaced, modified);
+    ix.catalog.verify_digest(ix.assets[0].id, DiskProbe).await.unwrap();
+    ix.refresh().await;
+    let id = [ix.assets[0].id];
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].validity, RecordValidity::Stale, "other bytes never read valid");
+    let second = measure(&ix, 0).await;
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&second));
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(
+        ix.catalog.measurement(first.id).await.unwrap(),
+        first,
+        "the earlier record stays as history for the earlier digest"
+    );
+
+    // The original bytes come back: a rescan, then the rehash.
+    let grown = [original.clone(), b"x".to_vec()].concat();
+    ix.fx.write(FRAMES[0], &grown);
+    scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
+    rewrite_keeping_mtime(&ix, 0, &original, modified);
+    scan(&ix.catalog, &ix.fx, &ix.location, &FRAMES).await;
+    ix.catalog.verify_digest(ix.assets[0].id, DiskProbe).await.unwrap();
+    ix.refresh().await;
+    assert_eq!(ix.assets[0].fingerprint.content_sha256.as_deref(), first.basis.sha256());
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&first), "the restored bytes read their record");
+    assert_eq!(records[0].validity, RecordValidity::Valid);
+    assert_eq!(ix.catalog.measurement(second.id).await.unwrap(), second);
+
+    // Measuring the same bytes again replaces their record.
+    let third = measure(&ix, 0).await;
+    assert_eq!(kind(&ix.catalog.measurement(first.id).await.unwrap_err()), "not_found");
+    assert_eq!(ix.catalog.measurement(second.id).await.unwrap(), second);
+    let records = ix.catalog.frame_records(&id, &method()).await.unwrap();
+    assert_eq!(records[0].record.as_ref(), Some(&third));
+}
