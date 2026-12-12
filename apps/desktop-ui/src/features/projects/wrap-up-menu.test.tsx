@@ -252,13 +252,36 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const dialog = await openItem(user)
     expect(await within(dialog).findByRole("combobox", { name: m.wrapup_destination() })).toHaveTextContent(m.wrapup_destination_default({ name: "Archive/Long-term" }))
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).toHaveTextContent(m.common_move_to_trash())
+    expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).not.toBeDisabled()
     expect(within(dialog).getAllByRole("combobox")).toHaveLength(2)
     expect(await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))).toBeInTheDocument()
     const confirm = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
     await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
     await user.click(confirm)
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
-    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-b", sessions: [S1], digest: "d" } })
+    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-b", sessions: [S1], digest: "d", originals: "trash" } })
+  })
+
+  it("archives keeping the originals when Keep originals is picked (STO-FR-06, D-W174)", async () => {
+    const user = userEvent.setup()
+    atStep("archive")
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-b", "Archive/Long-term", true)],
+      project_wrap_up_archive_review: ({ destination }) => review(String(destination)),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    await within(dialog).findByText(m.wrapup_files_to_archive({ count: "1" }))
+    await user.click(within(dialog).getByRole("combobox", { name: m.wrapup_originals() }))
+    const options = (await screen.findAllByRole("option")).map((o) => o.textContent)
+    expect(options).toEqual([m.common_move_to_trash(), m.wrapup_keep_originals()])
+    await user.click(screen.getByRole("option", { name: m.wrapup_keep_originals() }))
+    expect(within(dialog).getByRole("combobox", { name: m.wrapup_originals() })).toHaveTextContent(m.wrapup_keep_originals())
+    const confirm = within(dialog).getByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await waitFor(() => expect(confirm).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(confirm)
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-b", sessions: [S1], digest: "d", originals: "keep" } })
   })
 
   it("changes nothing on Escape or Cancel", async () => {

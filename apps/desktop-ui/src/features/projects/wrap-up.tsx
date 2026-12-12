@@ -15,8 +15,9 @@
  * - Move to Trash: which groups go (rejected frames, Processing files,
  *   duplicate copies), each moved whole or not at all.
  * - Finish: Archive, with the destination (the library's Default
- *   preselected) and what happens to the originals (the library retires
- *   them to the OS Trash once each copy verifies), read Archive and close;
+ *   preselected) and what happens to the originals (Move to Trash, the
+ *   default, retires each to the OS Trash once its copy verifies; Keep
+ *   originals leaves them in place; STO-FR-06/07), read Archive and close;
  *   or Close without archive, read Close project, which leaves every file
  *   where it is. Either closes the Project for good.
  *
@@ -34,6 +35,7 @@ import {
   type ArchiveDestinationCheck,
   type ArchiveProgress,
   type ArchiveFile,
+  type ArchiveOriginals,
   type ArchiveSessionOffer,
   type CleanUpEntry,
   type NativePathWire,
@@ -538,11 +540,14 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const [destination, setDestination] = useState(() => projectDestinations.get(header.id) ?? "")
   // Null keeps every movable session checked until the user unticks one.
   const [ticked, setTicked] = useState<string[] | null>(null)
+  // What becomes of each original once its copy verifies; Move to Trash unless the user picks Keep (STO-FR-06, D-W174).
+  const [originals, setOriginals] = useState<ArchiveOriginals>("trash")
   // Each opening starts from the confirmed destination and every movable session checked.
   useEffect(() => {
     if (!enabled) return
     setDestination(projectDestinations.get(header.id) ?? "")
     setTicked(null)
+    setOriginals("trash")
   }, [enabled, header.id])
   // Until the user picks one, the Default is preselected (J28 S1, S1a).
   const chosen = destinations.some((l) => l.location.id === destination) ? destination : (destinations.find((l) => l.isDefault)?.location.id ?? "")
@@ -595,7 +600,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
       return startClose(client, {
         projectId: header.id,
         desiredRevision: status.desiredRevision,
-        archive: { destination: review.destination, sessions: picked, digest: review.digest },
+        archive: { destination: review.destination, sessions: picked, digest: review.digest, originals },
       })
     },
   }
@@ -636,8 +641,15 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         }}
         disabled={destinations.length === 0}
       />
-      {/* shortcut: the library always retires originals to the OS Trash; a keep option waits on astro_plan-zi72k.1. */}
-      <SelectField label={m.wrapup_originals()} value="trash" options={[{ value: "trash", label: m.common_move_to_trash() }]} onChange={() => undefined} disabled />
+      <SelectField
+        label={m.wrapup_originals()}
+        value={originals}
+        options={[
+          { value: "trash", label: m.common_move_to_trash() },
+          { value: "keep", label: m.wrapup_keep_originals() },
+        ]}
+        onChange={(value) => setOriginals(value === "keep" ? "keep" : "trash")}
+      />
       {review ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {chosen !== "" ? (
