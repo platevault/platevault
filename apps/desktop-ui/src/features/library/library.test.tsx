@@ -91,6 +91,7 @@ function admission(over: Partial<SessionAdmission_Serialize["intake"]> = {}): Se
     intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: false, rigId: null, reviewFinished: false, unreviewedFrames: 3, changedFrames: 0, ...over },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
+    offline: [],
     blockers: [{ blocker: "not_ready", readiness: over.targetConfirmed ? "needs_review" : "needs_target" }],
   } as SessionAdmission_Serialize
 }

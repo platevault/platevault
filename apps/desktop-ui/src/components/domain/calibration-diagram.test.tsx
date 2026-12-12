@@ -66,3 +66,24 @@ describe("CalibrationDiagram", () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 })
+
+describe("CalibrationDiagram pin health", () => {
+  const withHealth = (health: "read-failed" | "unreadable") =>
+    DIAGRAM_ONE_GROUP.map((g) => ({ ...g, nights: g.nights.map((n) => ({ ...n, lights: n.lights.map((l, i) => (i === 0 ? { ...l, calibration: l.calibration.map((c) => ({ ...c, health })) } : l)) })) }))
+
+  it("a failed pin read reads as could not be read, with Retry for that session", async () => {
+    const onRetryRead = vi.fn()
+    inRouter(<CalibrationDiagram groups={withHealth("read-failed")} onRetryRead={onRetryRead} />)
+    expect(await screen.findAllByText(m.calibration_pin_read_failed())).toHaveLength(3)
+    expect(screen.queryByText(m.status_offline())).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: m.verb_retry() }))
+    expect(onRetryRead).toHaveBeenCalledWith(DIAGRAM_ONE_GROUP[0]!.nights[0]!.lights[0]!.sessionId)
+  })
+
+  it("a pinned file whose drive is offline still reads Offline, with no Retry", async () => {
+    inRouter(<CalibrationDiagram groups={withHealth("unreadable")} onRetryRead={vi.fn()} />)
+    expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
+    expect(screen.queryByText(m.calibration_pin_read_failed())).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
+  })
+})

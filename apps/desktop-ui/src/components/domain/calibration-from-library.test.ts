@@ -59,6 +59,7 @@ function admission(sessionId: string, over: Partial<Record<"dark" | "flat" | "bi
     intake: {} as SessionAdmission_Serialize["intake"],
     calibration: { sessionId, generation: 1, matchingPending: false, dark: darkPin, flat: flatPin, bias: { state: "declined", origin: "camera_default" }, ...over } as SessionAdmission_Serialize["calibration"],
     health: { dark: "intact", flat: "intact", bias: "intact" },
+    offline: [],
     blockers: [],
   }
 }
@@ -162,9 +163,26 @@ describe("diagramGroups", () => {
     expect(say(m, dark1!.source!)).toBe(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 2 }))
   })
 
-  it("reads a session whose pins could not be read as unreadable, never as waiting", () => {
+  it("reads a session whose pins could not be read as a read failure, never as waiting", () => {
     const groups = diagramGroups(inputs(), preview([light("c3", "/p/NGC 7000 HOO/View/NIGHT_2026-09-20/Lights/OIII/c.fits")]), new Map(), words, new Set([S2]))
-    expect(groups[0]!.nights[0]!.lights[0]!.calibration.map((c) => c.health)).toEqual(["unreadable", "unreadable", "unreadable"])
+    expect(groups[0]!.nights[0]!.lights[0]!.calibration.map((c) => c.health)).toEqual(["read-failed", "read-failed", "read-failed"])
+  })
+})
+
+describe("diagramGroups offline", () => {
+  it("reads a pinned file on an offline drive as offline, not pinned", () => {
+    const entry = light("c1", "/p/NGC 7000 HOO/View/NIGHT_2026-09-18/Lights/Ha/a.fits")
+    const offline = { ...admission(S1), offline: ["dark" as const] }
+    const [flat, dark] = diagramGroups(inputs(), preview([entry]), new Map([[S1, offline]]), words)[0]!.nights[0]!.lights[0]!.calibration
+    expect(dark).toMatchObject({ choice: { state: "pinned" }, health: "unreadable" })
+    expect(flat!.health).toBe("ok")
+  })
+
+  it("keeps a changed or missing pin over offline", () => {
+    const entry = light("c1", "/p/NGC 7000 HOO/View/NIGHT_2026-09-18/Lights/Ha/a.fits")
+    const both = { ...admission(S1), offline: ["dark" as const], health: { dark: "missing" as const, flat: "intact" as const, bias: "intact" as const } }
+    const [, dark] = diagramGroups(inputs(), preview([entry]), new Map([[S1, both]]), words)[0]!.nights[0]!.lights[0]!.calibration
+    expect(dark!.health).toBe("missing")
   })
 })
 

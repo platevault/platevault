@@ -1016,7 +1016,7 @@ async fn drifted_unhashed_work(
             }
             InputRef::Master { master_id, .. } => {
                 match (master_copy(conn, master_id).await?, target.files.first()) {
-                    (Some(Some(asset)), Some(file)) => vec![(asset, file)],
+                    (Some((_, Some(asset))), Some(file)) => vec![(asset, file)],
                     _ => Vec::new(),
                 }
             }
@@ -1588,6 +1588,23 @@ async fn write_kind(
 /// # Errors
 /// `PersistenceFailure` for a corrupt record.
 pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Result<PinHealth> {
+    Ok(pin_observation(conn, target).await?.0)
+}
+
+/// A pin's health and whether any of its files sits on an offline drive.
+/// Offline is carried apart from health: an offline file makes no claim on
+/// integrity, so a pin that reads intact can still be offline.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn pin_observation(
+    conn: &mut SqliteConnection,
+    target: &PinTarget,
+) -> Result<(PinHealth, bool)> {
+    // The locations the pin's files live on, read now: a drive unplugged
+    // before any scan indexed a file is still offline (an adopted master's
+    // copy has no asset until its location is rescanned).
+    let mut locations: BTreeSet<Uuid> = BTreeSet::new();
     let observed: Vec<(Option<Asset>, &PinnedFile)> = match target.input {
         InputRef::RawSet { .. } => {
             let ids: BTreeSet<Uuid> =
@@ -1601,10 +1618,11 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
                 .collect()
         }
         InputRef::Master { master_id, .. } => {
-            let Some(copy) = master_copy(conn, master_id).await? else {
-                return Ok(PinHealth::Missing);
+            let Some((location_id, copy)) = master_copy(conn, master_id).await? else {
+                return Ok((PinHealth::Missing, false));
             };
-            let Some(file) = target.files.first() else { return Ok(PinHealth::Missing) };
+            locations.insert(location_id);
+            let Some(file) = target.files.first() else { return Ok((PinHealth::Missing, false)) };
             match copy {
                 Some(asset) => vec![(Some(asset), file)],
                 None => Vec::new(),
@@ -1612,7 +1630,12 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
         }
     };
     let mut health = PinHealth::Intact;
+    let mut offline = false;
     for (asset, file) in observed {
+        if let Some(asset) = &asset {
+            locations.insert(asset.location_id);
+            offline |= asset.availability == Availability::Offline;
+        }
         let file_health = match asset {
             None => PinHealth::Missing,
             Some(asset) => match asset.availability {
@@ -1634,31 +1657,68 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
             (PinHealth::Intact, PinHealth::Intact) => PinHealth::Intact,
         };
     }
-    Ok(health)
+    for location_id in locations {
+        if offline {
+            break;
+        }
+        offline = load_location(conn, location_id).await?.availability == Availability::Offline;
+    }
+    Ok((health, offline))
 }
 
-/// A pinned master's library copy as a scan last observed it: `None` when
-/// the master left the library, `Some(None)` while no scan indexed the copy.
+/// A pinned master's location and its library copy as a scan last observed
+/// it: `None` when the master left the library, a `None` copy while no scan
+/// indexed it.
 async fn master_copy(
     conn: &mut SqliteConnection,
     master_id: Uuid,
-) -> Result<Option<Option<Asset>>> {
+) -> Result<Option<(Uuid, Option<Asset>)>> {
     let row = sqlx::query("SELECT location_id, path_key FROM adopted_masters WHERE id = ?1")
         .bind(master_id.to_string())
         .fetch_optional(&mut *conn)
         .await?;
     let Some(row) = row else { return Ok(None) };
+    let location: String = row.try_get("location_id")?;
+    let location_id = parse_uuid(&location)?;
     let asset: Option<String> = sqlx::query_scalar(
         "SELECT id FROM assets WHERE location_id = ?1 AND path_key = ?2 \
          ORDER BY availability = 'available' DESC, last_observed_at DESC LIMIT 1",
     )
-    .bind(row.try_get::<String, _>("location_id")?)
+    .bind(location)
     .bind(row.try_get::<Vec<u8>, _>("path_key")?)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(asset) = asset else { return Ok(Some(None)) };
+    let Some(asset) = asset else { return Ok(Some((location_id, None))) };
     let ids = BTreeSet::from([parse_uuid(&asset)?]);
-    Ok(Some(load_assets(conn, &ids).await?.into_iter().next()))
+    Ok(Some((location_id, load_assets(conn, &ids).await?.into_iter().next())))
+}
+
+/// Each pinned kind's health and the pinned kinds with a file on an offline
+/// drive, in kind order, both from one observation per pin, so a scan that
+/// commits between two reads cannot pair one pin's health with another
+/// state's offline flag.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn read_observations(
+    conn: &mut SqliteConnection,
+    calibration: &SessionCalibration,
+) -> Result<(CalibrationHealth, Vec<InputKind>)> {
+    let mut health = CalibrationHealth::INTACT;
+    let mut offline = Vec::new();
+    for kind in KINDS {
+        let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
+        let (observed, is_offline) = pin_observation(conn, target).await?;
+        match kind {
+            InputKind::Bias => health.bias = observed,
+            InputKind::Dark => health.dark = observed,
+            InputKind::Flat => health.flat = observed,
+        }
+        if is_offline {
+            offline.push(kind);
+        }
+    }
+    Ok((health, offline))
 }
 
 /// Each pinned kind's health.
