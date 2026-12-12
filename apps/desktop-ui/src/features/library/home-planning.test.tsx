@@ -111,16 +111,16 @@ const MOONRISE = "2026-10-29T13:05:00Z"
 const NIGHTS: CalendarNight_Serialize[] = [
   {
     night: TONIGHT,
-    moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: MOONRISE, setUtc: null },
+    moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: MOONRISE, setUtc: null },
     darkness: { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" },
     darkSeconds: 38_100,
     suitedGoals: [NGC_HA, M31_L],
     moonRuledOutGoals: [IC_OIII],
-    plannedTargets: [],
+    plannedTargets: ["t-ngc7000", "t-m31"],
   },
   {
     night: "2026-10-30",
-    moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null },
+    moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null },
     darkness: null,
     darkSeconds: 0,
     suitedGoals: [],
@@ -132,6 +132,20 @@ const NIGHTS: CalendarNight_Serialize[] = [
 function calendar(over: Partial<PlanningCalendar_Serialize> = {}): PlanningCalendar_Serialize {
   return { site: SITE, timeZone: ZONE, criteria: CRITERIA, nights: NIGHTS, method: "skymath", unavailableReason: null, ...over }
 }
+
+/** The Targets the plans name, by id; the calendar lists their designations. */
+const PLANNED_ROWS = [
+  { target: { id: "t-ngc7000", designation: "NGC 7000" } },
+  { target: { id: "t-m31", designation: "M 31" } },
+]
+
+/** How the name read answers: all names, all but the first, or a refusal. */
+let rowsRead: "all" | "partial" | "fail" = "all"
+
+/** Names `targets_get` gives a Target My targets lacks, and the ids it was asked for. */
+const DETAIL_NAMES: Record<string, string> = { "t-ngc7000": "NGC 7000" }
+let detailReads: string[] = []
+let detailRead: "all" | "fail" = "all"
 
 /** Home's other reads: no location, no capture, no issue. */
 function quietHome(command: string): unknown {
@@ -151,6 +165,16 @@ function renderHome(t: Tonight_Serialize, cal: PlanningCalendar_Serialize | (() 
     if (command === "plugin:event|unlisten") return null
     if (command === "home_dashboard") return dashboard(t)
     if (command === "planning_home_criteria") return { criteria: t.criteria, revision: t.criteria ? 1 : 0 }
+    if (command === "planning_target_rows") {
+      if (rowsRead === "fail") throw PERSISTENCE
+      return { rows: rowsRead === "partial" ? PLANNED_ROWS.slice(1) : PLANNED_ROWS }
+    }
+    if (command === "targets_get") {
+      const id = (args as { targetId: string }).targetId
+      detailReads.push(id)
+      if (detailRead === "fail") throw PERSISTENCE
+      return { row: { target: { id, designation: DETAIL_NAMES[id] ?? id } } }
+    }
     if (command === "planning_calendar") {
       asked.push((args as { query: unknown }).query)
       return typeof cal === "function" ? cal() : cal
@@ -187,6 +211,9 @@ afterAll(() => {
   globalThis.ResizeObserver = original
 })
 afterEach(() => {
+  rowsRead = "all"
+  detailRead = "all"
+  detailReads = []
   cleanup()
   clearMocks()
   act(() => setLocale("en-GB"))
@@ -209,9 +236,10 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
 
     const moon = m.calendar_moon({ illumination: 42, phase: m.tonight_moon_phase_waxing_gibbous() })
     const first = night(TONIGHT).getAttribute("aria-label")!
-    for (const part of [moon, m.calendar_dark({ time: formatHours(38_100) }), m.calendar_goals_suit({ count: 2, n: formatCount(2) }), m.calendar_plan_unknown()]) expect(first).toContain(part)
+    for (const part of [moon, m.calendar_dark({ time: formatHours(38_100) }), m.calendar_goals_suit({ count: 2, n: formatCount(2) }), m.calendar_planned({ count: 2, n: formatCount(2) })]) expect(first).toContain(part)
+    // A night with no Targets planned says 0: the reply is real, not missing.
     const second = night("2026-10-30").getAttribute("aria-label")!
-    for (const part of [m.calendar_moon_phase({ phase: m.tonight_moon_phase_full() }), m.calendar_never_dark(), m.calendar_goals_suit({ count: 0, n: formatCount(0) })]) expect(second).toContain(part)
+    for (const part of [m.calendar_moon_phase({ phase: m.tonight_moon_phase_full() }), m.calendar_never_dark(), m.calendar_goals_suit({ count: 0, n: formatCount(0) }), m.calendar_planned({ count: 0, n: formatCount(0) })]) expect(second).toContain(part)
     // An unknown fraction draws no Moon glyph, so it never reads as a New Moon.
     expect(night("2026-10-30").querySelector("[data-moon-phase]")).toBeNull()
 
@@ -220,9 +248,39 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(screen.getByText(goalName(IC_OIII))).toBeInTheDocument()
     expect(screen.getByText(siteTimeRange(NIGHTS[0]!.darkness!.startUtc, NIGHTS[0]!.darkness!.endUtc, ZONE))).toBeInTheDocument()
     expect(screen.getByText([moon, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
-    // The plan is not served yet (astro-plan-wre19.14): unknown in the card and named under the calendar, never 0.
-    expect(screen.getByText(m.calendar_plan_unknown())).toBeInTheDocument()
-    expect(within(cal).getByText(m.home_planned_unavailable())).toBeInTheDocument()
+    // The card names the night's Targets in schedule order, and no unavailable notice stands over the calendar.
+    expect(screen.getByText(formatList(PLANNED_ROWS.map((r) => r.target.designation)))).toBeInTheDocument()
+    expect(within(cal).queryByText(m.home_planned_unavailable())).toBeNull()
+  })
+
+  it("names a planned Target outside My targets with its own read, once", async () => {
+    rowsRead = "partial"
+    const { user } = renderHome(tonight())
+    const cal = await region(m.home_calendar())
+    await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })
+    await user.hover(night(TONIGHT))
+    expect(await screen.findByText(formatList(["NGC 7000", "M 31"]), {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(detailReads).toEqual(["t-ngc7000"])
+  })
+
+  it("lists every planned Target: one whose own read fails shows its id, in plan order", async () => {
+    rowsRead = "partial"
+    detailRead = "fail"
+    const { user } = renderHome(tonight())
+    const cal = await region(m.home_calendar())
+    await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })
+    await user.hover(night(TONIGHT))
+    expect(await screen.findByText(formatList(["t-ngc7000", "M 31"]), {}, { timeout: 2000 })).toBeInTheDocument()
+  })
+
+  it("shows a read error with Retry, not an unknown list, when the name read fails", async () => {
+    rowsRead = "fail"
+    const { user } = renderHome(tonight())
+    const cal = await region(m.home_calendar())
+    await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })
+    await user.hover(night(TONIGHT))
+    expect(await screen.findByRole("button", { name: m.verb_retry() }, { timeout: 2000 })).toBeInTheDocument()
+    expect(screen.queryByText(m.calendar_plan_unknown())).toBeNull()
   })
 
   it("offers Retry when the calendar can't be read, and draws the nights once it can", async () => {

@@ -43,6 +43,7 @@ function inputs(profileId: string | null): ProjectInputs_Serialize {
     suggestions: [],
     panels: [],
     panelOffers: [],
+    heldFrames: [],
   }
 }
 

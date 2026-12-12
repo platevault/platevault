@@ -1,13 +1,13 @@
 ---
 id: J32
 title: Work from the Home dashboard and follow each Project's Next action
-version: 7
+version: 8
 status: draft
 last_reviewed: 2026-10-06
 actors: [primary-user]
 surfaces: [home, projects, sessions, frame-review, targets, planning, view-review, wrap-up, locations, indexing, duplicates, activity]
 interfaces: [desktop-ui, desktop-ui-macos]
-trace: [063-clean-rebuild-contract, 064-library-inventory, 065-project-goals, 067-frame-review, 072-observing-plans, D-W14, D-W27, D-W96, D-W89, D-W36, D-W95, D-W40, D-W59, D-W60, D-W63, D-W118, astro-plan-rzbzu.1, specs/063-clean-rebuild-contract/spec.md, specs/063-clean-rebuild-contract/workflow-decisions.md, specs/064-library-inventory/spec.md, specs/065-project-goals/spec.md, specs/067-frame-review/spec.md, specs/072-observing-plans/spec.md, HARNESS-V5-IA.md#S1, HARNESS-V5-IA.md#S3, HARNESS-V5-IA.md#S9, HARNESS-V5-IA.md#S10, HARNESS-V5-FEEDBACK-R1.md#round-5, HARNESS-V5-FEEDBACK-R1.md#round-6, P-PLAN2, P-STO2, P-WRAP1, apps/prototype/src/features/v5/a-home/home.tsx, apps/prototype/src/domain/derive.ts#projectNext, 068-calibration-inputs, 070-results-reuse, D-W92, D-W94, D-W98, D-W100, D-W101, D-W105, D-W106, PRJ-FR-17, PRJ-FR-18, PRJ-FR-19, PRJ-AC-18, PRJ-AC-20, LIB-FR-17, LIB-FR-20, LIB-FR-23, CAL-FR-06, RES-FR-11]
+trace: [063-clean-rebuild-contract, 064-library-inventory, 065-project-goals, 067-frame-review, 072-observing-plans, D-W14, D-W27, D-W96, D-W89, D-W36, D-W95, D-W40, D-W59, D-W60, D-W63, D-W118, astro-plan-rzbzu.1, specs/063-clean-rebuild-contract/spec.md, specs/063-clean-rebuild-contract/workflow-decisions.md, specs/064-library-inventory/spec.md, specs/065-project-goals/spec.md, specs/067-frame-review/spec.md, specs/072-observing-plans/spec.md, HARNESS-V5-IA.md#S1, HARNESS-V5-IA.md#S3, HARNESS-V5-IA.md#S9, HARNESS-V5-IA.md#S10, HARNESS-V5-FEEDBACK-R1.md#round-5, HARNESS-V5-FEEDBACK-R1.md#round-6, P-PLAN2, P-STO2, P-WRAP1, apps/prototype/src/features/v5/a-home/home.tsx, apps/prototype/src/domain/derive.ts#projectNext, 068-calibration-inputs, 070-results-reuse, D-W92, D-W94, D-W98, D-W100, D-W101, D-W105, D-W106, PRJ-FR-17, PRJ-FR-17a, PRJ-FR-18, PRJ-FR-19, PRJ-AC-18, PRJ-AC-51, PRJ-AC-20, LIB-FR-17, LIB-FR-20, LIB-FR-23, CAL-FR-06, RES-FR-11]
 ---
 
 ## Goal
@@ -123,6 +123,13 @@ The user opens PlateVault and decides what to do next from Home. Home shows pend
 - **Expect:** The Calendar shows five weeks of nights, starting with the week of 6 Oct. Each night shows its Moon phase, its hours of darkness, the number of unfinished goals it suits and the number of Targets planned for it. The night of 7 Oct counts 1 planned Target, and every other night counts 0. The card for 7 Oct lists its dark window, the Moon's illumination, rise and set, the goals it suits best first, the goals the Moon rules out, and NGC 7000 as its planned Target. Choosing the night opens Targets set to 7 Oct.
 - **Expect (negative):** Hovering, focusing or choosing a night creates no plan or reminder and changes no Project.
 - **Trace:** PRJ-FR-17 · PLAN-FR-12 · PLAN-AC-14 · D-W89 · HARNESS-V5-FEEDBACK-R1.md Round 9 C8
+
+### S7b — Rearrange Home's sections {#S7b}
+
+- **Do:** At 1280 px, Tab to Status's More button, press Enter and choose **Move up**. Then open Tonight's More menu with the pointer and choose **Move down**. Reload the window. Then open any More menu and choose **Reset order**.
+- **Expect:** After Move up, the left column reads Pending ingestions, Pending work and Status, and the right column Open work, Tonight and the calendar; focus stays on Status's More button and "Status moved to 3 of 6" is announced. After Move down, the calendar and Tonight swap. In each order the two Boxes of a row end on one line and no empty area is left in the grid. The reload keeps the order. **Reset order** restores the default of S1, and the More menus no longer offer it. The first section's menu has no Move up and the last section's menu has no Move down.
+- **Expect (negative):** Rearranging hides, resizes or changes no section's rows, and adds no text that explains the layout.
+- **Trace:** PRJ-FR-17, PRJ-FR-17a · PRJ-AC-51 · astro-plan-28tz9
 
 ### S8 — Read goal progress in Open work {#S8}
 

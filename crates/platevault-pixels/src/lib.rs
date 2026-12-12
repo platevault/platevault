@@ -24,6 +24,7 @@ pub mod display;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 mod hfr;
+pub mod level;
 pub mod measure;
 pub mod plane;
 mod psf;

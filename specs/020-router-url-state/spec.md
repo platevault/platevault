@@ -1,5 +1,7 @@
 # Feature Specification: Router And URL State
 
+> **Status: Partly superseded** by the detail-page model of spec 064 LIB-FR-08 and spec 063 FR-022 (FR-006, FR-007); the other FRs stand (2026-12-11). See specs/064-library-inventory/spec.md and specs/063-clean-rebuild-contract/spec.md.
+
 > **UI Revised**: The UI design in this spec follows
 > [Spec 030 — UI Audit & Revision](../030-ui-audit-revision/spec.md) and the
 > merged **design-v4** implementation. Routes, navigation, and layout match the

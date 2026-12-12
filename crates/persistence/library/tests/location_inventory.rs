@@ -57,3 +57,29 @@ async fn footprints_count_catalogued_frames_and_unread_scopes_follow_scans() {
     assert_eq!(catalog.unread_scopes(location.id).await.unwrap(), Vec::<NativePath>::new());
     catalog.close().await.unwrap();
 }
+
+/// A blank display name is refused as the `displayName` field, at registration
+/// and on rename, and the rename changes nothing (LIB-FR-30).
+#[tokio::test]
+async fn blank_display_name_is_refused_as_the_display_name_field() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let field = |error: &platevault_model::LibraryError| {
+        error.field().map(platevault_model::FieldPath::as_str).map(str::to_owned)
+    };
+
+    let mut blank = fx.registration();
+    blank.name = " \t ".into();
+    let error = catalog.register_location(&blank).await.unwrap_err();
+    assert_eq!(field(&error).as_deref(), Some("displayName"), "{error:?}");
+    assert!(catalog.list_locations().await.unwrap().is_empty(), "nothing registered");
+
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let error =
+        catalog.update_location(location.id, location.decision_revision, "   ").await.unwrap_err();
+    assert_eq!(field(&error).as_deref(), Some("displayName"), "{error:?}");
+    let after = catalog.location(location.id).await.unwrap();
+    assert_eq!(after.name, location.name);
+    assert_eq!(after.decision_revision, location.decision_revision);
+    catalog.close().await.unwrap();
+}

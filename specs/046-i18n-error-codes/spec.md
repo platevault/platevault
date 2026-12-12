@@ -1,5 +1,7 @@
 # Feature Specification: i18n Infrastructure & Unified Error-Code Translation
 
+> **Status: Partly superseded** by spec 061 (FR-004); the other FRs stand (2026-12-11). See specs/061-selectable-app-language/spec.md.
+
 **Feature Branch**: `046-i18n-error-codes`
 
 **Created**: 2026-06-22
