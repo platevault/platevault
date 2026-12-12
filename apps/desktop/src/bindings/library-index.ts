@@ -344,7 +344,8 @@ export const commands = {
 	librarySessionFilterCounts: () => typedError<SessionFilterCounts, ErrorResponse>(__TAURI_INVOKE("library_session_filter_counts")),
 	/**
 	 *  One Sessions browse page: rows, matched-set total, group totals and facet
-	 *  counts, all from one snapshot. Writes nothing.
+	 *  counts, all from one snapshot, after the drifted pins it reads are hashed
+	 *  (LIB-AC-33). Writes only those digests.
 	 * 
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog or the issue set cannot be read.
