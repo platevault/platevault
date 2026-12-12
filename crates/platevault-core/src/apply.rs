@@ -552,8 +552,11 @@ impl Library {
         let previous_gone = checked.previous_gone;
         let kept_missing = checked.kept_missing;
         let root = checked.root.unwrap_or(ProjectRoot::Unrelated);
+        let root_identity = checked.root_identity;
         let folder = project.clone();
-        let expected = blocking(move || prepare_tree(&folder, previous_gone, root)).await?;
+        let expected =
+            blocking(move || prepare_tree(&folder, previous_gone, root, root_identity.as_ref()))
+                .await?;
         let reserved = self
             .catalog()
             .reserve_apply(&ApplyReservation {
@@ -757,6 +760,8 @@ struct Checked {
     project: Option<PathBuf>,
     /// What `project` is to the Project (PREP-FR-06).
     root: Option<ProjectRoot>,
+    /// The folder ID that proved `project` the Project's own.
+    root_identity: Option<FileIdentity>,
     /// `View (previous)/` is absent or holds nothing.
     previous_gone: bool,
     /// The kept files of `View (previous)/` gone from disk (D-W137).
@@ -942,13 +947,16 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
     }
     let mut project = None;
     let mut root = None;
+    let mut root_identity = None;
     let mut found = Found::default();
     match &inputs.parent {
         None => blockers.push(ApplyBlocker::NoProcessingLocation),
         Some(parent) => match location(parent, &inputs.name) {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
-                root = Some(project_root(inputs, &folder, &mut blockers));
+                let (kind, identity) = project_root(inputs, &folder, &mut blockers);
+                root = Some(kind);
+                root_identity = identity;
                 found = folder_blockers(inputs, &folder, &mut blockers);
                 // Siril's sets are symlinks in either View mode (PREP-FR-17,
                 // PREP-AC-08): no copy of the View gives Siril its sets.
@@ -1001,6 +1009,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         plan,
         project,
         root,
+        root_identity,
         previous_gone: found.previous_gone,
         kept_missing: found.kept_missing,
         foreign: found.foreign,
@@ -1118,39 +1127,50 @@ fn input_write_risk(profile: &Profile) -> Option<ApplyBlocker> {
 }
 
 /// What the folder at the Project's path is to the Project (PREP-FR-06,
-/// PREP-AC-02). Nothing there is new. It is the Project's own when it holds
-/// the installed View or is the folder, by path and identity, an earlier
-/// Apply of this Project recorded as its own. Anything else is unrelated,
-/// even an empty folder or one holding only Project folder names, and
-/// refuses Apply.
+/// PREP-AC-02). Nothing there is new. It is the Project's own only when it
+/// is, by path and folder ID, the folder an earlier Apply of this Project
+/// recorded as its own: an installed View proves nothing about the folder
+/// at the path today, which may have been renamed and replaced. Anything
+/// else is unrelated, even an empty folder or one holding only Project
+/// folder names, and refuses Apply. The Project's own comes with the
+/// identity it was proven by, which binds the Apply's writes.
 fn project_root(
     inputs: &ApplyInputs,
     folder: &Path,
     blockers: &mut Vec<ApplyBlocker>,
-) -> ProjectRoot {
-    let root = root_of(inputs, folder);
+) -> (ProjectRoot, Option<FileIdentity>) {
+    let (root, identity) = root_of(inputs, folder);
     if root == ProjectRoot::Unrelated {
         blockers.push(ApplyBlocker::ProjectFolderOccupied { path: NativePath::from_path(folder) });
     }
-    root
+    (root, identity)
 }
 
-fn root_of(inputs: &ApplyInputs, folder: &Path) -> ProjectRoot {
+fn root_of(inputs: &ApplyInputs, folder: &Path) -> (ProjectRoot, Option<FileIdentity>) {
     match fs::symlink_metadata(folder) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ProjectRoot::New,
-        Err(_) => return ProjectRoot::Unrelated,
-        Ok(_) if inputs.installed.is_some() => return ProjectRoot::Owned,
-        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (ProjectRoot::New, None);
+        }
+        Ok(meta) if meta.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&meta) => {}
+        _ => return (ProjectRoot::Unrelated, None),
     }
-    let recorded = inputs.owned_root.as_ref().is_some_and(|(path, identity)| {
-        path.to_path_buf().is_ok_and(|path| path == folder)
-            && observe_folder_identity(folder).is_ok_and(|now| same_identity(&now, identity))
-    });
-    if recorded {
-        ProjectRoot::Owned
-    } else {
-        ProjectRoot::Unrelated
+    let Some((path, recorded)) = inputs.owned_root.as_ref() else {
+        return (ProjectRoot::Unrelated, None);
+    };
+    if !path.to_path_buf().is_ok_and(|path| path == folder) {
+        return (ProjectRoot::Unrelated, None);
     }
+    match observe_folder_identity(folder) {
+        Ok(now) if proves_folder(&now, recorded) => (ProjectRoot::Owned, Some(now)),
+        _ => (ProjectRoot::Unrelated, None),
+    }
+}
+
+/// Whether `now` is the folder `recorded` names. A volume whose folders
+/// have no stable ID (FAT, `exFAT`) can't tell two folders on one drive
+/// apart, so a volume-only match proves nothing (as `handoff` holds).
+fn proves_folder(now: &FileIdentity, recorded: &FileIdentity) -> bool {
+    recorded.volume.file_ids_stable && recorded.file_id.is_some() && same_identity(now, recorded)
 }
 
 /// What the Project folder holds that the sheet reports.
@@ -1383,35 +1403,40 @@ fn pinned_digest(root: &Path, path: &Path, now: &crate::ObservationFingerprint) 
     evidence.sha256
 }
 
-/// Make a new Project folder, remove an empty `View (previous)/`, and
-/// record the identities the swap expects with the folder as the Project's
-/// own. A folder that appeared at a new Project's path since the check is
-/// never adopted (PREP-FR-06).
+/// Make a new Project folder, or prove the Project's own is still the
+/// folder the check proved, then record the identities the swap expects
+/// and only after that remove an empty `View (previous)/`. A folder that
+/// appeared at a new Project's path since the check, or replaced the
+/// Project's own, is never adopted or cleared (PREP-FR-06, PREP-AC-02).
 fn prepare_tree(
     project: &Path,
     previous_gone: bool,
     root: ProjectRoot,
+    proven: Option<&FileIdentity>,
 ) -> Result<ExpectedTree, LibraryError> {
     let occupied =
         || refusal(&[ApplyBlocker::ProjectFolderOccupied { path: NativePath::from_path(project) }]);
-    match root {
+    let root_identity = match root {
         ProjectRoot::New => match fs::create_dir(project) {
-            Ok(()) => {}
+            Ok(()) => observe_folder_identity(project)?,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(occupied());
             }
             Err(error) => return Err(LibraryError::from_io(project, &error)),
         },
-        ProjectRoot::Owned => {}
+        ProjectRoot::Owned => {
+            let Some(proven) = proven else { return Err(occupied()) };
+            match observe_folder_identity(project) {
+                Ok(now) if proves_folder(&now, proven) => now,
+                _ => return Err(occupied()),
+            }
+        }
         ProjectRoot::Unrelated => return Err(occupied()),
-    }
-    if previous_gone {
-        files::remove_empty_folders(&project.join(VIEW_PREVIOUS_FOLDER));
-    }
+    };
     let view = project.join(VIEW_FOLDER);
-    Ok(ExpectedTree {
+    let expected = ExpectedTree {
         root: NativePath::from_path(project),
-        root_identity: observe_folder_identity(project)?,
+        root_identity,
         view: fs::symlink_metadata(&view)
             .is_ok()
             .then(|| observe_folder_identity(&view))
@@ -1419,7 +1444,18 @@ fn prepare_tree(
         building: None,
         previous: None,
         root_owned: true,
-    })
+    };
+    if previous_gone {
+        // shortcut: a swap between the re-check and one `rmdir` can still
+        // redirect that removal of an empty folder; upgrade to removals
+        // relative to an open handle of the root if that proves too weak.
+        let still_root = || {
+            observe_folder_identity(project)
+                .is_ok_and(|now| proves_folder(&now, &expected.root_identity))
+        };
+        files::remove_empty_folders_while(&project.join(VIEW_PREVIOUS_FOLDER), still_root);
+    }
+    Ok(expected)
 }
 
 // ── One Apply ────────────────────────────────────────────────────────────────
@@ -3028,5 +3064,66 @@ mod tests {
         for (changes, expected) in cases {
             assert_eq!(listed(&changes), expected, "{changes:#?}");
         }
+    }
+
+    /// PREP-FR-06: a drive whose folders have no stable ID (FAT, `exFAT`)
+    /// can't tell the Project's own folder from another at its path, so a
+    /// volume-only identity never proves it and the check refuses Apply.
+    #[test]
+    fn a_volume_only_identity_never_proves_the_projects_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("NGC 7000");
+        fs::create_dir(&folder).unwrap();
+        let now = observe_folder_identity(&folder).unwrap();
+        let volume_only = FileIdentity {
+            volume: crate::VolumeIdentity { file_ids_stable: false, ..now.volume.clone() },
+            file_id: None,
+        };
+        assert!(same_identity(&volume_only, &volume_only), "the volume alone matches");
+        assert!(!proves_folder(&volume_only, &volume_only));
+        assert!(proves_folder(&now, &now));
+        let mut inputs = inputs(temp.path(), ViewMode::Copies);
+        inputs.owned_root = Some((NativePath::from_path(&folder), volume_only));
+        let checked = check(&inputs, Os::SYSTEM);
+        assert_eq!(checked.root, Some(ProjectRoot::Unrelated));
+        assert!(checked.blockers.contains(&ApplyBlocker::ProjectFolderOccupied {
+            path: NativePath::from_path(&folder)
+        }));
+    }
+
+    /// PREP-FR-06, PREP-AC-02: a folder put at the path after the check
+    /// proved the Project's own is neither adopted nor cleared, not even of
+    /// its empty folders; the proven folder is cleared after its identity
+    /// is recorded.
+    #[test]
+    fn a_folder_swapped_in_after_the_check_is_left_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("NGC 7000");
+        let empty = folder.join(VIEW_PREVIOUS_FOLDER).join("a/b");
+        fs::create_dir_all(&empty).unwrap();
+        let other = temp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let proven_other = observe_folder_identity(&other).unwrap();
+
+        let refused = prepare_tree(&folder, true, ProjectRoot::Owned, Some(&proven_other));
+        assert!(matches!(refused, Err(LibraryError::InvalidInput(_))), "{refused:?}");
+        assert!(empty.is_dir(), "the swapped-in folder kept its empty folders");
+        let refused = prepare_tree(&folder, true, ProjectRoot::Owned, None);
+        assert!(refused.is_err() && empty.is_dir());
+
+        let proven = observe_folder_identity(&folder).unwrap();
+        let expected = prepare_tree(&folder, true, ProjectRoot::Owned, Some(&proven)).unwrap();
+        assert!(proves_folder(&expected.root_identity, &proven));
+        assert!(!folder.join(VIEW_PREVIOUS_FOLDER).exists());
+    }
+
+    /// Cleanup stops at the first removal its guard refuses.
+    #[test]
+    fn cleanup_removes_nothing_once_its_guard_refuses() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty = temp.path().join("previous/a/b");
+        fs::create_dir_all(&empty).unwrap();
+        files::remove_empty_folders_while(&temp.path().join("previous"), || false);
+        assert!(empty.is_dir());
     }
 }

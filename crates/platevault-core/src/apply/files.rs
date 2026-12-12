@@ -617,6 +617,12 @@ fn walk_below(folder: &Folder, walked: &mut Walked) {
 /// first. A folder that holds anything stays; nothing is removed
 /// recursively, and a root that is a link or no folder is left alone.
 pub fn remove_empty_folders(root: &Path) {
+    remove_empty_folders_while(root, || true);
+}
+
+/// [`remove_empty_folders`], asking `keep_going` before each removal and
+/// removing nothing more once it answers false.
+pub fn remove_empty_folders_while(root: &Path, keep_going: impl Fn() -> bool) {
     let real_folder = fs::symlink_metadata(root).is_ok_and(|metadata| {
         metadata.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&metadata)
     });
@@ -642,6 +648,9 @@ pub fn remove_empty_folders(root: &Path) {
     // and those files with it; one with no entry beside it is the user's
     // (astro-plan-cyqdo), so a folder is removed only once it lists nothing.
     for folder in folders.iter().rev() {
+        if !keep_going() {
+            return;
+        }
         if fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none()) {
             let _ = fs::remove_dir(folder);
         }
