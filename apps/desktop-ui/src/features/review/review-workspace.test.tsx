@@ -987,6 +987,29 @@ describe("Review thumbnails", () => {
     expect(document.querySelectorAll("[data-frame-item] img")).toHaveLength(2)
     expect(commandsSent(host, "pix_thumbnails")).toHaveLength(reads)
   })
+
+  it("reads the thumbnails under the chosen display stretch, Auto first", async () => {
+    await renderReview()
+    await chooseView("grid")
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").length).toBeGreaterThan(0))
+    expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "auto" } })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: "Linear" }))
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "mtf", shadows: 0, midtones: 0.5, highlights: 1 } }))
+  })
+
+  it("reads each frame's thumbnail under Strong after Auto, from that frame's own Auto result", async () => {
+    await renderReview()
+    await chooseView("grid")
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").length).toBeGreaterThan(0))
+    expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "auto" } })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: "Strong" }))
+    await waitFor(() => expect(commandsSent(host, "pix_thumbnails").at(-1)!.args).toMatchObject({ stretch: { kind: "mtf", shadows: 0.02, midtones: 0.05, highlights: 1 } }))
+    expect(commandsSent(host, "pix_start_measurement")).toHaveLength(0)
+  })
 })
 
 describe("Review plot threshold and measurement priority (PIX-FR-15, PIX-FR-01)", () => {

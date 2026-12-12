@@ -160,7 +160,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const name = (f: Frame) => f.display.name
 
   // Keyed on every frame, not the shown order: a new filter or sort keeps the thumbnails already read.
-  const thumbnails = useThumbnails(frameIds, view !== "table")
+  const thumbnails = useThumbnails(frameIds, plateView.stretch, view !== "table")
   const thumbOf = useMemo(() => {
     const thumbs = new Map<string, Thumbnail>()
     for (const entry of thumbnails.data ?? []) {
