@@ -42,8 +42,9 @@ pub struct ReconcileReport {
     pub healed: usize,
     /// Items that never started and stay `pending` for resume.
     pub left_for_resume: usize,
-    /// Ids of plans holding at least one item recovery marked interrupted.
-    /// Each needs the user to inspect the affected files before acting.
+    /// Ids of plans holding at least one item recovery marked interrupted, or
+    /// a divergence marker from a run that could not save an outcome. Each
+    /// needs the user to inspect the affected files before acting.
     pub ambiguous_plan_ids: Vec<String>,
 }
 
@@ -143,6 +144,13 @@ pub async fn reconcile_crashed_plans(
     {
         report.left_for_resume += usize::try_from(pending).unwrap_or(0);
         if interrupted > 0 {
+            report.ambiguous_plan_ids.push(plan_id);
+        }
+    }
+    // A run that lost an outcome it observed left a divergence marker (GF-15):
+    // its saved states may not match the disk, even with no item interrupted.
+    for plan_id in apply_repo::plans_with_divergence(pool, plan_ids).await? {
+        if !report.ambiguous_plan_ids.contains(&plan_id) {
             report.ambiguous_plan_ids.push(plan_id);
         }
     }

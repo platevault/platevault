@@ -1,5 +1,7 @@
 # Feature Specification: UI Audit & Revision
 
+> **Status: Superseded** by spec 031, then spec 032 (2026-12-11). See specs/032-design-v4-implementation/spec.md.
+
 **Feature Branch**: `030-ui-audit-revision`
 
 **Created**: 2026-05-26

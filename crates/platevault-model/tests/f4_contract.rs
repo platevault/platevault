@@ -15,15 +15,16 @@ use platevault_model::{
     Classification, ClosePolicy, ClosedSnapshot, CopyBasis, CorrectedField, DeclineOrigin,
     EntryEvidence, EntryInput, EntryKind, EntryName, EntryPlacement, EntrySource, Evaluation,
     ExclusionBasis, ExpectedTree, FileIdentity, ForeignItem, ForeignItemState, GroupKeywords,
-    GroupName, GroupOrigin, InclusionBasis, InputKind, InputRef, ManifestEntry, ManifestState,
-    MasterBasis, MasterEvidence, MasterOfferState, MoonAvoidanceCurve, NativePath,
-    ObservationFingerprint, OpticsSignature, OutputKind, OutputObservation, OutputOrigin,
-    OutputState, PathSensitivity, PendingChange, PinHealth, PinOrigin, PinState, PinTarget,
-    PinnedFile, PreviousItem, PreviousItemReason, PreviousItemReview, ProcessingMasterOffer,
-    ProjectBasis, ProjectCapture, ProjectDesired, ProjectGroup, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, ProjectOperationState, ProjectSessionMember, ProjectViewSettings,
-    RigVersion, RotatorPresence, SessionCalibration, SessionIntake, SessionPlacement,
-    SessionReadiness, SettledPin, ViewManifest, ViewMode, VolumeIdentity, WorkflowSettings,
+    GroupName, GroupOrigin, InclusionBasis, InputKind, InputRef, LifecycleTransition,
+    ManifestEntry, ManifestState, MasterBasis, MasterEvidence, MasterOfferState,
+    MoonAvoidanceCurve, NativePath, ObservationFingerprint, OpticsSignature, OutputKind,
+    OutputObservation, OutputOrigin, OutputState, PathSensitivity, PendingChange, PinHealth,
+    PinOrigin, PinState, PinTarget, PinnedFile, PreviousItem, PreviousItemReason,
+    PreviousItemReview, ProcessingMasterOffer, ProjectBasis, ProjectCapture, ProjectDesired,
+    ProjectGroup, ProjectLifecycle, ProjectOperation, ProjectOperationKind, ProjectOperationState,
+    ProjectSessionMember, ProjectViewSettings, RigVersion, RotatorPresence, SessionCalibration,
+    SessionIntake, SessionPlacement, SessionReadiness, SettledPin, TransitionRefusal,
+    TransitionTrigger, ViewManifest, ViewMode, VolumeIdentity, WorkflowSettings, WrapUpBlocker,
     WrapUpOutcome, WrapUpRecord, WrapUpStep,
 };
 use serde::de::DeserializeOwned;
@@ -349,6 +350,52 @@ fn the_provisional_close_rules_are_one_policy() {
     assert!(changed.allows(Closed, Open) && changed.allows(Archived, Open));
     assert!(changed.wrap_up_opens(2, false));
     assert!(!changed.allows(Open, Archived), "closing itself is settled");
+}
+
+/// J12 S1: every move from a state names what triggers it and, when it
+/// can't happen now, why, so a client never offers a forbidden edge and
+/// never shows a gated one without its reason.
+#[test]
+fn each_lifecycle_move_names_its_trigger_and_why_it_is_refused() {
+    use ProjectLifecycle::{Archived, Closed, Closing, Open};
+    let refusal = |moves: &[LifecycleTransition], to| {
+        let found = moves.iter().find(|edge| edge.to == to).unwrap();
+        (found.trigger, found.refusal.clone())
+    };
+    let open = Open.transitions(None, Some(WrapUpStep::Archive));
+    assert_eq!(open.len(), 3, "every other state once: {open:?}");
+    assert_eq!(refusal(&open, Closed), (Some(TransitionTrigger::CloseProject), None));
+    assert_eq!(refusal(&open, Closing), (Some(TransitionTrigger::CloseProject), None));
+    assert_eq!(refusal(&open, Archived), (None, Some(TransitionRefusal::Forbidden)));
+
+    let early = Open.transitions(None, Some(WrapUpStep::Trash));
+    assert_eq!(
+        refusal(&early, Closed).1,
+        Some(TransitionRefusal::StepOutstanding { step: WrapUpStep::Trash })
+    );
+    let pending = WrapUpBlocker::PendingChanges { count: 2 };
+    let blocked = Open.transitions(Some(&pending), Some(WrapUpStep::CleanUp));
+    assert_eq!(
+        refusal(&blocked, Closed).1,
+        Some(TransitionRefusal::WrapUpBlocked { blocker: pending }),
+        "the Wrap up blocker outranks the outstanding step"
+    );
+
+    let closing = Closing.transitions(Some(&WrapUpBlocker::NotOpen { lifecycle: Closing }), None);
+    assert_eq!(refusal(&closing, Archived), (Some(TransitionTrigger::ArchiveRun), None));
+    assert_eq!(refusal(&closing, Open), (None, Some(TransitionRefusal::Forbidden)));
+    let closed = Closed.transitions(Some(&WrapUpBlocker::NotOpen { lifecycle: Closed }), None);
+    assert_eq!(
+        refusal(&closed, Open),
+        (Some(TransitionTrigger::Reopen), Some(TransitionRefusal::ReopenOff))
+    );
+    assert!(Closed.transition(Open).unwrap_err().to_string().contains("closed"));
+    assert_eq!(
+        serde_json::to_value(&closed).unwrap()[0],
+        serde_json::json!({"from": "closed", "to": "open", "trigger": "reopen",
+            "refusal": {"kind": "reopen_off"}})
+    );
+    round_trip(&blocked);
 }
 
 // ── Settings ─────────────────────────────────────────────────────────────────

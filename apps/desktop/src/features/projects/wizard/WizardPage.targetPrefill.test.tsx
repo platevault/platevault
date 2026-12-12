@@ -57,6 +57,11 @@ vi.mock('@/bindings/index', async (importOriginal) => {
       ...original.commands,
       projectsList: mockListProjects,
       sessionsList: mockSessionsList,
+      // Spec 024 FR-006 probe: an empty project folder, so Create is enabled.
+      manifestDetectExisting: async () => ({
+        status: 'ok',
+        data: { files: [], skipped: [] },
+      }),
       targetGet: mockTargetGet,
     },
   };
@@ -233,6 +238,10 @@ describe('WizardPage consumes ?targetId= (#612)', () => {
     fireEvent.click(screen.getByText(/Next: review/i));
     await waitFor(() =>
       expect(screen.getByTestId('step-review')).toBeInTheDocument(),
+    );
+    // Spec 024 FR-006: Create stays disabled until the manifest probe answers.
+    await waitFor(() =>
+      expect(screen.getByTestId('wizard-create-btn')).toBeEnabled(),
     );
 
     await act(async () => {

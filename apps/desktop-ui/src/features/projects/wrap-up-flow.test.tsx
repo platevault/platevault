@@ -24,7 +24,7 @@ const record = (step: WrapUpStep, outcome: "finished" | "skipped" = "finished") 
 
 function statusAt(current: WrapUpStep, outcomes: Partial<Record<WrapUpStep, "finished" | "skipped">> = {}): WrapUpStatus {
   const records = ORDER.slice(0, ORDER.indexOf(current)).map((step) => record(step, outcomes[step] ?? "finished"))
-  return { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records, current }
+  return { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records, current, transitions: [] }
 }
 
 /** Each step's fields name the step; its confirm records it as the library would, Skipped when nothing is ticked. */

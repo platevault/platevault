@@ -1,5 +1,7 @@
 # Feature Specification: Inbox Mixed-Folder Split
 
+> **Status: Superseded** by spec 041, then spec 063 D-W33 (2026-12-11). See specs/041-inbox-plan-surface/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **⚠ SUPERSEDED (2026-06-23) by [Spec 041 — Inbox Plan Surface](../041-inbox-plan-surface/spec.md).**
 > The "detect mixed folder → warn → split into separate Inbox folders → only then move into Inventory"
 > flow specified here was never implemented as written (0/51 tasks). Spec 041 is its reassigned home:

@@ -48,17 +48,20 @@ export function row(target: TargetCandidate, over: Partial<TargetRow_Serialize> 
 
 export const BASIS: TargetsBasis_Serialize = { site: SITE, timeZone: "Europe/Amsterdam", night: NIGHT, nightStartUtc: NIGHT_START, nightEndUtc: NIGHT_END, criteria: CRITERIA, method: "skymath" }
 
+const BANDS: TargetsPage_Serialize["bands"] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
+
 export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPage_Serialize> = {}): TargetsPage_Serialize {
   return {
     basis: BASIS,
-    moon: { illumination: 0.42, phase: "waxing_crescent", riseUtc: "2026-10-29T12:10:00Z", setUtc: "2026-10-29T21:40:00Z" },
+    moon: { illumination: 0.42, phase: "waxing_crescent", ageDays: 6.8, riseUtc: "2026-10-29T12:10:00Z", setUtc: "2026-10-29T21:40:00Z" },
     darkness: DARKNESS,
     planningUnavailable: null,
     needsCatalogueOrPreset: false,
     total: rows.length,
     rows,
     rigs: [],
-    bands: ["L", "R", "G", "B", "Ha", "SII", "OIII"],
+    bands: BANDS,
+    bandSeparations: (over.bands ?? BANDS).map((band) => ({ band, requiredSeparationDeg: null })),
     storedCriteria: CRITERIA,
     ...over,
   }

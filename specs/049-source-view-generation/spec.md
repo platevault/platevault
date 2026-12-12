@@ -1,5 +1,7 @@
 # Feature Specification: Source View Generation
 
+> **Status: Superseded** by spec 063 FR-005/FR-034 and D-W100 (spec 066 View) (2026-12-11). See specs/066-view-selection/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 **Feature Branch**: `049-source-view-generation`
 
 **Created**: 2026-07-04
