@@ -47,9 +47,9 @@ first Apply builds the Project's View from the original sessions.
 
 ### S1 — Orientation walk launches automatically after setup {#S1}
 
-- **Do:** On the setup page, add `Empty/Captures` as the Captures location and leave Calibration unset. In the Scan section, leave Home's planning criteria as seeded and click **Start scan**. When indexing has finished, click **Open library**.
+- **Do:** On the setup page, add `Empty/Captures` as the Captures location and leave Calibration unset. In the Scan section, click **Start scan**. When indexing has finished, click **Open library**.
 - **Expect:** Setup closes and hands over to Home, and the orientation walk opens at its first stop without any further click. On the `desktop-ui` lane, setup's locations show a Windows Developer Mode row reading Off, with **Open Windows settings** and **Check again**, and the Scan section stays available; on the `desktop-ui-macos` lane it shows no such row.
-- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks nothing in setup. The Scan section shows the seeded criteria (30°, Astronomical, 60 min) before any edit, and Home plans under them with no step from the user.
+- **Expect (negative):** Neither setup nor the walk creates a demo, sample or placeholder session, Project or Target record anywhere. The walk is only an overlay on an empty, real library. Developer Mode being off blocks nothing in setup. The Scan section shows no planning criterion, and Home plans under the seeded library criteria (30°, Astronomical, 60 min) with no step from the user (LIB-AC-47, D-W175).
 - **Trace:** LIB-FR-01 (primary), LIB-FR-03, LIB-FR-10, LIB-FR-27, LIB-FR-31 · LIB-AC-35 · PLAN-FR-11 (`specs/072-observing-plans/spec.md:142`; `crates/platevault-model/src/plan_criteria.rs:55-58`; `crates/platevault-core/tests/home_criteria.rs:33-46` (a new catalog reads the seed at revision 1); `apps/desktop-ui/src/features/settings/setup-pages.tsx:134-142,239` (Setup reads the stored criteria and renders them in the Scan section)) · PRJ-FR-17, PREP-FR-15 · D-W89, D-W117, D-W170, D-W172 · product decision 2026-07-18 (spec 056 FR-001) · prototype src/features/t1/setup/setup-pages.tsx · HARNESS-V5-FEEDBACK-R1.md §Round 7 P-PREP3 ("Windows prerequisite": checked in setup)
 
 ### S2 — Complete the walk end to end {#S2}
@@ -61,18 +61,18 @@ first Apply builds the Project's View from the original sessions.
 
 ### S3 — Skip the walk instead of finishing it {#S3}
 
-- **Do:** From a fresh, not-yet-oriented install, add `Empty/Captures`, set Home's planning criteria, click **Start scan**, and click **Open library** when indexing has finished. Click Skip on any stop of the walk. On a second fresh install, do the same and press Escape on any stop of the walk.
+- **Do:** From a fresh, not-yet-oriented install, add `Empty/Captures`, click **Start scan**, and click **Open library** when indexing has finished. Click Skip on any stop of the walk. On a second fresh install, do the same and press Escape on any stop of the walk.
 - **Expect:** Open library closes setup and hands over to Home, and the walk opens at its first stop without any further click. Skip and Escape each close the walk immediately from whichever stop it was on.
 - **Expect:** Skipping is recorded as equivalent to finishing for "never auto-runs twice" (S4). Skip and finish are the two terminal outcomes of the same one-time walk.
 - **Expect (negative):** Skip and Escape add no scan and change no planning criterion after Open library.
 - **Trace:** LIB-FR-01, LIB-FR-27, LIB-FR-31 · LIB-AC-01, LIB-AC-35 · D-W117, D-W170, D-W172
 
-### S3a — Invalid criteria block Open library {#S3a}
+### S3a — Open library needs no criteria {#S3a}
 
-- **Do:** On a fresh install, add `Empty/Captures` and clear a saved planning criterion, then click **Open library**. Restore a valid value.
-- **Expect:** Setup stays open. Each invalid field turns invalid (red outline, `aria-invalid`) and the first is focused. No blocked-scan sentence appears.
-- **Expect (negative):** Nothing is saved, no scan starts and setup is not left.
-- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W170
+- **Do:** On a fresh install, add `Empty/Captures`, do not click **Start scan**, and click **Open library**.
+- **Expect:** Setup closes and hands over to Home. The Scan section showed no planning criterion, so no field blocked the exit.
+- **Expect (negative):** No field turns invalid and no blocked sentence appears. Home plans under the seeded library criteria.
+- **Trace:** LIB-FR-31 · LIB-AC-47 · D-W175
 
 ### S4 — The walk never auto-runs a second time {#S4}
 

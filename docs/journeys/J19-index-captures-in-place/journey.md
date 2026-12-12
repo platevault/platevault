@@ -268,7 +268,7 @@ opens on Home, the control-panel dashboard. Done means:
   At S6a, clicking NGC 7000's search result would open it, because a click on a result adds it or opens it and no result row has an Add button.
   Evidence: HARNESS-V5-FEEDBACK-R1.md §Round 11 (OWNER, 2026-10-23) and §Round 6 "Clicking a result" on ui-harness-v5 @ 5dc245244; D-W142, D-W144, D-W152, FR-032 · by: SpecAmend (intent-gated)
 - **Δ10** 2026-10-29 · S5, S6a · behavior-change
-  Superseded by D-W175: setup asks for no planning criteria. The library criteria are seeded, and S6a computes under them.
+  Superseded by D-W175: setup asks for no planning criteria. The library criteria are seeded, and S6a still has no site, so it computes no window, altitude or Img time (PLAN-AC-12).
   Evidence: D-W170, LIB-FR-31, LIB-AC-47, PLAN-FR-11 · owner's answer, 2026-10-29, astro-plan-0v2o0.4 · by: Amend5Fix (intent-gated)
 - **Δ11** 2026-12-09 · S1, S4, S5 · behavior-change
   First-run setup is one page at `/setup` with no step header: language, locations, then Scan. Welcome lists nothing PlateVault does or never does, and no step is called Index; **Start indexing** reads **Start scan**. `/setup/locations` and `/setup/index` redirect to `/setup`.
