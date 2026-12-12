@@ -437,7 +437,7 @@ fn subject_windows(
                 criteria: query.criteria,
                 moon_curves: Some(RigSelection::Project { project_id: query.project_id }),
             };
-            planning::compute_windows_under(target, site, &query, curves).map(|(set, _)| set)
+            planning::compute_windows_under(target, site, &query, curves).map(|(set, ..)| set)
         })
         .collect()
 }

@@ -1564,3 +1564,62 @@ async fn calendar_export_states_the_band_curve_it_planned_under() {
     }
     assert!(found, "a night must have Andromeda only while the Moon is up");
 }
+
+/// J29 S2, PLAN-FR-02: the Planned view's review gives each Planned Target
+/// every Filters strip band's own windows and clear minutes per planned
+/// night, each under its own Moon-avoidance curve. Raising OIII's curve
+/// from 60° to 90° at full Moon changes OIII's windows and leaves R, G, B
+/// and Ha's unchanged.
+#[tokio::test]
+async fn plan_review_gives_each_band_its_own_windows_per_night() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let target = mine(&library, "NGC 7000", Some((314.75, 44.53))).await.candidate.id;
+    let night = date!(2026 - 10 - 25);
+    library.catalog().set_night_planned(target, night, true, 0).await.unwrap();
+    let query = PlanCalendarQuery {
+        site_id: backyard,
+        first_night: night,
+        nights: 1,
+        criteria: PlanCriteria { min_altitude_deg: 25.0, ..criteria(MoonCriterion::None) },
+        moon_curves: Some(RigSelection::None),
+    };
+    let save_oiii = |distance_deg: f64| {
+        let library = library.clone();
+        async move {
+            let record = library.workflow_settings().await.unwrap();
+            let mut settings = record.settings;
+            let curve = MoonAvoidanceCurve { distance_deg, width_days: 7.0 };
+            settings.moon_avoidance.set(Band::Oiii, curve);
+            library.save_workflow_settings(record.revision, &settings).await.unwrap();
+        }
+    };
+    save_oiii(60.0).await;
+    let before = library.review_plan_calendar_export(&query).await.unwrap();
+    save_oiii(90.0).await;
+    let after = library.review_plan_calendar_export(&query).await.unwrap();
+
+    let bands = |review: &PlanCalendarReview| -> Vec<BandNight> {
+        assert_eq!(review.bands.len(), 1, "one Planned Target with windows");
+        assert_eq!(review.bands[0].target_id, target);
+        review.bands[0].nights.clone()
+    };
+    let (before, after) = (bands(&before), bands(&after));
+    assert_eq!(before.len(), 7, "one row per Filters strip band on the planned night");
+    for row in &before {
+        assert_eq!(row.night, night);
+        let minutes: u32 = row.windows.iter().map(|window| window.duration_minutes).sum();
+        assert_eq!(row.clear_minutes, minutes, "{:?}", row.band);
+    }
+    let pick =
+        |rows: &[BandNight], band: Band| rows.iter().find(|row| row.band == band).cloned().unwrap();
+    assert!(pick(&before, Band::Oiii).clear_minutes > 0, "OIII is clear under 60°");
+    assert!(
+        pick(&after, Band::Oiii).clear_minutes < pick(&before, Band::Oiii).clear_minutes,
+        "raising OIII's curve to 90° costs it time"
+    );
+    for band in [Band::R, Band::G, Band::B, Band::Ha] {
+        assert_eq!(pick(&before, band), pick(&after, band), "{band:?} is unchanged by OIII");
+    }
+}

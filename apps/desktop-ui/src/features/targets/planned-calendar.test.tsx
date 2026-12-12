@@ -39,6 +39,15 @@ const REVIEW = {
   suggestedFileName: "p.ics",
   nights: NIGHTS.map((night) => ({ night, darkness: dark(night) })),
   moonSeparations: [{ key: M31[0]!.key, moonSeparationDeg: 48.6 }],
+  bands: [
+    {
+      targetId: "t-m31",
+      nights: [
+        { night: "2026-10-29", band: "OIII", moon: {}, windows: [window("t-m31", "2026-10-29", "2026-10-29T20:00:00Z", "2026-10-29T23:00:00Z")], clearMinutes: 180 },
+        { night: "2026-10-29", band: "Ha", moon: {}, windows: [], clearMinutes: 0 },
+      ],
+    },
+  ],
 } as unknown as PlanCalendarReview_Serialize
 
 function renderCalendar() {
@@ -83,6 +92,18 @@ describe("PlannedCalendar", () => {
     expect(colour(m33!)).not.toBe(colour(m31!))
     // The name sits beside the colour: colour is never the only cue.
     expect(m31!.querySelector("[data-week-colour]")!.nextElementSibling).toHaveTextContent("M 31")
+  })
+
+  it("lists each filter's own windows and imaging time under the Target's line, and the night's imaging time", () => {
+    renderCalendar()
+    const [m31, m33] = lines("2026-10-29")
+    const rows = [...m31!.querySelectorAll<HTMLElement>("[data-week-row]")].map((row) => row.textContent)
+    expect(rows).toEqual(["OIII 21:00-00:00 CET · 3h", "Ha No window"])
+    expect(m33!.querySelectorAll("[data-week-row]")).toHaveLength(0)
+    // Two 2-hour windows that night; an empty night shows no total.
+    expect(column("2026-10-29").querySelector("[data-week-total]")).toHaveTextContent("Imaging 4h")
+    expect(column("2026-10-30").querySelector("[data-week-total]")).toBeNull()
+    expect(lines("2026-10-31")[0]!.querySelectorAll("[data-week-row]")).toHaveLength(0)
   })
 
   it("places each window's bar inside its night's dark period", () => {

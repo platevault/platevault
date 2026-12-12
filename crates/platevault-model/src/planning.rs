@@ -1048,6 +1048,33 @@ pub struct NightMoonLimit {
     pub moon: MoonCriterion,
 }
 
+/// One band's windows on one night (PLAN-FR-02): the windows its saved
+/// Moon-avoidance curve leaves at that night's Moon age, whatever any other
+/// band's curve asks, and their total minutes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct BandNight {
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "iso_date")]
+    pub night: Date,
+    pub band: crate::Band,
+    pub moon: MoonCriterion,
+    /// In time order.
+    pub windows: Vec<ObservingWindow>,
+    pub clear_minutes: u32,
+}
+
+/// A Planned Target's [`BandNight`]s, one per Filters strip band per planned
+/// night, in night then strip order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlannedBands {
+    pub target_id: Uuid,
+    pub nights: Vec<BandNight>,
+}
+
 /// A read-only export review; export repeats the request with its digest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1118,6 +1145,10 @@ pub struct PlanCalendarReview {
     pub nights: Vec<PlanNight>,
     /// Each window's separation from the Moon at its midpoint, by key.
     pub moon_separations: Vec<WindowMoonSeparation>,
+    /// Each Planned Target's per-band windows on the nights whose plan holds
+    /// it, with `moonCurves`; none without. In `planned` order.
+    #[serde(default)]
+    pub bands: Vec<PlannedBands>,
 }
 
 /// One night of a [`PlanCalendarReview`]'s range.
