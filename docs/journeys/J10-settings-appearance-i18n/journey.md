@@ -38,6 +38,9 @@ trace:
   - PR #1692 (calibration matching settings actually drive matching)
 ---
 
+> **Deprecated.** J40 (appearance and language) and J41 (library and Project conventions) replace this journey. Do not validate J10 or file new beads against it.
+
+
 ## Goal
 The user configures the app's look, per-library behavior defaults, and
 observing-planner tunables from one place, and can trust that every setting
