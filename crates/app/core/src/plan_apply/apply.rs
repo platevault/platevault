@@ -282,37 +282,37 @@ pub(super) async fn restore_unexecuted_retries(
     run_id: &str,
     retry_queue: &RetryQueue,
 ) {
-    for item_id in retry_queue.take_orphaned() {
-        restore_unexecuted_retry(pool, plan_id, run_id, &item_id).await;
+    for (item_id, queued_event) in retry_queue.take_orphaned_queued() {
+        restore_unexecuted_retry(pool, plan_id, run_id, &item_id, queued_event.as_deref()).await;
     }
 }
 
 /// Close a queued retry that never ran. The row is still `failed` (the
 /// executor claims a retry only when it runs it), so only its event trail
 /// changes: a new `failed` event ends the `retry_queued` one, and is the
-/// failure a later Retry observes (astro_plan-x21gg B4).
+/// failure a later Retry observes (astro_plan-x21gg B4). The write is a
+/// compare-and-set on the queued event: a row a Skip or an attempt already
+/// took gets no event (review 2119-6 #2).
 pub(super) async fn restore_unexecuted_retry(
     pool: &SqlitePool,
     plan_id: &str,
     run_id: &str,
     item_id: &str,
+    queued_event: Option<&str>,
 ) {
-    if let Err(e) = apply_repo::append_event(
+    if let Err(e) = apply_repo::close_queued_retry(
         pool,
-        &new_id(),
         run_id,
         plan_id,
-        Some(item_id),
-        "retry_queued",
-        "failed",
+        item_id,
+        queued_event,
         &Timestamp::now_iso(),
-        Some(&apply_repo::EventFailure {
+        &apply_repo::EventFailure {
             code: RETRY_NOT_EXECUTED_REASON,
             message: "the run stopped before this retry was executed; \
                       the item was not retried and remains retryable",
             recoverable: true,
-        }),
-        None,
+        },
     )
     .await
     {

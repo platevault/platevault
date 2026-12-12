@@ -29,7 +29,7 @@
 //! forward loop + per-item gate pipeline; `dispatch` is the pure
 //! action→filesystem-op dispatch.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use camino::Utf8PathBuf;
@@ -169,6 +169,9 @@ pub enum ItemStart {
     /// The claim limit is reached even after a flush: the item must not run
     /// and the run pauses with [`CLAIM_WINDOW_FULL`].
     WindowFull,
+    /// A queued retry the run no longer owns (a Skip or an earlier attempt
+    /// took it): the entry is dropped, nothing runs, nothing is recorded.
+    Dropped,
 }
 
 /// Pause reason when [`ExecutorCallbacks::on_item_start`] found every claim
@@ -195,6 +198,20 @@ pub trait ExecutorCallbacks: Send + Sync {
         &self,
         item_id: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>;
+
+    /// Called instead of [`ExecutorCallbacks::on_item_start`] for a drained
+    /// retry, with the queued event its entry was pushed under. The caller
+    /// claims it only while that event is still current, and answers
+    /// [`ItemStart::Dropped`] otherwise. Defaults to `on_item_start`.
+    fn on_retry_start<'a>(
+        &'a self,
+        item_id: &'a str,
+        queued_event: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + 'a>>
+    {
+        let _ = queued_event;
+        self.on_item_start(item_id)
+    }
 
     /// Called when an item resolves (succeeded, failed, skipped, stale).
     fn on_item_progress(
@@ -462,7 +479,13 @@ impl SkipSet {
     }
 }
 
-/// A shared retry queue: item ids to re-attempt (per-item retry, US4).
+/// A queued retry: the item id and the queued event it was pushed under
+/// (`None` for an entry with no durable event).
+pub type QueuedRetry = (String, Option<String>);
+
+/// A shared retry queue: item ids to re-attempt (per-item retry, US4), each
+/// with the queued event it was pushed under. The queue is advisory: the
+/// drain claims an entry only while that event is still current.
 ///
 /// Access is synchronous for the same reason as [`SkipSet`]: the critical
 /// section is a single `HashSet` operation, never held across an `.await`.
@@ -484,11 +507,11 @@ pub struct RetryQueue {
 #[derive(Debug)]
 struct RetryQueueInner {
     /// `None` once closed.
-    queue: Option<HashSet<String>>,
+    queue: Option<HashMap<String, Option<String>>>,
     /// Ids that were accepted while open but closed before any drain reached
     /// them. Their database row is already `applying` (flipped by the caller
     /// before the enqueue), so whoever closed the queue owns restoring them.
-    orphaned: Vec<String>,
+    orphaned: Vec<QueuedRetry>,
 }
 
 impl RetryQueue {
@@ -496,7 +519,7 @@ impl RetryQueue {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(RetryQueueInner {
-                queue: Some(HashSet::new()),
+                queue: Some(HashMap::new()),
                 orphaned: Vec::new(),
             })),
         }
@@ -510,10 +533,24 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn push(&self, item_id: &str) -> bool {
+        self.push_entry(item_id, None)
+    }
+
+    /// [`RetryQueue::push`], bound to the `retry_queued` event the caller
+    /// committed: the drain claims the entry only while that event is current.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn push_queued(&self, item_id: &str, queued_event: &str) -> bool {
+        self.push_entry(item_id, Some(queued_event))
+    }
+
+    fn push_entry(&self, item_id: &str, queued_event: Option<&str>) -> bool {
         let mut guard = self.inner.lock().expect("retry-queue mutex poisoned");
         match guard.queue.as_mut() {
-            Some(set) => {
-                set.insert(item_id.to_owned());
+            Some(map) => {
+                map.insert(item_id.to_owned(), queued_event.map(str::to_owned));
                 true
             }
             None => false,
@@ -531,7 +568,7 @@ impl RetryQueue {
             .expect("retry-queue mutex poisoned")
             .queue
             .as_mut()
-            .is_some_and(|set| set.remove(item_id))
+            .is_some_and(|map| map.remove(item_id).is_some())
     }
 
     /// Remove and return every queued item id (order unspecified).
@@ -545,12 +582,21 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn drain_all(&self) -> Vec<String> {
+        self.drain_queued().into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// [`RetryQueue::drain_all`] with each entry's queued event.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn drain_queued(&self) -> Vec<QueuedRetry> {
         self.inner
             .lock()
             .expect("retry-queue mutex poisoned")
             .queue
             .as_mut()
-            .map(|set| set.drain().collect())
+            .map(|map| map.drain().collect())
             .unwrap_or_default()
     }
 
@@ -568,7 +614,7 @@ impl RetryQueue {
     pub fn close_if_empty(&self) -> bool {
         let mut guard = self.inner.lock().expect("retry-queue mutex poisoned");
         match guard.queue.as_ref() {
-            Some(set) if !set.is_empty() => false,
+            Some(map) if !map.is_empty() => false,
             _ => {
                 guard.queue = None;
                 true
@@ -587,8 +633,8 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     pub fn close(&self) {
         let mut guard = self.inner.lock().expect("retry-queue mutex poisoned");
-        if let Some(set) = guard.queue.take() {
-            guard.orphaned.extend(set);
+        if let Some(map) = guard.queue.take() {
+            guard.orphaned.extend(map);
         }
     }
 
@@ -602,7 +648,15 @@ impl RetryQueue {
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     pub fn orphan<I: IntoIterator<Item = String>>(&self, item_ids: I) {
-        self.inner.lock().expect("retry-queue mutex poisoned").orphaned.extend(item_ids);
+        self.orphan_queued(item_ids.into_iter().map(|id| (id, None)));
+    }
+
+    /// [`RetryQueue::orphan`] for drained entries, keeping their queued event.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    pub fn orphan_queued<I: IntoIterator<Item = QueuedRetry>>(&self, entries: I) {
+        self.inner.lock().expect("retry-queue mutex poisoned").orphaned.extend(entries);
     }
 
     /// Take the ids accepted but never executed, so their `applying` database
@@ -613,6 +667,15 @@ impl RetryQueue {
     /// Panics if the internal mutex is poisoned.
     #[must_use]
     pub fn take_orphaned(&self) -> Vec<String> {
+        self.take_orphaned_queued().into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// [`RetryQueue::take_orphaned`] with each entry's queued event.
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn take_orphaned_queued(&self) -> Vec<QueuedRetry> {
         std::mem::take(&mut self.inner.lock().expect("retry-queue mutex poisoned").orphaned)
     }
 }

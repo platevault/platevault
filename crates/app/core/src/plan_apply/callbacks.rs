@@ -506,7 +506,44 @@ impl ExecutorCallbacks for PlanApplyCallbacks {
                 apply_repo::ItemStart::Missed(state) => {
                     Err(format!("item start not journaled: row reads '{state}', not 'pending'"))
                 }
+                apply_repo::ItemStart::Dropped => Ok(fs_executor::ItemStart::Dropped),
             }
+        })
+    }
+
+    fn on_retry_start<'a>(
+        &'a self,
+        item_id: &'a str,
+        queued_event: Option<&'a str>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<fs_executor::ItemStart, String>> + Send + 'a>,
+    > {
+        // An entry with no queued event (none is pushed in production) keeps
+        // the item-id claim.
+        let Some(queued_event) = queued_event else { return self.on_item_start(item_id) };
+        // The drain claims a queued retry only while its queued event is the
+        // row's latest and the row reads `failed`; anything else is dropped
+        // with no write (astro_plan-x21gg review 2119-6 #2).
+        Box::pin(async move {
+            #[cfg(test)]
+            if FlushFaults::take(&self.faults.item_starts) {
+                return Err("injected item start failure".to_owned());
+            }
+            if self.diverged.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(fs_executor::ItemStart::WindowFull);
+            }
+            let claim = || {
+                apply_repo::retry_start_applying(&self.pool, &self.plan_id, item_id, queued_event)
+            };
+            let mut start = claim().await.map_err(|e| e.to_string())?;
+            if start == apply_repo::ItemStart::WindowFull && self.flush().await.is_ok() {
+                start = claim().await.map_err(|e| e.to_string())?;
+            }
+            Ok(match start {
+                apply_repo::ItemStart::Started => fs_executor::ItemStart::Started,
+                apply_repo::ItemStart::WindowFull => fs_executor::ItemStart::WindowFull,
+                _ => fs_executor::ItemStart::Dropped,
+            })
         })
     }
 

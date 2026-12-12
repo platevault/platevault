@@ -526,9 +526,9 @@ pub async fn resume_plan(
     // The queue is a cache of the persisted queued retries: re-queue the ones
     // the paused (or crashed) run never claimed, so none is lost with the old
     // run's memory (astro_plan-x21gg review 2119-4 #3).
-    for queued in apply_repo::list_queued_retries(pool, plan_id).await.map_err(db_err)? {
+    for (item, queued) in apply_repo::list_queued_retries(pool, plan_id).await.map_err(db_err)? {
         // A fresh queue is open, so the push cannot be refused.
-        let _ = retry_queue.push(&queued);
+        let _ = retry_queue.push_queued(&item, &queued);
     }
     let run_guard = check_overlap_and_register(
         plan_id,
@@ -677,22 +677,29 @@ pub async fn skip_plan_item(
     // dropped so the drain never runs it; a drain that took the id already
     // finds the row `skipped` at its start journal and does not run it either.
     // A drain that claimed the retry first leaves the row `applying`, and the
-    // Skip is refused.
-    if item.retry_queued() {
+    // Skip is refused. The write matches the exact queued event read above,
+    // so a Skip held across the drain's claim, a failure and a newer Retry is
+    // refused too, and that newer retry stays queued (review 2119-6 #1).
+    if let (true, Some(queued_event)) = (item.retry_queued(), item.event_id.as_deref()) {
         #[cfg(test)]
         super::reconcile::test_hook::hold(
             plan_id,
             super::reconcile::test_hook::Stage::SkipReserved,
         )
         .await;
-        match apply_repo::skip_queued_retry(pool, &run_id, plan_id, item_id, || skip_set.is_open())
-            .await
+        match apply_repo::skip_queued_retry(pool, &run_id, plan_id, item_id, queued_event, || {
+            skip_set.is_open()
+        })
+        .await
         {
             Ok(apply_repo::SkipWrite::Skipped) => {
                 let _ = retry_queue.take(item_id);
             }
             Ok(apply_repo::SkipWrite::NotEligible) => {
-                return Err(skip_lost(item_id, "the retry has already started"));
+                return Err(skip_lost(
+                    item_id,
+                    "the queued retry it read has already started or been replaced",
+                ));
             }
             Ok(apply_repo::SkipWrite::Stale) => {
                 return Err(skip_lost(item_id, "the run stopped before the skip was recorded"));
@@ -872,10 +879,11 @@ pub async fn retry_plan_item(
     // `failed`; the executor claims it when it runs the retry, under the same
     // claim limit as every item (astro_plan-x21gg B4, B5).
     let at = domain_core::ids::Timestamp::now_iso();
-    if !apply_repo::queue_retry(pool, &run_id, plan_id, item_id, observed.as_deref(), &at)
-        .await
-        .map_err(db_err)?
-    {
+    let Some(queued_event) =
+        apply_repo::queue_retry(pool, &run_id, plan_id, item_id, observed.as_deref(), &at)
+            .await
+            .map_err(db_err)?
+    else {
         return Err(ContractError::new(
             ErrorCode::PlanInvalidState,
             format!(
@@ -884,7 +892,7 @@ pub async fn retry_plan_item(
             ErrorSeverity::Blocking,
             false,
         ));
-    }
+    };
 
     // Enqueue for re-execution, and REFUSE unless the queue accepts it.
     //
@@ -906,12 +914,17 @@ pub async fn retry_plan_item(
     // The row is still `failed`; the queued retry is closed so it stays
     // retryable and honest about not having run.
     let enqueued = {
+        #[cfg(test)]
+        super::reconcile::test_hook::hold(plan_id, super::reconcile::test_hook::Stage::RetryQueued)
+            .await;
         let registry = active_runs();
         // A new attempt: the item may be skipped again until the executor
         // reaches it (R4, starts are tracked per attempt).
         let queued = registry.get(plan_id).is_some_and(|run| {
             run.skip_set.rearm(item_id);
-            run.retry_queue.push(item_id)
+            // Bound to its event: a push that lands after a Skip took this
+            // retry is dropped by the drain's claim (review 2119-6 #2).
+            run.retry_queue.push_queued(item_id, &queued_event)
         });
         drop(registry);
         queued
@@ -919,7 +932,14 @@ pub async fn retry_plan_item(
 
     if !enqueued {
         // Close the queued retry, so the item's failure can be retried again.
-        super::apply::restore_unexecuted_retry(pool, plan_id, &run_id, item_id).await;
+        super::apply::restore_unexecuted_retry(
+            pool,
+            plan_id,
+            &run_id,
+            item_id,
+            Some(&queued_event),
+        )
+        .await;
         return Err(ContractError::new(
             ErrorCode::RunNotFound,
             format!(

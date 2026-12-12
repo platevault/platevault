@@ -185,6 +185,9 @@ pub(super) mod test_hook {
         RetryChecked,
         /// `retry_plan_item`: item read `failed`, retry UPDATE not yet run.
         RetryRead,
+        /// `retry_plan_item`: the `retry_queued` event committed, the id not
+        /// yet pushed to the in-memory queue.
+        RetryQueued,
     }
 
     type Key = (String, Stage);

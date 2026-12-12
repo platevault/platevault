@@ -943,12 +943,14 @@ async fn losing_the_retry_race_restores_the_item_to_failed_and_retryable() {
         "2026-12-11T00:00:00Z"
     )
     .await
-    .unwrap());
+    .unwrap()
+    .is_some());
     super::apply::restore_unexecuted_retry(
         db.pool(),
         "p-retry-race",
         "run-race",
         "p-retry-race-item-0",
+        None,
     )
     .await;
 
@@ -1020,7 +1022,8 @@ async fn an_accepted_but_unexecuted_retry_is_restored_to_failed_not_cancelled() 
         "2026-12-11T00:00:00Z"
     )
     .await
-    .unwrap());
+    .unwrap()
+    .is_some());
 
     super::apply::restore_unexecuted_retries(db.pool(), "p-orphan", "run-orphan", &retry_queue)
         .await;
@@ -5104,5 +5107,130 @@ async fn retry_refuses_a_failed_row_whose_latest_event_is_no_failure() {
         assert!(!run_retry_queue(plan_id).take(item), "{item}: nothing queued");
         assert_ne!(latest_event_state(&db, plan_id, item).await.as_deref(), Some("retry_queued"));
     }
+    active_runs().remove(plan_id);
+}
+
+// ── x21gg review 2119-6: bind Skip, drain and close to the queued event ─────
+
+/// Review 2119-6 #1: a Skip held after it read retry A. The drain claims A,
+/// A fails, and Retry queues B. The Skip must be refused: the event it read is
+/// gone. B stays queued and no count moves to skipped.
+#[tokio::test]
+async fn a_delayed_skip_of_retry_a_never_cancels_retry_b() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r6-b1";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("retry A is queued");
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::SkipReserved);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let skip = tokio::spawn(async move { skip_plan_item(&pool, "p-r6-b1", &id).await });
+    hold.wait_held().await;
+
+    // The drain claims A, and A fails again.
+    assert!(run_retry_queue(plan_id).take(&item));
+    let callbacks = PlanApplyCallbacks::new(
+        db.pool().clone(),
+        bus,
+        plan_id.to_owned(),
+        format!("run-{plan_id}"),
+        None,
+    );
+    assert_eq!(callbacks.on_item_start(&item).await, Ok(fs_executor::ItemStart::Started));
+    callbacks
+        .on_item_progress(ItemProgressEvent::terminal(
+            item.clone(),
+            "applying",
+            "failed",
+            Some(PlanItemFailure {
+                code: FailureCode::PermissionDenied,
+                message: "denied".into(),
+                recoverable: true,
+            }),
+            None,
+        ))
+        .await;
+    callbacks.flush().await.unwrap();
+    // Retry queues B.
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("retry B is queued");
+    let before = plan_counters(&db, plan_id).await;
+    hold.release();
+
+    let err = skip.await.unwrap().expect_err("the Skip read A, which the drain claimed");
+    assert_eq!(err.code, ErrorCode::PlanInvalidState);
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "failed");
+    assert_eq!(latest_event_state(&db, plan_id, &item).await.as_deref(), Some("retry_queued"));
+    assert_eq!(plan_counters(&db, plan_id).await, before, "no count moves to skipped");
+    assert_eq!(skip_events(&db, &item).await, 0);
+    assert!(run_retry_queue(plan_id).take(&item), "B stays queued");
+    active_runs().remove(plan_id);
+}
+
+/// Review 2119-6 #2: Retry commits its event, Skip commits, then Retry
+/// pushes the id late. The late entry must never run, and closing the run
+/// must not write a `failed` event on the skipped row.
+#[tokio::test]
+async fn a_late_retry_push_after_skip_never_runs_or_writes() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-r6-b2";
+    applying_plan(&db, plan_id, 2).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::RetryQueued);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let retry = tokio::spawn(async move { retry_plan_item(&pool, "p-r6-b2", &id).await });
+    hold.wait_held().await;
+    skip_plan_item(db.pool(), plan_id, &item).await.expect("Skip wins the unstarted retry");
+    hold.release();
+    let _ = retry.await.unwrap();
+    let skipped = plan_counters(&db, plan_id).await;
+    assert_eq!(skipped, (0, 0, 1, 1));
+
+    // The drain takes the late entry: its claim misses, so nothing runs.
+    let queue = run_retry_queue(plan_id);
+    let drained = queue.drain_queued();
+    assert_eq!(drained.len(), 1, "the late push landed in memory");
+    let (id, queued) = &drained[0];
+    let callbacks =
+        PlanApplyCallbacks::new(db.pool().clone(), bus, plan_id.to_owned(), "run-x".into(), None);
+    assert_eq!(
+        callbacks.on_retry_start(id, queued.as_deref()).await,
+        Ok(fs_executor::ItemStart::Dropped),
+        "a skipped row's retry is dropped, never started"
+    );
+    callbacks.flush().await.unwrap();
+
+    // Close the run over the late entry too.
+    queue.orphan_queued(drained);
+    queue.close();
+    let run_id = active_runs().get(plan_id).unwrap().run_id.clone();
+    super::apply::restore_unexecuted_retries(db.pool(), plan_id, &run_id, &queue).await;
+
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "skipped");
+    assert_eq!(latest_event_state(&db, plan_id, &item).await.as_deref(), Some("skipped"));
+    assert_eq!(plan_counters(&db, plan_id).await, skipped);
+    active_runs().remove(plan_id);
+}
+
+/// Review 2119-6 #2, close path alone: the old id-only queue entry of a
+/// skipped row is closed without any event.
+#[tokio::test]
+async fn closing_a_run_never_writes_failed_on_a_skipped_row() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-r6-b2c";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    fail_with_event(&db, plan_id, &item).await;
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("the Retry is queued");
+    skip_plan_item(db.pool(), plan_id, &item).await.expect("Skip wins");
+    let queue = RetryQueue::new();
+    assert!(queue.push(&item));
+    queue.close();
+    super::apply::restore_unexecuted_retries(db.pool(), plan_id, &format!("run-{plan_id}"), &queue)
+        .await;
+    assert_eq!(latest_event_state(&db, plan_id, &item).await.as_deref(), Some("skipped"));
     active_runs().remove(plan_id);
 }
