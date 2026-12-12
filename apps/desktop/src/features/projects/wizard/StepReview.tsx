@@ -15,7 +15,7 @@
  */
 
 import { m } from '@/lib/i18n';
-import { Pill, Box } from '@/ui';
+import { Pill, Box, Btn } from '@/ui';
 
 export interface StepReviewState {
   name: string;
@@ -28,11 +28,34 @@ export interface StepReviewState {
   viewStrategy: string;
 }
 
-export interface StepReviewProps {
-  wizardState: StepReviewState;
+/**
+ * Spec 024 FR-006: `notes/manifest-*.md` files already in the project folder,
+ * and the user's answer on how to treat them.
+ */
+export interface StepReviewExistingManifests {
+  files: string[];
+  /**
+   * Display names of matching files that have no exact text name; never used
+   * as a key or identity.
+   */
+  skipped: string[];
+  /** Set when the folder could not be checked; Create stays blocked. */
+  error: string | null;
+  onRetry: () => void;
+  kept: boolean;
+  onKeep: () => void;
+  onInspect: () => void;
 }
 
-export function StepReview({ wizardState }: StepReviewProps) {
+export interface StepReviewProps {
+  wizardState: StepReviewState;
+  existingManifests?: StepReviewExistingManifests;
+}
+
+export function StepReview({
+  wizardState,
+  existingManifests,
+}: StepReviewProps) {
   const {
     name,
     path,
@@ -45,7 +68,7 @@ export function StepReview({ wizardState }: StepReviewProps) {
   } = wizardState;
 
   return (
-    <div className="pv-wizard-review">
+    <div className="pv-wizard-review" data-testid="step-review">
       {/* ── Green success banner ── */}
       <div className="pv-wizard-review__banner">
         <div className="pv-wizard-review__banner-row">
@@ -56,6 +79,68 @@ export function StepReview({ wizardState }: StepReviewProps) {
           </div>
         </div>
       </div>
+
+      {existingManifests?.error != null && (
+        <div role="alert" data-testid="wizard-manifests-error">
+          <Box title={m.projects_wizard_existing_manifests_error_title()}>
+            <p>{existingManifests.error}</p>
+            <Btn
+              size="sm"
+              onClick={existingManifests.onRetry}
+              data-testid="wizard-manifests-retry"
+            >
+              {m.settings_advanced_updates_check_retry()}
+            </Btn>
+          </Box>
+        </div>
+      )}
+
+      {existingManifests &&
+        existingManifests.files.length + existingManifests.skipped.length >
+          0 && (
+          <div data-testid="wizard-existing-manifests">
+            <Box title={m.projects_wizard_existing_manifests_title()}>
+              <p>{m.projects_wizard_existing_manifests_desc()}</p>
+              <ul className="pv-mono">
+                {existingManifests.files.map((f) => (
+                  <li key={f}>{f}</li>
+                ))}
+              </ul>
+              {existingManifests.skipped.length > 0 && (
+                <div data-testid="wizard-manifests-skipped">
+                  <p>{m.projects_wizard_existing_manifests_skipped()}</p>
+                  <ul className="pv-mono">
+                    {existingManifests.skipped.map((name, i) => (
+                      // Display names may repeat, so the position is the key.
+                      <li key={i}>{name}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {existingManifests.kept ? (
+                <p>{m.projects_wizard_existing_manifests_kept()}</p>
+              ) : (
+                <div className="pv-wizard-review__manifest-actions">
+                  <Btn
+                    variant="primary"
+                    size="sm"
+                    onClick={existingManifests.onKeep}
+                    data-testid="wizard-manifests-keep"
+                  >
+                    {m.projects_wizard_existing_manifests_keep()}
+                  </Btn>
+                  <Btn
+                    size="sm"
+                    onClick={existingManifests.onInspect}
+                    data-testid="wizard-manifests-inspect"
+                  >
+                    {m.projects_wizard_existing_manifests_inspect()}
+                  </Btn>
+                </div>
+              )}
+            </Box>
+          </div>
+        )}
 
       <div className="pv-wizard-review__grid">
         {/* Left: real selections summary */}

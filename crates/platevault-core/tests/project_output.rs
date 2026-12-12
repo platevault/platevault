@@ -272,7 +272,7 @@ fn paths(outputs: &[OutputObservation]) -> Vec<String> {
 }
 
 fn refused(error: &LibraryError, needle: &str) {
-    assert!(matches!(error, LibraryError::InvalidInput(_)), "{error}");
+    assert_eq!(error.code(), LibraryErrorCode::InvalidInput, "{error}");
     assert!(error.to_string().contains(needle), "{error} should name {needle}");
 }
 
