@@ -80,8 +80,8 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
 const NAMING: NamingTemplate[] = [{ frameType: "light", template: "{target}/{filter}", defaultTemplate: "{target}/{filter}", overridden: false }]
 
 const TEMPLATES: GoalTemplate[] = [
-  { id: "builtin:hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }] },
-  { id: "tpl-1", name: "My LRGB", builtin: false, revision: 2, goals: [{ kind: "frame_count", channel: "L", goalFrames: 120 }] },
+  { id: "builtin:hoo", name: "HOO", builtin: true, revision: 1, goals: [{ kind: "integration", channel: "Ha", goalSeconds: 36_000 }], deadline: null },
+  { id: "tpl-1", name: "My LRGB", builtin: false, revision: 2, goals: [{ kind: "frame_count", channel: "L", goalFrames: 120 }], deadline: null },
 ]
 
 const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: nativePath("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }

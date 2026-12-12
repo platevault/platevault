@@ -119,7 +119,7 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => settingsWrite(client, () => library.goalTemplateSave(template?.id ?? null, name, specsOf({ values: values.goals, kept: start.kept }), template?.revision ?? null)),
+        run: () => settingsWrite(client, () => library.goalTemplateSave(template?.id ?? null, name, specsOf({ values: values.goals, kept: start.kept }), template?.deadline ?? null, template?.revision ?? null)),
       }}
     >
       <TextField label={m.site_name()} value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />

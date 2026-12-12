@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     ApplyOutcome, GoalProgress, GoalSpec, Microseconds, NativePath, ProjectOperation,
     ProjectSuggestion, ProjectSummary, ReviewContext, ReviewFilter, RunCounters, ScanProgress,
-    StorageOperationKind,
+    StorageOperationKind, SubjectDeadlineProgress,
 };
 
 /// Home's first section (PRJ-FR-17 section 1).
@@ -102,6 +102,13 @@ pub struct HomeProject {
     /// How many changes wait for the next Apply.
     pub pending_changes: u64,
     pub next: NextAction,
+    /// The fewest nights left of a subject's open deadline, which Open work
+    /// sorts by (PRJ-FR-23); absent when no subject has one open.
+    pub nights_left: Option<u32>,
+    /// The subject whose deadline the row shows and its progress: the open
+    /// one with the fewest nights left, else the season that opens soonest,
+    /// else the deadline passed last; absent when no subject has one.
+    pub deadline: Option<SubjectDeadlineProgress>,
 }
 
 /// One row of the Projects list (PRJ-FR-32): the Project's summary and, for

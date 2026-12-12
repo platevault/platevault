@@ -65,6 +65,7 @@ function goal(over: Partial<GoalGrade_Serialize>): GoalGrade_Serialize {
     grade: "good",
     ungraded: null,
     window: WINDOW,
+    deadline: null,
     ...over,
   }
 }
