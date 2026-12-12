@@ -27,18 +27,18 @@ const BUTTON_KEY = /^verb_|_action$|_button$/
 const DIALOG_KEY = /_ellipsis$/
 const NOT_SCANNED = /\.(test|spec)\.tsx?$|(^|\/)__fixtures__\/|^paraglide\//
 
-function calledKeys(expression, consts, seen = new Set(), helpers = null) {
-  if (ts.isParenthesizedExpression(expression)) return calledKeys(expression.expression, consts, seen, helpers)
-  if (ts.isConditionalExpression(expression)) return [...calledKeys(expression.whenTrue, consts, seen, helpers), ...calledKeys(expression.whenFalse, consts, seen, helpers)]
+function calledKeys(expression, consts, seen = new Set(), helper = null) {
+  if (ts.isParenthesizedExpression(expression)) return calledKeys(expression.expression, consts, seen, helper)
+  if (ts.isConditionalExpression(expression)) return [...calledKeys(expression.whenTrue, consts, seen, helper), ...calledKeys(expression.whenFalse, consts, seen, helper)]
   if (ts.isIdentifier(expression) && !seen.has(expression.text)) {
     seen.add(expression.text)
-    return (consts.get(expression.text) ?? []).flatMap((init) => calledKeys(init, consts, seen, helpers))
+    return (consts.get(expression.text) ?? []).flatMap((init) => calledKeys(init, consts, seen, helper))
   }
   if (ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression) && ts.isIdentifier(expression.expression.expression) && expression.expression.expression.text === "m") {
     return [expression.expression.name.text]
   }
   // A helper that words the value, such as `metricLabel(m, metric)`: every message it calls.
-  if (helpers && ts.isCallExpression(expression) && ts.isIdentifier(expression.expression)) return [...(helpers.get(expression.expression.text) ?? [])]
+  if (helper && ts.isCallExpression(expression) && ts.isIdentifier(expression.expression)) return [...helper(expression.expression)]
   return []
 }
 
@@ -51,17 +51,44 @@ function messagesIn(node, keys = new Set()) {
   return keys
 }
 
-/** The messages each named function of a file calls, by its name: `function f() {}` and `const f = () => {}`. */
-export function helperMessages(fileName, source) {
-  const into = new Map()
-  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
-  const add = (name, body) => into.set(name, new Set([...(into.get(name) ?? []), ...messagesIn(body)]))
-  const visit = (node) => {
-    if (ts.isFunctionDeclaration(node) && node.name && node.body) add(node.name.text, node.body)
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) add(node.name.text, node.initializer.body)
-    ts.forEachChild(node, visit)
+/** The body of the function a statement list declares as `name`: `function name() {}` or `const name = () => {}`. */
+function declaredBody(statements, name) {
+  for (const statement of statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name?.text === name && statement.body) return statement.body
+    if (!ts.isVariableStatement(statement)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === name && declaration.initializer && (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))) return declaration.initializer.body
+    }
   }
-  visit(file)
+  return undefined
+}
+
+/**
+ * The messages the function `identifier` calls, resolved from where it is called: the nearest enclosing scope that
+ * declares the name, or `imported` when none does. A parameter of that name hides both.
+ */
+function resolveHelper(identifier, imported) {
+  const name = identifier.text
+  for (let node = identifier.parent; node; node = node.parent) {
+    if (ts.isFunctionLike(node) && node.parameters?.some((parameter) => ts.isIdentifier(parameter.name) && parameter.name.text === name)) return new Set()
+    const statements = ts.isBlock(node) || ts.isSourceFile(node) || ts.isModuleBlock(node) ? node.statements : undefined
+    const body = statements && declaredBody(statements, name)
+    if (body) return messagesIn(body)
+  }
+  return imported.get(name) ?? new Set()
+}
+
+/** The messages each top-level function of a file calls, by its name, for files that import it. */
+export function helperMessages(fileName, source) {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  const into = new Map()
+  for (const statement of file.statements) {
+    const names = ts.isFunctionDeclaration(statement) && statement.name ? [statement.name.text] : ts.isVariableStatement(statement) ? statement.declarationList.declarations.filter((d) => ts.isIdentifier(d.name)).map((d) => d.name.text) : []
+    for (const name of names) {
+      const body = declaredBody([statement], name)
+      if (body) into.set(name, messagesIn(body))
+    }
+  }
   return into
 }
 
@@ -79,12 +106,12 @@ export function actionLabelKeys(fileName, source) {
   return sourceKeys(fileName, source).labels
 }
 
-/** Message keys a production file passes as a table column's `header`, directly, through a const or through a helper `helpers` names. */
-export function headerKeys(fileName, source, helpers = helperMessages(fileName, source)) {
-  return sourceKeys(fileName, source, helpers).headers
+/** Message keys a production file passes as a table column's `header`: directly, through a const, or through a helper it declares or `imported` names. */
+export function headerKeys(fileName, source, imported = new Map()) {
+  return sourceKeys(fileName, source, imported).headers
 }
 
-function sourceKeys(fileName, source, helpers = new Map()) {
+function sourceKeys(fileName, source, imported = new Map()) {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const consts = new Map()
   const labels = []
@@ -112,7 +139,7 @@ function sourceKeys(fileName, source, helpers = new Map()) {
     ts.forEachChild(node, visit)
   }
   visit(file)
-  return { labels: new Set(labels.flatMap((label) => calledKeys(label, consts))), headers: new Set(headers.flatMap((header) => calledKeys(header, consts, new Set(), helpers))) }
+  return { labels: new Set(labels.flatMap((label) => calledKeys(label, consts))), headers: new Set(headers.flatMap((header) => calledKeys(header, consts, new Set(), (identifier) => resolveHelper(identifier, imported)))) }
 }
 
 /** The production sources the lint reads, as relative path and text. */
@@ -138,13 +165,13 @@ export function sourcesKeys(sources) {
   const keys = new Set()
   const headers = new Set()
   for (const [relative, text] of sources) {
-    const helpers = new Map(declared.get(relative))
-    for (const [local, from, imported] of namedImports(relative, text)) {
+    const imported = new Map()
+    for (const [local, from, name] of namedImports(relative, text)) {
       const target = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((ext) => `${from}${ext}`).find((candidate) => declared.has(candidate))
-      const messages = target ? declared.get(target).get(imported) : undefined
-      if (messages) helpers.set(local, messages)
+      const messages = target ? declared.get(target).get(name) : undefined
+      if (messages) imported.set(local, messages)
     }
-    const found = sourceKeys(relative, text, helpers)
+    const found = sourceKeys(relative, text, imported)
     for (const key of found.labels) keys.add(key)
     for (const key of found.headers) headers.add(key)
   }

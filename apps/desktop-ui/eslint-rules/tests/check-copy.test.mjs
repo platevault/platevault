@@ -74,6 +74,13 @@ describe("check-copy column headers", () => {
     const relative = sourcesKeys([["a/columns.tsx", column(`import { metricLabel as label } from "./labels"`).replace("header: metricLabel", "header: label")], ["a/labels.ts", `export const metricLabel = (m: Messages) => m.fixture_header()`]])
     assert.deepEqual([...relative.headers], ["fixture_header"])
   })
+  it("uses a nearer declaration over an import of the same name", () => {
+    const labels = `export const label = (m: Messages) => m.fixture_body()`
+    const columns = `import { label } from "./labels"\nconst text = label(m)\nfunction columns() {\n  const label = (m: Messages) => m.fixture_title()\n  return [{ id: "a", header: label(m), cell: () => 0 }]\n}\nconst other = [{ id: "b", header: label(m), cell: () => 0 }]\n`
+    assert.deepEqual([...sourcesKeys([["a/labels.ts", labels], ["a/columns.tsx", columns]]).headers].sort(), ["fixture_body", "fixture_title"])
+    const shadowedOnly = columns.replace(/\nconst other.*\n$/, "\n")
+    assert.deepEqual([...sourcesKeys([["a/labels.ts", labels], ["a/columns.tsx", shadowedOnly]]).headers], ["fixture_title"])
+  })
   it("reaches the shipped Frame table's metric headers, worded by metricLabel", () => {
     const { headers } = sourceActionLabelKeys()
     const metrics = ["measure_metric_fwhm", "measure_metric_hfr", "review_ecc_short", "review_tab_stars", "measure_metric_background"]
