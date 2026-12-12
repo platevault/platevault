@@ -33,6 +33,9 @@ permissions:
 
 on:
   pull_request:
+    # ready_for_review starts the first run of a PR opened as a draft; a draft
+    # itself runs nothing (`changes` skips, so every job behind it skips).
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   # Required for the merge queue. A queued PR waits on the same contexts branch
@@ -72,7 +75,9 @@ concurrency:
   # "every main commit is verified". Individual intermediate commits can still
   # go unverified when merges land seconds apart. That is the bounded cost that
   # keeps this from serialising the queue indefinitely.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
+  # Never cancel a merge-queue run either: each group has its own
+  # gh-readonly-queue ref, and the queue itself removes a run it no longer needs.
 
 # Incremental artifacts are not reusable across CI runs and only bloat the cache.
 env:
@@ -108,6 +113,7 @@ jobs:
   #               scoping step for `cargo test -p`.
   changes:
     name: Detect changes (CI)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.decide.outputs.rust }}
@@ -1100,9 +1106,14 @@ jobs:
         env:
           RESULT: ${{ needs.ui-e2e.result }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           echo "ui-e2e result: $RESULT"
           echo "frontend lane active: $FRONTEND"
+          if [ "$DRAFT" = true ]; then
+            echo "::error::draft: CI did not run. Mark the PR ready."
+            exit 1
+          fi
           if [ "$FRONTEND" != 'true' ]; then
             echo "Frontend lane idle — Playwright appropriately skipped."
             exit 0

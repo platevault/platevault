@@ -900,6 +900,53 @@ async fn a_retry_accepted_but_not_executed_before_a_cancel_becomes_an_orphan() {
     assert!(!retry.push("late"), "a halted run's queue is closed");
 }
 
+// ── Skip races the start (astro_plan-x21gg) ──────────────────────────────
+
+#[test]
+fn a_skip_races_the_start_atomically() {
+    use super::SkipReservation::{Closed, Reserved, Started};
+    let set = SkipSet::new();
+    assert!(!set.take_or_start("a"), "not skipped, so started");
+    assert_eq!(set.try_skip("a"), Started, "a started item cannot be skipped");
+    assert_eq!(set.try_skip("b"), Reserved);
+    assert!(set.take_or_start("b"), "the reserved skip is consumed");
+    assert_eq!(set.try_skip("b"), Started, "a consumed skip is not reserved again");
+    assert_eq!(set.try_skip("c"), Reserved);
+    assert!(set.withdraw("c"));
+    assert!(!set.take_or_start("c"), "a withdrawn skip no longer applies");
+    set.close();
+    assert_eq!(set.try_skip("d"), Closed, "a stopped run takes no skip");
+    assert!(!set.is_open());
+}
+
+/// A reservation has one owner: a second Skip of the same item is refused
+/// and cannot withdraw the first one (astro_plan-x21gg B1).
+#[test]
+fn a_second_skip_of_a_reserved_item_is_refused() {
+    use super::SkipReservation::{AlreadyReserved, Reserved};
+    let set = SkipSet::new();
+    assert_eq!(set.try_skip("a"), Reserved);
+    assert_eq!(set.try_skip("a"), AlreadyReserved);
+    assert!(set.take_or_start("a"), "the first caller's reservation still stands");
+}
+
+/// Starts are tracked per attempt: a queued retry of an item that failed
+/// earlier in the run can be skipped until the executor reaches it again
+/// (astro_plan-x21gg B4).
+#[test]
+fn a_retry_rearms_the_skip_until_the_retry_starts() {
+    use super::SkipReservation::{Reserved, Started};
+    let set = SkipSet::new();
+    assert!(!set.take_or_start("a"), "first attempt started");
+    assert_eq!(set.try_skip("a"), Started);
+    set.rearm("a");
+    assert_eq!(set.try_skip("a"), Reserved, "the retry has not started");
+    assert!(set.take_or_start("a"), "the drain finds the skip");
+    set.rearm("a");
+    assert!(!set.take_or_start("a"), "a later retry starts");
+    assert_eq!(set.try_skip("a"), Started, "after the retry starts, skip refuses");
+}
+
 /// Callbacks whose item-start journal write always fails.
 #[derive(Default)]
 struct UnsavedStartCallbacks {
@@ -955,4 +1002,380 @@ async fn an_unsaved_item_start_pauses_before_the_item_runs() {
     }
     assert!(callbacks.events.lock().await.is_empty(), "no outcome for an item that did not run");
     assert!(src.exists() && !dst.exists(), "the move must not run");
+}
+
+/// Records, at each `on_item_start`, whether the item's source was still in
+/// place.
+struct SourceAtStartCallbacks {
+    source: Utf8PathBuf,
+    source_present_at_start: Arc<Mutex<Vec<bool>>>,
+}
+
+impl ExecutorCallbacks for SourceAtStartCallbacks {
+    fn on_item_start(
+        &self,
+        _item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async move {
+            self.source_present_at_start.lock().await.push(self.source.exists());
+            Ok(ItemStart::Started)
+        })
+    }
+
+    fn on_item_progress(
+        &self,
+        _event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+}
+
+/// The start is journaled before the first mutation: `on_item_start` runs
+/// once, while the source is still in place, and then the move finishes.
+/// Restored from the approved head after merge `79180c201` dropped it
+/// (review 2119m #2).
+#[tokio::test]
+async fn a_successful_move_journals_its_start_before_the_first_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let src = root.join("file.fits");
+    let dst = root.join("dest.fits");
+    std::fs::write(&src, b"data").unwrap();
+    let callbacks =
+        SourceAtStartCallbacks { source: src.clone(), source_present_at_start: Arc::default() };
+
+    let outcome = execute_plan(
+        vec![make_move_item("item-1", &src, &dst)],
+        &callbacks,
+        &CancellationToken::new(),
+        &SkipSet::new(),
+        &RetryQueue::new(),
+    )
+    .await;
+
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
+    assert_eq!(*callbacks.source_present_at_start.lock().await, vec![true]);
+    assert!(dst.exists() && !src.exists());
+}
+
+/// Callbacks for a queued retry that a Skip wins: on `item-1`'s failure they
+/// queue a retry and leave a stray skip reservation, and the retry's start
+/// journal answers `Skipped`, as it does once the Skip's own transaction
+/// committed.
+#[derive(Clone)]
+struct SkippedRetryCallbacks {
+    events: Arc<Mutex<Vec<ItemProgressEvent>>>,
+    retry_queue: RetryQueue,
+    skip_set: SkipSet,
+    starts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ExecutorCallbacks for SkippedRetryCallbacks {
+    fn on_item_start(
+        &self,
+        item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        let second = item_id == "item-1"
+            && self.starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1;
+        Box::pin(async move { Ok(if second { ItemStart::Skipped } else { ItemStart::Started }) })
+    }
+
+    fn on_item_progress(
+        &self,
+        event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        let events = self.events.clone();
+        let (retry_queue, skip_set) = (self.retry_queue.clone(), self.skip_set.clone());
+        Box::pin(async move {
+            if event.item_id == "item-1" && event.new_state == "failed" {
+                assert!(retry_queue.push("item-1"));
+                skip_set.insert("item-1");
+            }
+            events.lock().await.push(event);
+        })
+    }
+}
+
+/// Review 2119-5: the Skip of a queued retry owns its whole move in one
+/// transaction, so the drain never flushes a skip outcome for it, neither from
+/// a skip reservation nor from a start journal that answers `Skipped`, and
+/// never runs it.
+#[tokio::test]
+async fn a_skipped_queued_retry_is_not_run_and_flushes_no_skip_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let (src1, dst1) = (root.join("a.fits"), root.join("a_dst.fits"));
+    let (src2, dst2) = (root.join("b.fits"), root.join("b_dst.fits"));
+    std::fs::write(&src1, b"a").unwrap();
+    std::fs::write(&src2, b"b").unwrap();
+    std::fs::write(&dst1, b"stale").unwrap();
+    let items =
+        vec![make_move_item("item-1", &src1, &dst1), make_move_item("item-2", &src2, &dst2)];
+
+    let retry = RetryQueue::new();
+    let skip = SkipSet::new();
+    let callbacks = SkippedRetryCallbacks {
+        events: Arc::new(Mutex::new(Vec::new())),
+        retry_queue: retry.clone(),
+        skip_set: skip.clone(),
+        starts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let cancel = CancellationToken::new();
+    let outcome = execute_plan(items, &callbacks, &cancel, &skip, &retry).await;
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "{outcome:?}");
+
+    assert!(src1.exists(), "the skipped retry never ran");
+    let item1: Vec<_> = callbacks
+        .events
+        .lock()
+        .await
+        .iter()
+        .filter(|e| e.item_id == "item-1")
+        .map(|e| e.new_state.clone())
+        .collect();
+    assert_eq!(item1, vec!["failed".to_owned()], "no skip outcome is flushed");
+}
+
+/// Callbacks whose durable record still lists queued retries the in-memory
+/// queue lost. `item-db` is claimed and leaves the record; `item-stuck` is
+/// dropped by its claim and stays listed.
+#[derive(Clone, Default)]
+struct QueuedInRecordCallbacks {
+    record: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    started: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The record cannot be read (review 2119-8 #2).
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ExecutorCallbacks for QueuedInRecordCallbacks {
+    fn on_item_start(
+        &self,
+        _item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(ItemStart::Started) })
+    }
+
+    fn on_retry_start<'a>(
+        &'a self,
+        item_id: &'a str,
+        _queued_event: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            if item_id == "item-stuck" {
+                return Ok(ItemStart::Dropped);
+            }
+            self.record.lock().unwrap().retain(|(id, _)| id != item_id);
+            self.started.lock().unwrap().push(item_id.to_owned());
+            Ok(ItemStart::Started)
+        })
+    }
+
+    fn queued_retries(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<(String, String)>, String>> + Send + '_>,
+    > {
+        let record = self.record.lock().unwrap().clone();
+        let unreadable = self.unreadable.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if unreadable {
+                return Err("database timed out".to_owned());
+            }
+            Ok(record)
+        })
+    }
+
+    fn on_item_progress(
+        &self,
+        _event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+}
+
+/// Review 2119-7: the queue is empty but the durable record still holds a
+/// queued retry. The final drain re-queues it from the record and runs it
+/// instead of closing over it, and an entry its claim keeps dropping is
+/// re-queued once only, so the run still ends.
+#[tokio::test]
+async fn the_final_drain_requeues_a_retry_the_record_still_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let mut items = Vec::new();
+    for id in ["item-db", "item-stuck"] {
+        let src = root.join(format!("{id}.fits"));
+        std::fs::write(&src, b"x").unwrap();
+        items.push(ExecutorItem {
+            current_state: "failed".to_owned(),
+            ..make_move_item(id, &src, &root.join(format!("{id}_dst.fits")))
+        });
+    }
+    let callbacks = QueuedInRecordCallbacks::default();
+    *callbacks.record.lock().unwrap() = vec![
+        ("item-db".to_owned(), "ev-db".to_owned()),
+        ("item-stuck".to_owned(), "ev-stuck".to_owned()),
+    ];
+    let retry = RetryQueue::new();
+
+    let outcome =
+        execute_plan(items, &callbacks, &CancellationToken::new(), &SkipSet::new(), &retry).await;
+
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
+    assert_eq!(*callbacks.started.lock().unwrap(), vec!["item-db".to_owned()]);
+    assert!(!retry.push("item-db"), "the queue is closed");
+}
+
+fn failed_move_items(root: &Utf8Path, ids: &[&str]) -> Vec<ExecutorItem> {
+    ids.iter()
+        .map(|id| {
+            let src = root.join(format!("{id}.fits"));
+            std::fs::write(&src, b"x").unwrap();
+            ExecutorItem {
+                current_state: "failed".to_owned(),
+                ..make_move_item(id, &src, &root.join(format!("{id}_dst.fits")))
+            }
+        })
+        .collect()
+}
+
+/// Review 2119-8 #2: the record lists a live retry but cannot be read at the
+/// close. The run pauses for recovery; it never completes over the retry.
+#[tokio::test]
+async fn an_unreadable_record_at_the_close_pauses_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    *callbacks.record.lock().unwrap() = vec![("item-db".to_owned(), "ev-db".to_owned())];
+    callbacks.unreadable.store(true, std::sync::atomic::Ordering::SeqCst);
+    let retry = RetryQueue::new();
+
+    let outcome = execute_plan(
+        failed_move_items(&root, &["item-db"]),
+        &callbacks,
+        &CancellationToken::new(),
+        &SkipSet::new(),
+        &retry,
+    )
+    .await;
+
+    assert!(
+        matches!(&outcome, ApplyOutcome::Paused { reason, .. }
+            if reason == super::QUEUED_RETRIES_UNREADABLE),
+        "got {outcome:?}"
+    );
+    assert!(callbacks.started.lock().unwrap().is_empty());
+}
+
+/// Review 2119-8 #3: a Retry holding the close barrier (between its commit
+/// and its push) keeps the run from closing. Its push lands and runs.
+#[tokio::test]
+async fn the_close_waits_for_a_retry_between_commit_and_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    let retry = RetryQueue::new();
+    let open = retry.hold_open().await;
+
+    let run = {
+        let (items, callbacks, retry) =
+            (failed_move_items(&root, &["item-db"]), callbacks.clone(), retry.clone());
+        tokio::spawn(async move {
+            execute_plan(items, &callbacks, &CancellationToken::new(), &SkipSet::new(), &retry)
+                .await
+        })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!run.is_finished(), "the close waits for the barrier");
+    assert!(retry.push_queued("item-db", "ev-db"), "the queue is still open");
+    drop(open);
+
+    let outcome = run.await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
+    assert_eq!(*callbacks.started.lock().unwrap(), vec!["item-db".to_owned()]);
+    assert!(retry.is_closed());
+}
+
+/// Review 2119-9: a halting close (here a cancel) also waits for a Retry
+/// holding the close barrier. The entry it pushes becomes an orphan for the
+/// caller to settle, never a retry pushed after the close.
+#[tokio::test]
+async fn a_halting_close_waits_for_a_retry_between_commit_and_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    let retry = RetryQueue::new();
+    let open = retry.hold_open().await;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let run = {
+        let (items, callbacks, retry, cancel) =
+            (failed_move_items(&root, &["item-db"]), callbacks.clone(), retry.clone(), cancel);
+        tokio::spawn(async move {
+            let mut items = items;
+            items[0].current_state = "pending".to_owned();
+            execute_plan(items, &callbacks, &cancel, &SkipSet::new(), &retry).await
+        })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!run.is_finished(), "the halting close waits for the barrier");
+    assert!(retry.push_queued("item-db", "ev-db"), "the queue is still open");
+    drop(open);
+
+    let outcome = run.await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Cancelled(_)), "got {outcome:?}");
+    assert!(retry.is_closed());
+    assert_eq!(retry.take_orphaned_queued().len(), 1, "the pushed entry is an orphan");
+}
+
+#[test]
+fn a_push_adds_a_distinct_entry_and_never_replaces_one() {
+    let q = RetryQueue::new();
+    assert!(q.push_queued("item-1", "ev-b"));
+    assert!(q.push_queued("item-1", "ev-a"), "a late push of A lands beside B");
+    assert!(q.push_queued("item-1", "ev-b"), "a repeat of B is held once");
+    let mut drained = q.drain_queued();
+    drained.sort();
+    assert_eq!(
+        drained,
+        vec![
+            ("item-1".to_owned(), Some("ev-a".to_owned())),
+            ("item-1".to_owned(), Some("ev-b".to_owned())),
+        ]
+    );
+}
+
+/// Review 2119-10: a live Cancel whose close cannot read the queued retries
+/// leaves the run recoverable. It pauses; it never reports `Cancelled` over
+/// a retry it could not see.
+#[tokio::test]
+async fn a_cancel_with_an_unreadable_record_pauses_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let callbacks = QueuedInRecordCallbacks::default();
+    *callbacks.record.lock().unwrap() = vec![("item-db".to_owned(), "ev-db".to_owned())];
+    callbacks.unreadable.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut items = failed_move_items(&root, &["item-db"]);
+    let src = root.join("item-p.fits");
+    std::fs::write(&src, b"x").unwrap();
+    items.push(make_move_item("item-p", &src, &root.join("item-p_dst.fits")));
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let outcome =
+        execute_plan(items, &callbacks, &cancel, &SkipSet::new(), &RetryQueue::new()).await;
+
+    assert!(
+        matches!(&outcome, ApplyOutcome::Paused { reason, .. }
+            if reason == super::QUEUED_RETRIES_UNREADABLE),
+        "got {outcome:?}"
+    );
 }
