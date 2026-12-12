@@ -7,7 +7,10 @@
 //! moves no session; matching takes whichever version is closest to the
 //! lights (CAL-FR-21). Hide and Restore act on the whole record (CAL-FR-16).
 
-use platevault_model::{master_version_mismatch, AdoptedMaster, LibraryError, MatchCamera};
+use platevault_model::{
+    master_version_mismatch, AdoptedMaster, LibraryError, MasterRefusal, MasterRefusalReason,
+    MatchCamera,
+};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 use time::Date;
@@ -37,24 +40,34 @@ impl Catalog {
     ) -> Result<Vec<AdoptedMaster>> {
         let versions = write_txn!(self, |conn| {
             if master_id == version_id {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {master_id} cannot be a version of itself"
-                )));
+                return Err(refused(
+                    MasterRefusalReason::SelfVersion,
+                    master_id,
+                    format!("master {master_id} cannot be a version of itself"),
+                ));
             }
-            let record = load_master(conn, master_id).await?;
-            let candidate = load_master(conn, version_id).await?;
+            let record = load_master(conn, master_id).await.map_err(|e| e.concerning(master_id))?;
+            let candidate =
+                load_master(conn, version_id).await.map_err(|e| e.concerning(version_id))?;
             if let Some(of) = record.version_of {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {master_id} is a version of {of}; add the version to {of}"
-                )));
+                return Err(refused(
+                    MasterRefusalReason::AlreadyAVersion,
+                    master_id,
+                    format!("master {master_id} is a version of {of}; add the version to {of}"),
+                ));
             }
             if candidate.version_of.is_some() || has_versions(conn, version_id).await? {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {version_id} already belongs to a master with versions"
-                )));
+                return Err(refused(
+                    MasterRefusalReason::HasVersions,
+                    version_id,
+                    format!("master {version_id} already belongs to a master with versions"),
+                ));
             }
             if record.hidden || candidate.hidden {
-                return Err(LibraryError::InvalidInput(
+                let hidden = if record.hidden { master_id } else { version_id };
+                return Err(refused(
+                    MasterRefusalReason::Hidden,
+                    hidden,
                     "a hidden master gets no versions and is no version; restore it first".into(),
                 ));
             }
@@ -64,45 +77,32 @@ impl Catalog {
                 .iter()
                 .any(|member| member.fingerprint.content_sha256.as_deref() == candidate_sha)
             {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {version_id} duplicates the bytes of a version of {master_id}"
-                )));
+                return Err(refused(
+                    MasterRefusalReason::Duplicate,
+                    version_id,
+                    format!("master {version_id} duplicates the bytes of a version of {master_id}"),
+                ));
             }
             if let Some(field) = master_version_mismatch(&record, &candidate) {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {version_id} differs from {master_id} in {field}; \
-                     import it as a new master"
-                )));
+                return Err(refused(
+                    mismatch_reason(field),
+                    version_id,
+                    format!(
+                        "master {version_id} differs from {master_id} in {field}; \
+                         import it as a new master"
+                    ),
+                ));
             }
             for (id, master) in [(master_id, &record), (version_id, &candidate)] {
                 if captured(master).is_none() {
-                    return Err(LibraryError::InvalidInput(format!(
-                        "master {id} has no capture date; a dated version needs one"
-                    )));
+                    return Err(refused(
+                        MasterRefusalReason::NoCaptureDate,
+                        id,
+                        format!("master {id} has no capture date; a dated version needs one"),
+                    ));
                 }
             }
-            let cameras = load_cameras(conn).await?;
-            let cameras = (
-                master_camera(conn, master_id, &cameras).await?,
-                master_camera(conn, version_id, &cameras).await?,
-            );
-            match cameras {
-                (MatchCamera::Known { camera_id: a }, MatchCamera::Known { camera_id: b })
-                    if a == b => {}
-                (MatchCamera::Unlinked, MatchCamera::Unlinked) => {}
-                (MatchCamera::Ambiguous, _) | (_, MatchCamera::Ambiguous) => {
-                    return Err(LibraryError::InvalidInput(format!(
-                        "the rigs hold several cameras of this model; name the camera of \
-                         {master_id} and {version_id} before adding a version"
-                    )));
-                }
-                _ => {
-                    return Err(LibraryError::InvalidInput(format!(
-                        "master {version_id} differs from {master_id} in camera; \
-                         import it as a new master"
-                    )));
-                }
-            }
+            require_same_camera(conn, master_id, version_id).await?;
             sqlx::query(
                 "INSERT INTO adopted_master_versions (version_id, master_id, added_at) \
                  VALUES (?1, ?2, ?3)",
@@ -134,6 +134,60 @@ impl Catalog {
 }
 
 /// The record a master belongs to: itself, or the master it is a version of.
+/// Both masters must come from the same camera, or both from none.
+async fn require_same_camera(
+    conn: &mut SqliteConnection,
+    master_id: Uuid,
+    version_id: Uuid,
+) -> Result<()> {
+    let cameras = load_cameras(conn).await?;
+    let cameras = (
+        master_camera(conn, master_id, &cameras).await?,
+        master_camera(conn, version_id, &cameras).await?,
+    );
+    match cameras {
+        (MatchCamera::Known { camera_id: a }, MatchCamera::Known { camera_id: b }) if a == b => {}
+        (MatchCamera::Unlinked, MatchCamera::Unlinked) => {}
+        (MatchCamera::Ambiguous, _) | (_, MatchCamera::Ambiguous) => {
+            return Err(refused(
+                MasterRefusalReason::CameraAmbiguous,
+                version_id,
+                format!(
+                    "the rigs hold several cameras of this model; name the camera of \
+                     {master_id} and {version_id} before adding a version"
+                ),
+            ));
+        }
+        _ => {
+            return Err(refused(
+                MasterRefusalReason::CameraDiffers,
+                version_id,
+                format!(
+                    "master {version_id} differs from {master_id} in camera; \
+                     import it as a new master"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A refusal of `master` for `reason`, worded `message` in English for logs.
+pub(super) fn refused(reason: MasterRefusalReason, master: Uuid, message: String) -> LibraryError {
+    LibraryError::MasterRefused { refusal: MasterRefusal::new(reason, master), message }
+}
+
+/// The wire reason for a field `master_version_mismatch` names.
+fn mismatch_reason(field: &str) -> MasterRefusalReason {
+    match field {
+        "kind" => MasterRefusalReason::KindDiffers,
+        "camera" => MasterRefusalReason::CameraDiffers,
+        "filter" => MasterRefusalReason::ChannelDiffers,
+        "optical train" => MasterRefusalReason::OpticalTrainDiffers,
+        _ => MasterRefusalReason::SettingsDiffer,
+    }
+}
+
 pub(super) async fn record_of(conn: &mut SqliteConnection, master_id: Uuid) -> Result<Uuid> {
     Ok(load_master(conn, master_id).await?.version_of.unwrap_or(master_id))
 }

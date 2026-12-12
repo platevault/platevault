@@ -648,7 +648,19 @@ fn master_versions_name_the_master_they_refuse() {
         "calibration_add_master_version",
         &json!({ "masterId": master, "versionId": version }),
         NOT_FOUND,
-        version,
+        master,
+    );
+    // A master offered as a version of itself: the reason and the master it
+    // names cross the wire, not English text.
+    let error = shell.refusal(
+        "calibration_add_master_version",
+        &json!({ "masterId": master, "versionId": master }),
+        LibraryErrorCode::InvalidInput,
+        master,
+    );
+    assert_eq!(
+        error["masterRefusal"],
+        json!({ "reason": "self_version", "master": master, "projects": [] })
     );
 }
 

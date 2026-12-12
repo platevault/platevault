@@ -14,8 +14,9 @@ use std::path::Path;
 
 use platevault_core::{
     ApplyStop, EntryEvidence, EntryKind, FileIdentity, ForeignItem, ForeignItemFailure,
-    ForeignItemState, LibraryError, LibraryErrorCode, NativePath, ObservationFingerprint,
-    PatchRefusal, PathSensitivity, ViewDrift, VolumeIdentity, WindowKey,
+    ForeignItemState, LibraryError, LibraryErrorCode, MasterRefusal, MasterRefusalReason,
+    NativePath, ObservationFingerprint, PatchRefusal, PathSensitivity, ViewDrift, VolumeIdentity,
+    WindowKey,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -76,6 +77,10 @@ fn every_variant() -> Vec<LibraryError> {
             }),
             detail: text(),
         },
+        LibraryError::MasterRefused {
+            refusal: MasterRefusal::new(MasterRefusalReason::Hidden, id),
+            message: text(),
+        },
     ];
     let variant = |error: &LibraryError| match error {
         LibraryError::InvalidInput(_) => 0,
@@ -99,9 +104,10 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::InputWriteRisk(_) => 18,
         LibraryError::InvalidField { .. } => 19,
         LibraryError::ViewDrift { .. } => 20,
+        LibraryError::MasterRefused { .. } => 21,
     };
     let seen: BTreeSet<usize> = errors.iter().map(variant).collect();
-    assert_eq!(seen, (0..=20).collect(), "one error per variant");
+    assert_eq!(seen, (0..=21).collect(), "one error per variant");
     errors
 }
 

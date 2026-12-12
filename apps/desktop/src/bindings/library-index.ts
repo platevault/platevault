@@ -4797,6 +4797,11 @@ export type ErrorResponse = {
 	 *  `large-error-threshold`.
 	 */
 	drift: ViewDrift | null,
+	/**
+	 *  Why an `invalid_input` refusal of a master version or Hide refused,
+	 *  and the master it names; boxed like `drift`.
+	 */
+	masterRefusal: MasterRefusal | null,
 };
 
 /**
@@ -6790,6 +6795,40 @@ export type MasterProvenance_Serialize = {
 	 */
 	toolOutput?: ToolOutput_Serialize | null,
 };
+
+/**
+ *  Why a master cannot be added as a version or hidden (CAL-FR-14,
+ *  CAL-FR-16): the stable reason, the id of the master it names and, for
+ *  `used_by_project`, the names of the Projects using it.
+ */
+export type MasterRefusal = {
+	reason: MasterRefusalReason,
+	master: string,
+	projects: string[],
+};
+
+/**  The reason a master version or Hide is refused. */
+export type MasterRefusalReason = 
+/**  A master offered as a version of itself. */
+"self_version" | 
+/**  The record is itself a version of another master. */
+"already_a_version" | 
+/**  The offered master already has versions or belongs to a record. */
+"has_versions" | 
+/**  A hidden master gets no versions and is no version. */
+"hidden" | 
+/**  The offered master holds the bytes of a version already there. */
+"duplicate" | "kind_differs" | "camera_differs" | 
+/**  A flat's filter differs. */
+"channel_differs" | "optical_train_differs" | 
+/**  Binning, sensor size, gain, offset, readout mode or temperature. */
+"settings_differ" | "no_capture_date" | 
+/**  Several cameras of this model; name the camera first. */
+"camera_ambiguous" | 
+/**  Hide of a master that is already hidden. */
+"already_hidden" | 
+/**  Hide of a master a Project uses; `projects` names them. */
+"used_by_project";
 
 /**  Why an offered input is not pinned automatically. */
 export type MatchCaution = 

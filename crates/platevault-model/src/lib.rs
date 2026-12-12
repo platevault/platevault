@@ -184,6 +184,11 @@ pub enum LibraryError {
     /// names: `field` crosses IPC, `message` is the English diagnostic.
     #[error("invalid input: {message}")]
     InvalidField { field: FieldPath, message: String },
+    /// A master version or Hide refused for a named reason (CAL-FR-14,
+    /// CAL-FR-16); the wire code is `invalid_input` and the response carries
+    /// the reason and the master it names.
+    #[error("{message}")]
+    MasterRefused { refusal: MasterRefusal, message: String },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("revision conflict for {id}; current revision {current}")]
@@ -393,6 +398,60 @@ pub struct ErrorResponse {
     /// since Apply; boxed so the response stays below the workspace's
     /// `large-error-threshold`.
     pub drift: Option<Box<ViewDrift>>,
+    /// Why an `invalid_input` refusal of a master version or Hide refused,
+    /// and the master it names; boxed like `drift`.
+    pub master_refusal: Option<Box<MasterRefusal>>,
+}
+
+/// Why a master cannot be added as a version or hidden (CAL-FR-14,
+/// CAL-FR-16): the stable reason, the id of the master it names and, for
+/// `used_by_project`, the names of the Projects using it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterRefusal {
+    pub reason: MasterRefusalReason,
+    pub master: Uuid,
+    pub projects: Vec<String>,
+}
+
+impl MasterRefusal {
+    /// A refusal of `master` for `reason` that names no Project.
+    #[must_use]
+    pub const fn new(reason: MasterRefusalReason, master: Uuid) -> Self {
+        Self { reason, master, projects: Vec::new() }
+    }
+}
+
+/// The reason a master version or Hide is refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum MasterRefusalReason {
+    /// A master offered as a version of itself.
+    SelfVersion,
+    /// The record is itself a version of another master.
+    AlreadyAVersion,
+    /// The offered master already has versions or belongs to a record.
+    HasVersions,
+    /// A hidden master gets no versions and is no version.
+    Hidden,
+    /// The offered master holds the bytes of a version already there.
+    Duplicate,
+    KindDiffers,
+    CameraDiffers,
+    /// A flat's filter differs.
+    ChannelDiffers,
+    OpticalTrainDiffers,
+    /// Binning, sensor size, gain, offset, readout mode or temperature.
+    SettingsDiffer,
+    NoCaptureDate,
+    /// Several cameras of this model; name the camera first.
+    CameraAmbiguous,
+    /// Hide of a master that is already hidden.
+    AlreadyHidden,
+    /// Hide of a master a Project uses; `projects` names them.
+    UsedByProject,
 }
 
 /// The View entries that differ from their Apply snapshot: the first few by
@@ -527,7 +586,9 @@ impl LibraryError {
     #[must_use]
     pub fn code(&self) -> LibraryErrorCode {
         match self {
-            Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
+            Self::InvalidInput(_) | Self::InvalidField { .. } | Self::MasterRefused { .. } => {
+                LibraryErrorCode::InvalidInput
+            }
             Self::NotFound(_) => LibraryErrorCode::NotFound,
             Self::Conflict { .. } | Self::WindowConflict { .. } => LibraryErrorCode::Conflict,
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
@@ -571,6 +632,7 @@ impl LibraryError {
             correction: None,
             field: None,
             drift: None,
+            master_refusal: None,
         };
         match self {
             Self::Conflict { id, current, successors } => {
@@ -594,6 +656,10 @@ impl LibraryError {
                 }));
             }
             Self::InvalidField { field, .. } => response.field = Some(field.clone()),
+            Self::MasterRefused { refusal, .. } => {
+                response.identity = Some(refusal.master);
+                response.master_refusal = Some(Box::new(refusal.clone()));
+            }
             Self::ViewDrift { drift, .. } => response.drift = Some(drift.clone()),
             _ => {}
         }

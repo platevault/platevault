@@ -796,6 +796,10 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
 
     let again = catalog.hide_master(master.id).await.unwrap_err();
     assert_eq!(kind(&again), "invalid_input", "{again}");
+    let refusal = again.response(None, None).master_refusal.expect("a master refusal");
+    assert_eq!(refusal.reason, platevault_model::MasterRefusalReason::AlreadyHidden);
+    assert_eq!(refusal.master, master.id);
+    assert_eq!(again.response(None, None).identity, Some(master.id));
     let unknown = catalog.hide_master(Uuid::new_v4()).await.unwrap_err();
     assert_eq!(kind(&unknown), "not_found", "{unknown}");
 

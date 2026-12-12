@@ -28,10 +28,10 @@ use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
     CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputKind, InputRef,
-    LibraryError, LightRig, MatchCamera, ObservationFingerprint, PendingChange, PinHealth,
-    PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
-    ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
-    SessionLight, SessionNeeds, WorkflowSettings,
+    LibraryError, LightRig, MasterRefusal, MasterRefusalReason, MatchCamera,
+    ObservationFingerprint, PendingChange, PinHealth, PinOrigin, PinState, PinTarget, PinnedFile,
+    ProcessingMasterOffer, ProjectBasis, ProjectLifecycle, Revision, SessionCalibration,
+    SessionCalibrationStatus, SessionInput, SessionLight, SessionNeeds, WorkflowSettings,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -39,7 +39,7 @@ use time::Date;
 use uuid::Uuid;
 
 use super::inventory::{self, Listed};
-use super::versions::{record_of, record_versions};
+use super::versions::{record_of, record_versions, refused};
 use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
 use crate::project_output::require_open;
@@ -564,9 +564,11 @@ impl Catalog {
         let released = write_txn!(self, |conn| {
             let master = load_master(conn, master_id).await?;
             if master.hidden {
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {master_id} is already hidden"
-                )));
+                return Err(refused(
+                    MasterRefusalReason::AlreadyHidden,
+                    master_id,
+                    format!("master {master_id} is already hidden"),
+                ));
             }
             let record = record_of(conn, master_id).await?;
             let input = InputRef::Master { master_id, revision: master.revision };
@@ -574,10 +576,16 @@ impl Catalog {
             if !used.projects.is_empty() {
                 let names: Vec<&str> =
                     used.projects.iter().map(|project| project.name.as_str()).collect();
-                return Err(LibraryError::InvalidInput(format!(
-                    "master {master_id} is used by the Project(s) {}",
-                    names.join(", ")
-                )));
+                let message =
+                    format!("master {master_id} is used by the Project(s) {}", names.join(", "));
+                return Err(LibraryError::MasterRefused {
+                    refusal: MasterRefusal {
+                        reason: MasterRefusalReason::UsedByProject,
+                        master: master_id,
+                        projects: names.iter().map(|name| (*name).to_owned()).collect(),
+                    },
+                    message,
+                });
             }
             let versions = record_versions(conn, record).await?;
             let at = now()?;
