@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use apply_support::{
     calibration_frames, catalogued, corrected, digest, file_node, frame, hard_links, meta, native,
-    reads_below, scan, sep24_frame, wire, world, Gate, Recorder, World, DARKS, HA, HA_FLATS,
-    HA_GAIN_0, OIII, PATIENCE, SEP24, SEP28,
+    reads_below, scan, scan_files, sep24_frame, wire, world, Gate, Recorder, World, DARKS, HA,
+    HA_FLATS, HA_GAIN_0, OIII, PATIENCE, SEP24, SEP28,
 };
 use metadata_core::MetadataExtractor;
 use platevault_core::apply::{ApplyControl, Unattended};
@@ -398,6 +398,48 @@ async fn two_pins_that_shrink_differently_leave_the_kept_folder_as_installed() {
     }
     assert_eq!(siril_dark_links(&world), links);
     assert_eq!(library_darks(&world), library);
+}
+
+/// Review of PR 2358 round 7, PREP-FR-19: after Ha's Copies View is
+/// installed, one of its darks takes new bytes of the same size and a rescan
+/// reads them under the same asset. Reassigning Ha to the same raw set lets
+/// Apply proceed, and the View's copy holds the new bytes.
+#[tokio::test]
+async fn a_kept_dark_with_new_bytes_reassigned_to_its_set_reaches_a_copies_view() {
+    let world = catalogued(ViewMode::Copies).await;
+    let ha = world.hold(HA[0]).await;
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+
+    let dark = world.calibration_file(DARKS[1]);
+    let mut bytes = fs::read(&dark).unwrap();
+    let comment = bytes.windows(8).position(|card| card == b"COMMENT ").unwrap();
+    bytes[comment + 8] = b'X';
+    fs::write(&dark, &bytes).unwrap();
+    let root = world.calibration.path.to_path_buf().unwrap();
+    let frames: Vec<_> = calibration_frames()
+        .into_iter()
+        .map(|(path, metadata)| {
+            let held = fs::read(root.join(&path)).unwrap();
+            (path, metadata, held)
+        })
+        .collect();
+    let before = world.asset_at(&world.calibration, DARKS[1]).await.id;
+    scan_files(&world.library, &world.calibration, &root, &frames).await;
+    assert_eq!(world.asset_at(&world.calibration, DARKS[1]).await.id, before);
+
+    world.pin(ha, "dark", &world.raw_set(DARKS[0], "2026-10-12").await).await;
+    world.bump().await;
+    let preview = world.preview().await;
+    assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    let tree = World::tree(&world.view());
+    let copy = tree
+        .iter()
+        .find(|path| path.starts_with("Darks/") && path.ends_with("Dark_300s_002.fits"))
+        .unwrap();
+    assert_eq!(fs::read(world.view().join(copy)).unwrap(), bytes);
+    assert_eq!(fs::read(&dark).unwrap(), bytes, "the library file is unchanged");
 }
 
 /// PREP-FR-19, PREP-AC-38: when one of two lights sharing a kept dark

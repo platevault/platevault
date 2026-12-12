@@ -350,6 +350,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
             sha256: Some(entry.source_sha256.clone()),
         });
     }
+    let kept = drafts.len();
     for ((group, session, _), folders) in lit.iter().zip(&folders) {
         for capture in session.captures.iter().filter(|capture| capture.included) {
             let Some(asset_id) = input.chosen.get(&capture.capture_key).copied() else {
@@ -376,6 +377,19 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, ApplyBlocker> {
             [(InputKind::Dark, &folders.darks), (InputKind::Bias, &folders.bias)]
         {
             place_pin(&mut drafts, session.calibration.kind(kind), kind, target, *placed);
+        }
+    }
+    // A kept dark that a reader still pins is checked against that pin, not
+    // against what the Apply that saved it recorded: a rescan may have read
+    // new bytes under the same asset (review of PR 2358 round 7).
+    let pinned: HashMap<EntrySource, (ObservationFingerprint, Option<String>)> = drafts[kept..]
+        .iter()
+        .map(|draft| (draft.source, (draft.basis.clone(), draft.sha256.clone())))
+        .collect();
+    for draft in &mut drafts[..kept] {
+        if let Some((basis, sha256)) = pinned.get(&draft.source) {
+            draft.basis.clone_from(basis);
+            draft.sha256.clone_from(sha256);
         }
     }
     finish(input, drafts)
@@ -1779,11 +1793,16 @@ mod tests {
         /// in either layout, every reader links exactly its own pin, all of
         /// which the View holds, and readers share a folder only when their
         /// pins agree. Applying again, twice, and again after the first
-        /// reader changes its pin, moves no saved or linked dark.
+        /// reader changes its pin, moves no saved or linked dark. After that
+        /// change, in either mode and with one dark of each set rescanned to
+        /// new bytes, every pinned dark is checked against its current pin
+        /// (round 7).
         #[test]
         fn every_reader_links_exactly_its_own_dark_pin(
             readers in proptest::collection::vec(reader(), 1..=4),
             installed in proptest::option::of(proptest::prelude::any::<bool>()),
+            copies in proptest::prelude::any::<bool>(),
+            rescan in 0_u128..3,
             change in proptest::option::of((
                 proptest::prelude::prop_oneof![
                     proptest::prelude::Just(7_u128),
@@ -1801,9 +1820,16 @@ mod tests {
             let built = assert_repeat_is_stable(&after, built, &linked)?;
             let mut changed = readers;
             changed[0].after = change;
-            let later = drawn(&changed, true);
+            let mut later = drawn(&changed, true);
+            if copies {
+                later.basis.mode = ViewMode::Copies;
+            }
+            for set in [7, 8] {
+                rescanned(&mut later, set * 10 + rescan);
+            }
             let applied = manifest_of(&after, built, false);
             let built = build(&later, Some(&applied));
+            assert_current_pins(&later, &built)?;
             let linked = links_in(&later, Some(&applied), &built);
             assert_exact_links(&changed, &linked)?;
             assert_repeat_is_stable(&later, built, &linked)?;
@@ -1869,6 +1895,65 @@ mod tests {
             .filter(|entry| entry.source.calibration_kind() == Some(InputKind::Dark))
             .map(|entry| (entry.path.clone(), entry.source_id.as_u128()))
             .collect()
+    }
+
+    /// Review of PR 2358 round 7, PREP-FR-19: Ha keeps both darks of its
+    /// installed folder after a rescan read new bytes of one, under the same
+    /// asset. The folder stays, and a Copies Apply checks that dark against
+    /// its current pin, not the digest the last Apply recorded.
+    #[test]
+    fn a_kept_dark_is_checked_against_its_current_pin_after_a_rescan() {
+        let (a, b) = (70, 71);
+        let mut before = readers(&[a, b], &[]);
+        before.basis.mode = ViewMode::Copies;
+        let installed = installed_view(&before, false);
+        let mut after = readers(&[a, b], &[]);
+        after.basis.mode = ViewMode::Copies;
+        rescanned(&mut after, b);
+        let built = build(&after, Some(&installed));
+        assert_eq!(held_in(&after, Some(&installed), "Darks/GAIN_100_300s"), [a, b]);
+        assert!(built.entries.iter().any(|entry| entry.source_id == id(b)));
+        assert_current_pins(&after, &built).unwrap();
+    }
+
+    /// Rescan `asset` with new bytes: every pin of it takes a new basis and
+    /// digest, and its id stays.
+    fn rescanned(layout: &mut Layout, asset: u128) {
+        for session in layout.basis.groups.iter_mut().flat_map(|group| &mut group.sessions) {
+            let calibration = &mut session.calibration;
+            for pin in [&mut calibration.dark, &mut calibration.flat, &mut calibration.bias] {
+                let SettledPin::Pinned { target } = pin else { continue };
+                let ours = target.files.iter_mut().filter(|file| file.asset_id == Some(id(asset)));
+                for file in ours {
+                    file.fingerprint.modified_ns = 2;
+                    file.sha256 = "b".repeat(64);
+                }
+            }
+        }
+    }
+
+    /// Every dark `built` places that a reader pins carries that pin's basis
+    /// and digest.
+    fn assert_current_pins(
+        layout: &Layout,
+        built: &Plan,
+    ) -> Result<(), proptest::test_runner::TestCaseError> {
+        let mut pinned = BTreeMap::new();
+        for session in layout.basis.groups.iter().flat_map(|group| &group.sessions) {
+            for file in session.calibration.dark.target().into_iter().flat_map(|pin| &pin.files) {
+                pinned.insert(file.asset_id, (&file.fingerprint, &file.sha256));
+            }
+        }
+        for entry in &built.entries {
+            if entry.source.calibration_kind() != Some(InputKind::Dark) {
+                continue;
+            }
+            if let Some((basis, sha256)) = pinned.get(&Some(entry.source_id)) {
+                proptest::prop_assert_eq!(&entry.basis, *basis, "{:?}", entry.path);
+                proptest::prop_assert_eq!(entry.sha256.as_ref(), Some(*sha256), "{:?}", entry.path);
+            }
+        }
+        Ok(())
     }
 
     /// Review of PR 2358 round 6, PREP-FR-19: Ha and OIII share both darks
