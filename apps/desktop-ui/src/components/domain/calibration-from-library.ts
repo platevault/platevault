@@ -83,8 +83,8 @@ function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: st
 
 function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, unreadable: boolean, night: string | null, mixed: boolean, words: DiagramWords): DiagramCalibration {
   const waiting: DiagramCalibration = { kind, choice: { state: "waiting" }, source: null, link: null, master: null, evidence: null, health: "ok", mixed }
-  // A pin read that failed is unreadable, never waiting: the library may hold a pin the diagram could not read.
-  if (!admission) return unreadable ? { ...waiting, health: "unreadable" } : waiting
+  // A pin read that failed reads as a read failure, never waiting or offline: the library may hold a pin the diagram could not read.
+  if (!admission) return unreadable ? { ...waiting, health: "read-failed" } : waiting
   const pin = admission.calibration[kind]
   const health = HEALTH[admission.health[kind]]
   if (pin.state === "unresolved") return { ...waiting, health }

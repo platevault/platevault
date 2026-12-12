@@ -6672,6 +6672,7 @@
   "calibration_choices_set_no_action": "No calibration",
   "calibration_choices_empty": "No sessions to calibrate",
   "calibration_diagram_lights": "Lights",
+  "calibration_pin_read_failed": "Could not be read",
   "calibration_diagram_mixed_darks": "Mixed dark versions",
   "calibration_diagram_mixed_bias": "Mixed bias versions",
   "calibration_diagram_offline": [

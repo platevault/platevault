@@ -6672,6 +6672,7 @@
   "calibration_choice_pinned": "Fixado",
   "calibration_choice_suggested": "Sugerido",
   "calibration_choice_waiting": "Aguardando",
+  "calibration_pin_read_failed": "Não foi possível ler",
   "calibration_link_camera": "Vincular câmera",
   "calibration_linked_camera": "Câmera vinculada",
   "calibration_match_by_model": "Corresponder pelo modelo",

@@ -157,7 +157,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     expect(sent("pix_session_intake")).toEqual([{ command: "pix_session_intake", args: { sessionId: S1 } }])
   })
 
-  it("reads a session whose pins could not be read as unreadable, never as Waiting", async () => {
+  it("reads a session whose pins could not be read as a read failure, never as Waiting or Offline", async () => {
     host({
       project_apply_preview: () => planned,
       project_inputs: () => withCapture(),
@@ -167,11 +167,13 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     })
     renderView()
     expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
-    expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
+    expect(await screen.findAllByText(m.calibration_pin_read_failed())).toHaveLength(3)
     expect(screen.queryByText(m.calibration_choice_waiting())).not.toBeInTheDocument()
+    expect(screen.queryByText(m.status_offline())).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
   })
 
-  it("reads cached pins as unreadable once a later pin read fails, never as still pinned", async () => {
+  it("reads cached pins as a read failure once a later pin read fails, never as still pinned", async () => {
     let fail = false
     host({
       project_apply_preview: () => planned,
@@ -186,7 +188,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     expect(await screen.findByText(master)).toBeInTheDocument()
     fail = true
     await act(() => client.refetchQueries())
-    expect(await screen.findAllByText(m.status_offline())).toHaveLength(3)
+    expect(await screen.findAllByText(m.calibration_pin_read_failed())).toHaveLength(3)
     expect(screen.queryByText(master)).not.toBeInTheDocument()
   })
 
