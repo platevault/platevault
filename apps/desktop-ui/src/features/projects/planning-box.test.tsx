@@ -281,6 +281,8 @@ describe("Planning box", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     const planningBox = await box()
     expect(await within(planningBox).findByText(m.home_no_site_yet())).toBeInTheDocument()
+    expect(planningBox.querySelector('[data-slot="empty"]')).toBeNull()
+    expect(within(planningBox).getByText(m.home_no_site_yet()).closest("[role=status]")).not.toBeNull()
     expect(within(planningBox).getByRole("button", { name: m.tonight_add_site() })).toBeInTheDocument()
     expect(sent("planning_project_windows")).toHaveLength(0)
   })
