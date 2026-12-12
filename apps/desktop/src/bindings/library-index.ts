@@ -363,7 +363,7 @@ export const commands = {
 	 *  confirmed Target or rig; `Conflict` for a session changed since it was
 	 *  read; `NotFound` for an unknown session, Target or rig.
 	 */
-	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input })),
+	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput, targetId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input, targetId })),
 	/**
 	 *  What Add to Project would add for the session, with the note naming a rig
 	 *  it adds. Nothing is saved.
@@ -384,7 +384,7 @@ export const commands = {
 	 *  blocker, such as the calibration kinds to choose first, or for a session
 	 *  with no confirmed Target or rig or one the Project already holds.
 	 */
-	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision })),
+	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number, targetId: string, addsSubject: boolean) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision, targetId, addsSubject })),
 	/**
 	 *  Create an open Project at revision 1 with its subjects (the Target it was
 	 *  opened from first), rigs and goals. Writes only Project rows.
@@ -1270,9 +1270,11 @@ export const commands = {
 	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
 	 *  superseded session) for another generation than `expected_generation`;
 	 *  `InvalidInput` for an input of another kind or one a hard check refuses;
-	 *  `SourceUnavailable` when a frame to hash can't be read.
+	 *  `SourceUnavailable` when a frame to hash can't be read; `Conflict` when
+	 *  the input's cautions are no longer `cautions`, the ones the user reviewed,
+	 *  so the old pin stays.
 	 */
-	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration })),
+	calibrationReassign: (sessionId: string, kind: InputKind, input: InputRef, expectedGeneration: number, cautions: MatchCaution[]) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_reassign", { sessionId, kind, input, expectedGeneration, cautions })),
 	/**
 	 *  Confirm the session's `kind` suggestion at the calibration generation the
 	 *  user saw: it is pinned as the user confirmed it.
@@ -1315,6 +1317,16 @@ export const commands = {
 	 *  `PersistenceFailure` for an unreadable or corrupt catalog.
 	 */
 	calibrationBetterMatches: () => typedError<BetterMatch_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_better_matches")),
+	/**
+	 *  Every input matching offers one kind of a light session, best first, with
+	 *  its evaluation and cautions (CAL-FR-05): what Reassign offers, the top one
+	 *  included. Read-only; no pin changes.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `InvalidInput` for one that is not a
+	 *  light session; `PersistenceFailure` for an unreadable catalog.
+	 */
+	calibrationCandidates: (sessionId: string, kind: InputKind) => typedError<MatchOffer_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_candidates", { sessionId, kind })),
 	/**
 	 *  Restore a hidden master: sessions still waiting are matched again; no pin
 	 *  or No choice changes.
@@ -7627,26 +7639,36 @@ export type PinState = PinState_Serialize | PinState_Deserialize;
 /**  One kind's calibration state on a session. */
 export type PinState_Deserialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { origin?: never; target?: never } | 
+({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Deserialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin } | 
+({ state: "suggested"; target: PinTarget_Deserialize; 
+/**
+ *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
+ *  suggestion recorded before cautions were kept.
+ */
+cautions?: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Deserialize; origin: PinOrigin }) & { cautions?: never } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
 
 /**  One kind's calibration state on a session. */
 export type PinState_Serialize = 
 /**  Not found, or waiting for calibration to arrive. */
-({ state: "unresolved" }) & { origin?: never; target?: never } | 
+({ state: "unresolved" }) & { cautions?: never; origin?: never; target?: never } | 
 /**
  *  Outside the window, warned or unknown: shown with its evidence until
  *  the user confirms it. Never settled.
  */
-({ state: "suggested"; target: PinTarget_Serialize }) & { origin?: never } | { state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin } | 
+({ state: "suggested"; target: PinTarget_Serialize; 
+/**
+ *  Why matching did not pin it, as offered (CAL-AC-26). Empty on a
+ *  suggestion recorded before cautions were kept.
+ */
+cautions: MatchCaution[] }) & { origin?: never } | ({ state: "pinned"; target: PinTarget_Serialize; origin: PinOrigin }) & { cautions?: never } | 
 /**  No darks, No flats or No bias. */
-({ state: "declined"; origin: DeclineOrigin }) & { target?: never };
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; target?: never };
 
 /**
  *  What a pin or a suggestion names: a raw set or a master version, the
@@ -8328,6 +8350,8 @@ export type ProjectCandidate = {
 	decisionRevision: number,
 	dateBasis: string | null,
 	subjectId: string,
+	/**  The subject's Target, the session's current Target when read. */
+	targetId: string,
 	rigId: string,
 	/**  The session's frames outside the Trash, in id order. */
 	assetIds: string[],
@@ -8655,6 +8679,11 @@ export type ProjectSubject = {
 export type ProjectSuggestion = {
 	sessionId: string,
 	subjectId: string,
+	/**
+	 *  The subject's Target the session was suggested on; adding it names
+	 *  this Target, so a session that moved since is refused.
+	 */
+	targetId: string,
 	rigId: string,
 	basis: AdmissionBasis,
 	blockers: AdmissionBlocker[],
@@ -9983,11 +10012,13 @@ export type SessionSummary = {
 
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
- *  the current one).
+ *  the current one), on the Target the user saw it on: the add refuses it
+ *  with `StalePrefill` when the session's current Target is another.
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	targetId: string,
 };
 
 /**  `planning_open_notification_settings` result. */

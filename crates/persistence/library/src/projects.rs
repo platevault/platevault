@@ -12,10 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use platevault_model::{
-    builtin_goal_templates, counts_as_confirmed, validate_goals, validate_project_name,
-    validate_rigs, validate_subjects, ApplicableQuality, Asset, AssetReference, Availability,
-    CaptureInclusion, CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity,
-    GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
+    builtin_goal_templates, validate_goals, validate_project_name, validate_rigs,
+    validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
+    CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity, GoalInput,
+    GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
     LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
     MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal,
     ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
@@ -1001,8 +1001,9 @@ async fn goal_inputs(conn: &mut SqliteConnection, project: Uuid) -> Result<Vec<G
         .collect())
 }
 
-/// The Project's candidates on `conn`'s snapshot: current sessions with a
-/// confirmed-or-evidence-qualified subject Target and a confirmed Project rig
+/// The Project's candidates on `conn`'s snapshot: current sessions whose
+/// current Target ([`crate::admission::current_target_association`]) is a
+/// subject and with a confirmed Project rig
 /// that hold a frame outside the Trash, each with only those frames.
 pub async fn candidates(
     conn: &mut SqliteConnection,
@@ -1010,11 +1011,10 @@ pub async fn candidates(
 ) -> Result<Vec<ProjectCandidate>> {
     let rows = sqlx::query(
         "SELECT s.id AS session_id, s.grouping_revision, s.decision_revision, s.date_basis, \
-         ps.id AS subject_id, ea.equipment_id AS rig_id, ta.state AS target_state, \
-         ta.evidence AS target_evidence, (SELECT json_group_array(a.id) FROM live_assets a WHERE a.session_id = s.id) AS asset_ids \
+         ps.id AS subject_id, ps.target_id AS subject_target, ea.equipment_id AS rig_id, \
+         (SELECT json_group_array(a.id) FROM live_assets a WHERE a.session_id = s.id) AS asset_ids \
          FROM project_subjects ps \
-         JOIN associations ta ON ta.kind = 'target' AND ta.target_id = ps.target_id \
-         JOIN sessions s ON s.id = ta.session_id AND s.superseded_by IS NULL \
+         JOIN sessions s ON s.superseded_by IS NULL \
          JOIN associations ea ON ea.session_id = s.id AND ea.kind = 'equipment' \
          AND ea.state = 'confirmed' \
          JOIN project_rigs pr ON pr.project_id = ps.project_id AND pr.equipment_id = ea.equipment_id \
@@ -1024,13 +1024,21 @@ pub async fn candidates(
     .bind(project.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    let targets = admission::CurrentTargets::read(conn).await?;
+    let mut resolved: std::collections::HashMap<Uuid, Option<Uuid>> =
+        std::collections::HashMap::new();
     let mut candidates = Vec::with_capacity(rows.len());
     for row in &rows {
-        let state: platevault_model::AssociationState =
-            from_text(&row.try_get::<String, _>("target_state")?)?;
-        let evidence: Vec<platevault_model::EvidenceItem> =
-            from_json(&row.try_get::<String, _>("target_evidence")?)?;
-        if !counts_as_confirmed(&state, &evidence) {
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let target = if let Some(target) = resolved.get(&session) {
+            *target
+        } else {
+            let target = admission::session_target(conn, session, &targets).await?.target();
+            resolved.insert(session, target);
+            target
+        };
+        let subject_target = parse_uuid(&row.try_get::<String, _>("subject_target")?)?;
+        if target != Some(subject_target) {
             continue;
         }
         let ids: Vec<String> = from_json(&row.try_get::<String, _>("asset_ids")?)?;
@@ -1042,6 +1050,7 @@ pub async fn candidates(
             decision_revision: revision(row.try_get("decision_revision")?)?,
             date_basis: row.try_get("date_basis")?,
             subject_id: parse_uuid(&row.try_get::<String, _>("subject_id")?)?,
+            target_id: subject_target,
             rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
             asset_ids,
         });

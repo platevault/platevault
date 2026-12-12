@@ -238,7 +238,9 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
           run: async () => {
             const input = await library.projectPrefillFromSession(w.sessionId)
             if (!input.ok) return input
-            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), input.data))
+            // The prefill's one subject is the Target it resolved; the write refuses if that changed.
+            const targetId = input.data.subjects[0]?.targetId ?? ""
+            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), input.data, targetId))
             if (created.ok) follow(projectLink(created.data.id))
             return created
           },
@@ -274,7 +276,7 @@ function PendingTable({ dashboard, rows: dashboardRows, follow }: { dashboard: H
         onRowClick={(w) => follow(sessionLink(w.sessionId))}
         empty={firstRun ? <EmptyState icon={Import} title={m.home_import_to_start()} action={<ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />} /> : m.home_nothing_to_sort()}
       />
-      {adding ? <AddToProjectDialog session={adding.session} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
+      {adding ? <AddToProjectDialog session={adding.session} target={null} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
     </>
   )
 }

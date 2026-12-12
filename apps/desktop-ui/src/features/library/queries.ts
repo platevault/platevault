@@ -60,6 +60,9 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "libraryNewCaptures",
   "libraryListOperations",
   "calibrationNeeds",
+  // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
+  "calibrationCandidates",
+  "calibrationBetterMatches",
   "projectList",
   // The Projects list's rows carry each open Project's Next action, which a session write moves as it moves Home's.
   "projectRows",

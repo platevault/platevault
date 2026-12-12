@@ -282,7 +282,11 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
         .unwrap()
         .calibration
         .generation;
-    world.library.reassign_calibration(session, InputKind::Flat, input, generation).await.unwrap();
+    world
+        .library
+        .reassign_calibration(session, InputKind::Flat, input, generation, None)
+        .await
+        .unwrap();
     let reassigned = world.preview().await;
     assert!(
         !reassigned.blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { .. })),

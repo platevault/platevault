@@ -565,6 +565,8 @@ pub struct ProjectCandidate {
     pub decision_revision: Revision,
     pub date_basis: Option<String>,
     pub subject_id: Uuid,
+    /// The subject's Target, the session's current Target when read.
+    pub target_id: Uuid,
     pub rig_id: Uuid,
     /// The session's frames outside the Trash, in id order.
     pub asset_ids: Vec<Uuid>,
