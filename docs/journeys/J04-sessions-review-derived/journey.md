@@ -133,10 +133,12 @@ the view carries no leftover review-state controls.
   blank em dash with no chip. Below the property grid, the panel is now
   organized into two further sections: a read-only Calibration section
   listing the session's linked calibration matches (with an explicit
-  "no calibration match" empty state when there are none), and a Notes
-  section — a free-text editor that autosaves on a debounced pause after
-  typing stops, shows an explicit saved signal, rejects input past a 16 KiB
-  limit, and persists across navigating away and back.
+  "no calibration match" empty state when there are none), and a read-only
+  Notes section. The session menu's Edit… opens a dialog for the name and
+  notes; Save writes both at the session's decision revision (064
+  LIB-FR-28), and the panel then shows the saved notes, also after
+  navigating away and back. Notes longer than 10 000 characters are
+  refused: the dialog stays open with the error and keeps the draft.
 - **Expect (negative):** Closing the panel via the ✕ control or Escape never
   mutates the session or triggers any lifecycle transition.
 - **Expect:** Pressing Escape closes the panel — `ListPageLayout` now
@@ -146,10 +148,13 @@ the view carries no leftover review-state controls.
   (e.g. a Base UI `Dialog`) that stops propagation on its own Escape
   handling closes first — the page-level listener only fires once no such
   dialog consumes the key first.
-- **Trace:** `apps/desktop/src/features/sessions/SessionDetail.tsx`
-  (Calibration/Notes sections, PR #891 fixes #568),
-  `apps/desktop/src/features/sessions/SessionNotesSection.tsx` (debounced
-  autosave + 16 KiB guard, PR #891 fixes #773),
+- **Trace:** `apps/desktop-ui/src/features/library/session-dock.tsx`
+  (docked detail from the Sessions row, `?open=`; 063 FR-028),
+  `apps/desktop-ui/src/features/library/session-facts.tsx` (property grid),
+  `apps/desktop-ui/src/features/library/edit-session.tsx` (Edit… and Save;
+  astro_plan-chef9, which replaced the autosave Notes editor of PR #891
+  fixes #773), `crates/persistence/library/src/session_edit.rs` (name and
+  notes limits),
   `crates/app/core/src/inventory.rs` (`calibrationMatches`, batch-loaded
   from `calibration_assignment`, PR #891 fixes #772);
   `apps/desktop/src/components/PropertyTable.tsx:171-205`,
