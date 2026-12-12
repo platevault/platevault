@@ -244,17 +244,11 @@ async fn drain_retries<C: ExecutorCallbacks>(
             continue;
         };
         // A queued retry the user skipped before it ran is skipped, not run.
+        // Skip's own transaction owns its row, event and counts
+        // (`skip_queued_retry`), so the drain records nothing: a flush here
+        // could land first and leave a `failed` row with a `skipped` event
+        // (astro_plan-x21gg review 2119m #1).
         if skip_set.take_or_start(retry_id) {
-            callbacks
-                .on_item_progress(ItemProgressEvent::terminal(
-                    retry_id.clone(),
-                    "applying",
-                    "skipped",
-                    None,
-                    None,
-                ))
-                .await;
-            counts.skipped += 1;
             continue;
         }
         // A retry claims its slot here, under the same start journal and claim

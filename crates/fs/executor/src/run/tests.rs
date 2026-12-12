@@ -1003,3 +1003,89 @@ async fn an_unsaved_item_start_pauses_before_the_item_runs() {
     assert!(callbacks.events.lock().await.is_empty(), "no outcome for an item that did not run");
     assert!(src.exists() && !dst.exists(), "the move must not run");
 }
+
+/// Records, at each `on_item_start`, whether the item's source was still in
+/// place.
+struct SourceAtStartCallbacks {
+    source: Utf8PathBuf,
+    source_present_at_start: Arc<Mutex<Vec<bool>>>,
+}
+
+impl ExecutorCallbacks for SourceAtStartCallbacks {
+    fn on_item_start(
+        &self,
+        _item_id: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ItemStart, String>> + Send + '_>>
+    {
+        Box::pin(async move {
+            self.source_present_at_start.lock().await.push(self.source.exists());
+            Ok(ItemStart::Started)
+        })
+    }
+
+    fn on_item_progress(
+        &self,
+        _event: ItemProgressEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+}
+
+/// The start is journaled before the first mutation: `on_item_start` runs
+/// once, while the source is still in place, and then the move finishes.
+/// Restored from the approved head after merge `79180c201` dropped it
+/// (review 2119m #2).
+#[tokio::test]
+async fn a_successful_move_journals_its_start_before_the_first_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let src = root.join("file.fits");
+    let dst = root.join("dest.fits");
+    std::fs::write(&src, b"data").unwrap();
+    let callbacks =
+        SourceAtStartCallbacks { source: src.clone(), source_present_at_start: Arc::default() };
+
+    let outcome = execute_plan(
+        vec![make_move_item("item-1", &src, &dst)],
+        &callbacks,
+        &CancellationToken::new(),
+        &SkipSet::new(),
+        &RetryQueue::new(),
+    )
+    .await;
+
+    assert!(matches!(outcome, ApplyOutcome::Completed(_)), "got {outcome:?}");
+    assert_eq!(*callbacks.source_present_at_start.lock().await, vec![true]);
+    assert!(dst.exists() && !src.exists());
+}
+
+/// A queued retry the user skipped is not run, and the drain reports no
+/// outcome for it: Skip's own transaction records its single terminal state
+/// (review 2119m #1).
+#[tokio::test]
+async fn a_skipped_queued_retry_is_not_run_and_reports_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = utf8(dir.path());
+    let src = root.join("retry.fits");
+    let dst = root.join("retry_dst.fits");
+    std::fs::write(&src, b"x").unwrap();
+    let item = ExecutorItem {
+        current_state: "failed".to_owned(),
+        ..make_move_item("item-retry", &src, &dst)
+    };
+    let retry = RetryQueue::new();
+    assert!(retry.push("item-retry"));
+    let skip = SkipSet::new();
+    assert_eq!(skip.try_skip("item-retry"), super::SkipReservation::Reserved);
+    let callbacks = FakeCallbacks::default();
+
+    let outcome =
+        execute_plan(vec![item], &callbacks, &CancellationToken::new(), &skip, &retry).await;
+
+    match outcome {
+        ApplyOutcome::Completed(counts) => assert_eq!(counts.skipped, 0, "Skip counts it"),
+        other => panic!("expected Completed, got {other:?}"),
+    }
+    assert!(callbacks.events.lock().await.is_empty(), "the drain records nothing");
+    assert!(src.exists() && !dst.exists(), "the skipped retry never ran");
+}

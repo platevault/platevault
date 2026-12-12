@@ -625,8 +625,11 @@ pub async fn list_pending_items(pool: &SqlitePool, plan_id: &str) -> DbResult<Ve
 /// Record a user's skip of one item that has not run, as a compare-and-set on
 /// `pending`, or on a queued retry the executor has not claimed: a `failed`
 /// row whose latest event is `retry_queued`. The retry case writes its own
-/// `retry_queued -> skipped` event under that compare-and-set and takes the
-/// item off `items_failed`; any other `failed` row is not eligible
+/// `retry_queued -> skipped` event under that compare-and-set and moves the
+/// item from `items_failed` to `items_skipped`: the executor's drain records
+/// nothing for a skipped retry, so this one transaction owns its row, event
+/// and counts (astro_plan-x21gg review 2119m #1). Any other `failed` row is not
+/// eligible
 /// (astro_plan-x21gg review 2119-4 #5). `still_current` runs inside the transaction after the UPDATE and
 /// before the commit; on `false` nothing is written. The caller passes its run
 /// generation's check there, so a Skip held across a pause and resume cannot
@@ -723,7 +726,8 @@ async fn skip_queued_retry(
     .execute(&mut *conn)
     .await?;
     sqlx::query(
-        "UPDATE plans SET items_failed = items_failed - 1 WHERE id = ? AND items_failed > 0",
+        "UPDATE plans SET items_failed = MAX(0, items_failed - 1), \
+         items_skipped = items_skipped + 1 WHERE id = ?",
     )
     .bind(plan_id)
     .execute(&mut *conn)

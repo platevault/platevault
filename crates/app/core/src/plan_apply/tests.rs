@@ -4934,3 +4934,47 @@ async fn skip_wins_against_a_queued_retry_that_has_not_started() {
     assert_eq!(item_state_and_reason(&db, &failed).await.0, "failed");
     active_runs().remove(plan_id);
 }
+
+/// Review 2119m #1: Skip reserves a queued retry, the drain consumes the
+/// reservation before Skip writes. The drain records nothing, so Skip's one
+/// transaction owns the item's single terminal state: row, event and counts.
+#[tokio::test]
+async fn a_queued_retry_drained_before_the_skip_write_ends_skipped_once() {
+    let (db, _bus) = setup().await;
+    let plan_id = "p-2119m-drain-first";
+    applying_plan(&db, plan_id, 1).await;
+    let item = format!("{plan_id}-item-0");
+    sqlx::query("UPDATE plan_items SET item_state = 'failed' WHERE id = ?")
+        .bind(&item)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plans SET items_failed = 1, items_pending = 0 WHERE id = ?")
+        .bind(plan_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    retry_plan_item(db.pool(), plan_id, &item).await.expect("the Retry is queued");
+
+    let hold = HoldOwner::install_at(plan_id, HoldStage::SkipReserved);
+    let (pool, id) = (db.pool().clone(), item.clone());
+    let skip = tokio::spawn(async move { skip_plan_item(&pool, "p-2119m-drain-first", &id).await });
+    hold.wait_held().await;
+    assert!(run_skip_set(plan_id).take_or_start(&item), "the drain consumes the reservation");
+    hold.release();
+
+    let skipped = skip.await.unwrap().expect("Skip owns the terminal write");
+    assert_eq!(skipped.new_state, "skipped");
+    assert_eq!(item_state_and_reason(&db, &item).await.0, "skipped");
+    assert_eq!(latest_event_state(&db, plan_id, &item).await.as_deref(), Some("skipped"));
+    let skipped_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plan_apply_events WHERE item_id = ? AND new_state = 'skipped'",
+    )
+    .bind(&item)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(skipped_events, 1, "one terminal event for one terminal state");
+    assert_eq!(plan_counters(&db, plan_id).await, (0, 0, 1, 0), "moved from failed to skipped");
+    active_runs().remove(plan_id);
+}
