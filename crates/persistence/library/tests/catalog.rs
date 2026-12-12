@@ -3453,6 +3453,11 @@ async fn activity_recovered_scan_reads_interrupted_and_keeps_its_failure() {
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let row = activity_row(&catalog, &clean).await;
     assert_eq!(catalog.scan_status(clean.id).await.unwrap().state, ScanState::Partial);
+    assert_eq!(
+        catalog.scan_status(clean.id).await.unwrap().interrupted_scope,
+        Some(root_scope()),
+        "the wire scan names the scope a restart stopped"
+    );
     assert_eq!(row.status, OperationStatus::Interrupted);
     assert_eq!(row.item_outcomes.len(), 0);
     assert_eq!(row.reasons.len(), 1);
@@ -3464,6 +3469,97 @@ async fn activity_recovered_scan_reads_interrupted_and_keeps_its_failure() {
     assert_eq!(row.status, OperationStatus::Interrupted);
     assert_eq!(item_reasons(&row), one_denied(&location));
     assert_eq!(row.reasons.len(), 1);
+    // Two incomplete scopes, one stopped scope: the failed folder lies inside it.
+    let recovered = catalog.scan_status(running.id).await.unwrap();
+    assert_eq!(
+        recovered.incomplete_scopes,
+        vec![denied_folder().relative_path, root_scope()],
+        "the failed folder and the stopped root are both incomplete"
+    );
+    assert_eq!(recovered.interrupted_scope, Some(root_scope()), "only the root was stopped");
+    catalog.close().await.unwrap();
+}
+
+// A full scan that saved one batch, then stopped at a restart, retries its root
+// (review of PR 2274): the retry finishes the rest and keeps the saved batch.
+#[tokio::test]
+async fn interrupted_full_scan_retries_its_root_and_keeps_the_saved_batch() {
+    let fx = Fixture::new();
+    fx.write("night1/Ha_001.fits", b"a");
+    fx.write("night2/Ha_002.fits", b"b");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let stopped = catalog.begin_scan(location.id, None).await.unwrap();
+    let root = DiskProbe.root_identity(&location).unwrap();
+    let saved =
+        ScanBatch { files: vec![fx.scan_file("night1/Ha_001.fits")], ..ScanBatch::default() };
+    catalog.apply_scan_batch(stopped.id, &root, &saved, group).await.unwrap();
+    let saved_id = catalog.location_assets(location.id).await.unwrap()[0].id;
+    catalog.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let kept = catalog.location_assets(location.id).await.unwrap();
+    assert_eq!(kept.iter().map(|asset| asset.id).collect::<Vec<_>>(), vec![saved_id]);
+    let recovered = catalog.scan_status(stopped.id).await.unwrap();
+    assert_eq!(recovered.incomplete_scopes, vec![root_scope()]);
+    let stopped_scope = recovered.interrupted_scope.expect("a restart stopped the full scan");
+    assert_eq!(stopped_scope, root_scope());
+    let retry = catalog.retry_scope(location.id, stopped_scope).await.unwrap();
+    let files = vec![fx.scan_file("night1/Ha_001.fits"), fx.scan_file("night2/Ha_002.fits")];
+    let rest = ScanBatch { files: vec![files[1].clone()], ..ScanBatch::default() };
+    catalog.apply_scan_batch(retry.id, &root, &rest, group).await.unwrap();
+    let observation = ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        files,
+        issues: Vec::new(),
+        complete_scopes: vec![root_scope()],
+        incomplete_scopes: Vec::new(),
+        progress: ScanProgress::default(),
+        state: ScanState::Completed,
+    };
+    let done = catalog
+        .finish_scan(retry.id, &observation, |location| DiskProbe.root_identity(location), group)
+        .await
+        .unwrap();
+    assert_eq!(done.state, ScanState::Completed);
+    assert!(done.incomplete_scopes.is_empty(), "the retry finished the remaining work");
+    let mut names: Vec<String> = catalog
+        .location_assets(location.id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|asset| asset.relative_path.display())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["night1/Ha_001.fits".to_string(), "night2/Ha_002.fits".to_string()]);
+    let after = catalog.location_assets(location.id).await.unwrap();
+    assert!(after.iter().any(|asset| asset.id == saved_id), "the saved asset kept its record");
+    catalog.close().await.unwrap();
+}
+
+// A subtree scan a restart stopped, after the location went offline mid-scan,
+// has the root incomplete too: its retry scope widens to the root so one
+// Retry covers every incomplete scope (review of PR 2274).
+#[tokio::test]
+async fn interrupted_subtree_scan_with_an_incomplete_root_retries_the_root() {
+    let fx = Fixture::new();
+    fx.write("night1/Ha_001.fits", b"a");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let night1 = NativePath::from_path(Path::new("night1"));
+    let stopped = catalog.begin_scan(location.id, Some(night1.clone())).await.unwrap();
+    catalog
+        .mark_location_unavailable(location.id, Availability::Offline, "unplugged")
+        .await
+        .unwrap();
+    catalog.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let recovered = catalog.scan_status(stopped.id).await.unwrap();
+    assert!(recovered.incomplete_scopes.contains(&root_scope()), "{recovered:?}");
+    assert!(recovered.incomplete_scopes.contains(&night1), "{recovered:?}");
+    assert_eq!(recovered.interrupted_scope, Some(root_scope()), "the retry covers the root");
     catalog.close().await.unwrap();
 }
 
