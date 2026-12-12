@@ -12,6 +12,7 @@ import type { WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { FieldErrors } from "@/components/app/form-dialog"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
+import { WhyGuidance } from "@/components/domain/why-guidance"
 import { CriteriaFilterBar } from "@/components/domain/plan-criteria-filter"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { type CriteriaDraft, type CriteriaField, criteriaErrors, draftOf } from "@/components/domain/plan-criteria"
@@ -68,7 +69,7 @@ export function PlanningFieldsCatalogue() {
   const [open, setOpen] = useState(false)
   const [criteriaOpen, setCriteriaOpen] = useState(false)
   return (
-    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "CriteriaFilterBar"]} description={m.catalogue_planning_fields_desc()}>
+    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "CriteriaFilterBar", "WhyGuidance"]} description={m.catalogue_planning_fields_desc()}>
       <div className="grid max-w-3xl gap-4">
         <Specimen caption={m.catalogue_planning_fields_empty()}>
           <Criteria initial={draftOf(null)} showErrors={false} />
@@ -90,6 +91,9 @@ export function PlanningFieldsCatalogue() {
             {m.tonight_moon_limits()}
           </Button>
           <MoonLimitsDialog record={WORKFLOW} open={open} onOpenChange={setOpen} save={async () => ({ ok: true, data: null })} />
+        </Specimen>
+        <Specimen caption={m.target_why_guidance()}>
+          <WhyGuidance m={m} bands={["L", "Ha"]} curves={WORKFLOW.settings.moonAvoidance} />
         </Specimen>
       </div>
     </ComponentSection>

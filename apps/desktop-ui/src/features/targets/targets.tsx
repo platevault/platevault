@@ -57,7 +57,7 @@ import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
@@ -159,6 +159,7 @@ export function TargetsPage() {
   )
 
   const data: TargetsPage_Serialize | undefined = page.data
+  const planRecord = useQuery(libraryQueryWhen("planningPlan", data?.basis?.night ? [data.basis.night] : null))
   const rows = data?.rows ?? []
   const home = useQuery(libraryQueryWhen("planningHomeCriteria", data && !data.storedCriteria ? [] : null))
   const initial = initialCriteria({ page: data ?? null, home: home.data?.criteria ?? null })
@@ -178,8 +179,7 @@ export function TargetsPage() {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
     const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
-    // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-    const plan: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
+    const plan = planAction(m, client, row.target.id, data?.basis?.night ?? null, planRecord)
     return [...open, fav, plan]
   }
 

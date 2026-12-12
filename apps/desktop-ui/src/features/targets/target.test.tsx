@@ -156,6 +156,52 @@ describe("Target page", () => {
   )
 
   it(
+    "adds the Target to the night's plan without a Project, then reads Remove from Plan",
+    async () => {
+      const user = userEvent.setup()
+      let targets: string[] = []
+      const lib = host({
+        targets_get: detail,
+        planning_plan: () => ({ night: NIGHT, targets, revision: 7, updatedAt: null }),
+        planning_set_planned: () => {
+          targets = ["t-m31"]
+          return { night: NIGHT, targets, revision: 8, updatedAt: null }
+        },
+      })
+      renderTarget()
+      const add = await screen.findByRole("button", { name: "Add to Plan" })
+      await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(add)
+      await waitFor(() => expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m31", night: NIGHT, planned: true, expectedRevision: 7 }))
+      expect(await screen.findByRole("button", { name: "Remove from Plan" })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens Why this guidance with each band's Moon curve",
+    async () => {
+      const user = userEvent.setup()
+      const curve = (distanceDeg: number, widthDays: number) => ({ distanceDeg, widthDays })
+      host({
+        targets_get: detail,
+        workflow_settings_get: () => ({
+          revision: 1,
+          settings: { moonAvoidance: { L: curve(120, 14), R: curve(120, 14), G: curve(120, 14), B: curve(120, 14), Ha: curve(60, 7), SII: curve(60, 7), OIII: curve(50, 7) } },
+        }),
+      })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText("Moon ≥ 120° at full · 14 d")).toBeInTheDocument()
+      expect(screen.getByText("Moon ≥ 60° at full · 7 d")).toBeInTheDocument()
+      expect(screen.getByText("Moon ≥ 50° at full · 7 d")).toBeInTheDocument()
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByText("Moon ≥ 120° at full · 14 d")).toBeNull())
+    },
+    TEST_MS,
+  )
+
+  it(
     "enables notifications only after the library's review, sending the reviewed site and revisions",
     async () => {
       const user = userEvent.setup()
