@@ -858,6 +858,37 @@ async fn img_time_zero_names_altitude_moon_or_darkness() {
     }
 }
 
+/// 047 FR-012: the page carries each strip band's required Moon separation at
+/// the night's Moon age, and the Moon's age in days from full.
+#[tokio::test]
+async fn page_carries_per_band_required_separation_and_moon_age() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let mut settings = library.workflow_settings().await.unwrap().settings;
+    let ha = MoonAvoidanceCurve { distance_deg: 30.0, width_days: 7.0 };
+    let lum = MoonAvoidanceCurve { distance_deg: 90.0, width_days: 7.0 };
+    settings.moon_avoidance.set(Band::Ha, ha);
+    settings.moon_avoidance.set(Band::L, lum);
+    library.save_workflow_settings(0, &settings).await.unwrap();
+    let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    let page = library.target_rows(&full).await.unwrap();
+    let age = page.moon.as_ref().unwrap().age_days;
+    assert!((0.0..3.0).contains(&age), "full Moon age {age}");
+    assert_eq!(page.band_separations.len(), page.bands.len());
+    let required = |band| {
+        page.band_separations.iter().find(|s| s.band == band).unwrap().required_separation_deg
+    };
+    assert!((required(Band::Ha) - ha.min_separation_deg(age)).abs() < 1e-9);
+    assert!((required(Band::L) - lum.min_separation_deg(age)).abs() < 1e-9);
+    assert!(required(Band::L) > required(Band::Ha));
+    let new = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 11 - 9));
+    let new_age = library.target_rows(&new).await.unwrap().moon.unwrap().age_days;
+    assert!(new_age > 10.0, "new Moon age {new_age}");
+}
+
 /// PLAN-FR-02, PLAN-TGT-FR-06 (D-W88): each band of the Filters strip is
 /// graded under its own saved Moon-avoidance curve, saved through the
 /// library's revision-checked workflow settings.

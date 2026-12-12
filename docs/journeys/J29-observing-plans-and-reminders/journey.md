@@ -1,7 +1,7 @@
 ---
 id: J29
 title: Plan nights on the Targets page's Planned view, opt into default-site reminders, see Tonight on Home, and export every planned night to a calendar
-version: 8
+version: 9
 status: draft
 last_reviewed: 2026-10-29
 actors: [primary-user]
