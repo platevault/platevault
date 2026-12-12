@@ -27,8 +27,8 @@ use super::project_inputs::{self, NewGroup, SessionAdd};
 use super::projects::{commit_revision, insert_project, load_project, require_project};
 use super::{
     calibration, check_expected_sessions, from_json, from_text, lineage_successors,
-    listed_sessions, load_equipment, load_session_row, load_target, parse_uuid, Catalog, Members,
-    Result, SessionFilter, SourceProbe,
+    listed_sessions, load_equipment, load_session_row, load_target, parse_uuid, storage_overview,
+    Catalog, Members, Result, SessionFilter, SourceProbe,
 };
 
 /// Every session's Target row naming a Target; [`counts_as_confirmed`]
@@ -197,6 +197,11 @@ pub async fn retain(
             }
             return Ok(queue);
         }
+        Some(SessionFilter::Duplicates) => {
+            let held = storage_overview::session_duplicates(conn, &listed).await?;
+            listed.retain(|id| held.contains_key(id));
+            return Ok(listed);
+        }
         Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => filter,
         Some(SessionFilter::Trashed) | None => return Ok(listed),
     };
@@ -241,7 +246,9 @@ impl Standing {
             SessionFilter::NotInAnyProject => {
                 self.confirmed.contains(&id) && !self.in_project.contains(&id)
             }
-            SessionFilter::Trashed | SessionFilter::NeedsCalibration => true,
+            SessionFilter::Trashed
+            | SessionFilter::NeedsCalibration
+            | SessionFilter::Duplicates => true,
         }
     }
 }
