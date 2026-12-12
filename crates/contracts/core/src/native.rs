@@ -94,6 +94,15 @@ pub struct FileFilter {
     pub name: String,
     /// Extensions without leading dot (e.g. `["fits", "fit"]`).
     pub extensions: Vec<String>,
+    /// Marks the All files row, the only row whose extensions may be `["*"]`
+    /// (D-004-1). A flag, not the name: the client translates the name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_files: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // required signature for skip_serializing_if
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Request payload for `native.file.pick`.
@@ -264,6 +273,7 @@ mod tests {
         let filter = FileFilter {
             name: "FITS files".to_owned(),
             extensions: vec!["fits".to_owned(), "fit".to_owned()],
+            all_files: false,
         };
         let value = serde_json::to_value(&filter).unwrap();
         assert_eq!(value["name"], json!("FITS files"));
@@ -279,6 +289,7 @@ mod tests {
             filters: vec![FileFilter {
                 name: "FITS files".to_owned(),
                 extensions: vec!["fits".to_owned()],
+                all_files: false,
             }],
             default_path: None,
         };

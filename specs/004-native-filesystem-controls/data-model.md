@@ -146,7 +146,7 @@ The first row is the default. Extensions are without the leading dot.
 2. `{ name: "FITS", extensions: ["fit","fits","fts"] }` — includes `.fts` alias (B-.fts).
 3. `{ name: "XISF", extensions: ["xisf"] }`.
 4. `{ name: "TIFF", extensions: ["tif","tiff"] }`.
-5. `{ name: "All files", extensions: ["*"] }` — escape hatch; `*` is only valid in a filter named `"All files"` (D-004-1). The server rejects `*` in any other filter row with `filters.invalid`.
+5. `{ name: "All files", extensions: ["*"], allFiles: true }` — escape hatch; `*` is only valid as the whole extension list of the row marked `allFiles: true`, whatever its translated name (D-004-1). The server rejects `*` in any other filter row, including an unmarked `["*"]` row, with `filters.invalid`.
 
 ## Relationships
 

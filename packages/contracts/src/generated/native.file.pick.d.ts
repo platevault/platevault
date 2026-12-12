@@ -21,20 +21,28 @@ export interface NativeFilePick {
       {
         name: string;
         /**
-         * Extensions without leading dot. The wildcard '*' is ONLY valid in a filter named exactly 'All files'; the server returns filters.invalid if '*' appears in any other filter row (D-004-1).
+         * Extensions without leading dot. The wildcard '*' is ONLY valid as the whole list ['*'] of the row marked allFiles: true; the server returns filters.invalid if '*' appears in any other filter row (D-004-1).
          *
          * @minItems 1
          */
         extensions: [string, ...string[]];
+        /**
+         * Marks the All files row. The server knows that row by this mark, not by its name, which the client translates (D-004-1).
+         */
+        allFiles?: boolean;
       },
       ...{
         name: string;
         /**
-         * Extensions without leading dot. The wildcard '*' is ONLY valid in a filter named exactly 'All files'; the server returns filters.invalid if '*' appears in any other filter row (D-004-1).
+         * Extensions without leading dot. The wildcard '*' is ONLY valid as the whole list ['*'] of the row marked allFiles: true; the server returns filters.invalid if '*' appears in any other filter row (D-004-1).
          *
          * @minItems 1
          */
         extensions: [string, ...string[]];
+        /**
+         * Marks the All files row. The server knows that row by this mark, not by its name, which the client translates (D-004-1).
+         */
+        allFiles?: boolean;
       }[]
     ];
     /**
