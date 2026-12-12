@@ -805,7 +805,7 @@
   "session_adds_subject": "Adds subject {name}, with the Project's goals",
   "session_adds_rig": "Adds rig {name}",
   "session_add_to_project_title": "Add {session} to {project}?",
-  "session_no_rig": "no rig",
+  "session_no_rig": "No rig",
   "session_no_target": "No Target",
   "session_add_session": "Add session",
   "session_added_to_project": "Added {session} to {project}",

@@ -857,7 +857,7 @@
   "session_adds_subject": "Adiciona o objeto {name}, com as metas do Projeto",
   "session_adds_rig": "Adiciona o setup {name}",
   "session_add_to_project_title": "Adicionar {session} a {project}?",
-  "session_no_rig": "sem setup",
+  "session_no_rig": "Sem setup",
   "session_no_target": "Sem Alvo",
   "session_add_session": "Adicionar sessão",
   "session_added_to_project": "{session} adicionada a {project}",
