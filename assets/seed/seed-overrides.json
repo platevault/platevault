@@ -1,0 +1,17 @@
+{
+  "_comment": "Curated seed values applied by seed-builder after the SIMBAD TAP data, so they win over it and survive a rebuild. Keyed by SIMBAD oid; designation must match the seed's primary designation. SIMBAD records no galdim for these objects (astro_plan-tyfjr).",
+  "overrides": [
+    {
+      "simbad_oid": 58096,
+      "designation": "IC 5070",
+      "angular_size": {"major_arcmin": 60.0, "minor_arcmin": 50.0, "pa_deg": null},
+      "source": "Published extent 60' x 50' (position angle unknown): https://en.wikipedia.org/wiki/Pelican_Nebula"
+    },
+    {
+      "simbad_oid": 59950,
+      "designation": "NGC 7000",
+      "angular_size": {"major_arcmin": 120.0, "minor_arcmin": 100.0, "pa_deg": null},
+      "source": "Published extent 120' x 100' (position angle unknown): https://www.messier.seds.org/xtra/ngc/n7000.html"
+    }
+  ]
+}
