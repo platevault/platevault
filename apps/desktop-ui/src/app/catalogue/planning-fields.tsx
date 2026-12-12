@@ -3,12 +3,12 @@
  * the planning fields in components/domain. PlanCriteriaFields empty, as
  * setup's Index step first shows it (no value filled in, D-W170), and
  * filled with a Moon separation; PlanCriteriaDialog over no stored
- * criteria; MoonLimitsDialog over one workflow
- * settings document, whose Save only resolves here. Captions are reviewer
+ * criteria; MoonLimitsDialog over one library planning
+ * criteria record, whose Save only resolves here. Captions are reviewer
  * labels; bands are band names.
  */
 import { useState } from "react"
-import type { WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { LibraryPlanCriteria } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { FieldErrors } from "@/components/app/form-dialog"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
@@ -21,17 +21,13 @@ import { ComponentSection, Specimen } from "./specimen"
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 
-const WORKFLOW: WorkflowSettingsRecord_Serialize = {
+const LIBRARY_CRITERIA: LibraryPlanCriteria = {
   revision: 3,
-  settings: {
-    framing: { minOverlapPercent: 80, panelOverlapPercent: [5, 40], maxCentreOffsetArcmin: 5, maxRotationDeg: 2 },
-    flats: { fineWithinDeg: 1, offeredWithinDeg: 5, windowNights: 1 },
-    darkBias: { windowDays: 90 },
-    keywords: { group: "GROUP", panel: "PANEL" },
-    viewMode: "symlinks",
-    calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
-    moonAvoidance: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: { distanceDeg: 60, widthDays: 5 }, OIII: CURVE },
-    storage: { lowSpacePercent: 10, defaultArchive: null },
+  criteria: {
+    minAltitudeDeg: 30,
+    darkness: "astronomical",
+    moon: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: { distanceDeg: 60, widthDays: 5 }, OIII: CURVE },
+    minDurationMinutes: 60,
   },
 }
 
@@ -89,7 +85,7 @@ export function PlanningFieldsCatalogue() {
           <Button variant="outline" onClick={() => setOpen(true)}>
             {m.tonight_moon_limits()}
           </Button>
-          <MoonLimitsDialog record={WORKFLOW} open={open} onOpenChange={setOpen} save={async () => ({ ok: true, data: null })} />
+          <MoonLimitsDialog record={LIBRARY_CRITERIA} open={open} onOpenChange={setOpen} save={async () => ({ ok: true, data: null })} />
         </Specimen>
       </div>
     </ComponentSection>

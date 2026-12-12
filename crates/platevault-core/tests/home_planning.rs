@@ -86,14 +86,6 @@ async fn save_library(library: &Library, values: &PlanCriteriaValues) {
     catalog.save_library_plan_criteria(revision, values).await.unwrap();
 }
 
-/// The opposite curves in the workflow settings: Ha strict, OIII lenient.
-async fn workflow_curves(library: &Library, ha: MoonAvoidanceCurve, oiii: MoonAvoidanceCurve) {
-    let (mut settings, revision) = library.catalog().workflow_settings().await.unwrap();
-    settings.moon_avoidance.set(Band::Ha, ha);
-    settings.moon_avoidance.set(Band::Oiii, oiii);
-    library.save_workflow_settings(revision, &settings).await.unwrap();
-}
-
 async fn ngc7000(library: &Library) -> Uuid {
     let query = targets::TargetQuery { text: Some("NGC 7000".into()), cone: None, limit: 1 };
     let candidate = library.search_targets(&query).await.unwrap().remove(0).candidate;
@@ -288,7 +280,7 @@ async fn grades_follow_the_three_quarter_rule() {
     let rig = mono(&library).await;
     project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
     // The default curves, two weeks either side of the full Moon.
-    let avoidance = WorkflowSettings::default().moon_avoidance;
+    let avoidance = MoonAvoidance::default();
     let mut seen = Vec::new();
     for offset in -14..=14 {
         let night = FULL + Duration::days(offset);
@@ -475,19 +467,13 @@ async fn calendar_names_missing_site_or_criteria() {
 }
 
 /// D-W175, astro_plan-9vpwc: the saved library Moon curves grade Tonight's
-/// goals, its next good night and the calendar, not the workflow settings'
-/// older copy. The workflow settings hold the opposite curves (a workflow
-/// save syncs into the library row, so it is written first); a read from
-/// them would grade OIII good and Ha poor.
+/// goals, its next good night and the calendar.
 #[tokio::test]
-async fn tonight_and_the_calendar_grade_with_the_library_curves_not_the_workflow_settings() {
+async fn tonight_and_the_calendar_grade_with_the_library_curves() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     home_site(&library).await;
-    workflow_curves(&library, STRICT, LENIENT).await;
     curves(&library).await;
-    let (settings, _) = library.catalog().workflow_settings().await.unwrap();
-    assert_eq!(settings.moon_avoidance.curve(Band::Ha), STRICT, "the sources disagree");
     let target = ngc7000(&library).await;
     let rig = mono(&library).await;
     project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
@@ -508,11 +494,10 @@ async fn tonight_and_the_calendar_grade_with_the_library_curves_not_the_workflow
 }
 
 /// D-W175, astro_plan-9vpwc: Tonight's windows use the saved library Moon
-/// curves. Every band strict in the library and lenient in the workflow
-/// settings: NGC 7000 has no window on the full Moon; the library lenient
-/// again, it has one.
+/// curves. Every band strict: NGC 7000 has no window on the full Moon;
+/// every band lenient, it has one.
 #[tokio::test]
-async fn tonight_windows_follow_the_library_curves_not_the_workflow_settings() {
+async fn tonight_windows_follow_the_library_curves() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     home_site(&library).await;
@@ -526,10 +511,6 @@ async fn tonight_windows_follow_the_library_curves_not_the_workflow_settings() {
         }
         values
     };
-    let (mut settings, revision) = library.catalog().workflow_settings().await.unwrap();
-    settings.moon_avoidance = every(LENIENT).moon;
-    library.save_workflow_settings(revision, &settings).await.unwrap();
-
     save_library(&library, &every(STRICT)).await;
     assert!(!tonight(&library, FULL).await.has_window(target), "strict library curves");
 

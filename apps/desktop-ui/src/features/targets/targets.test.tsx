@@ -724,19 +724,19 @@ describe("Targets list", () => {
   )
 
   it(
-    "saves Moon limits over the settings revision, and a stale revision keeps the dialog and reads them again",
+    "saves Moon limits as the library criteria at their revision, and a stale revision keeps the dialog and reads them again",
     async () => {
       const user = userEvent.setup()
       const curve = { distanceDeg: 120, widthDays: 7 }
-      const record = { settings: { framing: {}, flats: {}, darkBias: {}, keywords: {}, viewMode: "symlinks", calibration: {}, moonAvoidance: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve } }, revision: 7 }
+      const record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
       let saves = 0
       const lib = host({
         planning_target_rows: () => targetsPage([row(M31)]),
-        workflow_settings_get: () => record,
-        workflow_settings_save: (args) => {
+        planning_library_criteria: () => record,
+        planning_save_library_criteria: (args) => {
           saves += 1
           if (saves === 1) refuse("conflict", "review")
-          return { settings: args.settings, revision: 8 }
+          return { criteria: args.criteria, revision: 8 }
         },
       })
       renderAt("/targets")
@@ -747,10 +747,12 @@ describe("Targets list", () => {
       await user.type(separation, "90")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
-      const sent = lib.sent("workflow_settings_save")[0]?.args as { settings: { moonAvoidance: { L: unknown } }; expectedRevision: number }
+      const sent = lib.sent("planning_save_library_criteria")[0]?.args as { criteria: { moon: { L: unknown }; minAltitudeDeg: number }; expectedRevision: number }
       expect(sent.expectedRevision).toBe(7)
-      expect(sent.settings.moonAvoidance.L).toEqual({ distanceDeg: 90, widthDays: 7 })
-      await waitFor(() => expect(lib.sent("workflow_settings_get").length).toBeGreaterThan(1))
+      expect(sent.criteria.moon.L).toEqual({ distanceDeg: 90, widthDays: 7 })
+      expect(sent.criteria.minAltitudeDeg).toBe(30)
+      expect(lib.sent("workflow_settings_save")).toEqual([])
+      await waitFor(() => expect(lib.sent("planning_library_criteria").length).toBeGreaterThan(1))
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(saves).toBe(2))
     },
@@ -762,11 +764,11 @@ describe("Targets list", () => {
     async () => {
       const user = userEvent.setup()
       const curve = { distanceDeg: 120, widthDays: 7 }
-      const record = { settings: { framing: {}, flats: {}, darkBias: {}, keywords: {}, viewMode: "symlinks", calibration: {}, moonAvoidance: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve } }, revision: 7 }
+      const record = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve }, minDurationMinutes: 60 }, revision: 7 }
       const lib = host({
         planning_target_rows: () => targetsPage([row(M31)]),
-        workflow_settings_get: () => record,
-        workflow_settings_save: (args) => ({ settings: args.settings, revision: 8 }),
+        planning_library_criteria: () => record,
+        planning_save_library_criteria: (args) => ({ criteria: args.criteria, revision: 8 }),
       })
       renderAt("/targets")
       await user.click(await screen.findByRole("button", { name: `${m.tonight_moon_limits()}…` }))
@@ -786,16 +788,16 @@ describe("Targets list", () => {
       expect(within(dialog).getByRole("button", { name: m.settings_save() })).not.toHaveAttribute("aria-disabled", "true")
       expect(cell("L", m.tonight_curve_separation())).not.toHaveAttribute("aria-invalid")
       await waitFor(() => expect(oiii).toHaveFocus())
-      expect(lib.sent("workflow_settings_save")).toEqual([])
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
       // Valid: the edited band saves, the others are unchanged.
       await user.clear(oiii)
       await user.type(oiii, "60")
       expect(oiii).not.toHaveAttribute("aria-invalid")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
-      await waitFor(() => expect(lib.sent("workflow_settings_save")).toHaveLength(1))
-      const sent = lib.sent("workflow_settings_save")[0]?.args as { settings: { moonAvoidance: Record<string, unknown> } }
-      expect(sent.settings.moonAvoidance.OIII).toEqual({ distanceDeg: 60, widthDays: 7 })
-      expect(sent.settings.moonAvoidance.L).toEqual(curve)
+      await waitFor(() => expect(lib.sent("planning_save_library_criteria")).toHaveLength(1))
+      const sent = lib.sent("planning_save_library_criteria")[0]?.args as { criteria: { moon: Record<string, unknown> } }
+      expect(sent.criteria.moon.OIII).toEqual({ distanceDeg: 60, widthDays: 7 })
+      expect(sent.criteria.moon.L).toEqual(curve)
     },
     TEST_MS,
   )

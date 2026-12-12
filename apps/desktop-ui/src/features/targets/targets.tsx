@@ -142,7 +142,7 @@ export function TargetsPage() {
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
-  const settings = useQuery(libraryQueryWhen("workflowSettingsGet", dialog === "moon" ? [] : null))
+  const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", dialog === "moon" ? [] : null))
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
   const openTarget = (targetId: string) => void navigate({ to: "/targets/$targetId", params: { targetId }, search: cleaned(search) })
@@ -317,15 +317,15 @@ export function TargetsPage() {
     />
   )
   const header = { title: m.nav_targets(), context, actions, views: { ...views, lead: filterBar }, notice }
-  const workflow = settings.data
+  const moonCriteria = libraryCriteria.data
   const dialogs = (
     <>
-      {workflow ? (
+      {moonCriteria ? (
         <MoonLimitsDialog
-          record={workflow}
+          record={moonCriteria}
           open={dialog === "moon"}
           onOpenChange={(open) => setDialog(open ? "moon" : null)}
-          save={(moonAvoidance) => targetsWrite(client, () => library.workflowSettingsSave({ ...workflow.settings, moonAvoidance }, workflow.revision))}
+          save={(moon) => targetsWrite(client, () => library.planningSaveLibraryCriteria({ ...moonCriteria.criteria, moon }, moonCriteria.revision))}
         />
       ) : null}
       {activeSaved ? <RenamePresetDialog preset={activeSaved} open={dialog === "rename"} onOpenChange={(open) => setDialog(open ? "rename" : null)} /> : null}

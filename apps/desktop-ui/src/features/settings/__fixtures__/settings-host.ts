@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, PlanCriteriaValues, Profile, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
@@ -72,8 +72,18 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
     keywords: { group: "GROUP", panel: "PANEL" },
     viewMode: "symlinks",
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
-    moonAvoidance: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: CURVE, OIII: CURVE },
     storage: { lowSpacePercent: 10, defaultArchive: null },
+  },
+}
+
+/** The library planning criteria: the Moon curves Settings › Matching edits (D-W175). */
+export const LIBRARY_CRITERIA: LibraryPlanCriteria = {
+  revision: 4,
+  criteria: {
+    minAltitudeDeg: 30,
+    darkness: "astronomical",
+    moon: { L: CURVE, R: CURVE, G: CURVE, B: CURVE, Ha: { distanceDeg: 60, widthDays: 5 }, SII: CURVE, OIII: CURVE },
+    minDurationMinutes: 60,
   },
 }
 
@@ -95,6 +105,7 @@ export interface Catalog {
   footprints: LocationFootprint[]
   criteria: HomeCriteria
   workflow: WorkflowSettingsRecord_Serialize
+  libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
   cameras: Camera[]
   sites: ObservingSite[]
@@ -129,6 +140,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     footprints: [],
     criteria: { criteria: null, revision: 0 },
     workflow: structuredClone(WORKFLOW),
+    libraryCriteria: structuredClone(LIBRARY_CRITERIA),
     rigs: [structuredClone(RIG)],
     cameras: [CAMERA],
     sites: [SITE],
@@ -296,6 +308,12 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
         state.workflow = { settings: { ...state.workflow.settings, storage: { ...state.workflow.settings.storage, defaultArchive: a.location as string | null } }, revision: state.workflow.revision + 1 }
         return state.workflow
+      case "planning_library_criteria":
+        return state.libraryCriteria
+      case "planning_save_library_criteria":
+        if (a.expectedRevision !== state.libraryCriteria.revision) throw refusal("conflict", "review", state.libraryCriteria.revision)
+        state.libraryCriteria = { criteria: a.criteria as PlanCriteriaValues, revision: state.libraryCriteria.revision + 1 }
+        return state.libraryCriteria
       case "workflow_settings_save":
         if (a.expectedRevision !== state.workflow.revision) throw refusal("conflict", "review", state.workflow.revision)
         state.workflow = { settings: a.settings as WorkflowSettingsRecord_Serialize["settings"], revision: state.workflow.revision + 1 }

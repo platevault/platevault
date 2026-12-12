@@ -8,15 +8,18 @@
  * starts with is on Settings › Applications (PREP-FR-04). The library holds them as one
  * document under one revision (`workflow_settings_get`).
  *
- * Edit… and Moon limits… each save the whole document at the revision read
- * (`workflow_settings_save`). A refusal keeps the dialog open with the
- * user's values; a stale revision reads the settings again, so the next
- * Save names the revision read now.
+ * Edit… saves the whole document at the revision read
+ * (`workflow_settings_save`). The Moon curves are the library planning
+ * criteria (D-W175): they read from `planning_library_criteria`, and Moon
+ * limits… saves them at the criteria revision read
+ * (`planning_save_library_criteria`). A refusal keeps the dialog open with
+ * the user's values; a stale revision reads them again, so the next Save
+ * names the revision read now.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { MoonStar, Pencil } from "lucide-react"
 import { useState } from "react"
-import { library, type WorkflowSettings_Serialize, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { type LibraryPlanCriteria, library, type WorkflowSettings_Serialize, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column } from "@/components/app/contracts"
@@ -30,7 +33,7 @@ import { SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
-import { settingsWrite, workflowQuery } from "./queries"
+import { libraryCriteriaQuery, settingsWrite, workflowQuery } from "./queries"
 
 /** The document without the keywords (Naming edits those) and the curves (Moon limits…). */
 type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias" | "calibration">
@@ -83,9 +86,10 @@ function groupTitle(m: Messages, group: Threshold["group"]): string {
   return group === "darks" ? m.calibration_heading_darks() : m.calibration_heading_bias()
 }
 
-function MatchingValues({ record }: { record: WorkflowSettingsRecord_Serialize }) {
+function MatchingValues({ record, criteria }: { record: WorkflowSettingsRecord_Serialize; criteria: LibraryPlanCriteria }) {
   const m = useMessages()
-  const { calibration, moonAvoidance } = record.settings
+  const { calibration } = record.settings
+  const moon = criteria.criteria.moon
   const days = (value: number) => m.settings_value_days({ count: value, n: numberText(value) })
   const columns: Column<Threshold>[] = [
     { id: "setting", header: m.settings_matching_col_setting(), rowHeader: true, static: true, cell: (r) => r.setting },
@@ -112,7 +116,7 @@ function MatchingValues({ record }: { record: WorkflowSettingsRecord_Serialize }
         />
       </Section>
       <Section title={m.tonight_moon_limits()} level={3}>
-        <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: curveText(m, moonAvoidance[band]) }))} />
+        <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: curveText(m, moon[band]) }))} />
       </Section>
     </>
   )
@@ -122,9 +126,11 @@ export function MatchingPage() {
   const m = useMessages()
   const client = useQueryClient()
   const workflow = useQuery(workflowQuery())
+  const criteria = useQuery(libraryCriteriaQuery())
   const [dialog, setDialog] = useState<"edit" | "moon" | null>(null)
   const record = workflow.data
-  const actions = record ? (
+  const moon = criteria.data
+  const actions = record && moon ? (
     <>
       <ActionButton action={{ id: "edit-matching", label: m.settings_edit(), icon: Pencil, opensDialog: true, run: () => setDialog("edit") }} />
       <ActionButton action={{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }} />
@@ -133,16 +139,20 @@ export function MatchingPage() {
   return (
     <SettingsPage title={m.settings_matching()} actions={actions}>
       <Read query={workflow} label={m.settings_label_matching()}>
-        {(data) => <MatchingValues record={data} />}
+        {(data) => (
+          <Read query={criteria} label={m.tonight_moon_limits()}>
+            {(library) => <MatchingValues record={data} criteria={library} />}
+          </Read>
+        )}
       </Read>
-      {record ? (
+      {record && moon ? (
         <>
           <MatchingDialog record={record} open={dialog === "edit"} onOpenChange={(open) => setDialog(open ? "edit" : null)} />
           <MoonLimitsDialog
-            record={record}
+            record={moon}
             open={dialog === "moon"}
             onOpenChange={(open) => setDialog(open ? "moon" : null)}
-            save={(moonAvoidance) => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, moonAvoidance }, record.revision))}
+            save={(curves) => settingsWrite(client, () => library.planningSaveLibraryCriteria({ ...moon.criteria, moon: curves }, moon.revision))}
           />
         </>
       ) : null}

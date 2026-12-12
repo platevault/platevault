@@ -846,81 +846,32 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
     assert!(refused.is_err(), "the floor stays below 90");
 }
 
-/// Until the Settings writer retires, a Moon edit saved through it after the
-/// upgrade lands in the library criteria in the same transaction.
+/// The library criteria own the Moon curves (D-W175): a catalog whose
+/// workflow settings still carry `moonAvoidance` reads them, and the next
+/// Settings save writes the document without the key and leaves the library
+/// criteria and their revision as they were.
 #[tokio::test]
-async fn a_settings_moon_edit_after_the_upgrade_reaches_the_library_criteria() {
+async fn a_settings_save_drops_the_retired_moon_key_and_keeps_the_library_curves() {
     let fx = Fixture::new();
-    version_30_catalog(&fx.db, None, Some(seed_moon_with(&[]))).await;
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let before = catalog.library_plan_criteria().await.unwrap();
-
-    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
-    let edited = MoonAvoidanceCurve { distance_deg: 82.0, width_days: 3.0 };
-    settings.moon_avoidance.set(Band::Oiii, edited);
-    catalog.save_workflow_settings(revision, &settings).await.unwrap();
-
-    let after = catalog.library_plan_criteria().await.unwrap();
-    assert_eq!(after.criteria.moon.curve(Band::Oiii), edited);
-    assert_eq!(after.revision, before.revision + 1);
-    let mut expected = before.criteria;
-    expected.moon.set(Band::Oiii, edited);
-    assert_eq!(after.criteria, expected, "only the edited band changes");
-    let project = insert_project(&fx.db, "open").await;
-    let effective = catalog.project_plan_criteria(project).await.unwrap().effective;
-    assert_eq!(effective.values.moon.curve(Band::Oiii), edited);
-}
-
-/// A Settings save that leaves the Moon curves as they were does not undo a
-/// newer library edit.
-#[tokio::test]
-async fn a_settings_save_without_a_moon_edit_keeps_the_library_curves() {
-    let fx = Fixture::new();
+    let oiii = serde_json::json!({ "distanceDeg": 82.0, "widthDays": 3.0 });
+    version_30_catalog(&fx.db, None, Some(seed_moon_with(&[("OIII", oiii)]))).await;
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let library = catalog.library_plan_criteria().await.unwrap();
-    let mut values = library.criteria;
-    let newer = MoonAvoidanceCurve { distance_deg: 90.0, width_days: 4.0 };
-    values.moon.set(Band::Oiii, newer);
-    let saved = catalog.save_library_plan_criteria(library.revision, &values).await.unwrap();
-
-    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
-    settings
-        .moon_avoidance
-        .set(Band::Ha, MoonAvoidanceCurve { distance_deg: 50.0, width_days: 6.0 });
-    catalog.save_workflow_settings(revision, &settings).await.unwrap();
-    let after = catalog.library_plan_criteria().await.unwrap();
-    assert_eq!(after.criteria.moon.curve(Band::Oiii), newer, "OIII was not edited in Settings");
-    assert_eq!(
-        after.criteria.moon.curve(Band::Ha),
-        MoonAvoidanceCurve { distance_deg: 50.0, width_days: 6.0 }
-    );
-    assert_eq!(after.revision, saved.revision + 1);
+    let carried = MoonAvoidanceCurve { distance_deg: 82.0, width_days: 3.0 };
+    assert_eq!(library.criteria.moon.curve(Band::Oiii), carried, "the upgrade carried the curve");
 
     let (settings, revision) = catalog.workflow_settings().await.unwrap();
     catalog.save_workflow_settings(revision, &settings).await.unwrap();
-    assert_eq!(catalog.library_plan_criteria().await.unwrap(), after, "no Moon edit, no write");
-}
 
-/// A Settings Moon edit with no library row to carry it into is refused, and
-/// the transaction keeps the Settings revision and curves as they were.
-#[tokio::test]
-async fn a_settings_moon_edit_without_a_library_row_is_refused_and_rolls_back() {
-    let fx = Fixture::new();
-    let catalog = Catalog::open(&fx.db).await.unwrap();
-    let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
-    let before = settings.clone();
     let mut conn = raw(&fx.db).await;
-    sqlx::query("DELETE FROM library_plan_criteria WHERE id = 1").execute(&mut conn).await.unwrap();
+    let stored: String = sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = 1")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
-
-    settings
-        .moon_avoidance
-        .set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 82.0, width_days: 3.0 });
-    let error = catalog.save_workflow_settings(revision, &settings).await.unwrap_err();
-    assert_eq!(kind(&error), "persistence_failure", "{error:?}");
-    let (after, after_revision) = catalog.workflow_settings().await.unwrap();
-    assert_eq!(after_revision, revision, "the Settings revision did not move");
-    assert_eq!(after.moon_avoidance, before.moon_avoidance, "the Settings curves did not change");
+    let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert!(stored.get("moonAvoidance").is_none(), "no save writes moonAvoidance: {stored}");
+    assert_eq!(catalog.library_plan_criteria().await.unwrap(), library, "no library write");
 }
 
 /// A library table without a required column is a broken schema: both Home

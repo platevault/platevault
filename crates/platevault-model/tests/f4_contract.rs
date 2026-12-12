@@ -16,7 +16,7 @@ use platevault_model::{
     EntryEvidence, EntryInput, EntryKind, EntryName, EntryPlacement, EntrySource, Evaluation,
     ExclusionBasis, ExpectedTree, FileIdentity, ForeignItem, ForeignItemState, GroupKeywords,
     GroupName, GroupOrigin, InclusionBasis, InputKind, InputRef, LifecycleTransition,
-    ManifestEntry, ManifestState, MasterBasis, MasterEvidence, MasterOfferState,
+    ManifestEntry, ManifestState, MasterBasis, MasterEvidence, MasterOfferState, MoonAvoidance,
     MoonAvoidanceCurve, NativePath, ObservationFingerprint, OpticsSignature, OutputKind,
     OutputObservation, OutputOrigin, OutputState, PathSensitivity, PendingChange, PinHealth,
     PinOrigin, PinState, PinTarget, PinnedFile, PreviousItem, PreviousItemReason,
@@ -418,15 +418,6 @@ fn workflow_defaults_are_the_owner_approved_starting_values() {
             "keywords": {"group": "GROUP", "panel": "PANEL"},
             "viewMode": "symlinks",
             "calibration": {"keepRawFrames": false, "oldMasterAfterDays": 90},
-            "moonAvoidance": {
-                "L": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "R": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "G": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "B": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "Ha": {"distanceDeg": 60.0, "widthDays": 7.0},
-                "SII": {"distanceDeg": 60.0, "widthDays": 7.0},
-                "OIII": {"distanceDeg": 110.0, "widthDays": 10.0},
-            },
             "storage": {"lowSpacePercent": 10, "defaultArchive": null},
         })
     );
@@ -466,20 +457,17 @@ fn calibration_settings_refuse_a_zero_day_old_master_threshold() {
 /// separation `distance / (1 + (age / width)^2)` greatest at full Moon.
 #[test]
 fn each_band_has_its_own_moon_avoidance_curve() {
-    let mut settings = WorkflowSettings::default();
-    let curves = &settings.moon_avoidance;
+    let mut curves = MoonAvoidance::default();
     assert_eq!(curves.curve(Band::Ha), MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 });
     assert_eq!(curves.curve(Band::Oiii).min_separation_deg(0.0), 110.0);
     assert!((curves.curve(Band::L).min_separation_deg(14.0) - 60.0).abs() < 1e-9);
     assert_eq!(curves.curve(Band::Sii).min_separation_deg(-1.0), 60.0, "age clamps at full");
 
-    settings
-        .moon_avoidance
-        .set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 2.0 });
-    settings.validate().unwrap();
-    assert_eq!(settings.moon_avoidance.curve(Band::Oiii).distance_deg, 30.0);
-    assert_eq!(settings.moon_avoidance.curve(Band::Ha).distance_deg, 60.0, "only OIII changed");
-    round_trip(&settings);
+    curves.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 2.0 });
+    curves.validate().unwrap();
+    assert_eq!(curves.curve(Band::Oiii).distance_deg, 30.0);
+    assert_eq!(curves.curve(Band::Ha).distance_deg, 60.0, "only OIII changed");
+    round_trip(&curves);
 
     for curve in [
         MoonAvoidanceCurve { distance_deg: -1.0, width_days: 7.0 },
@@ -488,16 +476,13 @@ fn each_band_has_its_own_moon_avoidance_curve() {
         MoonAvoidanceCurve { distance_deg: 60.0, width_days: 0.4 },
         MoonAvoidanceCurve { distance_deg: 60.0, width_days: 31.0 },
     ] {
-        let mut invalid = WorkflowSettings::default();
-        invalid.moon_avoidance.set(Band::Sii, curve);
+        let mut invalid = MoonAvoidance::default();
+        invalid.set(Band::Sii, curve);
         let refused = invalid.validate().unwrap_err().to_string();
         assert!(refused.contains("SII"), "the refusal names the band: {refused}");
     }
     let missing = serde_json::json!({"L": {"distanceDeg": 120.0, "widthDays": 14.0}});
-    assert!(
-        serde_json::from_value::<platevault_model::MoonAvoidance>(missing).is_err(),
-        "every band has a curve"
-    );
+    assert!(serde_json::from_value::<MoonAvoidance>(missing).is_err(), "every band has a curve");
 }
 
 #[test]

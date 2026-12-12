@@ -220,7 +220,7 @@ impl Library {
         })
     }
 
-    /// The saved Moon-avoidance curve of each band the selection's Filters
+    /// The library criteria's Moon-avoidance curve of each band the selection's Filters
     /// strip shows, with its band, in strip order, from one snapshot.
     pub(crate) async fn strip_curves(
         &self,
@@ -1071,7 +1071,7 @@ pub(crate) async fn strip_curves_in(
     selection: RigSelection,
 ) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
     let (_, strip) = targets_rigs_in(snapshot, selection).await?;
-    let avoidance = snapshot.workflow_settings().await?.0.moon_avoidance;
+    let avoidance = snapshot.library_plan_criteria().await?.criteria.moon;
     Ok(strip.iter().map(|band| (*band, avoidance.curve(*band))).collect())
 }
 
