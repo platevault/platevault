@@ -182,6 +182,46 @@ async fn a_naming_save_whose_edit_cannot_be_recorded_is_not_saved() {
     assert_eq!(catalog.naming_overrides().await.unwrap(), []);
 }
 
+/// A lookup save records its edit in its own transaction, so a failed edit
+/// insert rolls back the save too, and a recorded one names the stored value
+/// it replaced.
+#[tokio::test]
+async fn a_lookup_save_whose_edit_cannot_be_recorded_is_not_saved() {
+    use sqlx::{Connection, Executor};
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let online = LookupSettings { online: true, ..LookupSettings::default() };
+    let stored = |settings, _| settings;
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    raw.execute(
+        "CREATE TRIGGER refuse_edit BEFORE INSERT ON activity_records \
+         WHEN NEW.kind = 'settings_edit' \
+         BEGIN SELECT RAISE(ABORT, 'audit refused'); END",
+    )
+    .await
+    .unwrap();
+
+    let error =
+        catalog.save_lookup_settings_recorded(0, &online, &attempt(), stored).await.unwrap_err();
+    assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{error:?}");
+    assert_eq!(catalog.lookup_settings().await.unwrap(), (LookupSettings::default(), 0));
+    assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap(), []);
+
+    raw.execute("DROP TRIGGER refuse_edit").await.unwrap();
+    let (revision, row) =
+        catalog.save_lookup_settings_recorded(0, &online, &attempt(), stored).await.unwrap();
+    assert_eq!(revision, 1);
+    let row = row.unwrap();
+    let change = ActivityChange {
+        before: json!(LookupSettings::default()).to_string(),
+        after: json!(online).to_string(),
+    };
+    assert_eq!(row.change, Some(change));
+    assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap(), vec![row]);
+}
+
 /// FR-131: `activity_records` is the one Activity record, so an edit and a
 /// refusal are both rows of it after a reopen, and no second table holds them.
 #[tokio::test]
@@ -251,4 +291,69 @@ async fn an_older_activity_records_table_is_rebuilt_with_its_rows() {
     let feed = catalog.activity_operations(None, 0, 10).await.unwrap();
     assert_eq!(feed.len(), 2);
     assert!(feed.iter().any(|row| row.kind == ActivityKind::Refusal));
+}
+
+/// A library made while committed edits lived in `settings_edits` keeps them:
+/// on open each becomes one `settings_edit` row of `activity_records`, with
+/// its id, action, subject, time and values, beside the older refusals; a
+/// second open neither loses nor repeats it, and the side table is gone.
+#[tokio::test]
+async fn old_settings_edits_become_activity_records_rows_once() {
+    use sqlx::{Connection, Executor};
+    let fx = Fixture::new();
+    Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    // The two tables as the parent revision (ecb29bf8f) made them.
+    raw.execute(
+        "DROP TABLE activity_records; \
+         CREATE TABLE activity_records (sequence INTEGER PRIMARY KEY AUTOINCREMENT, \
+          id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save')), \
+          action TEXT NOT NULL CHECK (trim(action) <> ''), \
+          subject_kind TEXT NOT NULL CHECK (trim(subject_kind) <> ''), subject_id TEXT, \
+          subject_label TEXT NOT NULL, reason TEXT NOT NULL CHECK (trim(reason) <> ''), \
+          retry_command TEXT, retry_payload TEXT, recorded_at TEXT NOT NULL, \
+          CHECK ((retry_command IS NULL) = (retry_payload IS NULL))) STRICT; \
+         CREATE TABLE settings_edits (sequence INTEGER PRIMARY KEY AUTOINCREMENT, \
+          id TEXT NOT NULL UNIQUE, action TEXT NOT NULL CHECK (trim(action) <> ''), \
+          subject_id TEXT, subject_label TEXT NOT NULL, before_value TEXT NOT NULL, \
+          after_value TEXT NOT NULL, recorded_at TEXT NOT NULL, \
+          CHECK (before_value <> after_value)) STRICT; \
+         INSERT INTO activity_records (id, kind, action, subject_kind, subject_label, reason, \
+          recorded_at) VALUES ('6f1c2d3e-0000-4000-8000-000000000001', 'refusal', 'naming_save', \
+          'settings', 'Naming', 'conflict', '2026-01-01T00:00:00Z'); \
+         INSERT INTO settings_edits (id, action, subject_id, subject_label, before_value, \
+          after_value, recorded_at) VALUES ('6f1c2d3e-0000-4000-8000-000000000002', \
+          'lookup_provider_save', '7a3c51e0-0064-5000-8000-000000000013', 'Target lookup', \
+          '{\"online\":false}', '{\"online\":true}', '2026-01-02T00:00:00Z');",
+    )
+    .await
+    .unwrap();
+    drop(raw);
+
+    let expected = platevault_model::ActivityOperation::from_settings_edit(
+        "6f1c2d3e-0000-4000-8000-000000000002".parse().unwrap(),
+        "lookup_provider_save".into(),
+        subject(),
+        ActivityChange { before: r#"{"online":false}"#.into(), after: r#"{"online":true}"#.into() },
+        "2026-01-02T00:00:00Z".into(),
+    );
+    for _ in 0..2 {
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let feed = catalog.activity_operations(None, 0, 10).await.unwrap();
+        assert_eq!(feed.len(), 2, "{feed:?}");
+        assert!(feed.iter().any(|row| row.kind == ActivityKind::Refusal), "{feed:?}");
+        assert!(feed.contains(&expected), "{feed:?}");
+        catalog.close().await.unwrap();
+    }
+    let mut raw = sqlx::sqlite::SqliteConnection::connect(&format!("sqlite://{}", fx.db.display()))
+        .await
+        .unwrap();
+    let side_table: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'settings_edits'")
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+    assert_eq!(side_table, 0);
 }

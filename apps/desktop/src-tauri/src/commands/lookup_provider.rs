@@ -8,14 +8,14 @@
 
 use std::sync::Arc;
 
-use persistence_library::LOOKUP_PROVIDER_ID;
+use persistence_library::{SettingsAttempt, LOOKUP_PROVIDER_ID};
 use platevault_core::library::Library;
-use platevault_core::{LookupSettings, LookupSettingsRecord, Revision};
+use platevault_core::{ActivityRetry, LookupSettings, LookupSettingsRecord, Revision};
 use serde_json::json;
 use tauri::State;
 
 use super::library::{fail, Reply};
-use super::settings_activity::{record_settings, ActivityEvents, Settings};
+use super::settings_activity::{record_error, ActivityEvents};
 
 /// The lookup settings at their revision; online off with CDS Sesame at
 /// revision 0 while none are saved.
@@ -41,15 +41,27 @@ pub async fn lookup_provider_save(
     settings: LookupSettings,
     expected_revision: Revision,
 ) -> Reply<LookupSettingsRecord> {
-    let before = library.lookup_settings().await.ok().map(|saved| json!(saved.settings));
-    let result = library.save_lookup_settings(expected_revision, &settings).await;
-    let attempt = Settings {
-        action: "lookup_provider_save",
+    let attempt = SettingsAttempt {
+        action: "lookup_provider_save".into(),
         subject_id: Some(LOOKUP_PROVIDER_ID),
-        label: "Target lookup",
-        retry_args: Some(json!({ "settings": settings, "expectedRevision": expected_revision })),
+        label: "Target lookup".into(),
+        retry: Some(ActivityRetry {
+            command: "lookup_provider_save".into(),
+            payload: json!({ "settings": settings, "expectedRevision": expected_revision })
+                .to_string(),
+        }),
     };
-    record_settings(&library, &events, attempt, before, &result, |saved| json!(saved.settings))
-        .await;
-    result.map_err(fail(Some(LOOKUP_PROVIDER_ID)))
+    match library.save_lookup_settings_recorded(expected_revision, &settings, &attempt).await {
+        Ok((saved, row)) => {
+            // Announced after the commit that holds the row.
+            if let Some(row) = row {
+                events.announce(&row);
+            }
+            Ok(saved)
+        }
+        Err(error) => {
+            record_error(&library, &events, &attempt, &error).await;
+            Err(fail(Some(LOOKUP_PROVIDER_ID))(error))
+        }
+    }
 }

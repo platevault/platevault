@@ -181,7 +181,7 @@ pub enum NamingChange<'a> {
     ClearAll,
 }
 
-async fn insert_settings_edit(
+pub async fn insert_settings_edit(
     conn: &mut SqliteConnection,
     action: &str,
     subject: ActivitySubject,
@@ -208,17 +208,24 @@ async fn insert_settings_edit(
 }
 
 /// Bring an `activity_records` made before `settings_edit` existed to this
-/// shape, keeping its rows and their order. Idempotent and without a schema
-/// version: it acts only when the table's stored DDL lacks the new kind, so a
-/// current catalog is untouched. Runs on open, before the schema script.
+/// shape, keeping its rows and their order, and carry every committed edit
+/// a `settings_edits` table still holds into it as a `settings_edit` row,
+/// then drop that table. Idempotent and without a schema version: it acts
+/// only when the table's stored DDL lacks the new kind or `settings_edits`
+/// exists, so a current catalog is untouched. Runs on open, in the schema
+/// transaction, before the schema script.
 pub async fn activity_records_upgrade(conn: &mut SqliteConnection) -> Result<()> {
     let ddl: Option<String> =
         sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'activity_records'")
             .fetch_optional(&mut *conn)
             .await?;
-    if ddl.is_none_or(|ddl| ddl.contains("settings_edit")) {
-        return Ok(());
+    if ddl.is_some_and(|ddl| !ddl.contains("settings_edit")) {
+        rebuild_activity_records(conn).await?;
     }
+    carry_settings_edits(conn).await
+}
+
+async fn rebuild_activity_records(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("ALTER TABLE activity_records RENAME TO activity_records_old")
         .execute(&mut *conn)
         .await?;
@@ -232,5 +239,32 @@ pub async fn activity_records_upgrade(conn: &mut SqliteConnection) -> Result<()>
     .execute(&mut *conn)
     .await?;
     sqlx::query("DROP TABLE activity_records_old").execute(&mut *conn).await?;
+    Ok(())
+}
+
+// Committed edits once lived in their own `settings_edits` table; each
+// becomes one row of the one Activity record, as `insert_settings_edit`
+// writes it. An id already carried is not repeated.
+async fn carry_settings_edits(conn: &mut SqliteConnection) -> Result<()> {
+    let side_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings_edits'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if side_table == 0 {
+        return Ok(());
+    }
+    sqlx::raw_sql(include_str!("activity.sql")).execute(&mut *conn).await?;
+    sqlx::query(
+        "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, recorded_at, before_value, after_value) \
+         SELECT id, 'settings_edit', action, ?1, subject_id, subject_label, 'edited', \
+         recorded_at, before_value, after_value FROM settings_edits \
+         WHERE id NOT IN (SELECT id FROM activity_records) ORDER BY sequence",
+    )
+    .bind(SETTINGS_SUBJECT)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DROP TABLE settings_edits").execute(&mut *conn).await?;
     Ok(())
 }

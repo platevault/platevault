@@ -7,7 +7,8 @@
 -- repeats it) or what a committed settings edit changed (its value before and
 -- after, as JSON text). A save that left the value as it was has no row.
 -- A catalog made before `settings_edit` existed is rebuilt on open
--- (`activity_records_upgrade`), keeping its rows.
+-- (`activity_records_upgrade`), keeping its rows and carrying in each edit an
+-- older `settings_edits` table held.
 
 CREATE TABLE IF NOT EXISTS activity_records (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
