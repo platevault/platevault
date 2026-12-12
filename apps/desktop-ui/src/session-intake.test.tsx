@@ -1,0 +1,143 @@
+/**
+ * Reopen review on a Ready session (PIX-FR-18, spec 067 T014): the intake's
+ * Review step offers it; it sends `pix_reopen_review` once, after which the
+ * library reads the session as needing review again, marks are accepted and
+ * Finish review waits for the last Unreviewed frame. Real intake and review
+ * workspace over the stand-in library host.
+ */
+import "@/test/jsdom-render"
+import { createMemoryHistory } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import { createQueryClient } from "@/api/query"
+import { setLocale } from "@/app/preferences"
+import { AppRoot } from "@/app/root"
+import { commandsSent, reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
+import { DEFAULT_LOCALE } from "@/lib/i18n"
+import { createAppRouter } from "@/routes"
+
+const TEST_MS = 20_000
+
+;(SVGElement.prototype as unknown as { getComputedTextLength: () => number }).getComputedTextLength ??= () => 24
+
+const original = globalThis.ResizeObserver
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      this.callback([{ target, contentRect: { width: 1200, height: 800 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver)
+    }
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+})
+afterAll(() => {
+  globalThis.ResizeObserver = original
+})
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  setLocale(DEFAULT_LOCALE)
+})
+
+const KEY = "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300"
+
+function librarySession() {
+  const session = { id: SESSION_ID, key: KEY, groupingRevision: 4, decisionRevision: 7, assetIds: [], provisional: [], dateBasis: "date-loc-noon" }
+  return {
+    detail: { summary: { session, locationIds: [], assetCount: 6, captureCount: 6, availability: "available", lastObservedAt: null, provisional: false, successors: [] }, assets: [], members: [], associations: [], lineage: [] },
+    targetAssessments: [],
+  }
+}
+
+function admission(ready: boolean) {
+  const unresolved = { state: "unresolved" }
+  return {
+    intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: ready, unreviewedFrames: 0, changedFrames: 0 },
+    calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
+    health: { bias: "intact", dark: "intact", flat: "intact" },
+    blockers: ready ? [] : [{ blocker: "not_ready", readiness: "needs_review" }],
+  }
+}
+
+/** The library host: a reopen drops the review record, so the session reads as needing review until Finish review. */
+function install(initiallyReady: boolean) {
+  const review = reviewHost({ marked: 6 })
+  let ready = initiallyReady
+  mockIPC((command, payload) => {
+    if (command === "plugin:event|listen") return (payload as { handler?: unknown } | undefined)?.handler
+    if (command === "plugin:event|unlisten") return null
+    if (command === "library_session") return librarySession()
+    if (command === "pix_session_intake") return admission(ready)
+    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+    if (command === "library_list_locations" || command === "library_list_sessions") return []
+    if (command === "rig_filters_get") return null
+    if (command === "pix_reopen_review") {
+      review.calls.push({ command, args: (payload ?? {}) as Record<string, unknown> })
+      ready = false
+      return null
+    }
+    if (command === "pix_finish_review") {
+      const done = review.handle(command, payload)
+      ready = true
+      return done
+    }
+    if (command.startsWith("pix_")) return review.handle(command, payload)
+    return null
+  })
+  return review
+}
+
+function openReviewStep() {
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [`/sessions/${SESSION_ID}?step=review`] }))
+  render(<AppRoot router={router} client={createQueryClient()} />)
+}
+
+const caption = () => document.querySelector('[data-workspace-pane="current"]')?.textContent ?? ""
+const press = (key: string, init: { mod?: boolean } = {}) =>
+  act(() => {
+    fireEvent.keyDown(document.activeElement ?? document.body, { key, metaKey: init.mod ?? false })
+  })
+
+describe("Reopen review on a Ready session", () => {
+  it("offers Reopen review on a Ready session, sends pix_reopen_review once, and then accepts a U mark", async () => {
+    const review = install(true)
+    openReviewStep()
+    await waitFor(() => expect(caption()).toContain("M42_Ha_300s_0001.fits"), { timeout: TEST_MS })
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen review" }))
+    await waitFor(() => expect(commandsSent(review, "pix_reopen_review").map((c) => c.args)).toEqual([{ sessionId: SESSION_ID }]), { timeout: TEST_MS })
+    // The library now reads the session as needing review: the offer is gone.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen review" })).toBeNull(), { timeout: TEST_MS })
+    press("u")
+    await waitFor(() => expect(commandsSent(review, "pix_session_review_mark").map((c) => (c.args.mark as { quality: string }).quality)).toEqual(["unreviewed"]), { timeout: TEST_MS })
+    expect(commandsSent(review, "pix_reopen_review")).toHaveLength(1)
+  }, 4 * TEST_MS)
+
+  it("keeps Finish review unavailable and names the count while a frame is Unreviewed, then finishes", async () => {
+    const review = install(true)
+    openReviewStep()
+    await waitFor(() => expect(caption()).toContain("M42_Ha_300s_0001.fits"), { timeout: TEST_MS })
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen review" }))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen review" })).toBeNull(), { timeout: TEST_MS })
+    press("u")
+    const finish = await screen.findByRole("button", { name: "Finish review" })
+    await waitFor(() => expect(finish).toHaveAccessibleDescription(/1 frame unreviewed/), { timeout: TEST_MS })
+    press("Enter", { mod: true })
+    expect(commandsSent(review, "pix_finish_review")).toEqual([])
+    // U advanced to frame 2; go back and mark frame 1 Usable.
+    press("k")
+    await waitFor(() => expect(caption()).toContain("M42_Ha_300s_0001.fits"), { timeout: TEST_MS })
+    press("p")
+    await waitFor(() => expect(finish).not.toHaveAttribute("aria-describedby"), { timeout: TEST_MS })
+    press("Enter", { mod: true })
+    await waitFor(() => expect(commandsSent(review, "pix_finish_review")).toHaveLength(1), { timeout: TEST_MS })
+  }, 4 * TEST_MS)
+
+  it("offers no Reopen review while the session still needs review", async () => {
+    install(false)
+    openReviewStep()
+    await waitFor(() => expect(caption()).toContain("M42_Ha_300s_0001.fits"), { timeout: TEST_MS })
+    expect(screen.queryByRole("button", { name: "Reopen review" })).toBeNull()
+  })
+})

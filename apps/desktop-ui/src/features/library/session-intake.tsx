@@ -173,6 +173,13 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       })
       .catch((error: unknown) => setFinishError(error))
   }
+  // A Ready session offers Reopen review: it drops only the review record, so Finish review closes it again (PIX-FR-18).
+  const reopenReview: Action = {
+    id: "reopen-review",
+    label: m.stepflow_reopen_review(),
+    run: () => homeWrite(client, () => library.pixReopenReview(sessionId)),
+  }
+  const reviewReadOnly = current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
   const body =
     viewing === "target" ? (
       <TargetStep session={session} target={target} onTarget={setTarget} change={current !== "target" ? confirmTarget : null} />
@@ -180,7 +187,10 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       <RigStep equipment={equipment} suggested={rigIds} rigId={chosenRig?.id ?? null} onRig={setRigId} locked={current === "target"} change={current !== "rig" && current !== "target" ? confirmRig : null} />
     ) : (
       // A later step stays read-only until the current one is confirmed (C3); the footer and the workspace name it.
-      <Review sessionId={sessionId} onFinished={onFinished} readOnly={current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null} />
+      <>
+        {current === null ? <ActionBar actions={[reopenReview]} /> : null}
+        <Review sessionId={sessionId} onFinished={onFinished} readOnly={reviewReadOnly} />
+      </>
     )
   return (
     <StepPage

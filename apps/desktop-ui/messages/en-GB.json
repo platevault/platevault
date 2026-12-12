@@ -5226,6 +5226,7 @@
   "stepflow_close_project": "Close project",
   "stepflow_close_project_title": "Close {name}?",
   "stepflow_finish_review": "Finish review",
+  "stepflow_reopen_review": "Reopen review",
   "stepflow_import": "Import",
   "stepflow_finished_on": "Finished {date}",
   "stepflow_finish_calibration": "Finish calibration",
