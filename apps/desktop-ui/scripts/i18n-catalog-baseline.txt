@@ -16,3 +16,5 @@ dup-value	actions_for,run_actions_for
 dup-value	status_not_a_master,store_cal_not_a_master
 # Differs by position: lowercase mid-label fragment vs sentence-initial label; comparison is case-insensitive.
 dup-value	domain_session_framing_unknown,project_framing_unknown
+# The design catalogue's sample help subject and the Archive dialog's originals choice belong to separate owners; the sample may change on its own.
+dup-value	catalogue_primitives_help_subject,wrapup_keep_originals

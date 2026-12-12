@@ -1273,6 +1273,7 @@
   "projects_none": "Nenhuma",
   "wrapup_after": "Depois de {step}",
   "wrapup_originals": "Originais",
+  "wrapup_keep_originals": "Manter originais",
   "wrapup_files_to_trash": "Arquivos para a Lixeira: {count}",
   "wrapup_files_to_archive": "Arquivos para arquivar: {count}",
   "wrapup_entries_to_clean": "Entradas para limpar: {count}",

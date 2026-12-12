@@ -1183,6 +1183,7 @@
   "projects_none": "None",
   "wrapup_after": "After {step}",
   "wrapup_originals": "Originals",
+  "wrapup_keep_originals": "Keep originals",
   "wrapup_files_to_trash": "Files to Trash: {count}",
   "wrapup_files_to_archive": "Files to archive: {count}",
   "wrapup_entries_to_clean": "Entries to clean up: {count}",
