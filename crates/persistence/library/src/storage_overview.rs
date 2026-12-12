@@ -28,18 +28,38 @@ pub struct DuplicateCopy {
 }
 
 /// The copies a duplicate candidate can name: live (never Trashed), in an
-/// active location, hashed, and not recorded Missing.
-const DUPLICATE_COPIES: &str = "WITH copies AS ( \
+/// active location, hashed, and not recorded Missing. A macro so the
+/// per-session read (`DUPLICATES_OF_DIGESTS`) shares the one rule.
+macro_rules! live_hashed_copies {
+    () => {
+        "WITH copies AS ( \
          SELECT a.id, a.location_id, a.path_key, a.size_bytes, a.availability, \
                 a.content_sha256, l.created_at AS location_created_at \
          FROM live_assets a JOIN locations l ON l.id = a.location_id \
          WHERE l.lifecycle = 'active' AND a.content_sha256 IS NOT NULL \
            AND a.availability NOT IN ('missing', 'retired') \
-     ) \
-     SELECT * FROM copies WHERE content_sha256 IN ( \
+     ) "
+    };
+}
+
+const DUPLICATE_COPIES: &str = concat!(
+    live_hashed_copies!(),
+    "SELECT * FROM copies WHERE content_sha256 IN ( \
          SELECT content_sha256 FROM copies GROUP BY content_sha256 HAVING COUNT(*) > 1 \
      ) \
-     ORDER BY content_sha256, location_created_at, location_id, path_key";
+     ORDER BY content_sha256, location_created_at, location_id, path_key"
+);
+
+/// The same copies, narrowed to the digests bound as a JSON array, each with
+/// the number of copies its digest has (LIB-FR-22).
+pub const DUPLICATES_OF_DIGESTS: &str = concat!(
+    live_hashed_copies!(),
+    "SELECT c.id, c.content_sha256, c.size_bytes, d.copy_count FROM copies c \
+     JOIN (SELECT content_sha256, COUNT(*) AS copy_count FROM copies \
+           WHERE content_sha256 IN (SELECT value FROM json_each(?1)) \
+           GROUP BY content_sha256 HAVING COUNT(*) > 1) d \
+     ON d.content_sha256 = c.content_sha256"
+);
 
 /// A verified transfer with the archive it carries, if it is one.
 #[derive(Clone, Debug)]

@@ -9950,6 +9950,15 @@ export type SessionSummary = {
 	provisional: boolean,
 	/**  Successor sessions when this record was superseded by a regroup. */
 	successors: string[],
+	/**
+	 *  Verified duplicate copies (LIB-FR-22): for each SHA-256 a live frame of
+	 *  the session shares with another live copy in a registered location,
+	 *  every copy beyond one. Trashed frames, unregistered volumes and
+	 *  unhashed frames never count.
+	 */
+	duplicateCopies: number,
+	/**  The bytes of those copies. */
+	duplicateBytes: number,
 };
 
 /**

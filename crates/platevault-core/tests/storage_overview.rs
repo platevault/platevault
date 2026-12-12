@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use apply_support::{catalogued, World, HA, OIII};
 use overview_support::{append, register, step_to, transfer_draft, BinTrash, Duplicates};
+use persistence_library::{SessionFilter, SessionQuery};
 use platevault_core::custody::trash::OsTrash;
 use platevault_core::library::Library;
 use platevault_core::*;
@@ -238,4 +239,43 @@ async fn external_drift_in_app_written_entry_blocks_item() {
     let after = world.catalog().storage_operation(transfer).await.unwrap();
     assert_eq!(after.items, journal.items, "the journal is unchanged");
     assert_eq!(after.state, StorageOperationState::Running);
+}
+
+/// LIB-FR-22: each session row reads its verified duplicate copies and their
+/// bytes: copies beyond one per SHA-256 among live copies in registered
+/// locations. The Trashed `Disk C` copy counts no copy, on any row.
+#[tokio::test]
+async fn session_reads_count_verified_duplicate_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let library = Library::open(&root.join("library.sqlite"), None).await.unwrap();
+    let duplicates = Duplicates::new(&library, &root).await;
+    let size = fs::metadata(&duplicates.paths[0]).unwrap().len();
+    let catalog = library.catalog();
+    let query = SessionQuery::default();
+    let sessions = catalog.list_sessions(&query).await.unwrap();
+    let live = &duplicates.assets[..2];
+    let (holding, others): (Vec<_>, Vec<_>) = sessions
+        .iter()
+        .partition(|summary| summary.session.asset_ids.iter().any(|id| live.contains(id)));
+    assert!(!holding.is_empty(), "{sessions:#?}");
+    for summary in &holding {
+        assert_eq!((summary.duplicate_copies, summary.duplicate_bytes), (1, size), "{summary:#?}");
+        let detail = catalog.session(summary.session.id).await.unwrap();
+        assert_eq!(
+            (detail.summary.duplicate_copies, detail.summary.duplicate_bytes),
+            (1, size),
+            "the session detail reads the same counts"
+        );
+        let wire = serde_json::to_value(summary).unwrap();
+        assert_eq!(wire["duplicateCopies"], serde_json::json!(1));
+        assert_eq!(wire["duplicateBytes"], serde_json::json!(size));
+    }
+    for summary in &others {
+        assert_eq!((summary.duplicate_copies, summary.duplicate_bytes), (0, 0), "{summary:#?}");
+    }
+    let trashed = SessionQuery { filter: Some(SessionFilter::Trashed), ..query };
+    for summary in catalog.list_sessions(&trashed).await.unwrap() {
+        assert_eq!((summary.duplicate_copies, summary.duplicate_bytes), (0, 0), "{summary:#?}");
+    }
 }

@@ -486,6 +486,13 @@ pub struct SessionSummary {
     pub provisional: bool,
     /// Successor sessions when this record was superseded by a regroup.
     pub successors: Vec<Uuid>,
+    /// Verified duplicate copies (LIB-FR-22): for each SHA-256 a live frame of
+    /// the session shares with another live copy in a registered location,
+    /// every copy beyond one. Trashed frames, unregistered volumes and
+    /// unhashed frames never count.
+    pub duplicate_copies: u64,
+    /// The bytes of those copies.
+    pub duplicate_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -6696,11 +6703,15 @@ struct CaptureView<T = Asset> {
     copies: HashMap<String, Vec<T>>,
     candidates: BTreeSet<Uuid>,
     provisional: HashMap<Uuid, bool>,
+    /// Asset id → (digest, copy count, size) for every read copy whose digest
+    /// another live hashed copy in an active location shares.
+    duplicates: HashMap<Uuid, (String, u64, u64)>,
 }
 
 impl<T: CaptureCopy> CaptureView<T> {
     async fn read(conn: &mut SqliteConnection, sessions: &[Uuid], assets: &[T]) -> Result<Self> {
         let candidates = candidates_in_sessions(conn, sessions).await?;
+        let duplicates = duplicates_of_copies(conn, assets).await?;
         let (key_of, copies) = logical_captures(conn, assets).await?;
         // A retired location is never scanned again and a Trashed copy is in no
         // total, so a location whose read copies are all either keeps no scope
@@ -6715,7 +6726,7 @@ impl<T: CaptureCopy> CaptureView<T> {
         for (id, counted) in locations {
             provisional.insert(id, counted && location_provisional(conn, id).await?);
         }
-        Ok(Self { key_of, copies, candidates, provisional })
+        Ok(Self { key_of, copies, candidates, provisional, duplicates })
     }
 
     fn key(&self, asset: &T) -> &str {
@@ -6743,9 +6754,21 @@ impl<T: CaptureCopy> CaptureView<T> {
             .filter(|asset| asset.availability() != Availability::Retired && members.holds(*asset))
             .map(|asset| self.key(asset))
             .collect();
+        // One entry per duplicated digest, so two copies of one content in the
+        // session count its extra copies once.
+        let duplicated: BTreeMap<&str, (u64, u64)> = assets
+            .iter()
+            .filter_map(|asset| self.duplicates.get(&asset.id()))
+            .map(|(digest, count, size)| (digest.as_str(), (*count, *size)))
+            .collect();
+        let duplicate_copies = duplicated.values().map(|(count, _)| count - 1).sum();
+        let duplicate_bytes =
+            duplicated.values().map(|(count, size)| (count - 1).saturating_mul(*size)).sum();
         SessionSummary {
             asset_count: u64::try_from(assets.len()).unwrap_or(u64::MAX),
             capture_count: u64::try_from(captures.len()).unwrap_or(u64::MAX),
+            duplicate_copies,
+            duplicate_bytes,
             availability: session_availability(assets),
             last_observed_at: latest(assets.iter().map(CaptureCopy::last_observed_at)),
             provisional,
@@ -7068,6 +7091,46 @@ async fn candidates_in_sessions(
         .fetch_all(&mut *conn)
         .await?;
     ids.iter().map(|id| parse_uuid(id)).collect()
+}
+
+/// The read copies whose digest is verified duplicated (LIB-FR-22), each with
+/// its digest, the digest's live copy count and its size, in one query. A
+/// Trashed, Missing, retired or unhashed copy is never one.
+async fn duplicates_of_copies<T: CaptureCopy>(
+    conn: &mut SqliteConnection,
+    assets: &[T],
+) -> Result<HashMap<Uuid, (String, u64, u64)>> {
+    let digests: BTreeSet<&str> = assets.iter().filter_map(CaptureCopy::content_sha256).collect();
+    if digests.is_empty() {
+        return Ok(HashMap::new());
+    }
+    count_read("duplicates");
+    let ids: HashSet<Uuid> = assets.iter().map(CaptureCopy::id).collect();
+    let rows = sqlx::query(storage_overview::DUPLICATES_OF_DIGESTS)
+        .bind(to_json(&digests)?)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut duplicates = HashMap::new();
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
+        if !ids.contains(&id) {
+            continue;
+        }
+        let count: i64 = row.try_get("copy_count")?;
+        let size: i64 = row.try_get("size_bytes")?;
+        let corrupt = |what: &str, value: i64| {
+            LibraryError::PersistenceFailure(format!("corrupt duplicate {what} {value}"))
+        };
+        duplicates.insert(
+            id,
+            (
+                row.try_get("content_sha256")?,
+                u64::try_from(count).map_err(|_| corrupt("count", count))?,
+                u64::try_from(size).map_err(|_| corrupt("size", size))?,
+            ),
+        );
+    }
+    Ok(duplicates)
 }
 
 /// One known-start match between an asset of the scanned location and a copy in
