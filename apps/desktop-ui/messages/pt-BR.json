@@ -7638,6 +7638,7 @@
   "action_failure_correction_format_unpatchable": "Correções só podem ser gravadas em arquivos FITS ou XISF.",
   "action_failure_session_not_ready": "Uma sessão deste Projeto não está Pronta, então a aplicação aguarda.",
   "action_failure_input_write_risk": "Não há prova de que as entradas são somente leitura, então Links simbólicos foi recusado. Use Cópias.",
+  "action_failure_unknown": "O PlateVault não conseguiu concluir. Tente de novo.",
   "action_failure_unreachable": "O PlateVault não conseguiu acessar a biblioteca. Tente de novo.",
   "menu_about": "Sobre o PlateVault",
   "menu_edit": "Editar",
