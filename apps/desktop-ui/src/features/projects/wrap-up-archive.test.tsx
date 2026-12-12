@@ -276,6 +276,38 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(await screen.findByText("1 used by other Projects · 1 held")).toBeInTheDocument()
   })
 
+  it("keeps the first session hold as the disabled button's description when no reason is given", async () => {
+    const held = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a", { sessions: [{ sessionId: S1, files: [file("a1", "Archive/NGC7000")], keptBy: [], hold: held }], emptyReason: null }),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(archiveButton()).toHaveAccessibleDescription(new RegExp(m.reason_source_unavailable()))
+  })
+
+  it("shows a refused destination once and keeps it as the button's description", async () => {
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () =>
+        review("loc-a", {
+          sessions: [],
+          destinationCheck: { ...healthy, writability: { state: "not_writable", detail: "Permission denied" } },
+          destinationRefusal: { code: "write_failed", detail: "location 'Archive/NGC7000' is not writable: Permission denied" },
+          emptyReason: { kind: "destination_refused" },
+        }),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    const refusal = m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: m.wrapup_destination_not_writable({ detail: "Permission denied" }) })
+    expect(await within(dialog).findByText(refusal)).toBeInTheDocument()
+    await waitFor(() => expect(archiveButton()).toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).getAllByText(refusal)).toHaveLength(1)
+    expect(archiveButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+  })
+
   it("names an offline destination even when a session's source is offline too", async () => {
     const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
     const { sent } = host({
