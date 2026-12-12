@@ -130,7 +130,7 @@ pub struct GroupTotal {
     pub count: u64,
 }
 
-/// The Status facet's six options' counts.
+/// The Status facet's options' counts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -141,6 +141,8 @@ pub struct StatusCounts {
     pub not_in_any_project: u64,
     pub needs_calibration: u64,
     pub trashed: u64,
+    /// LIB-FR-22.
+    pub duplicates: u64,
 }
 
 /// One Rig facet option's count; `None` id is No rig.
@@ -330,6 +332,8 @@ async fn status_counts(
         status_members(conn, facts, Some(SessionFilter::NotInAnyProject), live.to_vec()).await?;
     let needs_calibration =
         status_members(conn, facts, Some(SessionFilter::NeedsCalibration), live.to_vec()).await?;
+    let duplicates =
+        status_members(conn, facts, Some(SessionFilter::Duplicates), live.to_vec()).await?;
     Ok(StatusCounts {
         all,
         needs_target: counted(needs_target),
@@ -337,6 +341,7 @@ async fn status_counts(
         not_in_any_project: counted(not_in_any_project),
         needs_calibration: counted(needs_calibration),
         trashed,
+        duplicates: counted(duplicates),
     })
 }
 
