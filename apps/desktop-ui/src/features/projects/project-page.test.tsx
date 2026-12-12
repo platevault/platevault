@@ -218,6 +218,16 @@ describe("Apply", { timeout: TEST_MS }, () => {
     expect(await screen.findByText(m.view_apply_phase_new_installed())).toBeInTheDocument()
   })
 
+  it("names the foreign-transfer phase neutrally, never as files moved", async () => {
+    const user = userEvent.setup()
+    host({ project_apply: () => running({ phase: "foreign_transferred" }), project_apply_status: () => running({ phase: "foreign_transferred" }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    expect(await screen.findByText("File transfer check complete")).toBeInTheDocument()
+    expect(m.view_apply_phase_foreign_transferred()).not.toMatch(/moved/i)
+  })
+
   it.each([
     ["every entry cloned", { frames: 18, bytes: 3_400_000_000, cloned: 18 }, ` ${m.view_footprint_cloned()}`],
     ["some entries cloned", { frames: 18, bytes: 3_400_000_000, cloned: 5 }, ` ${m.view_footprint_some_cloned({ count: 5, n: "5" })}`],

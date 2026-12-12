@@ -8593,7 +8593,7 @@
   "view_apply_phase_old_moved": "View anterior movida",
   "view_apply_phase_new_installed": "Nova View instalada",
   "view_apply_phase_manifest_committed": "Manifesto salvo",
-  "view_apply_phase_foreign_transferred": "Outros arquivos movidos",
+  "view_apply_phase_foreign_transferred": "Verificação de transferência de arquivos concluída",
   "view_apply_phase_retiring_previous": "Aposentando a View anterior",
   "view_open_opened": "Aberto em {name}"
 }
