@@ -23,12 +23,13 @@ use std::path::Path;
 
 use platevault_model::{
     counts_as_confirmed, ApplicableQuality, ArchiveFile, ArchiveMove, ArchiveMoveOutcome,
-    ArchiveProgress, Asset, AssociationState, Availability, CleanUpReference, ClosePolicy,
-    ClosedSnapshot, EvidenceItem, FileIdentity, InputRef, ItemChange, ItemOutcome, ItemPhase,
-    ItemReason, KeptViewLink, LibraryError, Location, ManifestEntry, MeasurementMethod, NativePath,
-    ObservationFingerprint, PinState, PinTarget, ProjectLifecycle, ProjectOperation,
-    ProjectOperationKind, Revision, StorageItemDraft, StorageOperationKind, TrashGroup,
-    WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus, WrapUpStep,
+    ArchiveOriginals, ArchiveProgress, ArchiveRefused, Asset, AssociationState, Availability,
+    CleanUpReference, ClosePolicy, ClosedSnapshot, EvidenceItem, FileIdentity, InputRef,
+    ItemChange, ItemOutcome, ItemPhase, ItemReason, KeptViewLink, LibraryError, Location,
+    ManifestEntry, MeasurementMethod, NativePath, ObservationFingerprint, PinState, PinTarget,
+    ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision, StorageItemDraft,
+    StorageOperationKind, TrashGroup, WrapUpBlocker, WrapUpOutcome, WrapUpRecord, WrapUpStatus,
+    WrapUpStep,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -1716,7 +1717,8 @@ impl Catalog {
     /// Archive step (Finished with its operation when `archive` moves
     /// anything, else Skipped), take the Closed snapshot of the last
     /// installed View's basis, or the desired basis labelled never applied,
-    /// with the goals frozen as `method` counts them, journal the archive,
+    /// with the goals frozen as `method` counts them, journal the archive
+    /// (a Move, or a Copy when it keeps `originals`),
     /// and move the lifecycle to Closing, or Closed with no archive. No
     /// Reopen follows (`ClosePolicy::CURRENT`).
     ///
@@ -1730,6 +1732,7 @@ impl Catalog {
         expected: Revision,
         method: &MeasurementMethod,
         archive: &[ArchiveDraft],
+        originals: ArchiveOriginals,
     ) -> Result<ClosedProject> {
         Ok(write_txn!(self, |conn| {
             require_step(conn, project_id, WrapUpStep::Archive, expected).await?;
@@ -1759,9 +1762,10 @@ impl Catalog {
             .await?;
             let snapshot = take_snapshot(conn, project_id, method).await?;
             let storage_operation_id = match &operation {
-                Some(operation) => {
-                    Some(journal_archive(conn, Some((project_id, operation.id)), archive).await?)
-                }
+                Some(operation) => Some(
+                    journal_archive(conn, Some((project_id, operation.id)), archive, originals)
+                        .await?,
+                ),
                 None => None,
             };
             let next = if operation.is_some() {
@@ -1803,14 +1807,18 @@ impl Catalog {
     /// # Errors
     /// `InvalidInput` for no file or naming the open Projects that keep a
     /// session.
-    pub async fn begin_sessions_archive(&self, archive: &[ArchiveDraft]) -> Result<Uuid> {
+    pub async fn begin_sessions_archive(
+        &self,
+        archive: &[ArchiveDraft],
+        originals: ArchiveOriginals,
+    ) -> Result<Uuid> {
         if archive.is_empty() {
             return Err(invalid("an archive needs a file to move"));
         }
         Ok(write_txn!(self, |conn| {
             let sessions: BTreeSet<Uuid> = archive.iter().map(|draft| draft.session_id).collect();
             require_unheld(conn, None, &sessions).await?;
-            journal_archive(conn, None, archive).await?
+            journal_archive(conn, None, archive, originals).await?
         }))
     }
 
@@ -1860,7 +1868,9 @@ impl Catalog {
     }
 
     /// Every archive a stop left unsettled: one with a move that has no
-    /// outcome, or a Closing Project's whose operation is still active.
+    /// outcome, a Closing Project's whose operation is still active, or one
+    /// whose storage operation is still Running (every item settled before
+    /// the operation did).
     ///
     /// # Errors
     /// `PersistenceFailure` for a corrupt record.
@@ -1869,7 +1879,8 @@ impl Catalog {
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT m.storage_operation_id FROM archive_moves m \
              LEFT JOIN project_operations o ON o.id = m.project_operation_id \
-             WHERE m.outcome IS NULL OR o.state = 'active' ORDER BY 1",
+             JOIN storage_operations s ON s.id = m.storage_operation_id \
+             WHERE m.outcome IS NULL OR o.state = 'active' OR s.state = 'running' ORDER BY 1",
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -1969,7 +1980,7 @@ impl Catalog {
         Ok(())
     }
 
-    /// Settle archive move `seq` with its outcome.
+    /// Settle archive move `seq` with its outcome, and what it was refused at.
     ///
     /// # Errors
     /// `PersistenceFailure` for a move already settled.
@@ -1979,18 +1990,37 @@ impl Catalog {
         seq: u32,
         outcome: ArchiveMoveOutcome,
         reason: Option<&ItemReason>,
+        refused: Option<ArchiveRefused>,
     ) -> Result<()> {
         write_txn!(self, |conn| {
-            sqlx::query(
-                "UPDATE archive_moves SET outcome = ?3, reason = ?4 \
-                 WHERE storage_operation_id = ?1 AND seq = ?2",
-            )
-            .bind(storage_operation_id.to_string())
-            .bind(i64::from(seq))
-            .bind(to_text(&outcome)?)
-            .bind(reason.map(to_json).transpose()?)
-            .execute(&mut *conn)
-            .await?;
+            settle_move(conn, storage_operation_id, seq, outcome, reason, refused).await?;
+        });
+        Ok(())
+    }
+
+    /// Settle journal item `seq` with `change` and its archive move with
+    /// `outcome` in one transaction, so a restart never reads the item
+    /// settled without the move's outcome and what refused it. The last
+    /// item settles its storage operation in the same transaction.
+    ///
+    /// # Errors
+    /// As [`Catalog::advance_storage_item`] and [`Catalog::settle_archive_move`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn settle_archive_item(
+        &self,
+        storage_operation_id: Uuid,
+        seq: u32,
+        expected: Revision,
+        change: &ItemChange,
+        outcome: ArchiveMoveOutcome,
+        reason: &ItemReason,
+        refused: ArchiveRefused,
+    ) -> Result<()> {
+        write_txn!(self, |conn| {
+            storage::advance_item(conn, storage_operation_id, seq, expected, change).await?;
+            settle_move(conn, storage_operation_id, seq, outcome, Some(reason), Some(refused))
+                .await?;
+            storage::settle_when_done(conn, storage_operation_id).await?;
         });
         Ok(())
     }
@@ -2085,9 +2115,15 @@ async fn journal_archive(
     conn: &mut SqliteConnection,
     project: Option<(Uuid, Uuid)>,
     archive: &[ArchiveDraft],
+    originals: ArchiveOriginals,
 ) -> Result<Uuid> {
     let drafts: Vec<StorageItemDraft> = archive.iter().map(|draft| draft.draft.clone()).collect();
-    let storage = storage::insert_operation(conn, StorageOperationKind::Move, &drafts).await?;
+    // Keep journals a Copy: each original stays where it is (D-W174).
+    let kind = match originals {
+        ArchiveOriginals::Trash => StorageOperationKind::Move,
+        ArchiveOriginals::Keep => StorageOperationKind::Copy,
+    };
+    let storage = storage::insert_operation(conn, kind, &drafts).await?;
     for (seq, draft) in archive.iter().enumerate() {
         sqlx::query(
             "INSERT INTO archive_moves (storage_operation_id, seq, project_id, \
@@ -2350,6 +2386,38 @@ pub async fn move_asset_record(
     let rebound = HashMap::from([(asset.id, (asset.fingerprint.clone(), fingerprint.clone()))]);
     rebind_association_bases(conn, &rebound).await?;
     Ok(at)
+}
+
+/// Record archive move `seq`'s outcome, when it settled and what refused it.
+async fn settle_move(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+    seq: u32,
+    outcome: ArchiveMoveOutcome,
+    reason: Option<&ItemReason>,
+    refused: Option<ArchiveRefused>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE archive_moves SET outcome = ?3, reason = ?4 \
+         WHERE storage_operation_id = ?1 AND seq = ?2",
+    )
+    .bind(storage_operation_id.to_string())
+    .bind(i64::from(seq))
+    .bind(to_text(&outcome)?)
+    .bind(reason.map(to_json).transpose()?)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO archive_move_settlements (storage_operation_id, seq, refused, settled_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(storage_operation_id.to_string())
+    .bind(i64::from(seq))
+    .bind(refused.map(|refused| to_text(&refused)).transpose()?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
