@@ -529,6 +529,124 @@ async fn a_pick_whose_reviewed_cautions_changed_keeps_the_old_pin() {
     assert_eq!(pinned(&taken.flat).map(|(input, _)| input), Some(offer.target.input));
 }
 
+/// Choose ▸ on `input` with the `reviewed` cautions is refused as stale: the
+/// old state survives at its generation, and the candidates still offer the
+/// input with its current cautions, `now`, for the user to review.
+async fn assert_pick_refused(
+    world: &World,
+    kind: InputKind,
+    input: InputRef,
+    reviewed: &[MatchCaution],
+    now: &[MatchCaution],
+) {
+    let light = world.light().await.id;
+    let before = world.status().await.calibration;
+    let refused = world
+        .library
+        .reassign_calibration(light, kind, input, before.generation, Some(reviewed))
+        .await;
+    assert!(matches!(refused, Err(LibraryError::Conflict { .. })), "{refused:?}");
+    assert_eq!(world.status().await.calibration, before, "the old state survives");
+    let offers = world.library.calibration_candidates(light, kind).await.unwrap();
+    let shown = offers.iter().find(|offer| offer.target.input == input).expect("still offered");
+    assert_eq!(shown.cautions, now, "the current warnings are shown");
+}
+
+/// CAL-FR-05: a tie that began after the user reviewed the top dark refuses
+/// the pick, though the input and generation are the same.
+#[tokio::test]
+async fn a_pick_reviewed_before_a_ranking_tie_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.confirm_rig().await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let reviewed = world.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    assert_eq!(reviewed.len(), 1, "one dark, no tie yet: {reviewed:#?}");
+
+    // A distinct set the same distance from the light, on the other side.
+    let mut tied = calibration();
+    tied.extend(frames(&TIED_DARKS, "DARK", None, 300.0, "2026-10-12"));
+    world.ingest(true, &tied).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let darks = world.library.calibration_candidates(light, InputKind::Dark).await.unwrap();
+    let top = &darks[0];
+    assert!(top.cautions.contains(&MatchCaution::RankingTie), "{darks:#?}");
+    let earlier = reviewed.iter().find(|offer| offer.target.input == top.target.input);
+    let earlier = earlier.map_or(&[][..], |offer| &offer.cautions[..]);
+    assert!(!earlier.contains(&MatchCaution::RankingTie));
+    assert_pick_refused(&world, InputKind::Dark, top.target.input, earlier, &top.cautions).await;
+}
+
+/// CAL-FR-05: a tie the user reviewed that is gone refuses the pick.
+#[tokio::test]
+async fn a_pick_reviewed_with_a_ranking_tie_now_gone_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = &flats[0];
+    assert!(!offer.cautions.contains(&MatchCaution::RankingTie), "{offer:#?}");
+    let mut reviewed = offer.cautions.clone();
+    reviewed.push(MatchCaution::RankingTie);
+    assert_pick_refused(&world, InputKind::Flat, offer.target.input, &reviewed, &offer.cautions)
+        .await;
+}
+
+/// CAL-FR-05: one caution's value changed since the review refuses the pick;
+/// the same cautions in another order are the same review and pin it.
+#[tokio::test]
+async fn a_pick_whose_reviewed_caution_changed_value_keeps_the_old_pin() {
+    let world = world(false).await;
+    world.ingest(true, &calibration()).await;
+    world.ingest(false, &lights()).await;
+    world.library.match_pending_calibration().await.unwrap();
+    let light = world.light().await.id;
+    let flats = world.library.calibration_candidates(light, InputKind::Flat).await.unwrap();
+    let offer = flats[0].clone();
+    let changed: Vec<MatchCaution> = offer
+        .cautions
+        .iter()
+        .map(|caution| match caution {
+            // The review settled one check that is unknown now, and left another open.
+            MatchCaution::CriterionUnknown { criteria } => MatchCaution::CriterionUnknown {
+                criteria: criteria
+                    .iter()
+                    .map(|id| {
+                        if *id == CriterionId::Rotation {
+                            CriterionId::RigVersion
+                        } else {
+                            CriterionId::Rotation
+                        }
+                    })
+                    .collect(),
+            },
+            other => other.clone(),
+        })
+        .collect();
+    assert_ne!(changed, offer.cautions, "one caution's value differs: {offer:#?}");
+    assert_pick_refused(&world, InputKind::Flat, offer.target.input, &changed, &offer.cautions)
+        .await;
+
+    let before = world.status().await.calibration;
+    let reordered: Vec<MatchCaution> = offer.cautions.iter().rev().cloned().collect();
+    let taken = world
+        .library
+        .reassign_calibration(
+            light,
+            InputKind::Flat,
+            offer.target.input,
+            before.generation,
+            Some(&reordered),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned(&taken.flat).map(|(input, _)| input), Some(offer.target.input));
+}
+
 #[tokio::test]
 async fn opening_the_library_matches_what_a_crash_left_pending() {
     let world = world(false).await;

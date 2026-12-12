@@ -20,7 +20,7 @@ import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { Notice } from "@/components/app/feedback"
 import { CalibrationChoices, type CalibrationChoiceRow, type CalibrationOffer, calibrationSourceLink } from "@/components/domain/calibration-choices"
-import { HEALTH, cautionRefs, evidenceOf, sourceName, sourceOf } from "@/components/domain/calibration-from-library"
+import { HEALTH, cautionKey, cautionRefs, evidenceOf, sourceName, sourceOf } from "@/components/domain/calibration-from-library"
 import { type CalibrationChoice, type CalibrationSource, PIN_KINDS, type PinKind, type SessionKind } from "@/components/domain/calibration-model"
 import { keyParts, sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
 import { type MessageRef, type Messages, joinRefs, msg, verbatim } from "@/lib/i18n"
@@ -63,6 +63,7 @@ function offerChoices(kind: PinKind, pinned: InputRef | null, candidates: readon
       label: cautions.length > 0 ? joinRefs([name, ...cautions], " · ") : name,
       verdict: offer.cautions.length === 0 ? "pin" : "suggest",
       evidence: { ...evidenceOf(offer.target, night), cautions },
+      cautionKey: cautionKey(offer.cautions),
     }
   })
 }
@@ -141,12 +142,12 @@ export function SessionCalibration({ session, admission, label }: { session: Lib
     const result = await homeWrite(client, () => library.calibrationDecline([[pick.sessionId, expected]], pick.kind))
     return result.ok ? { ok: true, data: result.data[0]! } : result
   }
-  const reassign = (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string; cautions: MessageRef[] }): Promise<ActionResult<unknown>> => {
+  const reassign = (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string; cautionKey: string }): Promise<ActionResult<unknown>> => {
     // The exact offer the user chose, raw-set revision included: a refreshed list never swaps in a newer one.
     const offer = (offers.candidates[pick.kind] ?? []).find((o) => inputKey(o.target.input) === pick.offerKey)
     if (!offer) return Promise.resolve(goneOffer(pick.sessionId, admission.calibration.generation))
-    // With the cautions the user was shown: other cautions now are refused here, and by the library when they change before it writes.
-    if (JSON.stringify(cautionRefs(pick.kind, offer.cautions)) !== JSON.stringify(pick.cautions)) return Promise.resolve(goneOffer(pick.sessionId, admission.calibration.generation))
+    // With the cautions the user was shown, every one in full: other cautions now are refused here, and by the library when they change before it writes.
+    if (cautionKey(offer.cautions) !== pick.cautionKey) return Promise.resolve(goneOffer(pick.sessionId, admission.calibration.generation))
     return homeWrite(client, () => library.calibrationReassign(pick.sessionId, pick.kind, offer.target.input, pick.expectRevision, offer.cautions))
   }
   return (

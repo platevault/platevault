@@ -61,6 +61,8 @@ export interface CalibrationOffer {
   /** "pin": every check passes; "suggest": a warning or an unknown check. Choosing either pins it, by the user. */
   verdict: "pin" | "suggest"
   evidence: MatchEvidence
+  /** Its cautions in full as one key, every field and order aside; without one, the cautions shown are compared. */
+  cautionKey?: string
 }
 
 /** One kind of one light session, as the table shows it. */
@@ -175,8 +177,8 @@ export interface CalibrationChoicesProps {
   changeable?: boolean
   /** Confirm: the suggestions become the user's pins. */
   onConfirm: (picks: SessionKind[]) => RunOutcome
-  /** Choose ▸: the session pins this source; `expectRevision` lets the library refuse a stale pick; `offerKey` names the exact offer chosen and `cautions` the ones the user was shown, so a pick whose cautions changed is refused. */
-  onPick: (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string; cautions: MessageRef[] }) => RunOutcome
+  /** Choose ▸: the session pins this source; `expectRevision` lets the library refuse a stale pick; `offerKey` names the exact offer chosen and `cautionKey` the cautions the user was shown, so a pick whose cautions changed is refused. */
+  onPick: (pick: SessionKind & { source: CalibrationSource; expectRevision: number; offerKey: string; cautionKey: string }) => RunOutcome
   /** No darks, No flats or No bias, no reason asked. */
   onNo: (picks: SessionKind[]) => RunOutcome
   /** Provisional "Add flats…": opens Import for the files the user picks. Omitted, the action is not offered. */
@@ -204,8 +206,9 @@ interface Reviewing {
   changed?: boolean
 }
 
-const cautionsOf = (offer: CalibrationOffer) => offer.evidence.cautions ?? []
-const sameCautions = (a: CalibrationOffer, b: CalibrationOffer) => JSON.stringify(cautionsOf(a)) === JSON.stringify(cautionsOf(b))
+// Every caution, order aside: one added, removed or changed is another key.
+const keyOf = (offer: CalibrationOffer) => offer.cautionKey ?? JSON.stringify((offer.evidence.cautions ?? []).map((c) => JSON.stringify(c)).sort())
+const sameCautions = (a: CalibrationOffer, b: CalibrationOffer) => keyOf(a) === keyOf(b)
 
 /**
  * Choose ▸ on a source matching only suggests (CAL-FR-05; J23 S6): Why this
@@ -222,7 +225,7 @@ function ReviewPick({ reviewing, rows, name, onReview, onClose, onPick, table }:
   const { isOpen, setOpen, commit, busy, error, finalFocus } = useDialogCommit({ open: reviewing !== null, onOpenChange: (open) => (open ? undefined : onClose()), focusAfterConfirm: toRow, focusAfterCancel: toRow })
   if (!reviewing) return null
   const { row, offer, changed } = reviewing
-  const run = () => onPick({ sessionId: row.sessionId, kind: row.kind, source: offer.source, expectRevision: row.revision, offerKey: offer.key, cautions: cautionsOf(offer) })
+  const run = () => onPick({ sessionId: row.sessionId, kind: row.kind, source: offer.source, expectRevision: row.revision, offerKey: offer.key, cautionKey: keyOf(offer) })
   const confirm = () => {
     // The same offer as the table has it now: other cautions than the ones shown are shown first, never pinned unseen.
     const nowRow = rows.find((r) => choiceRowId(r) === choiceRowId(row))
@@ -297,7 +300,7 @@ export function CalibrationChoices({ label, rows, groupBySession, changeable = t
                 // Every check pins it: one click. A caution or an unknown check: review first, pin on Confirm.
                 label: offer.verdict === "pin" ? say(m, offer.label) : m.calibration_choices_offer_suggested({ source: say(m, offer.label) }),
                 ...(offer.verdict === "pin"
-                  ? { run: () => onPick({ ...pick(r), source: offer.source, expectRevision: r.revision, offerKey: offer.key, cautions: cautionsOf(offer) }) }
+                  ? { run: () => onPick({ ...pick(r), source: offer.source, expectRevision: r.revision, offerKey: offer.key, cautionKey: keyOf(offer) }) }
                   : { opensDialog: true, run: () => setReviewing({ row: r, offer }) }),
               })),
             },

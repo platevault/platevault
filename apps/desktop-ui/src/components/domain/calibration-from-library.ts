@@ -89,6 +89,15 @@ export function cautionRefs(kind: PinKind, cautions: readonly MatchCaution[]): M
   })
 }
 
+/** A value as JSON with its object keys sorted, so equal values read the same. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_, v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v))
+
+/** The cautions in full as one key: the same key is the same cautions, in any order; one added, removed or changed in any field, a tie included, is another key. */
+export function cautionKey(cautions: readonly MatchCaution[]): string {
+  return JSON.stringify(cautions.map(canonical).sort())
+}
+
 /** Why this match, as the library recorded it with the pin or suggestion; `night` is the lights' observing night. */
 export function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: string | null): MatchEvidence {
   const criteria: MatchCriterion[] = target.evaluation.criteria.map((c) => ({

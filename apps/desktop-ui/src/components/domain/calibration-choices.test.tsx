@@ -27,6 +27,9 @@ async function tabTo(user: ReturnType<typeof userEvent.setup>, element: HTMLElem
   expect(element).toHaveFocus()
 }
 
+/** The key Choose ▸ passes for offers with no key of their own: the cautions shown, order aside. */
+const keyOf = (cautions: readonly unknown[]) => JSON.stringify(cautions.map((c) => JSON.stringify(c)).sort())
+
 /** Choose ▸ on the row named `rowName`, then the item `label`: the review it opens. */
 async function chooseFromMenu(user: ReturnType<typeof userEvent.setup>, rowName: string, label: string) {
   rowOf(rowName).focus()
@@ -138,7 +141,7 @@ describe("CalibrationChoices", () => {
     for (let i = 0; i < 10 && document.activeElement !== item; i++) await user.keyboard("{ArrowDown}")
     await waitFor(() => expect(item).toHaveFocus())
     await user.keyboard("{Enter}")
-    await waitFor(() => expect(calls.onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautions: [] }))
+    await waitFor(() => expect(calls.onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautionKey: "[]" }))
   })
 
   it("a cautioned pick shows Why this match and pins only on Confirm; Cancel leaves the pin unchanged", async () => {
@@ -176,7 +179,7 @@ describe("CalibrationChoices", () => {
     dialog = await choose()
     await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(calls.onPick).toHaveBeenCalledTimes(2))
-    expect(calls.onPick).toHaveBeenLastCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautions: offer.evidence.cautions ?? [] })
+    expect(calls.onPick).toHaveBeenLastCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautionKey: keyOf(offer.evidence.cautions ?? []) })
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     await waitFor(() => expect(rowOf(flatName)).toHaveFocus())
   })
@@ -212,7 +215,7 @@ describe("CalibrationChoices", () => {
 
     await user.click(within(dialog).getByRole("button", { name: m.verb_confirm() }))
     await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1))
-    expect(onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautions })
+    expect(onPick).toHaveBeenCalledWith({ sessionId: SUGGESTED, kind: "flat", source: offer.source, expectRevision: flat.revision, offerKey: offer.key, cautionKey: keyOf(cautions) })
   })
 
   it("returns focus to the row in the table the pick came from, when two tables share a row", async () => {
