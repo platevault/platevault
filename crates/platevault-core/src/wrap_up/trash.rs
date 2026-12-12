@@ -21,15 +21,17 @@
 //!   registered location; a tie in one location keeps the copy catalogued
 //!   first. A copy another open Project's View places is refused.
 //!
-//! Every refusal is listed with its reason. Execution recomputes the review
-//! and refuses a sheet that moved, re-verifies each copy (and the kept copy
-//! a duplicate relies on) immediately before its move through the storage
-//! journal, and moves a rejected frame whole or not at all. Moved library
-//! copies are recorded Trashed.
+//! Every refusal is listed with its reason. The consent is per offered item:
+//! an unticked row's changes, or a refused item's, never stale a ticked one.
+//! Execution recomputes the plan and refuses a ticked row whose offered item
+//! moved, journals exactly the items the review offered, re-verifies each copy (and the kept copy a duplicate
+//! relies on) and asks the OS Trash again immediately before its move through
+//! the storage journal, and moves a rejected frame whole or not at all. Moved
+//! library copies are recorded Trashed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use persistence_library::{TrashBasis, TrashItemDraft, TrashedFrame, WrapUpFrame, WrapUpTrash};
@@ -57,10 +59,36 @@ pub(super) struct Planned {
     pub(super) items: Vec<TrashItemDraft>,
 }
 
-/// The review and, per row, the journal drafts its items record.
-struct Offers {
-    review: TrashReview,
-    planned: BTreeMap<TrashGroup, Vec<Planned>>,
+/// The review's rows before the OS Trash is asked about them: every row the
+/// custody checks offer, whatever the Trash supports where it lies, and
+/// every other refusal. The consent covers its offered items; Trash support
+/// is asked at the review (which rows the user saw offered) and again at
+/// each move, never in the consent itself.
+struct Plan {
+    project_id: Uuid,
+    desired_revision: crate::Revision,
+    rows: BTreeMap<TrashGroup, Vec<Planned>>,
+    refused: BTreeMap<TrashGroup, Vec<TrashRefusal>>,
+    protected_masters: Vec<NativePath>,
+    /// The Project's `Processing/` folder, when it has a Project folder.
+    processing: Option<PathBuf>,
+    /// The locations and open-View placements the plan read, to check a
+    /// dropped frame's copies one by one ([`frame_copy_hash`]).
+    locations: Vec<Location>,
+    in_open_views: BTreeMap<Uuid, Vec<String>>,
+}
+
+/// An OS Trash that keeps everything: the plan asks no real Trash.
+struct KeepsAll;
+
+impl OsTrash for KeepsAll {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        Err(format!("{} is only planned, never moved", entry.display()))
+    }
 }
 
 impl Library {
@@ -77,36 +105,78 @@ impl Library {
         project_id: Uuid,
         trash: Arc<dyn OsTrash>,
     ) -> Result<TrashReview, LibraryError> {
-        Ok(self.trash_offers(project_id, trash).await?.review)
+        let plan = self.trash_plan(project_id, Scan::Full).await?;
+        blocking(move || review(&plan, trash.as_ref())).await
     }
 
     /// Execute the Trash step for the rows the user ticked (D-W43) and record
     /// it: Finished, or Skipped when nothing was ticked though something was
-    /// offered. An unticked row moves nothing.
+    /// offered. An unticked row moves nothing and its changes stale nothing.
+    /// Of a ticked row, exactly the items the review offered are journaled;
+    /// one the OS Trash no longer keeps is refused by name at its move.
     ///
     /// # Errors
-    /// `Conflict` when the review moved since the user saw it; `InvalidInput`
-    /// while Wrap up doesn't open or before Clean up is recorded; journal and
-    /// catalog failures.
+    /// `Conflict` when an offered item of a ticked row moved since the user
+    /// saw it (the response names every such item and nothing moves), or
+    /// for a damaged digest;
+    /// `InvalidInput` while Wrap up doesn't open or before Clean up is
+    /// recorded; journal and catalog failures.
     pub async fn wrap_up_trash(
         &self,
         request: &TrashRequest,
         trash: Arc<dyn OsTrash>,
     ) -> Result<TrashReport, LibraryError> {
         let project_id = request.project_id;
-        let mut offers = self.trash_offers(project_id, Arc::clone(&trash)).await?;
-        if offers.review.digest != request.digest {
-            return Err(LibraryError::Conflict {
-                id: project_id,
-                current: offers.review.desired_revision,
-                successors: Vec::new(),
-            });
-        }
+        let consent = parse_digest(&request.digest);
         let ticked: BTreeSet<TrashGroup> = request.ticked.iter().copied().collect();
+        // Execution lists no folder: each approved `Processing/` file is
+        // reached by the path its consent names, so a folder that can't be
+        // listed never hides it.
+        let approved = consent.as_ref().map_or(Some(Vec::new()), |consent| {
+            consent
+                .get(&TrashGroup::ProcessingFiles)
+                .filter(|_| ticked.contains(&TrashGroup::ProcessingFiles))
+                .map_or(Some(Vec::new()), |offer| {
+                    offer
+                        .approved()
+                        .map(|token| {
+                            split_token(token)
+                                .1
+                                .and_then(|tag| tag.paths.first()?.relative_path().ok())
+                        })
+                        .collect()
+                })
+        });
+        let mut plan = self
+            .trash_plan(project_id, Scan::Approved(approved.clone().unwrap_or_default()))
+            .await?;
+        let conflict =
+            |current| LibraryError::Conflict { id: project_id, current, successors: Vec::new() };
+        let (Some(consent), Some(_)) = (consent, approved) else {
+            return Err(conflict(plan.desired_revision));
+        };
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
+        // Every refused approved item is collected before anything is
+        // journaled: one refusal moves nothing, and names all of them.
+        let mut refused = Vec::new();
         for group in TrashGroup::ORDER.into_iter().filter(|group| ticked.contains(group)) {
-            for planned in offers.planned.remove(&group).unwrap_or_default() {
+            let Some(offer) = consent.get(&group) else {
+                return Err(conflict(plan.desired_revision));
+            };
+            // Each approved item is checked on its own: a refused or
+            // unoffered item, changed or gone, stales nothing.
+            let mut current = BTreeMap::new();
+            for planned in plan.rows.remove(&group).unwrap_or_default() {
+                current.insert(row_hash(group, &planned)?, planned);
+            }
+            for token in offer.approved() {
+                let (hash, tag) = split_token(token);
+                let Some(planned) = current.remove(hash) else {
+                    let copies_now = self.copies_now(group, tag.as_ref()).await?;
+                    refused.extend(refusal(group, &plan, tag, &copies_now, current.values()));
+                    continue;
+                };
                 // A copy the rejected-frames row moves isn't moved again.
                 items.extend(
                     planned
@@ -116,30 +186,54 @@ impl Library {
                 );
             }
         }
+        if !refused.is_empty() {
+            for item in &refused {
+                tracing::warn!(path = ?item.path, reason = ?item.reason.code, "trash: an approved item is gone or changed since review");
+            }
+            return Err(LibraryError::ApprovalRefused {
+                id: project_id,
+                current: plan.desired_revision,
+                refused: refused.into(),
+            });
+        }
         if items.is_empty() {
-            let offered = offers.review.groups.iter().any(|group| !group.items.is_empty());
+            let offered = consent.values().any(|offer| offer.approved().next().is_some());
             let outcome = if offered { WrapUpOutcome::Skipped } else { WrapUpOutcome::Finished };
             let record = self
                 .catalog()
-                .record_wrap_up_step(
-                    project_id,
-                    offers.review.desired_revision,
-                    WrapUpStep::Trash,
-                    outcome,
-                )
+                .record_wrap_up_step(project_id, plan.desired_revision, WrapUpStep::Trash, outcome)
                 .await?;
             return Ok(TrashReport { record, moved: Vec::new(), refused: Vec::new() });
         }
-        let journal =
-            self.catalog().begin_trash(project_id, offers.review.desired_revision, &items).await?;
+        let journal = self.catalog().begin_trash(project_id, plan.desired_revision, &items).await?;
         self.drive_trash(journal, &trash).await
     }
 
-    async fn trash_offers(
+    /// The catalog's record now of each copy a dropped rejected frame's token
+    /// names, in its paths' order (`None` for one the catalog no longer
+    /// has); empty when the token names no copy ids, so none can be checked.
+    async fn copies_now(
         &self,
-        project_id: Uuid,
-        trash: Arc<dyn OsTrash>,
-    ) -> Result<Offers, LibraryError> {
+        group: TrashGroup,
+        tag: Option<&TokenTag>,
+    ) -> Result<Vec<Option<Asset>>, LibraryError> {
+        let Some(tag) = tag.filter(|tag| {
+            group == TrashGroup::RejectedFrames && tag.assets.len() == tag.paths.len()
+        }) else {
+            return Ok(Vec::new());
+        };
+        let mut copies = Vec::with_capacity(tag.assets.len());
+        for &id in &tag.assets {
+            copies.push(match self.catalog().asset(id).await {
+                Ok(asset) => Some(asset),
+                Err(LibraryError::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            });
+        }
+        Ok(copies)
+    }
+
+    async fn trash_plan(&self, project_id: Uuid, scan: Scan) -> Result<Plan, LibraryError> {
         let status = self.catalog().wrap_up_status(project_id).await?;
         if !status.lifecycle.is_open() {
             return Err(LibraryError::InvalidInput(format!(
@@ -150,7 +244,7 @@ impl Library {
         let basis = self.catalog().trash_basis(project_id).await?;
         let protection = self.output_protection(project_id).await?;
         let custody = self.calibration_custody_facts().await?;
-        blocking(move || offers(&basis, &protection, &custody, trash.as_ref())).await
+        blocking(move || plan(&basis, &protection, &custody, &scan)).await
     }
 
     /// Run or resume a journaled Trash step until it settles, record the
@@ -173,6 +267,7 @@ impl Library {
                 frames.entry(frame).or_default().push(item.seq);
             }
         }
+        // Only an approved item gone or changed refuses the batch; refused frames and rejected duplicates never block the approved moves.
         self.refuse_partial_frames(storage, &frames, trash).await?;
         let operation = self.run_storage_operation(storage, Arc::clone(trash)).await?;
         let mut trashed = Vec::new();
@@ -373,10 +468,7 @@ impl<'a> Facts<'a> {
                 candidate: TrashCandidate {
                     id: Some(frame.key),
                     files: items.iter().map(|item| item.draft.source.path.clone()).collect(),
-                    size_bytes: items
-                        .iter()
-                        .map(|item| item.draft.source.fingerprint.size_bytes)
-                        .sum(),
+                    size_bytes: reclaim(items.iter().map(|item| &item.draft.source)),
                     kept: None,
                 },
                 items,
@@ -415,7 +507,7 @@ impl<'a> Facts<'a> {
                             candidate: TrashCandidate {
                                 id: Some(extra.id),
                                 files: vec![evidence.path.clone()],
-                                size_bytes: evidence.fingerprint.size_bytes,
+                                size_bytes: reclaim([&evidence]),
                                 kept: Some(kept.path.clone()),
                             },
                             items: vec![TrashItemDraft {
@@ -447,15 +539,16 @@ impl<'a> Facts<'a> {
 
 /// The three rows in one pass over the basis, in the step's order; kept
 /// together because each row's refusals read the same location and View
-/// facts.
+/// facts. No OS Trash is asked: [`review`] asks it.
 #[allow(clippy::too_many_lines)]
-fn offers(
+fn plan(
     basis: &TrashBasis,
     protection: &OutputProtection,
     custody: &[CustodyFact],
-    trash: &dyn OsTrash,
-) -> Result<Offers, LibraryError> {
+    scan: &Scan,
+) -> Result<Plan, LibraryError> {
     let no_pins = BTreeSet::new();
+    let trash = &KeepsAll;
     let facts =
         Facts::new(&basis.locations, &basis.in_open_views, &no_pins, &basis.first_observed, trash);
     let locations = &facts.locations;
@@ -476,9 +569,23 @@ fn offers(
     // in part. Both are entered as themselves, as Apply enters the Project
     // folder, so a linked Project folder offers nothing from outside it.
     let mut protected_masters = Vec::new();
+    let mut processing_at = None;
     if let Some(project) = project_folder(basis.parent.as_ref(), &basis.name)? {
         let processing = project.join(PROCESSING_FOLDER);
-        match files::files_below_from(&project, Path::new(PROCESSING_FOLDER)) {
+        processing_at = Some(processing.clone());
+        let scanned = match scan {
+            Scan::Full => files::files_below_from(&project, Path::new(PROCESSING_FOLDER)),
+            // Execution lists no folder (STO-FR-15): it stats each approved
+            // path, reached from the Project folder without following a link.
+            // One no longer there, or reached through a link, is simply not
+            // planned: a conflict.
+            Scan::Approved(approved) => Ok(approved
+                .iter()
+                .filter(|relative| reached_as_itself(&project, relative))
+                .cloned()
+                .collect()),
+        };
+        match scanned {
             Ok(found) => {
                 for relative in found {
                     let path = processing.join(&relative);
@@ -486,7 +593,7 @@ fn offers(
                         protected_masters.push(NativePath::from_path(&path));
                         continue;
                     }
-                    let checked = processing_file(&path, trash).and_then(|evidence| {
+                    let checked = processing_file(&path).and_then(|evidence| {
                         let kept = protection
                             .adopted_source_digest(&path)
                             .map(|digest| {
@@ -506,7 +613,7 @@ fn offers(
                                 candidate: TrashCandidate {
                                     id: None,
                                     files: vec![evidence.path.clone()],
-                                    size_bytes: evidence.fingerprint.size_bytes,
+                                    size_bytes: reclaim([&evidence]),
                                     kept: kept.as_ref().map(|kept| kept.path.clone()),
                                 },
                                 items: vec![TrashItemDraft {
@@ -548,39 +655,391 @@ fn offers(
         facts.plan_duplicates(&frame.copies, &mut planned, &mut refused);
     }
 
-    let groups: Vec<TrashGroupOffer> = TrashGroup::ORDER
-        .into_iter()
-        .map(|group| {
-            let items: Vec<TrashCandidate> = planned
-                .get(&group)
-                .into_iter()
-                .flatten()
-                .map(|planned| planned.candidate.clone())
-                .collect();
-            TrashGroupOffer {
-                group,
-                size_bytes: items.iter().map(|item| item.size_bytes).sum(),
-                items,
-                refused: refused.remove(&group).unwrap_or_default(),
-                preselected: false,
+    Ok(Plan {
+        project_id: basis.project_id,
+        desired_revision: basis.desired_revision,
+        rows: planned,
+        refused,
+        protected_masters,
+        processing: processing_at,
+        locations: basis.locations.clone(),
+        in_open_views: basis.in_open_views.clone(),
+    })
+}
+
+/// How the `Processing/` files are found: the review lists all of it;
+/// execution stats only the approved paths (relative to `Processing/`),
+/// listing no folder.
+enum Scan {
+    Full,
+    Approved(Vec<PathBuf>),
+}
+
+/// Whether `Processing/relative` names an entry below the Project folder
+/// reached as itself: every folder from `project` down is a real folder,
+/// not a link or junction, read by stat alone so a folder that can't be
+/// listed is still crossed.
+fn reached_as_itself(project: &Path, relative: &Path) -> bool {
+    let normal = relative.components().all(|part| matches!(part, Component::Normal(_)));
+    if !normal || relative.as_os_str().is_empty() {
+        return false;
+    }
+    let mut folder = project.to_path_buf();
+    let real = |folder: &Path| {
+        fs::symlink_metadata(folder).is_ok_and(|metadata| {
+            metadata.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&metadata)
+        })
+    };
+    if !real(&folder) {
+        return false;
+    }
+    folder.push(PROCESSING_FOLDER);
+    if !real(&folder) {
+        return false;
+    }
+    relative.parent().into_iter().flat_map(Path::components).all(|part| {
+        folder.push(part);
+        real(&folder)
+    })
+}
+
+/// What a digest token names beside its hash: the reviewed item's id and
+/// its paths, relative to `Processing/` for a `Processing/` file, else
+/// every library copy the row moves, with each path's [`copy_hash`] at
+/// review (in the same order) so a refusal names the copy that changed,
+/// and each library copy's asset id, so a frame that drops out of the plan
+/// still has each copy checked against its own hash ([`frame_copy_hash`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TokenTag {
+    id: Option<Uuid>,
+    paths: Vec<NativePath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    copies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    assets: Vec<Uuid>,
+}
+
+/// The hash of what `row` plans for the copy at `path`: its asset, source
+/// evidence and kept copies. `None` when the row moves nothing at `path`.
+fn copy_hash(row: &Planned, path: &NativePath) -> Option<String> {
+    let drafts: Vec<_> = row
+        .items
+        .iter()
+        .filter(|item| &item.draft.source.path == path)
+        .map(|item| (item.asset_id, &item.draft.source, &item.draft.relied_on))
+        .collect();
+    if drafts.is_empty() {
+        return None;
+    }
+    sha256_json(&drafts).ok()
+}
+
+/// What [`copy_hash`] gives for `copy` as a rejected frame's copy planned
+/// from the catalog now; `None` when its custody checks refuse it (no
+/// recorded digest, not online, in another open View).
+fn frame_copy_hash(facts: &Facts<'_>, copy: &Asset) -> Option<String> {
+    let evidence = facts.library_copy(copy, true).ok()?;
+    let relied_on: Vec<KeptCopy> = Vec::new();
+    sha256_json(&[(Some(copy.id), &evidence, &relied_on)]).ok()
+}
+
+/// The refusals of one approved item that no longer matches its review,
+/// named by the id and paths its token carries. Each reviewed path is
+/// classified by stat: gone only when nothing sits there, unreachable when
+/// the stat fails any other way (such as a folder that can't be searched),
+/// changed when the copy is there but is planned differently from its
+/// review: by `current`'s row for the item, else, for a rejected frame that
+/// dropped out of the plan, by its own catalog record now (`copies_now`).
+/// When no copy can be checked, every reviewed copy is named; when none
+/// explains the change (the token carries no per-copy hashes, or the row
+/// changed as a whole), the first path is named as changed.
+fn refusal<'a>(
+    group: TrashGroup,
+    plan: &Plan,
+    tag: Option<TokenTag>,
+    copies_now: &[Option<Asset>],
+    current: impl IntoIterator<Item = &'a Planned>,
+) -> Vec<TrashRefusal> {
+    let processing = plan.processing.as_deref();
+    let id = tag.as_ref().and_then(|tag| tag.id);
+    let (paths, copies) = tag.map(|tag| (tag.paths, tag.copies)).unwrap_or_default();
+    let paths: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| match (group, processing) {
+            (TrashGroup::ProcessingFiles, Some(root)) => {
+                path.relative_path().ok().map(|relative| root.join(relative))
             }
+            _ => path.to_path_buf().ok(),
         })
         .collect();
-    let digest = {
-        let encoded = serde_json::to_vec(&(&groups, &protected_masters))
-            .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
-        hex::encode(Sha256::digest(encoded))
+    let named: Vec<NativePath> = paths.iter().map(|path| NativePath::from_path(path)).collect();
+    // The same item as planned now: by id, else by a path it moves.
+    let now = current.into_iter().find(|row| match id {
+        Some(id) => row.candidate.id == Some(id),
+        None => row.candidate.files.iter().any(|file| named.contains(file)),
+    });
+    let refused = |path: &Path, code, detail: String| TrashRefusal {
+        id,
+        path: NativePath::from_path(path),
+        reason: ItemReason::new(code, detail),
     };
-    Ok(Offers {
-        review: TrashReview {
-            project_id: basis.project_id,
-            desired_revision: basis.desired_revision,
-            digest,
-            groups,
-            protected_masters,
-        },
-        planned,
+    let (no_pins, no_order) = (BTreeSet::new(), BTreeMap::new());
+    let facts = Facts::new(&plan.locations, &plan.in_open_views, &no_pins, &no_order, &KeepsAll);
+    // Each copy's hash as planned now; `None` when it can't be checked.
+    let hash_now = |index: usize| match now {
+        Some(row) => Some(copy_hash(row, &named[index])),
+        None => copies_now
+            .get(index)
+            .map(|copy| copy.as_ref().and_then(|copy| frame_copy_hash(&facts, copy))),
+    };
+    let (mut checked, mut unchecked) = (false, Vec::new());
+    let mut out = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => out.push(refused(
+                path,
+                ReasonCode::SourceUnavailable,
+                "gone since its review".to_string(),
+            )),
+            Err(error) => {
+                tracing::warn!(?path, kind = ?error.kind(), "trash: an approved item can't be reached since review");
+                out.push(refused(
+                    path,
+                    ReasonCode::SourceUnavailable,
+                    format!("unreachable since its review ({:?})", error.kind()),
+                ));
+            }
+            Ok(_) => {
+                let Some(reviewed) = copies.get(index) else { continue };
+                let planned = hash_now(index);
+                checked |= planned.is_some();
+                match planned {
+                    Some(planned) if planned.as_ref() == Some(reviewed) => {}
+                    Some(_) => out.push(refused(
+                        path,
+                        ReasonCode::SourceDrift,
+                        "changed since its review".to_string(),
+                    )),
+                    None => unchecked.push(path),
+                }
+            }
+        }
+    }
+    // Only when no copy could be checked is every reviewed copy named.
+    if !checked {
+        out.extend(unchecked.into_iter().map(|path| {
+            refused(path, ReasonCode::SourceDrift, "changed since its review".to_string())
+        }));
+    }
+    if out.is_empty() {
+        out.push(match paths.first() {
+            Some(first) => {
+                refused(first, ReasonCode::SourceDrift, "changed since its review".to_string())
+            }
+            None => refused(
+                &processing.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
+                ReasonCode::SourceDrift,
+                "changed or gone since its review".to_string(),
+            ),
+        });
+    }
+    out
+}
+
+/// A digest token: its item hash and what it names ([`TokenTag`]); `None`
+/// when the token names nothing or doesn't decode.
+fn split_token(token: &str) -> (&str, Option<TokenTag>) {
+    let Some((hash, encoded)) = token.split_once('~') else { return (token, None) };
+    let tag = hex::decode(encoded).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    (hash, tag)
+}
+
+/// The token for `hash`, carrying the item's id and paths.
+fn token(hash: &str, tag: &TokenTag) -> Result<String, LibraryError> {
+    let encoded = serde_json::to_vec(tag)
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    Ok(format!("{hash}~{}", hex::encode(encoded)))
+}
+
+/// The review as the user sees it: of each row's planned items, those whose
+/// copies the OS Trash keeps are offered, the rest are refused by name. Its
+/// digest holds, per row, every planned item's hash ([`row_hash`]), which
+/// of them it offered, and a binding hash over both ([`binding`]), so
+/// execution journals exactly the offered items and each on its own check.
+fn review(plan: &Plan, trash: &dyn OsTrash) -> Result<TrashReview, LibraryError> {
+    let mut groups = Vec::new();
+    let mut digest = Vec::new();
+    for group in TrashGroup::ORDER {
+        let rows = plan.rows.get(&group).map_or(&[][..], Vec::as_slice);
+        let mut refused = plan.refused.get(&group).cloned().unwrap_or_default();
+        let mut offer = Offer { hashes: Vec::new(), mask: vec![0_u8; rows.len().div_ceil(8)] };
+        let mut offered_rows = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let paths = match (group, &plan.processing) {
+                (TrashGroup::ProcessingFiles, Some(processing)) => row
+                    .candidate
+                    .files
+                    .first()
+                    .and_then(|file| file.to_path_buf().ok())
+                    .and_then(|file| file.strip_prefix(processing).ok().map(NativePath::from_path))
+                    .into_iter()
+                    .collect(),
+                _ => row.candidate.files.clone(),
+            };
+            let copies = match group {
+                TrashGroup::ProcessingFiles => row.candidate.files.first().into_iter().collect(),
+                _ => row.candidate.files.iter().collect::<Vec<_>>(),
+            }
+            .into_iter()
+            .map(|file| copy_hash(row, file).unwrap_or_default())
+            .collect();
+            let assets = match group {
+                TrashGroup::ProcessingFiles => Vec::new(),
+                _ => row
+                    .candidate
+                    .files
+                    .iter()
+                    .filter_map(|file| {
+                        row.items.iter().find(|item| &item.draft.source.path == file)?.asset_id
+                    })
+                    .collect(),
+            };
+            let tag = TokenTag { id: row.candidate.id, paths, copies, assets };
+            offer.hashes.push(token(&row_hash(group, row)?, &tag)?);
+            if let Some((path, reason)) = unsupported(row, trash) {
+                refused.push(TrashRefusal { id: row.candidate.id, path, reason });
+            } else {
+                offer.mask[index / 8] |= 1 << (index % 8);
+                offered_rows.push(row);
+            }
+        }
+        digest.push(format!(
+            "{}:{}:{}",
+            offer.binding(group)?,
+            hex::encode(&offer.mask),
+            offer.hashes.join(",")
+        ));
+        groups.push(TrashGroupOffer {
+            group,
+            size_bytes: reclaim(
+                offered_rows.iter().flat_map(|row| row.items.iter().map(|item| &item.draft.source)),
+            ),
+            items: offered_rows.iter().map(|row| row.candidate.clone()).collect(),
+            refused,
+            preselected: false,
+        });
+    }
+    Ok(TrashReview {
+        project_id: plan.project_id,
+        desired_revision: plan.desired_revision,
+        digest: digest.join("."),
+        groups,
+        protected_masters: plan.protected_masters.clone(),
     })
+}
+
+/// The first copy of `row` the OS Trash would not keep, with why.
+fn unsupported(row: &Planned, trash: &dyn OsTrash) -> Option<(NativePath, ItemReason)> {
+    row.items.iter().find_map(|item| {
+        let source = &item.draft.source;
+        let path = source.path.to_path_buf().ok()?;
+        match trash.support(&path, source.fingerprint.size_bytes) {
+            TrashSupport::Supported => None,
+            TrashSupport::Unsupported { reason, detail } => Some((
+                source.path.clone(),
+                ItemReason::new(ReasonCode::TrashUnsupported, format!("{detail} ({reason:?})")),
+            )),
+        }
+    })
+}
+
+/// What the user's consent to one planned item covers: its candidate (the
+/// item id, files and kept path) with the source and every kept copy each
+/// move relies on (a `Processing/` file rewritten whatever its size, or a
+/// kept copy whose recorded identity was refreshed, stales it). Not the
+/// reclaim estimate, nor what the OS Trash supports: that is asked again at
+/// each move. No other item's changes, offered or not, stale it.
+fn row_hash(group: TrashGroup, row: &Planned) -> Result<String, LibraryError> {
+    let candidate = TrashCandidate { size_bytes: 0, ..row.candidate.clone() };
+    let drafts: Vec<_> = row
+        .items
+        .iter()
+        .map(|item| (item.asset_id, &item.draft.source, &item.draft.relied_on))
+        .collect();
+    sha256_json(&(group, candidate, drafts))
+}
+
+fn sha256_json(value: &impl serde::Serialize) -> Result<String, LibraryError> {
+    let encoded = serde_json::to_vec(value)
+        .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+    Ok(hex::encode(Sha256::digest(encoded)))
+}
+
+/// One row of a review digest: every planned item's [`row_hash`] in review
+/// order and which of them the review offered.
+struct Offer {
+    hashes: Vec<String>,
+    mask: Vec<u8>,
+}
+
+impl Offer {
+    /// The hash binding the ordered (item hash, offered) list, so a damaged
+    /// mask or item list fails the check.
+    fn binding(&self, group: TrashGroup) -> Result<String, LibraryError> {
+        let rows: Vec<(&str, bool)> = self
+            .hashes
+            .iter()
+            .enumerate()
+            .map(|(index, hash)| (hash.as_str(), self.offered(index)))
+            .collect();
+        sha256_json(&(group, rows))
+    }
+
+    /// Whether the review offered item `index`.
+    fn offered(&self, index: usize) -> bool {
+        self.mask.get(index / 8).is_some_and(|byte| byte & (1 << (index % 8)) != 0)
+    }
+
+    /// The hashes of the items the review offered, in review order.
+    fn approved(&self) -> impl Iterator<Item = &str> {
+        self.hashes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.offered(*index))
+            .map(|(_, hash)| hash.as_str())
+    }
+}
+
+/// A review digest's rows, each checked against its binding hash; `None`
+/// for a digest no review of this step wrote, or one damaged since.
+fn parse_digest(digest: &str) -> Option<BTreeMap<TrashGroup, Offer>> {
+    let parts: Vec<&str> = digest.split('.').collect();
+    if parts.len() != TrashGroup::ORDER.len() {
+        return None;
+    }
+    TrashGroup::ORDER
+        .into_iter()
+        .zip(parts)
+        .map(|(group, part)| {
+            let mut fields = part.split(':');
+            let (binding, mask, hashes) = (fields.next()?, fields.next()?, fields.next()?);
+            if fields.next().is_some() {
+                return None;
+            }
+            let hashes: Vec<String> = if hashes.is_empty() {
+                Vec::new()
+            } else {
+                hashes.split(',').map(str::to_owned).collect()
+            };
+            let offer = Offer { mask: hex::decode(mask).ok()?, hashes };
+            let stray =
+                (offer.hashes.len()..offer.mask.len() * 8).any(|index| offer.offered(index));
+            if offer.mask.len() != offer.hashes.len().div_ceil(8) || stray {
+                return None;
+            }
+            (offer.binding(group).ok()? == binding).then_some((group, offer))
+        })
+        .collect()
 }
 
 /// The custody checks of one library copy, reading no bytes (STO-FR-15/16):
@@ -648,19 +1107,96 @@ fn library_copy(
     })
 }
 
+/// What the user's consent covers: every row with its files, kept copies
+/// and refusals, but not the reclaim estimates. Those are read live from
+/// the disk; a change to an estimate alone never stales the request, and a
+/// catalogued copy gone since the review is the move's own check to refuse
+/// by name.
+pub(super) fn consented(groups: &[TrashGroupOffer]) -> Vec<TrashGroupOffer> {
+    groups
+        .iter()
+        .cloned()
+        .map(|mut group| {
+            group.size_bytes = 0;
+            for item in &mut group.items {
+                item.size_bytes = 0;
+            }
+            group
+        })
+        .collect()
+}
+
+/// What moving `files` to the OS Trash frees (STO-FR-14): a file's bytes
+/// count once, however many of its names move, and only when every name it
+/// has moves with it; a hard link left outside keeps them on disk. A path
+/// listed twice is one name. A file whose names can't be counted frees
+/// nothing that can be promised, so it counts 0.
+pub(super) fn reclaim<'e>(files: impl IntoIterator<Item = &'e EntryEvidence>) -> u64 {
+    let mut seen = BTreeSet::new();
+    let mut linked: BTreeMap<FileNode, (BTreeSet<PathBuf>, u64)> = BTreeMap::new();
+    let mut total = 0;
+    for file in files {
+        let Ok(path) = file.path.to_path_buf() else { continue };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        match file_node(&path) {
+            Some((_, 1)) => total += file.fingerprint.size_bytes,
+            Some((node, _)) => {
+                let entry = linked.entry(node).or_insert((BTreeSet::new(), 0));
+                entry.0.insert(path);
+                entry.1 = file.fingerprint.size_bytes;
+            }
+            None => {}
+        }
+    }
+    total
+        + linked
+            .iter()
+            .filter(|(node, (moving, _))| moving.len() as u64 >= node.links)
+            .map(|(_, (_, size))| size)
+            .sum::<u64>()
+}
+
+/// One file on disk, whatever its names: its device, its file number on it
+/// and how many names it has.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct FileNode {
+    device: u64,
+    file: u64,
+    links: u64,
+}
+
+/// The file `path` names and its link count, read from one stat of the
+/// entry itself; `None` when either can't be read.
+#[cfg(unix)]
+fn file_node(path: &Path) -> Option<(FileNode, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = fs::symlink_metadata(path).ok()?;
+    let node = FileNode { device: meta.dev(), file: meta.ino(), links: meta.nlink() };
+    Some((node, node.links))
+}
+
+/// The file `path` names and its link count, read from one handle on the
+/// entry itself; `None` when either can't be read.
+#[cfg(windows)]
+fn file_node(path: &Path) -> Option<(FileNode, u64)> {
+    let (device, file, links) = crate::inventory::file_node(path).ok()?;
+    let node = FileNode { device, file, links };
+    Some((node, node.links))
+}
+
+/// No platform probe: the names can't be counted.
+#[cfg(not(any(unix, windows)))]
+fn file_node(_path: &Path) -> Option<(FileNode, u64)> {
+    None
+}
+
 /// A `Processing/` file's snapshot, hashed now so execution re-verifies it;
 /// a link is recorded by its own identity, never followed.
-fn processing_file(path: &Path, trash: &dyn OsTrash) -> Result<EntryEvidence, ItemReason> {
+fn processing_file(path: &Path) -> Result<EntryEvidence, ItemReason> {
     let evidence = observe_entry(path)
         .map_err(|error| ItemReason::new(ReasonCode::SourceUnavailable, error.to_string()))?;
-    if let TrashSupport::Unsupported { reason, detail } =
-        trash.support(path, evidence.fingerprint.size_bytes)
-    {
-        return Err(ItemReason::new(
-            ReasonCode::TrashUnsupported,
-            format!("{detail} ({reason:?})"),
-        ));
-    }
     if evidence.kind != EntryKind::File && fs::read_link(path).is_err() {
         return Err(ItemReason::new(
             ReasonCode::SourceUnavailable,

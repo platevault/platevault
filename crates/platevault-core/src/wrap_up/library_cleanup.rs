@@ -87,15 +87,14 @@ impl Library {
             let groups: Vec<TrashGroupOffer> = GROUPS
                 .into_iter()
                 .map(|group| {
-                    let items: Vec<_> = planned
-                        .get(&group)
-                        .into_iter()
-                        .flatten()
-                        .map(|planned| planned.candidate.clone())
-                        .collect();
+                    let rows = planned.get(&group).into_iter().flatten();
+                    let items: Vec<_> =
+                        rows.clone().map(|planned| planned.candidate.clone()).collect();
                     TrashGroupOffer {
                         group,
-                        size_bytes: items.iter().map(|item| item.size_bytes).sum(),
+                        size_bytes: super::trash::reclaim(rows.flat_map(|planned| {
+                            planned.items.iter().map(|item| &item.draft.source)
+                        })),
                         items,
                         refused: refused.remove(&group).unwrap_or_default(),
                         preselected: false,
@@ -420,7 +419,7 @@ fn consent_digest(
             })
         })
         .collect();
-    let encoded = serde_json::to_vec(&(groups, evidence))
+    let encoded = serde_json::to_vec(&(super::trash::consented(groups), evidence))
         .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
     Ok(hex::encode(Sha256::digest(encoded)))
 }
