@@ -603,6 +603,28 @@ describe("Finish review (409cm.6)", () => {
     expect(commandsSent(host, "pix_finish_review").map((c) => c.args.expectedGroupingRevision)).toEqual([4, 5])
   })
 
+  it("names the new grouping revision on a retry when a mark saved while the conflict's list read was under way", async () => {
+    const { onFinished } = await renderReview({ marked: 6 })
+    host.groupingRevision = 5
+    const releases = [0, 1].map(() => {
+      let release!: () => void
+      host.listHolds.push(new Promise<void>((resolve) => (release = resolve)))
+      return release
+    })
+    press("Enter", { mod: true })
+    await waitFor(() => expect(commandsSent(host, "pix_finish_review")).toHaveLength(1))
+    press("x")
+    await waitFor(() => expect(marksSent()).toHaveLength(1))
+    // The mark dropped the conflict's read and started another; the conflict shows while that one is still unanswered.
+    const button = await screen.findByRole("button", { name: new RegExp(m.stepflow_finish_review()) })
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"))
+    press("Enter", { mod: true })
+    releases.forEach((release) => release())
+    await waitFor(() => expect(onFinished).toHaveBeenCalledTimes(1))
+    expect(commandsSent(host, "pix_finish_review").map((c) => c.args.expectedGroupingRevision)).toEqual([4, 5])
+    expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }])
+  })
+
   it("is disabled while Finish review is in flight, and two presses send one call", async () => {
     let release!: () => void
     const { onFinished } = await renderReview({ marked: 6 })
