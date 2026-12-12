@@ -25,7 +25,6 @@ export const locationsQuery = () => libraryQuery("libraryListLocations")
 export const newCapturesQuery = () => libraryQuery("libraryNewCaptures")
 /** One Captures location's last scan: `library_list_operations` lists newest first, so the first row is it. */
 export const lastScanQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, 1)
-export const issuesQuery = () => libraryQuery("libraryIssues")
 export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts")
 /** One page of the Sessions read, `offset` sessions in. */
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
