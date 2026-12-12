@@ -1,5 +1,7 @@
 # Feature Specification: Cross-root Inbox (logical unacknowledged queue)
 
+> **Status: Superseded** by spec 063 D-W33 and D-W24 (2026-12-11). See specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **🔴 SUPERSEDED (2026-07-03) by [Spec 041 — Inbox Plan Surface](../041-inbox-plan-surface/spec.md).**
 > This spec's entire scope was implemented as part of the 041 single-type inbox work
 > (no separate `plan.md`/`tasks.md` was ever authored for 039). A code-level verification

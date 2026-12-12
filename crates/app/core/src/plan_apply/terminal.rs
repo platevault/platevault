@@ -26,7 +26,7 @@ use super::apply::cumulative_counts;
 /// stays `applying` and `sweep_crashed_applying_plans` with
 /// `list_crash_interrupted_plans` claim it at the next boot. Callers must return
 /// after this instead of publishing the intended state.
-fn report_unwritten_state(
+pub(super) fn report_unwritten_state(
     plan_id: &str,
     run_id: &str,
     intended_state: &str,

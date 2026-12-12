@@ -1,5 +1,7 @@
 # Feature Specification: Astro Library Manager
 
+> **Status: Superseded** by spec 027, then spec 063 (2026-12-11). See specs/027-frontend-implementation/spec.md and specs/063-clean-rebuild-contract/spec.md.
+
 > **See Spec 032**: UI implementation of this feature must follow
 > [Spec 032 — Design V4](../032-design-v4-implementation/spec.md), the current UI
 > truth, for layout, navigation, and component patterns. Spec 030 (UI Audit &

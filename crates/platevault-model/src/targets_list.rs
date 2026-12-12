@@ -579,6 +579,19 @@ pub struct TargetsPage {
     /// The Filters strip: all seven bands with no rig, else the union of the
     /// bands the selected rigs capture, in [`Band`] order.
     pub bands: Vec<Band>,
+    /// The Moon separation each Filters-strip band's saved curve asks at the
+    /// night's Moon age, in `bands` order; empty while the night is unplanned.
+    pub band_separations: Vec<BandSeparation>,
+}
+
+/// The least Moon separation a band's curve asks on the planned night.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct BandSeparation {
+    pub band: Band,
+    /// Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon.
+    pub required_separation_deg: f64,
 }
 
 /// One saved Target's row (`targets_get`) with the night it is planned for,

@@ -33,7 +33,7 @@ use home_support::{indexed, quiet, running_import};
 use overview_support::{register, Duplicates};
 use persistence_library::SessionQuery;
 use platevault_core::apply::Unattended;
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::*;
 use scan_support::scan_to_end;
 
@@ -107,7 +107,8 @@ async fn rescan(world: &World, location: &Location, frames: Vec<(String, Capture
 #[tokio::test]
 async fn issues_name_their_rows_and_pages_with_counts() {
     let indexed = indexed().await;
-    let counts = indexed.library.catalog().session_filter_counts().await.unwrap();
+    let counts =
+        indexed.library.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap();
     let view = indexed.library.issues().await.unwrap();
     assert_eq!(
         kinds(&view.issues),
@@ -176,7 +177,8 @@ async fn issues_name_their_rows_and_pages_with_counts() {
 async fn dismiss_and_restore_survive_a_restart_and_counters_exclude_dismissed() {
     let indexed = indexed().await;
     let path = indexed.temp.path().join("library.sqlite");
-    let before = indexed.library.catalog().session_filter_counts().await.unwrap();
+    let before =
+        indexed.library.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap();
     let not_in_project =
         find(&indexed.library.issues().await.unwrap(), IssueKind::NotInProject).fingerprint.clone();
     indexed.library.dismiss_issue(&not_in_project).await.unwrap();
@@ -187,7 +189,10 @@ async fn dismiss_and_restore_survive_a_restart_and_counters_exclude_dismissed() 
     assert_eq!(kinds(&view.issues), [IssueKind::NeedsTarget, IssueKind::NeedsCalibration]);
     assert_eq!(view.counts, IssueCounts { danger: 0, warning: 2, info: 0 });
     assert!(view.pages.iter().all(|page| page.severity != IssueSeverity::Info), "{view:#?}");
-    assert_eq!(indexed.library.catalog().session_filter_counts().await.unwrap(), before);
+    assert_eq!(
+        indexed.library.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap(),
+        before
+    );
 
     let temp = indexed.temp;
     drop(indexed.library);

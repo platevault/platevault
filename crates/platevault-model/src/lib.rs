@@ -120,21 +120,26 @@ pub(crate) fn comparison_key(value: &str) -> String {
     value.trim().nfc().collect::<String>().to_lowercase()
 }
 
-/// Refuse a `field` that is not a SHA-256 digest in lowercase hex.
+/// Refuse a `field` that is not a SHA-256 digest in lowercase hex. `field`
+/// is the value's path on the validated value (see [`FieldPath`]).
 pub(crate) fn require_sha256(field: &str, value: &str) -> Result<(), LibraryError> {
     let hex =
         value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     if hex {
         Ok(())
     } else {
-        Err(LibraryError::InvalidInput(format!("{field} is not a lowercase SHA-256 digest")))
+        Err(LibraryError::invalid_field(
+            field,
+            format!("{field} is not a lowercase SHA-256 digest"),
+        ))
     }
 }
 
 /// The parts of a path relative to a folder `PlateVault` owns, refusing an
-/// empty path, an absolute one and parent traversal.
+/// empty path, an absolute one and parent traversal as a refusal of `field`,
+/// the path's place on the validated value.
 pub(crate) fn relative_parts(field: &str, path: &NativePath) -> Result<Vec<String>, LibraryError> {
-    let relative = path.relative_path()?;
+    let relative = path.relative_path().map_err(|error| error.within_field(field))?;
     let parts: Vec<String> = relative
         .components()
         .filter_map(|part| match part {
@@ -143,23 +148,25 @@ pub(crate) fn relative_parts(field: &str, path: &NativePath) -> Result<Vec<Strin
         })
         .collect();
     if parts.is_empty() {
-        return Err(LibraryError::InvalidInput(format!("{field} is empty")));
+        return Err(LibraryError::invalid_field(field, format!("{field} is empty")));
     }
     Ok(parts)
 }
 
 /// A logical capture's key and copies (D16): at least one copy, each once in
-/// asset id order, the key the smallest.
+/// asset id order, the key the smallest. A refusal names `copies`, the
+/// copy out of order, or `captureKey`.
 pub(crate) fn validate_copies(key: Uuid, copies: &[CopyBasis]) -> Result<(), LibraryError> {
-    let invalid = |message: String| Err(LibraryError::InvalidInput(message));
+    let invalid = |field: &str, message: String| Err(LibraryError::invalid_field(field, message));
     let Some(first) = copies.first() else {
-        return invalid(format!("capture {key} names no copy"));
+        return invalid("copies", format!("capture {key} names no copy"));
     };
     if first.asset_id != key {
-        return invalid(format!("capture {key} is keyed by its smallest copy"));
+        return invalid("captureKey", format!("capture {key} is keyed by its smallest copy"));
     }
-    if copies.windows(2).any(|pair| pair[0].asset_id >= pair[1].asset_id) {
-        return invalid(format!("capture {key} lists its copies once, in order"));
+    if let Some(index) = copies.windows(2).position(|pair| pair[0].asset_id >= pair[1].asset_id) {
+        let field = format!("copies.{}.assetId", index + 1);
+        return invalid(&field, format!("capture {key} lists its copies once, in order"));
     }
     Ok(())
 }

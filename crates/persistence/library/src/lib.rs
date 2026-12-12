@@ -1415,6 +1415,26 @@ impl Catalog {
         read_session_page(&mut conn, query, || async {}).await
     }
 
+    /// [`Self::list_sessions`] for the Sessions page. Under
+    /// [`SessionFilter::NeedsCalibration`] the drifted pins of the sessions
+    /// that filter would list in `query`'s scope are hashed first, as for the
+    /// queue and its count, so the rows and the count agree whichever loads
+    /// first (LIB-AC-33). Other filters read no calibration and hash nothing.
+    /// `probe` revalidates the live root around each read.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn list_sessions_hashed<P: SourceProbe>(
+        &self,
+        query: &SessionQuery,
+        probe: P,
+    ) -> Result<Vec<SessionSummary>> {
+        if query.filter == Some(SessionFilter::NeedsCalibration) {
+            self.hash_listed_drift(query.include_superseded, query.location_id, probe).await?;
+        }
+        self.list_sessions(query).await
+    }
+
     /// The ids of the sessions [`Self::list_sessions`] returns for `query`, in
     /// the same order, without reading their frames.
     ///
@@ -5791,12 +5811,17 @@ fn fingerprint_matches(
     current.equivalent(expected)
 }
 
+/// # Errors
+/// `InvalidInput` naming the empty `expected` list, or the
+/// `expected.<index>.assetId` listed again.
 fn require_unique_assets(expected: &[ExpectedAsset]) -> Result<()> {
+    const MESSAGE: &str = "expected assets must be unique and non-empty";
+    if expected.is_empty() {
+        return Err(LibraryError::invalid_field("expected", MESSAGE));
+    }
     let mut seen = BTreeSet::new();
-    if expected.is_empty() || !expected.iter().all(|item| seen.insert(item.asset_id)) {
-        return Err(LibraryError::InvalidInput(
-            "expected assets must be unique and non-empty".into(),
-        ));
+    if let Some(index) = expected.iter().position(|item| !seen.insert(item.asset_id)) {
+        return Err(LibraryError::invalid_field(&format!("expected.{index}.assetId"), MESSAGE));
     }
     Ok(())
 }
@@ -5852,26 +5877,29 @@ fn validate_correction_request(
 ) -> Result<()> {
     require_unique_assets(expected)?;
     if corrections.is_empty() {
-        return Err(LibraryError::InvalidInput("no corrections supplied".into()));
+        return Err(LibraryError::invalid_field("corrections", "no corrections supplied"));
     }
     let fields = capture_fields()?;
     let ids: BTreeSet<Uuid> = expected.iter().map(|item| item.asset_id).collect();
     let mut targets = BTreeSet::new();
-    for correction in corrections {
+    for (index, correction) in corrections.iter().enumerate() {
+        let refuse = |name: &str, message: String| {
+            Err(LibraryError::invalid_field(&format!("corrections.{index}.{name}"), message))
+        };
         if !fields.contains(&correction.field) {
-            return Err(LibraryError::InvalidInput(format!(
-                "{} is not a correctable capture field",
-                correction.field
-            )));
+            return refuse(
+                "field",
+                format!("{} is not a correctable capture field", correction.field),
+            );
         }
         if !ids.contains(&correction.asset_id) {
-            return Err(LibraryError::InvalidInput(format!(
-                "correction for asset {} lacks an expected revision",
-                correction.asset_id
-            )));
+            return refuse(
+                "assetId",
+                format!("correction for asset {} lacks an expected revision", correction.asset_id),
+            );
         }
         if !targets.insert((correction.asset_id, correction.field.as_str())) {
-            return Err(LibraryError::InvalidInput("duplicate correction field".into()));
+            return refuse("field", "duplicate correction field".into());
         }
     }
     Ok(())
@@ -5891,6 +5919,29 @@ fn same_expectations(reviewed: &[ExpectedAsset], supplied: &[ExpectedAsset]) -> 
                 other == revision && fingerprint_matches(fingerprint, expected)
             })
         })
+}
+
+/// `error` from applying one asset's `corrections`, each with its position
+/// in the request, naming the correction whose value alone is refused as
+/// `corrections.<index>.value` (063 FR-045): the one refused for the same
+/// reason, else the first refused at all.
+fn refused_value(error: LibraryError, corrections: &[(usize, &CorrectionInput)]) -> LibraryError {
+    let LibraryError::InvalidInput(message) = &error else {
+        return error;
+    };
+    let alone = |correction: &CorrectionInput| {
+        let alone = [(correction.field.clone(), correction.value.clone())];
+        apply_corrections(&CaptureMetadata::default(), &alone).err()
+    };
+    let same = |refusal: &LibraryError| matches!(refusal, LibraryError::InvalidInput(other) if other == message);
+    let refused = corrections
+        .iter()
+        .find(|(_, correction)| alone(correction).is_some_and(|refusal| same(&refusal)))
+        .or_else(|| corrections.iter().find(|(_, correction)| alone(correction).is_some()));
+    match refused {
+        Some((index, _)) => error.within_field(&format!("corrections.{index}.value")),
+        None => error,
+    }
 }
 
 fn apply_corrections(
@@ -5955,15 +6006,15 @@ where
 {
     check_expected_assets(conn, expected).await?;
     let created_at = now()?;
-    let mut by_asset: BTreeMap<Uuid, Vec<&CorrectionInput>> = BTreeMap::new();
-    for correction in corrections {
-        by_asset.entry(correction.asset_id).or_default().push(correction);
+    let mut by_asset: BTreeMap<Uuid, Vec<(usize, &CorrectionInput)>> = BTreeMap::new();
+    for (index, correction) in corrections.iter().enumerate() {
+        by_asset.entry(correction.asset_id).or_default().push((index, correction));
     }
     let mut changed = BTreeSet::new();
     for (asset_id, items) in &by_asset {
         let asset = load_asset(conn, *asset_id).await?;
         let decision_revision = asset.decision_revision + 1;
-        for item in items {
+        for (_, item) in items {
             sqlx::query(
                 "INSERT INTO corrections (correction_id, asset_id, field, value, \
                  decision_revision, observation_basis, created_at) \
@@ -5979,7 +6030,9 @@ where
             .execute(&mut *conn)
             .await?;
         }
-        let effective = effective_metadata(conn, *asset_id, &asset.observed).await?;
+        let effective = effective_metadata(conn, *asset_id, &asset.observed)
+            .await
+            .map_err(|error| refused_value(error, items))?;
         sqlx::query("UPDATE assets SET effective = ?1, decision_revision = ?2 WHERE id = ?3")
             .bind(to_json(&effective)?)
             .bind(db_revision(decision_revision)?)
@@ -7689,6 +7742,35 @@ fn hash_contained(
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// SHA-256 of the `recorded` file below `root`, read from one handle opened
+/// without following links: the live root must be the registered volume and
+/// folder before and after the read, as `read_contained_source` checks it; the
+/// handle's fstat must name the recorded volume, file id, size and nanosecond
+/// mtime before and after the read, and the folders above it must be
+/// unchanged. A file swapped in with equal size and mtime, or read from
+/// another drive mounted at the root, is refused, so its digest is never taken
+/// for the recorded file.
+pub(crate) fn hash_recorded<P: SourceProbe>(
+    root: &SourceRoot,
+    relative: &Path,
+    recorded: &ObservationFingerprint,
+    probe: &P,
+) -> Result<String> {
+    root.verify(probe)?;
+    let (mut file, chain) = open_contained(root, relative)?;
+    require_recorded_handle(root, relative, &file, recorded)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(
+        &mut HashingReader { inner: &mut file, hasher: &mut hasher },
+        &mut std::io::sink(),
+    )
+    .map_err(|error| LibraryError::from_io(&root.path.join(relative), &error))?;
+    require_recorded_handle(root, relative, &file, recorded)?;
+    chain.verify_unchanged()?;
+    root.verify(probe)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// What a consumer read from a contained source: its value, the asset as
 /// loaded, the SHA-256 of every byte of the file and the fingerprint observed
 /// around the read with that digest.
@@ -8693,6 +8775,17 @@ mod tests {
     /// calibration" page.
     #[tokio::test]
     async fn filtered_session_ids_take_one_snapshot_across_a_concurrent_commit() {
+        /// No pin drifted, so no source is read.
+        struct UnusedProbe;
+        impl SourceProbe for UnusedProbe {
+            fn fingerprint(&self, _: &Path) -> Result<ObservationFingerprint> {
+                unreachable!("no pinned source is read")
+            }
+            fn root_identity(&self, _: &Location) -> Result<FileIdentity> {
+                unreachable!("no pinned source is read")
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let catalog = indexed_catalog(dir.path(), 1).await;
         let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
@@ -8729,8 +8822,12 @@ mod tests {
                 platevault_model::InputKind::Dark,
                 platevault_model::InputKind::Flat,
             ] {
-                let generation =
-                    catalog.session_calibration(session.id).await.unwrap().calibration.generation;
+                let generation = catalog
+                    .session_calibration(session.id, UnusedProbe)
+                    .await
+                    .unwrap()
+                    .calibration
+                    .generation;
                 catalog.decline_calibration(&[(session.id, generation)], kind).await.unwrap();
             }
         })

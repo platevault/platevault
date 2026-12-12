@@ -2,7 +2,7 @@
 id: J07
 title: Archive a completed project, then trash or permanently delete it
 version: 7
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [archive, projects, plans, audit]

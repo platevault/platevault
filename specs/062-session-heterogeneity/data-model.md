@@ -819,6 +819,22 @@ derived under and the fourth column of
 carries the configuration version; the envelope carries the settings revision
 alone, because `RelationEvidence` does not project a configuration field.
 
+#### Revision settings link against envelope settings link
+
+A panel or mosaic revision links a settings revision in two separate ways.
+`panel_group_revision.matching_settings_revision_id` and
+`mosaic_revision.matching_settings_revision_id` record the settings head when
+the revision was written. Every writer stores it when a head exists: proposal
+acceptance, and also singleton ingestion, which writes no envelope. The
+envelope's `settings_revision_id` records the thresholds its verdicts were
+measured against. A revision with no envelope still has its own settings link.
+
+Each output revision of a proposal carries its own envelope. A split that
+accepts two successor revisions links two distinct envelopes. The `UNIQUE`
+evidence indexes forbid two revisions sharing one envelope. The writer takes
+the output's envelope from its caller, never from the proposal's single
+`evidence_id`.
+
 `relation_proposal.manual.create` takes `expectedMatchingSettingsRevision` and
 rejects a submission whose value differs from the accepted settings revision.
 The repository stamps the current revision on the envelope it writes, so without

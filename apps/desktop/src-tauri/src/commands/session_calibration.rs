@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
     BetterMatch, InputKind, InputRef, Revision, SessionCalibration, SessionNeeds,
 };
@@ -35,7 +35,7 @@ use super::library::{fail, Reply};
 #[tauri::command]
 #[specta::specta]
 pub async fn calibration_needs(library: State<'_, Arc<Library>>) -> Reply<Vec<SessionNeeds>> {
-    library.catalog().needs_calibration().await.map_err(fail(None))
+    library.catalog().needs_calibration(InventoryProbe::default()).await.map_err(fail(None))
 }
 
 /// Reassign the session's `kind` to `input` at the calibration generation the

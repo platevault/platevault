@@ -73,7 +73,7 @@ const settled = (over: Partial<ApplyReport_Serialize> = {}): ApplyStatus_Seriali
 const POLLED = { timeout: 5_000 }
 
 function status(over: Partial<WrapUpStatus> = {}): WrapUpStatus {
-  return { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", ...over }
+  return { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [], ...over }
 }
 
 const evidence = { path: path("/p/Cygnus HOO/View (previous)/notes.txt"), root: null, kind: { kind: "file" as const }, fingerprint: { identity: { volume: { filesystem: "apfs", stableId: null, fileIdsStable: true, case: "sensitive" as const, normalization: "sensitive" as const }, fileId: null }, sizeBytes: 1, modifiedNs: "0", contentSha256: null }, sha256: "ab" }
