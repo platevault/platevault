@@ -14,7 +14,9 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use calibration_support::{calibration_frame, frame, group_by_night, location_at, scan_frames};
+use calibration_support::{
+    calibration_frame, frame, group_by_night, location_at, raw, scan_frames,
+};
 use persistence_library::{
     Catalog, SessionBrowse, SessionBrowseQuery, SessionDuplicates, SessionFilter, SessionQuery,
     SourceProbe,
@@ -156,4 +158,42 @@ async fn the_duplicates_filter_lists_sessions_with_extra_hashed_copies() {
     assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
     assert_eq!(w.catalog.session(w.t).await.unwrap().summary.duplicates, None);
     assert_eq!((tree(&w.fx.root), tree(&w.root2)), before, "reading moves nothing");
+}
+
+/// LIB-FR-22: a session whose only copy of a content is Missing or Retired
+/// takes no badge from another session's live copies of it; each session
+/// counts only over its own live copies.
+#[tokio::test]
+async fn a_session_without_a_live_copy_takes_no_badge_from_another_session() {
+    for availability in ["missing", "retired"] {
+        let w = world().await;
+        w.hash().await;
+        let mut conn = raw(&w.fx.db).await;
+        sqlx::query(
+            "UPDATE assets SET availability = ?1, fingerprint = json_set(fingerprint, \
+                 '$.contentSha256', (SELECT a.content_sha256 FROM assets a \
+                 JOIN session_members m ON m.asset_id = a.id \
+                 WHERE m.session_id = ?2 AND a.content_sha256 IS NOT NULL LIMIT 1)) \
+             WHERE id IN (SELECT asset_id FROM session_members WHERE session_id = ?3)",
+        )
+        .bind(availability)
+        .bind(w.s.to_string())
+        .bind(w.t.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let two = SessionDuplicates { copies: 2, bytes: 2 * w.frame_bytes };
+
+        let browse = w.duplicates().await;
+        let listed: Vec<Uuid> = browse.rows.iter().map(|row| row.session.id).collect();
+        assert_eq!(listed, [w.s], "{availability}");
+        assert_eq!(browse.rows[0].duplicates, Some(two), "{availability}");
+        assert_eq!(browse.facets.status.duplicates, 1, "{availability}");
+        let all = w.catalog.sessions_browse(&SessionBrowseQuery::default()).await.unwrap();
+        let t = all.rows.iter().find(|row| row.session.id == w.t).unwrap();
+        assert_eq!(t.duplicates, None, "{availability}");
+        let t = w.catalog.session(w.t).await.unwrap();
+        assert_eq!(t.summary.duplicates, None, "{availability}");
+        assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
+    }
 }
