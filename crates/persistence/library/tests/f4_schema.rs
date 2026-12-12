@@ -501,6 +501,10 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
             (queue.iter().any(|row| row.session_id == session), count)
         };
         let modified = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
+        let original_copy = root.join("recorded-copy.bin");
+        std::fs::copy(root.join(FLAT), &original_copy).unwrap();
+        let pinned_before = catalog.session_calibration(session).await.unwrap().calibration.flat;
+        assert!(matches!(pinned_before, PinState::Pinned { .. }));
         let (listed, settled_count) = queued().await;
         assert!(!listed, "{drift:?}: a settled session with a healthy pin is not queued");
 
@@ -512,27 +516,25 @@ async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
             calibration_support::scan_frames(catalog, &flats, Vec::new()).await;
         }
         let status = catalog.session_calibration(session).await.unwrap();
-        assert!(matches!(status.calibration.flat, PinState::Pinned { .. }), "{drift:?}: pin stays");
+        assert_eq!(status.calibration.flat, pinned_before, "{drift:?}: the same flat stays pinned");
         assert_eq!(status.health.flat, drift);
         let (listed, count) = queued().await;
         assert!(listed, "{drift:?}: a drifted pin queues the session");
         assert_eq!(count, settled_count + 1, "{drift:?}: the count includes it");
 
-        if drift == PinHealth::Changed {
-            std::fs::write(root.join(FLAT), FLAT.as_bytes()).unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(root.join(FLAT))
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
-        } else {
-            // Moved back: the same file, so its identity and mtime return too.
-            std::fs::rename(root.join("away.fits"), root.join(FLAT)).unwrap();
-        }
+        // The recorded bytes return as a NEW file: new inode, new mtime.
+        let recorded = std::fs::read(&original_copy).unwrap();
+        std::fs::remove_file(root.join(FLAT)).ok();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join(FLAT), &recorded).unwrap();
+        let restored = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
+        assert_ne!(restored, modified, "{drift:?}: the restore has a new mtime");
         calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
         let status = catalog.session_calibration(session).await.unwrap();
-        assert!(matches!(status.calibration.flat, PinState::Pinned { .. }), "{drift:?}: pin stays");
+        assert_eq!(
+            status.calibration.flat, pinned_before,
+            "{drift:?}: the original flat is pinned"
+        );
         assert_eq!(status.health.flat, PinHealth::Intact, "{drift:?}: the bytes are back");
         let (listed, count) = queued().await;
         assert!(!listed, "{drift:?}: the session leaves the queue");
