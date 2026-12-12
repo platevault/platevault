@@ -1305,6 +1305,38 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
   )
 
   it(
+    "retries only the plan write after the save succeeded and the plan write failed",
+    async () => {
+      const user = userEvent.setup()
+      let plans = 0
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
+        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        library_save_target: () => ({ candidate: { ...M33, id: "t-m33-saved" }, decisionRevision: 1 }),
+        planning_set_planned: () => {
+          plans += 1
+          if (plans === 1) refuse("provider_unavailable")
+          return { night: NIGHT, targets: ["t-m33-saved"], revision: 4, updatedAt: null }
+        },
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      const target = await within(table).findByRole("row", { name: /M 33/ })
+      await waitFor(() => expect(lib.sent("planning_plan")).toHaveLength(1))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 200))
+      })
+      fireEvent.contextMenu(within(target).getByRole("rowheader"))
+      await user.click(await screen.findByRole("menuitem", { name: "Add to Plan" }))
+      await user.click(await screen.findByRole("button", { name: m.verb_retry() }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(2))
+      expect(lib.sent("library_save_target")).toHaveLength(1)
+      expect(lib.sent("planning_set_planned")[1]?.args.targetId).toBe("t-m33-saved")
+    },
+    TEST_MS,
+  )
+
+  it(
     "does not write the plan when saving the catalogue row fails",
     async () => {
       const user = userEvent.setup()

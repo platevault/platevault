@@ -54,6 +54,8 @@ export function planAction(m: Messages, client: QueryClient, targetId: string, n
   const planned = record?.targets.includes(targetId) ?? false
   const label = planned ? m.targets_remove_from_plan() : m.targets_add_to_plan()
   const reason = plan.error ? readFailure(m, plan.error) : m.home_reading()
+  // Kept across runs of this action: Retry after a failed plan write reuses the saved id and does not save again.
+  let savedId: string | null = null
   return {
     id: planned ? "plan-remove" : "plan",
     label,
@@ -61,9 +63,12 @@ export function planAction(m: Messages, client: QueryClient, targetId: string, n
     run: () =>
       targetsWrite(client, async () => {
         // The plan write needs a saved Target: an unsaved catalogue row is saved first, and its saved id is planned.
-        const saved = saveFirst && !planned ? await saveFirst() : null
-        if (saved && !saved.ok) return saved
-        return library.planningSetPlanned(saved?.ok ? saved.data : targetId, night ?? "", !planned, record?.revision ?? 0)
+        if (saveFirst && !planned && savedId === null) {
+          const saved = await saveFirst()
+          if (!saved.ok) return saved
+          savedId = saved.data
+        }
+        return library.planningSetPlanned(savedId ?? targetId, night ?? "", !planned, record?.revision ?? 0)
       }),
     unavailable: record && night ? undefined : { action: m.actions_blocked({ action: label }), reason, blockers: [] },
   }
