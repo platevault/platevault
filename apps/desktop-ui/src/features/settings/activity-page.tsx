@@ -11,7 +11,7 @@
  * `settings_edit`) list beside them with their outcome, subject id and
  * actor. Every read is paged to its end, so the list searches, narrows to a
  * date range, pages and exports the whole history; Export waits until every
- * read has succeeded (J13 S5, S6, S10, S11).
+ * read its rows come from has settled with success, a refresh included (J13 S5, S6, S10, S11).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -143,14 +143,17 @@ const PAGE_ROWS = 50
 
 const outcomeLabel = (e: Entry) => e.outcomeText ?? (e.outcome ? statusMeta("operation", e.outcome).label : "")
 
-/** Local midnight that starts `date` (`YYYY-MM-DD`), in ms. */
-const dayStart = (date: string) => new Date(`${date}T00:00:00`).getTime()
+/** Local midnight that starts `date` (`YYYY-MM-DD`), in ms; `days` later moves it whole calendar days, so a clock change never shifts it by an hour. */
+const dayStart = (date: string, days = 0) => {
+  const [year, month, day] = date.split("-").map(Number)
+  return new Date(year!, month! - 1, day! + days).getTime()
+}
 
-/** The entries whose text holds `query` (any case) and that started on or after the day `from` and on or before the day `to` (local dates, `YYYY-MM-DD`; empty for no bound). */
+/** The entries whose text holds `query` (any case) and that started on or after the day `from` and before the local midnight after the day `to` (local dates, `YYYY-MM-DD`; empty for no bound). */
 export function filterEntries(rows: Entry[], query: string, from: string, to: string): Entry[] {
   const needle = query.trim().toLowerCase()
   const since = from ? dayStart(from) : null
-  const until = to ? dayStart(to) + 86_400_000 : null
+  const until = to ? dayStart(to, 1) : null
   return rows.filter((e) => {
     const at = Date.parse(e.startedAt)
     if ((since !== null && at < since) || (until !== null && at >= until)) return false
@@ -200,8 +203,9 @@ export function ActivityPage() {
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
   const reads = [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
-  // Export writes every row the filters match, so it waits until every read has succeeded.
-  const complete = reads.every((read) => read.isSuccess)
+  // Export writes every row the filters match, so it waits until every read its rows come from has settled with success:
+  // a refresh still in flight could still fail, and the CSV would mix fresh rows with stale ones. The running poll adds no rows.
+  const complete = [scans, runs, adoptions, locations, feed, reminders].every((read) => read.isSuccess && !read.isFetching)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
   const rows = scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data) : []
   const [query, setQuery] = useState("")

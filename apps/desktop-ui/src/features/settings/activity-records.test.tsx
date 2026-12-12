@@ -14,6 +14,7 @@ import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { createAppRouter } from "@/routes"
 import { catalog, location, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
+import { activityFeedQuery } from "./queries"
 
 const TEST_MS = 30_000
 
@@ -28,17 +29,18 @@ const feed: ActivityOperation[] = [
 ]
 
 interface Serve {
-  /** Answer `activity_list_operations` only once this settles; a rejection is the library's failure. */
-  feed?: () => Promise<void>
+  /** Answer the `call`th `activity_list_operations` (from 0) only once this settles; a rejection is the library's failure. */
+  feed?: (call: number) => Promise<void>
 }
 
 function serve(rows: ActivityOperation[], { feed }: Serve = {}) {
   const host = settingsHost(catalog({ sites: [], defaultSiteId: null, settingsRevision: 3, locations: [location("loc-1", "Archive", "captures")], scans: [scan("s1", "loc-1")] }))
+  let reads = 0
   mockIPC(async (command, args) => {
     switch (command) {
       case "activity_list_operations": {
         host.calls.push({ command, args: args as Record<string, unknown> })
-        if (feed) await feed()
+        if (feed) await feed(reads++)
         const { offset, limit } = args as { offset: number; limit: number }
         return rows.slice(offset, offset + limit)
       }
@@ -53,9 +55,13 @@ function serve(rows: ActivityOperation[], { feed }: Serve = {}) {
 }
 
 function renderAt(url: string) {
-  render(<AppRoot router={createAppRouter(createMemoryHistory({ initialEntries: [url] }))} client={createQueryClient()} />)
-  return userEvent.setup()
+  const client = createQueryClient()
+  render(<AppRoot router={createAppRouter(createMemoryHistory({ initialEntries: [url] }))} client={client} />)
+  return Object.assign(userEvent.setup(), { client })
 }
+
+// The feed has listed once this row shows; its subject reads the same whatever its action is labelled.
+const listed = () => screen.findByText(/· Naming$/)
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 beforeAll(() => {
@@ -83,15 +89,19 @@ describe("Activity audit records", () => {
     async () => {
       serve(feed)
       renderAt("/activity")
-      expect(await screen.findByText("Naming saved · Naming")).toBeInTheDocument()
+      await listed()
+      expect(screen.getByText("Settings · 7a3c51e0-0064-5000-8000-000000000011")).toBeInTheDocument()
+      expect(screen.getByText("Project · p1")).toBeInTheDocument()
+      expect(screen.getAllByText("User")).toHaveLength(3)
+      expect(screen.getByText("The record changed elsewhere. Review the current version.")).toBeInTheDocument()
+      expect(screen.queryByText("conflict")).toBeNull()
+      expect(screen.getByText(/^PlateVault couldn't save/)).toBeInTheDocument()
+      expect(screen.getByText("Naming saved · Naming")).toBeInTheDocument()
       expect(screen.getByText('"old" → "new"')).toBeInTheDocument()
       expect(screen.getByText("Applied")).toBeInTheDocument()
       expect(screen.getByText("Close project · NGC 7000")).toBeInTheDocument()
       expect(screen.getByText("Refused")).toBeInTheDocument()
-      expect(screen.getByText("The record changed elsewhere. Review the current version.")).toBeInTheDocument()
-      expect(screen.queryByText("conflict")).toBeNull()
       expect(screen.getByText("Online lookup saved · Lookup")).toBeInTheDocument()
-      expect(screen.getByText(/^PlateVault couldn't save/)).toBeInTheDocument()
       expect(screen.queryByText("Refusals isn't available yet.")).toBeNull()
     },
     TEST_MS,
@@ -102,10 +112,10 @@ describe("Activity audit records", () => {
     async () => {
       serve(feed)
       const user = renderAt("/activity")
-      await screen.findByText("Naming saved · Naming")
+      await listed()
       await user.type(screen.getByRole("searchbox", { name: "Search activity" }), "ngc")
-      await waitFor(() => expect(screen.queryByText("Naming saved · Naming")).toBeNull())
-      expect(screen.getByText("Close project · NGC 7000")).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText(/· Naming$/)).toBeNull())
+      expect(screen.getByText(/· NGC 7000$/)).toBeInTheDocument()
     },
     TEST_MS,
   )
@@ -115,7 +125,7 @@ describe("Activity audit records", () => {
     async () => {
       const host = serve(feed)
       const user = renderAt("/activity")
-      await screen.findByText("Naming saved · Naming")
+      await listed()
       await user.click(screen.getByRole("button", { name: "Export" }))
       await waitFor(() => expect(host.calls.some((c) => c.command === "activity_export")).toBe(true))
       const call = host.calls.find((c) => c.command === "activity_export")
@@ -148,9 +158,9 @@ describe("Activity audit records", () => {
       many[420] = row({ id: "deep", kind: "refusal", status: "failed", action: "project_close", subject: { kind: "project", id: "p-deep", label: "Deep sky" }, reasons: ["conflict"], startedAt: many[420]!.startedAt })
       const host = serve(many)
       const user = renderAt("/activity")
-      await screen.findByText("Naming saved · S0")
+      await screen.findByText(/· S0$/)
       await user.type(screen.getByRole("searchbox", { name: "Search activity" }), "deep sky")
-      expect(await screen.findByText("Close project · Deep sky")).toBeInTheDocument()
+      expect(await screen.findByText(/· Deep sky$/)).toBeInTheDocument()
       expect(screen.getByText("1 entry")).toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: "Export" }))
       await waitFor(() => expect(host.calls.some((c) => c.command === "activity_export")).toBe(true))
@@ -172,7 +182,7 @@ describe("Activity audit records", () => {
       ]
       serve(dated)
       const user = renderAt("/activity")
-      await screen.findByText("Naming saved · November")
+      await screen.findByText(/· November$/)
       await user.type(screen.getByLabelText("From"), "2026-12-01")
       await waitFor(() => expect(screen.queryByText("Naming saved · November")).toBeNull())
       expect(screen.getByText("Naming saved · December")).toBeInTheDocument()
@@ -196,7 +206,7 @@ describe("Activity audit records", () => {
       await user.click(exporting)
       expect(host.calls.some((c) => c.command === "activity_export")).toBe(false)
       answer()
-      await screen.findByText("Naming saved · Naming")
+      await listed()
       await waitFor(() => expect(screen.getByRole("button", { name: "Export" })).not.toHaveAttribute("aria-disabled", "true"))
     },
     TEST_MS,
@@ -212,6 +222,30 @@ describe("Activity audit records", () => {
       const exporting = screen.getByRole("button", { name: "Export" })
       expect(exporting).toHaveAttribute("aria-disabled", "true")
       await user.click(exporting)
+      expect(host.calls.some((c) => c.command === "activity_export")).toBe(false)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps Export unavailable while a second feed read is in flight, and after it fails (r2 finding 1)",
+    async () => {
+      let fail = (_: unknown) => {}
+      const second = new Promise<void>((_, reject) => (fail = reject))
+      const host = serve(feed, { feed: (call) => (call === 0 ? Promise.resolve() : second) })
+      const user = renderAt("/activity")
+      await listed()
+      await waitFor(() => expect(screen.getByRole("button", { name: "Export" })).not.toHaveAttribute("aria-disabled", "true"))
+      void user.client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
+      await waitFor(() => expect(host.calls.filter((c) => c.command === "activity_list_operations")).toHaveLength(2))
+      expect(screen.getByText(/· Naming$/)).toBeInTheDocument()
+      const exporting = screen.getByRole("button", { name: "Export" })
+      expect(exporting).toHaveAttribute("aria-disabled", "true")
+      await user.click(exporting)
+      fail(refusal("persistence_failure"))
+      expect(await screen.findByText("PlateVault couldn't save the change.")).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Export" })).toHaveAttribute("aria-disabled", "true")
+      await user.click(screen.getByRole("button", { name: "Export" }))
       expect(host.calls.some((c) => c.command === "activity_export")).toBe(false)
     },
     TEST_MS,
