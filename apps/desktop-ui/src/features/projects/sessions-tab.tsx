@@ -102,6 +102,15 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     })
   })
   const liveQuality: SectionContext["liveQuality"] = (sessionId) => liveBySession.get(sessionId)
+  // The first OBJECT a light of the group's sessions records, as the Library's `capture_name` reads it (projects.rs:416).
+  const captureName: SectionContext["captureName"] = (groupId) => {
+    for (const [i, s] of members.entries()) {
+      if (s.groupId !== groupId) continue
+      const object = details[i]?.data?.detail.assets.find((a) => a.effective.object)?.effective.object
+      if (object) return object
+    }
+    return null
+  }
   if (fallback || !inputs || !desired) {
     return (
       <>
@@ -121,7 +130,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
       />
     ))
   )
-  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, groupName, writes, open: setDialog, liveQuality }
+  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, groupName, writes, open: setDialog, liveQuality, captureName }
 
   const sections: DetailSection[] = [
     groupsSection(ctx, inputs),
@@ -197,6 +206,8 @@ interface SectionContext {
   open: (dialog: Dialog) => void
   /** The Library's live quality per light of one session, or undefined while that session's read has not arrived. */
   liveQuality: (sessionId: string) => ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined
+  /** The first OBJECT recorded by a light of the group's sessions, or null while unread or absent. */
+  captureName: (groupId: string) => string | null
 }
 
 function lockedReason(ctx: SectionContext, label: string): Action["unavailable"] {
@@ -566,7 +577,7 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
   const taken = ctx.desired.groups.filter((g) => dialog.kind !== "panel" || g.id !== dialog.group.id).map((g) => g.name)
   let offered: string
   if (dialog.kind === "rename") offered = dialog.group.name
-  else if (dialog.kind === "panel") offered = defaultPanelName(dialog.group.name, taken, ctx.desired.groups.filter((g) => g.panel && g.id !== dialog.group.id).length)
+  else if (dialog.kind === "panel") offered = defaultPanelName(ctx.captureName(dialog.group.id), taken, ctx.desired.groups.filter((g) => g.panel && g.id !== dialog.group.id).length)
   // Until the rig's name is read, offer nothing: a split then goes unnamed and the Library names it.
   else if (!ctx.rigKnown(offerRigId)) offered = ""
   else offered = defaultGroupName(dialog.kind, ctx.rigName(offerRigId), ctx.desired.groups.filter((g) => g.rigId === offerRigId).length, taken)

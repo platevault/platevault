@@ -8,20 +8,24 @@
  *
  * - new group, first on its rig: the rig's name, then "<Rig> · Framing N"
  * - split: "<Rig> · N" from 2 up
- * - mosaic panel: "Panel N", the number the group's name carries when free, else the next free one
+ * - mosaic panel: "Panel N", the number the capture's name (its OBJECT) carries when free, else the next free one
  *
- * shortcut: the folder comparison approximates `layout::folder_token` (accents, separators, case); the Library still refuses a true clash, so an exotic name fails loudly instead of saving.
+ * shortcut: the folder comparison skips the Library's length cap and reserved-name check; the Library still refuses a true clash, so an exotic name fails loudly instead of saving.
  */
 
-/** The folder a name turns into, close to `folder_token` + `name_key`. */
+/**
+ * The folder a name turns into: a port of the Library's `layout::token`
+ * (crates/platevault-core/src/layout.rs:132-145) and `layout::name_key`
+ * (layout.rs:241). It keeps ASCII letters, digits and "(", ")", "."; maps
+ * whitespace, "-", "_" and ":" to one "-"; drops every other character, "+" included.
+ */
 function folderKey(name: string): string {
-  return name
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .replace(/[^\p{L}\p{N}().-]+/gu, "-")
-    .replace(/-{2,}/g, "-")
-    .replace(/^[-.]+|[-.]+$/g, "")
-    .toLowerCase()
+  let token = ""
+  for (const c of name.normalize("NFC").replace(/[\p{Cc}\p{Cf}]/gu, "").normalize("NFKD")) {
+    const mapped = /^[A-Za-z0-9().]$/.test(c) ? c : /^[\s\-_:]$/u.test(c) ? "-" : ""
+    if (mapped && !(mapped === "-" && token.endsWith("-"))) token += mapped
+  }
+  return token.replace(/^[-.]+|[-.]+$/g, "").normalize("NFC").toLowerCase()
 }
 
 function firstFree(taken: readonly string[], candidates: Iterable<string>): string {
@@ -50,9 +54,9 @@ function panelNumber(name: string): number | null {
   return n > 0 ? n : null
 }
 
-/** `taken`: the other groups' names; `panels`: how many other groups are panels. */
-export function defaultPanelName(groupName: string, taken: readonly string[], panels: number): string {
-  const hinted = panelNumber(groupName)
+/** `captureName`: the first OBJECT the group's lights record, as `projects.rs` `capture_name` reads it; `taken`: the other groups' names; `panels`: how many other groups are panels. */
+export function defaultPanelName(captureName: string | null, taken: readonly string[], panels: number): string {
+  const hinted = captureName ? panelNumber(captureName) : null
   const hint = hinted ? [`Panel ${hinted}`] : []
   return firstFree(taken, [...hint, ...numbered(panels + 1, (n) => `Panel ${n}`)])
 }

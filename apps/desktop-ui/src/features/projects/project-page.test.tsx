@@ -1172,6 +1172,26 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     expect(await openSplit()).toHaveValue("RedCat · 3")
   })
 
+  it("offers the split name the Library's folder rule leaves free: Red+Cat-2 takes the RedCat-2 folder", async () => {
+    host({ ...rig, project_inputs: withGroups("Red+Cat-2") })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Red+Cat-2" })
+    expect(await openSplit()).toHaveValue("RedCat · 3")
+  })
+
+  it("offers the panel number the capture's name carries, and saves it untouched", async () => {
+    const user = userEvent.setup()
+    const object = { detail: { summary: { session: { id: S1, key: "k" } }, assets: [{ id: "a0", availability: "available", effective: { object: "M31 Panel 7" } }], members: [] } }
+    const { sent } = host({ ...rig, library_session: () => object, project_set_group_panel: () => INPUTS.desired })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: /Mark as panel/ }))
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Panel 7"))
+    await user.click(await screen.findByRole("button", { name: "Mark as panel" }))
+    await waitFor(() => expect(sent("project_set_group_panel")).toHaveLength(1))
+    expect(sent("project_set_group_panel")[0]!.args).toMatchObject({ panel: true, name: "Panel 7" })
+  })
+
   it("asks for the panel's name when marking a group as a panel", async () => {
     const user = userEvent.setup()
     const { sent } = host({ ...rig, project_set_group_panel: () => INPUTS.desired })
