@@ -904,6 +904,22 @@ jobs:
           echo "Reporting the required context for $LEG so the PR is mergeable."
           echo "No tests ran, and none were applicable."
 
+  # Copy lint (spec 063 FR-030): slopvac over the en-GB UI catalogue. Fails the
+  # pull request on a finding. Runs whenever the frontend lane is active.
+  catalog-copy:
+    name: Catalogue copy (slopvac)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install slopvac
+        run: python3 -m pip install --user slopvac==3.0.0rc3
+      - name: Lint en-GB catalogue copy
+        run: scripts/check-catalog-copy.sh
+      - name: Self-test the copy check
+        run: scripts/check-catalog-copy.test.sh
+
   # Supply-chain gate: license compliance, duplicate-version policy, and security
   # advisories via cargo-deny. Runs on the Rust lane only (deny.toml + Cargo.lock
   # are both Rust artifacts). Linux-only: cargo-deny is OS-agnostic and running

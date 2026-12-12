@@ -1,0 +1,3 @@
+# rule	message key	reason
+core:ai-tells-structure.negative-guarantee-core	catalogue_glyph_tips_raw_frames_reason	Product invariant: import and the file-operation layer have no move or delete path for raw frames.
+core:ai-tells-structure.negative-guarantee-core	ds_folder_picker_description	Design-system sample: the picker component only returns a path; it has no write call.
