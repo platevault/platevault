@@ -72,6 +72,8 @@ pub struct Library {
     /// Held while a duplicate scan runs, so two never hash at once.
     duplicate_scans: Mutex<()>,
     progress: broadcast::Sender<ScanOperation>,
+    /// The id of each duplicate scan whose start or settlement was saved.
+    activity_changes: broadcast::Sender<Uuid>,
     /// The id of each location whose registration, path or lifecycle changed
     /// through this library (register, reselect, remap, retire).
     location_changes: broadcast::Sender<Uuid>,
@@ -221,6 +223,7 @@ impl Library {
         let sesame = SesameTargetResolver::sesame(sesame)?;
         let (progress, _) = broadcast::channel(128);
         let (location_changes, _) = broadcast::channel(64);
+        let (activity_changes, _) = broadcast::channel(64);
         let (recorded_paths, _) = broadcast::channel(64);
         let planning =
             Mutex::new(crate::observing_plans::PlanningRuntime::new(Arc::clone(&catalog)));
@@ -242,6 +245,7 @@ impl Library {
             duplicate_scans: Mutex::new(()),
             saved_targets: Mutex::new(None),
             progress,
+            activity_changes,
             location_changes,
             recorded_paths,
             planning,
@@ -281,6 +285,13 @@ impl Library {
     #[must_use]
     pub fn subscribe_scan_progress(&self) -> broadcast::Receiver<ScanOperation> {
         self.progress.subscribe()
+    }
+
+    /// The id of each duplicate scan whose start or settlement was saved from
+    /// now on. A lagged receiver has missed changes and re-reads Activity.
+    #[must_use]
+    pub fn subscribe_activity_changes(&self) -> broadcast::Receiver<Uuid> {
+        self.activity_changes.subscribe()
     }
 
     /// The id of each location registered, reselected, remapped or retired
@@ -625,9 +636,11 @@ impl Library {
         let Ok(id) = self.catalog.begin_duplicate_scan(trigger).await else {
             return;
         };
+        let _ = self.activity_changes.send(id);
         if self.hash_duplicates(id).await.is_err() {
             let _ = self.catalog.fail_duplicate_scan(id).await;
         }
+        let _ = self.activity_changes.send(id);
     }
 
     async fn hash_duplicates(&self, id: Uuid) -> Result<(), LibraryError> {

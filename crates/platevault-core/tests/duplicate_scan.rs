@@ -121,3 +121,35 @@ async fn a_duplicate_scan_with_no_copies_records_none() {
     let view = library.issues().await.unwrap();
     assert!(!view.issues.iter().any(|issue| issue.kind == IssueKind::Duplicates));
 }
+
+/// J38 S9: a scan too short for any poll still announces itself. The start
+/// and the settlement are each published once their row is saved, so a
+/// listener that reads Activity on the event sees the settled row.
+#[tokio::test]
+async fn a_duplicate_scan_announces_its_saved_start_and_settlement() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let library = Library::open(&root.join("library.sqlite"), None).await.unwrap();
+    let first = root.join("Disk A/M31/light_001.fits");
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    support::fits(&first, &FIELDS).unwrap();
+    let mut changes = library.subscribe_activity_changes();
+
+    let location = register(&library, &root.join("Disk A"), "Disk A").await;
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+
+    let settled = tokio::time::timeout(PATIENCE, async {
+        loop {
+            let id = changes.recv().await.expect("the scan publishes its changes");
+            let rows = library.catalog().activity_operations(None, 0, 100).await.unwrap();
+            let row = rows.iter().find(|row| row.id == id);
+            if row.is_some_and(|row| row.status.is_terminal()) {
+                return id;
+            }
+        }
+    })
+    .await
+    .expect("the settlement is published after the row is saved");
+    let rows = library.catalog().activity_operations(None, 0, 100).await.unwrap();
+    assert!(rows.iter().any(|row| row.id == settled));
+}

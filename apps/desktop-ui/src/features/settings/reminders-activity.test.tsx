@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
-import type { ActivityOperation, ObservingSite, ReminderStatus_Serialize } from "@/api/ipc"
+import { ACTIVITY_CHANGED_EVENT, type ActivityOperation, type ObservingSite, type ReminderStatus_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { m } from "@/lib/i18n"
@@ -37,11 +37,20 @@ const status: ReminderStatus_Serialize = {
 }
 
 /** The settings host with the commands this page reads answered from `over`. */
-function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }; failFeedAfter?: number }) {
+function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; feed?: ActivityOperation[]; reminders?: ReminderStatus_Serialize; lead?: { leadMinutes: number; revision: number }}) {
   const host = settingsHost(catalog({ sites: over.sites ?? [], defaultSiteId: over.defaultSiteId ?? null, settingsRevision: 3 }))
-  let running = 0
+  let broken = false
+  const listeners = new Map<number, string>()
   mockIPC((command, args) => {
     switch (command) {
+      case "plugin:event|listen": {
+        const { handler, event } = args as { handler: number; event: string }
+        listeners.set(handler, event)
+        return handler
+      }
+      case "plugin:event|unlisten":
+        listeners.delete((args as { eventId: number }).eventId)
+        return null
       case "activity_list_operations": {
         host.calls.push({ command, args: args as Record<string, unknown> })
         // The feed is one newest-first page, as the library cuts it.
@@ -50,8 +59,7 @@ function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; f
       }
       case "activity_running_operations":
         host.calls.push({ command, args: args as Record<string, unknown> })
-        running += 1
-        if (over.failFeedAfter !== undefined && running > over.failFeedAfter) throw { kind: "persistence_failure", message: "unreadable" }
+        if (broken) throw { kind: "persistence_failure", message: "unreadable" }
         return (over.feed ?? []).filter((op) => op.status === "running")
       case "planning_reminder_status":
         host.calls.push({ command, args: args as Record<string, unknown> })
@@ -67,7 +75,11 @@ function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; f
         return host.handler(command, args)
     }
   })
-  return host
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }).__TAURI_INTERNALS__
+  const emit = (event: string, payload: unknown) => {
+    for (const [id, name] of [...listeners]) if (name === event) internals.runCallback(id, { event, id, payload })
+  }
+  return { ...host, emit, breakRunning: () => void (broken = true) }
 }
 
 function renderAt(url: string) {
@@ -161,6 +173,24 @@ describe("Activity and running work", () => {
   )
 })
 
+describe("A duplicate scan between polls", () => {
+  it(
+    "shows a scan that settles between two status polls when its event arrives (J38 S9)",
+    async () => {
+      const feed: ActivityOperation[] = []
+      const host = serve({ feed })
+      renderAt("/activity")
+      await screen.findByRole("contentinfo")
+      await waitFor(() => expect(host.calls.some((call) => call.command === "activity_running_operations")).toBe(true))
+      // The scan starts and settles after the last poll and before the next: nothing was running at either.
+      feed.unshift(operation({ id: "dup-fast", kind: "duplicate_scan", status: "succeeded", subject: null, settledAt: "2026-12-11T08:01:00Z", duplicates: { copies: 0, bytes: 0 } }))
+      host.emit(ACTIVITY_CHANGED_EVENT, "dup-fast")
+      expect(await screen.findByText(m.storage_no_duplicates())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+})
+
 describe("Running work reads", () => {
   it(
     "shows a running archive behind twenty newer records in the status bar",
@@ -177,10 +207,11 @@ describe("Running work reads", () => {
   it(
     "says the running work is unknown, with its own Retry, once the read fails; the old archive is not left standing",
     async () => {
-      serve({ feed: [operation({})], failFeedAfter: 1 })
+      const host = serve({ feed: [operation({})] })
       renderAt("/activity")
       const bar = await screen.findByRole("contentinfo")
       await waitFor(() => expect(bar.querySelector('[data-status-work="archive"]')).not.toBeNull())
+      host.breakRunning()
       await waitFor(() => expect(bar.querySelector('[data-status-work="failed"]')).not.toBeNull(), { timeout: 15_000 })
       expect(bar.querySelector('[data-status-work="archive"]')).toBeNull()
       expect(within(bar.querySelector('[data-status-work="failed"]') as HTMLElement).getByRole("button", { name: new RegExp(m.verb_retry()) })).toBeInTheDocument()

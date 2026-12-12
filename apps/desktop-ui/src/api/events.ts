@@ -21,6 +21,7 @@ import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
+  ACTIVITY_CHANGED_EVENT,
   APPLY_WAITING_EVENT,
   type ApplyWaiting,
   IMPORT_DEVICES_EVENT,
@@ -38,6 +39,8 @@ import {
 /** The payload each library event carries, as the host serialises it. */
 export interface LibraryEventPayloads {
   [SCAN_PROGRESS_EVENT]: ScanProgressEvent
+  /** The id of the duplicate scan whose Activity row was saved. */
+  [ACTIVITY_CHANGED_EVENT]: string
   [MEASUREMENT_PROGRESS_EVENT]: MeasurementProgress_Serialize
   [NEW_CAPTURES_EVENT]: NewCaptures
   [APPLY_WAITING_EVENT]: ApplyWaiting

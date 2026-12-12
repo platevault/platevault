@@ -2348,6 +2348,8 @@ export const commands = {
 };
 
 /* Constants */
+export const ACTIVITY_CHANGED_EVENT = "library_activity_changed" as const;
+
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;

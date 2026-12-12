@@ -12,7 +12,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
+import { ACTIVITY_CHANGED_EVENT, type ActivityOperation, type AdoptionOperation_Serialize, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Column } from "@/components/app/contracts"
@@ -127,6 +127,8 @@ export function ActivityPage() {
   }, [client, runningIds])
   const reminders = useQuery(reminderStatusQuery())
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
+  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityListOperations"))
+  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityRunningOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
   const reads = [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)

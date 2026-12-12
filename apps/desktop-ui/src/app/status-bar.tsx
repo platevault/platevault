@@ -30,7 +30,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { CircleAlert, CircleCheck, HardDrive } from "lucide-react"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
+import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, ACTIVITY_CHANGED_EVENT, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { StepLink } from "@/components/app/contracts"
 import { toast } from "@/components/app/feedback"
@@ -149,6 +149,8 @@ function listedRunning(client: QueryClient, operationId: string): boolean {
 /** One refresher per status read, for the window's lifetime (see the module comment). */
 export function useStatusRefresh(): void {
   const client = useQueryClient()
+  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityRunningOperations"))
+  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("libraryIssues"))
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryIssues"), settled)
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListLocations"), settled)
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryLocationFootprints"), settled)

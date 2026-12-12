@@ -198,6 +198,32 @@ impl Emitted {
     }
 }
 
+/// The duplicate scans whose start or settlement was saved. Each item says
+/// that Activity is due a read; after broadcast lag the nil id says so too.
+pub struct ActivityChangedFeed {
+    events: broadcast::Receiver<Uuid>,
+}
+
+impl ActivityChangedFeed {
+    /// Subscribe to the library's activity changes now.
+    #[must_use]
+    pub fn subscribe(library: &Library) -> Self {
+        Self { events: library.subscribe_activity_changes() }
+    }
+}
+
+impl Feed for ActivityChangedFeed {
+    type Item = Uuid;
+
+    async fn next(&mut self) -> Option<Uuid> {
+        match self.events.recv().await {
+            Ok(id) => Some(id),
+            Err(RecvError::Lagged(_)) => Some(Uuid::nil()),
+            Err(RecvError::Closed) => None,
+        }
+    }
+}
+
 /// Measurement snapshots. Each channel event is one settled frame or state
 /// change, so all are yielded; after broadcast lag the Running run's durable
 /// status is yielded without a frame.
