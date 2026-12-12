@@ -38,12 +38,18 @@ function specText(m: Messages, spec: GoalSpec): string {
 
 function columns(m: Messages): Column<GoalTemplate>[] {
   return [
-    { id: "name", header: m.site_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.name, cell: (t) => t.name },
+    { id: "name", header: m.site_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => shownName(m, t), cell: (t) => shownName(m, t) },
     { id: "goals", header: m.template_goals(), truncate: true, sortValue: (t) => t.goals.length, cell: (t) => (t.goals.length > 0 ? formatList(t.goals.map((g) => specText(m, g))) : m.projects_no_goals()) },
   ]
 }
 
 /** What the editor opens with; an edit keeps only the template id and reads the template from the current read. */
+// Built-ins are stored with their English name; only these two have catalogue keys (LIB-FR-21).
+function shownName(m: Messages, t: GoalTemplate): string {
+  if (!t.builtin) return t.name
+  return t.name === "OSC broadband" ? m.domain_template_osc_broadband() : t.name === "OSC dual-band" ? m.domain_template_osc_dualband() : t.name
+}
+
 type Editing = { templateId: string | null; duplicateOf?: string; name: string; goals: GoalSpec[] } | null
 
 export function GoalTemplatesPage() {
@@ -52,7 +58,7 @@ export function GoalTemplatesPage() {
   const templates = useQuery(goalTemplatesQuery())
   const [editing, setEditing] = useState<Editing>(null)
   const edited = editing?.templateId ? templates.data?.find((t) => t.id === editing.templateId) : undefined
-  const duplicate = (t: GoalTemplate): MenuItem => ({ id: "duplicate-template", label: m.template_duplicate(), opensDialog: true, run: () => setEditing({ templateId: null, duplicateOf: t.name, name: m.template_copy_name({ name: t.name }), goals: t.goals }) })
+  const duplicate = (t: GoalTemplate): MenuItem => ({ id: "duplicate-template", label: m.template_duplicate(), opensDialog: true, run: () => setEditing({ templateId: null, duplicateOf: shownName(m, t), name: m.template_copy_name({ name: shownName(m, t) }), goals: t.goals }) })
   const builtinActions = (t: GoalTemplate): MenuItem[] => [duplicate(t)]
   const ownActions = (t: GoalTemplate): MenuItem[] => [
     { id: "edit-template", label: m.settings_edit(), opensDialog: true, run: () => setEditing({ templateId: t.id, name: t.name, goals: t.goals }) },
@@ -73,12 +79,12 @@ export function GoalTemplatesPage() {
           <>
             <ListSection
               title={m.template_built_in()}
-              table={{ label: m.template_table_caption_built_in(), rows: all.filter((t) => t.builtin), columns: columns(m), getRowId: (t) => t.id, rowLabel: (t) => t.name, rowActions: builtinActions }}
+              table={{ label: m.template_table_caption_built_in(), rows: all.filter((t) => t.builtin), columns: columns(m), getRowId: (t) => t.id, rowLabel: (t) => shownName(m, t), rowActions: builtinActions }}
             />
             <ListSection
               title={m.template_yours()}
               add={{ id: "new-template", label: m.template_new(), icon: Plus, opensDialog: true, run: () => setEditing({ templateId: null, name: "", goals: [] }) }}
-              table={{ label: m.template_table_caption_yours(), rows: all.filter((t) => !t.builtin), columns: columns(m), getRowId: (t) => t.id, rowLabel: (t) => t.name, rowActions: ownActions, empty: m.template_none_yours() }}
+              table={{ label: m.template_table_caption_yours(), rows: all.filter((t) => !t.builtin), columns: columns(m), getRowId: (t) => t.id, rowLabel: (t) => shownName(m, t), rowActions: ownActions, empty: m.template_none_yours() }}
             />
           </>
         )}
