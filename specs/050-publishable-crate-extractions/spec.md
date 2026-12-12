@@ -11,6 +11,13 @@ external dependencies: `fits-header 0.4.2` (`crates/metadata/fits/Cargo.toml`),
 `target-match 0.5.1` (`crates/targeting/Cargo.toml`). This header still read
 "no implementation yet" until the 2026-07-28 spec audit corrected it.
 
+Extraction 4 (`calibration-match`) is prepared but not extracted. The crate
+at `crates/calibration/core` now packages as `calibration-match` under
+MPL-2.0, with its own README and LICENSE and no monorepo spec references in
+its docs. Workspace crates still depend on it by path under the name
+`calibration_core`. Its own repo, CI and crates.io release are still to do,
+and only then can the workspace switch to a versioned dependency.
+
 **Input**: User description: "Record the approved publishable-crate extraction
 program — four crates identified by the crate-audit (2026-07-04) as
 zero/near-zero-dep, non-app-shaped, and differentiated enough to justify
