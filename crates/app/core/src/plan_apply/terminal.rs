@@ -160,21 +160,26 @@ pub(super) async fn handle_completed(
     // before the plan reads finished, so a plan over the same paths that
     // reacts to the terminal state is not refused as overlapping.
     drop(run_guard);
-    if let Err(e) = apply_repo::complete_run(
-        pool,
-        plan_id,
-        run_id,
-        &terminal,
-        counts.succeeded,
-        counts.failed,
-        counts.skipped,
-        counts.cancelled,
-    )
-    .await
-    {
-        report_unwritten_state(plan_id, run_id, &terminal, None, &e.to_string(), op_emitter, &at);
-        return;
-    }
+    // The plan row holds the committed counters: a Retry or Skip that lands
+    // after the read above moved them as a delta, so record those, not the
+    // read (review 2119-11).
+    let counts = match apply_repo::complete_run_committed(pool, plan_id, run_id, &terminal).await {
+        Ok((succeeded, failed, skipped, cancelled)) => {
+            TerminalCounts { succeeded, failed, skipped, cancelled }
+        }
+        Err(e) => {
+            report_unwritten_state(
+                plan_id,
+                run_id,
+                &terminal,
+                None,
+                &e.to_string(),
+                op_emitter,
+                &at,
+            );
+            return;
+        }
+    };
 
     append_plan_transition(pool, plan_id, run_id, "applying", &terminal, &at).await;
 
@@ -290,27 +295,30 @@ pub(super) async fn handle_cancelled(
         }
     }
 
-    // Fetch cumulative counters AFTER batch-cancel so cancelled items are counted.
-    let counts = cumulative_counts(pool, plan_id, &counts).await;
-
     // The item cancels above were the last work under the claim. Release it
     // before the plan reads cancelled, as `handle_completed` does.
     drop(run_guard);
-    if let Err(e) = apply_repo::complete_run(
-        pool,
-        plan_id,
-        run_id,
-        "cancelled",
-        counts.succeeded,
-        counts.failed,
-        counts.skipped,
-        counts.cancelled,
-    )
-    .await
+    // The plan row holds the committed counters: a Retry or Skip that lands
+    // after the read above moved them as a delta, so record those, not the
+    // read (review 2119-11).
+    let counts = match apply_repo::complete_run_committed(pool, plan_id, run_id, "cancelled").await
     {
-        report_unwritten_state(plan_id, run_id, "cancelled", None, &e.to_string(), op_emitter, &at);
-        return;
-    }
+        Ok((succeeded, failed, skipped, cancelled)) => {
+            TerminalCounts { succeeded, failed, skipped, cancelled }
+        }
+        Err(e) => {
+            report_unwritten_state(
+                plan_id,
+                run_id,
+                "cancelled",
+                None,
+                &e.to_string(),
+                op_emitter,
+                &at,
+            );
+            return;
+        }
+    };
 
     append_plan_transition(pool, plan_id, run_id, "applying", "cancelled", &at).await;
 

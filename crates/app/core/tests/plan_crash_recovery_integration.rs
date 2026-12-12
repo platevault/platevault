@@ -753,6 +753,36 @@ async fn cancel_after_a_crash_cancels_the_queued_retry() {
     assert_eq!((row.items_failed, row.items_cancelled), (0, 1));
 }
 
+/// Review 2119-11: two Cancels overlap on the same crash-paused plan. The
+/// second settles no retry; its terminal write must not put back the counts
+/// it read before the first committed. The overlap depends on scheduling, so
+/// the case runs on several fresh plans.
+#[tokio::test]
+async fn overlapping_cancels_keep_the_retry_counter_move() {
+    for _ in 0..5 {
+        overlapping_cancels_once().await;
+    }
+}
+
+async fn overlapping_cancels_once() {
+    let (db, bus, plan, ids, _run_id, _dir) = retry_queued_at_crash().await;
+    sqlx::query("UPDATE plans SET items_failed = 1 WHERE id = ?")
+        .bind(&plan)
+        .execute(db.pool())
+        .await
+        .expect("count the failure");
+    let (a, b) = tokio::join!(
+        app_core::plan_apply::cancel_plan(db.pool(), &bus, &plan),
+        app_core::plan_apply::cancel_plan(db.pool(), &bus, &plan),
+    );
+    assert!(a.is_ok() || b.is_ok(), "one Cancel succeeds");
+
+    assert_eq!(plan_state(db.pool(), &plan).await, "cancelled");
+    assert_eq!(item_row(db.pool(), &ids[0]).await.0, "cancelled");
+    let row = plans_repo::get_plan(db.pool(), &plan, false).await.expect("plan");
+    assert_eq!((row.items_failed, row.items_cancelled), (0, 1));
+}
+
 /// A plan whose one item failed and has a Retry queued, booted after a crash:
 /// the plan reads `paused`.
 async fn retry_queued_at_crash() -> (

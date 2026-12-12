@@ -158,19 +158,14 @@ pub async fn cancel_plan(
         let cancelled_total = cancelled_count + i64::try_from(orphaned.len()).unwrap_or(i64::MAX);
         let settled_total = i64::try_from(settled.len()).unwrap_or(i64::MAX);
 
-        // Transition plan state to cancelled (TIER-1 durability write).
-        apply_repo::complete_run(
-            pool,
-            plan_id,
-            &run_id,
-            "cancelled",
-            plan_row.items_applied,
-            (plan_row.items_failed - settled_total).max(0),
-            plan_row.items_skipped,
-            plan_row.items_cancelled + cancelled_total + settled_total,
-        )
-        .await
-        .map_err(db_err)?;
+        // Transition plan state to cancelled (TIER-1 durability write). Every
+        // write above moved the plan's counters as a delta, so the terminal
+        // write records the committed counts rather than the snapshot read
+        // before the barrier (review 2119-11).
+        let (items_applied, ..) =
+            apply_repo::complete_run_committed(pool, plan_id, &run_id, "cancelled")
+                .await
+                .map_err(db_err)?;
 
         // The plan-level row follows the state it records (Tier 2, §II, §V).
         append_plan_transition(pool, plan_id, &run_id, "paused", "cancelled", &at).await;
@@ -178,7 +173,7 @@ pub async fn cancel_plan(
         return Ok(PlanCancelResponse {
             plan_id: plan_id.to_owned(),
             cancelled_at: at,
-            items_applied: plan_row.items_applied,
+            items_applied,
             items_cancelled: cancelled_total + settled_total,
         });
     }

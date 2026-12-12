@@ -195,6 +195,64 @@ pub async fn cas_approved_to_applying(
 
 // ── Run state updates ─────────────────────────────────────────────────────────
 
+/// Counters committed on a plan row: `(applied, failed, skipped, cancelled)`.
+pub type CommittedCounts = (i64, i64, i64, i64);
+
+/// Transition plan to a terminal state and finalise the run row with the
+/// plan's committed counters, in one transaction.
+///
+/// Every counter change before a terminal write is a SQL delta, so the plan
+/// row already holds the counts. Writing counts read earlier would undo a
+/// delta another caller committed in between (review 2119-11). Returns the
+/// counts it recorded.
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn complete_run_committed(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
+    terminal_state: &str,
+) -> DbResult<CommittedCounts> {
+    let now = Timestamp::now_iso();
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("UPDATE plans SET state = ?, items_pending = 0 WHERE id = ?")
+        .bind(terminal_state)
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let counts: CommittedCounts = sqlx::query_as(
+        "SELECT items_applied, items_failed, items_skipped, items_cancelled \
+         FROM plans WHERE id = ?",
+    )
+    .bind(plan_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE plan_apply_runs SET \
+           ended_at = ?, terminal_state = ?, \
+           items_applied = ?, items_failed = ?, items_skipped = ?, \
+           items_cancelled = ?, items_pending = 0 \
+         WHERE id = ?",
+    )
+    .bind(&now)
+    .bind(terminal_state)
+    .bind(counts.0)
+    .bind(counts.1)
+    .bind(counts.2)
+    .bind(counts.3)
+    .bind(run_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(counts)
+}
+
 /// Transition plan to terminal state and finalise the run row.
 ///
 /// # Errors
