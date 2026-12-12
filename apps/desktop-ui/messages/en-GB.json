@@ -8035,5 +8035,10 @@
   "projects_wrap_up_close_without_archive": "Close without archive",
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
-  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "splash_starting": "Starting",
+  "splash_opening_window": "Opening the library window",
+  "splash_loading_interface": "Loading the interface",
+  "splash_starting_interface": "Drawing the first page",
+  "catalogue_frame_splash": "Launch splash"
 }

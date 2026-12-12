@@ -1,6 +1,7 @@
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { createQueryClient } from "@/api/query"
+import { announceBootReady } from "@/api/startup"
 import "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { createAppRouter } from "@/routes"
@@ -9,8 +10,15 @@ import "./index.css"
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing frontend root element")
 
+const router = createAppRouter()
+// The library window opens hidden behind the splash; the first rendered route shows it (spec 057 FR-003).
+const stop = router.subscribe("onRendered", () => {
+  stop()
+  announceBootReady()
+})
+
 createRoot(root).render(
   <StrictMode>
-    <AppRoot router={createAppRouter()} client={createQueryClient()} />
+    <AppRoot router={router} client={createQueryClient()} />
   </StrictMode>,
 )

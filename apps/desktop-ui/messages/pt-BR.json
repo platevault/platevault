@@ -8585,5 +8585,10 @@
   "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
   "projects_wrap_up_archive_and_close": "Arquivar e fechar",
   "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
-  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la."
+  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la.",
+  "splash_starting": "Iniciando",
+  "splash_opening_window": "Abrindo a janela da biblioteca",
+  "splash_loading_interface": "Carregando a interface",
+  "splash_starting_interface": "Desenhando a primeira página",
+  "catalogue_frame_splash": "Tela de abertura"
 }

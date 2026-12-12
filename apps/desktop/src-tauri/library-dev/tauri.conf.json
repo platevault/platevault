@@ -3,19 +3,31 @@
   "productName": "PlateVault Library",
   "identifier": "dev.astro-plan.astro-library-manager.library-dev",
   "build": {
-    "frontendDist": "../../dist",
+    "frontendDist": "../../../desktop-ui/dist",
     "devUrl": "http://127.0.0.1:5180"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
+        "label": "library-splash",
+        "title": "PlateVault",
+        "url": "splash.html",
+        "width": 420,
+        "height": 260,
+        "resizable": false,
+        "decorations": false,
+        "center": true,
+        "focus": true
+      },
+      {
         "label": "library",
         "title": "PlateVault Library (rebuild, dev bridge)",
         "width": 1280,
         "height": 820,
         "minWidth": 1280,
-        "minHeight": 640
+        "minHeight": 640,
+        "visible": false
       }
     ],
     "security": {
