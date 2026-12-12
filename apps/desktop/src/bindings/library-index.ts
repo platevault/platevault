@@ -503,6 +503,55 @@ export const commands = {
 	 */
 	goalTemplateDelete: (templateId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("goal_template_delete", { templateId, expectedRevision })),
 	/**
+	 *  The library's planning criteria at their revision. A catalog always holds
+	 *  them: they are seeded at revision 1.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	planningLibraryCriteria: () => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_library_criteria")),
+	/**
+	 *  Save the library's criteria over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming the field; `Conflict` for a stale revision. Nothing
+	 *  is stored on either.
+	 */
+	planningSaveLibraryCriteria: (criteria: PlanCriteriaValues, expectedRevision: number) => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_save_library_criteria", { criteria, expectedRevision })),
+	/**
+	 *  Restore the seed (30°, astronomical, the spec 047 Moon curves, 60 min)
+	 *  over `expected_revision`, at the next revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; nothing is stored.
+	 */
+	planningResetLibraryCriteria: (expectedRevision: number) => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_reset_library_criteria", { expectedRevision })),
+	/**
+	 *  A Project's override, its own revision (0 until the first save) and its
+	 *  effective criteria with each field's source.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure`.
+	 */
+	projectPlanCriteria: (projectId: string) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_plan_criteria", { projectId })),
+	/**
+	 *  Replace a Project's whole override over its `expected_revision`
+	 *  (contract v4.1, Override save). The save is a full replace, not a patch:
+	 *  `minAltitudeDeg`, `darkness` or `minDurationMinutes` sent as `null` or
+	 *  left out inherits the library value from then on, so a stored value is
+	 *  kept only by sending it again; a band left out of `moon` inherits too.
+	 *  `moon` itself is required. The override is decoded before anything is
+	 *  replaced, so an unknown band or field is refused and the stored override
+	 *  stays.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `InvalidInput` naming the field
+	 *  (`moon.Ha.widthDays`, `moon.Oiii` for an unknown band, `moon` when it is
+	 *  missing), or `projectId` for a Closed or Archived Project;
+	 *  `Conflict` for a stale override revision. Nothing is stored on failure.
+	 */
+	projectSavePlanCriteria: (projectId: string, override: PlanCriteriaOverride, expectedRevision: number) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_save_plan_criteria", { projectId, override, expectedRevision })),
+	/**
 	 *  The Project's goal progress, in goal order, and its warnings. Read-only.
 	 * 
 	 *  # Errors
@@ -3400,6 +3449,17 @@ export type BandSeparation = {
 	requiredSeparationDeg: number | null,
 };
 
+/**  One source per band, keyed like `MoonAvoidance`. */
+export type BandSources = {
+	L: CriteriaSource,
+	R: CriteriaSource,
+	G: CriteriaSource,
+	B: CriteriaSource,
+	Ha: CriteriaSource,
+	SII: CriteriaSource,
+	OIII: CriteriaSource,
+};
+
 /**
  *  One band of the Filters strip graded for the night under its
  *  Moon-avoidance curve (PLAN-TGT-FR-06), by the rule Home's Tonight grades
@@ -4440,6 +4500,19 @@ export type CreatedFile = {
 	identity: FileIdentity,
 };
 
+/**  Where an effective criteria field came from. */
+export type CriteriaSource = "library" | "project" | 
+/**  The caller's criteria for one read, never stored. */
+"request";
+
+/**  The source of each effective field. */
+export type CriteriaSources = {
+	minAltitudeDeg: CriteriaSource,
+	darkness: CriteriaSource,
+	moon: BandSources,
+	minDurationMinutes: CriteriaSource,
+};
+
 export type CriterionId = "image_type" | "camera" | "dimensions" | "binning" | "gain" | "offset" | "exposure" | "set_temperature" | "channel" | "optical_train" | 
 /**
  *  F4 flats: the rig version the flats were taken with is the lights'
@@ -4639,6 +4712,18 @@ export type DuplicateRequest = {
 	goals: boolean,
 	notes: boolean,
 	settings: boolean,
+};
+
+/**  The criteria a read used, with the source of each field. */
+export type EffectivePlanCriteria = {
+	values: PlanCriteriaValues,
+	sources: CriteriaSources,
+	/**  The library row's revision the values were merged from. */
+	libraryRevision: number,
+	/**  The Project the values were merged for; `null` for a library-only read. */
+	projectId: string | null,
+	/**  That Project's override revision; `null` when `projectId` is. */
+	overrideRevision: number | null,
 };
 
 /**  Reviewed evidence of one entry, re-verified immediately before it moves (D19). */
@@ -6574,6 +6659,12 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  */
 "input_write_risk";
 
+/**  The library's stored criteria at their revision. */
+export type LibraryPlanCriteria = {
+	criteria: PlanCriteriaValues,
+	revision: number,
+};
+
 export type LibrarySession = LibrarySession_Serialize | LibrarySession_Deserialize;
 
 export type LibrarySession_Deserialize = {
@@ -7770,6 +7861,59 @@ export type PlanCriteria = {
 	minDurationMinutes: number,
 };
 
+/**  A Project's overrides: `null`, or a band left out of `moon`, inherits. */
+export type PlanCriteriaOverride = {
+	minAltitudeDeg: number | null,
+	darkness: Darkness | null,
+	/**  Only the bands the Project overrides; `{}` overrides none. */
+	moon: PlanMoonOverride,
+	minDurationMinutes: number | null,
+};
+
+/**  A full criteria set: the library's, or the effective one after a merge. */
+export type PlanCriteriaValues = {
+	/**  Geometric altitude above a flat horizon, without refraction, in [0, 90). */
+	minAltitudeDeg: number,
+	darkness: Darkness,
+	/**  The input Moon rule of every band. */
+	moon: PlanMoonAvoidance,
+	/**  Shortest window kept after inward rounding, 1 to 1440. */
+	minDurationMinutes: number,
+};
+
+/**  Every band's Moon-avoidance curve. */
+export type PlanMoonAvoidance = {
+	L: PlanMoonCurve,
+	R: PlanMoonCurve,
+	G: PlanMoonCurve,
+	B: PlanMoonCurve,
+	Ha: PlanMoonCurve,
+	SII: PlanMoonCurve,
+	OIII: PlanMoonCurve,
+};
+
+/**  One band's Moon-avoidance curve (spec 047 FR-009/010). */
+export type PlanMoonCurve = {
+	/**  The separation required at full Moon, in [0, 180] degrees. */
+	distanceDeg: number,
+	/**  The half width in days from full Moon, in [0.5, 30]. */
+	widthDays: number,
+};
+
+/**
+ *  The bands a Project overrides: each optional, never `null`; a band
+ *  left out inherits the library's curve.
+ */
+export type PlanMoonOverride = {
+	L?: PlanMoonCurve,
+	R?: PlanMoonCurve,
+	G?: PlanMoonCurve,
+	B?: PlanMoonCurve,
+	Ha?: PlanMoonCurve,
+	SII?: PlanMoonCurve,
+	OIII?: PlanMoonCurve,
+};
+
 /**  One night of a [`PlanCalendarReview`]'s range. */
 export type PlanNight = PlanNight_Serialize | PlanNight_Deserialize;
 
@@ -8494,6 +8638,15 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 "archive";
 
 export type ProjectOperationState = "active" | "settled";
+
+/**  A Project's stored override and the criteria it plans under. */
+export type ProjectPlanCriteria = {
+	projectId: string,
+	override: PlanCriteriaOverride,
+	/**  The override's own revision: 0 until the first save. */
+	revision: number,
+	effective: EffectivePlanCriteria,
+};
 
 /**
  *  A Project page's planning: only the Project's own subjects. Without a
