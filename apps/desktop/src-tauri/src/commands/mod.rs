@@ -56,6 +56,7 @@ pub mod observing_plans;
 pub mod onboarding;
 pub mod patterns;
 pub mod plan_apply;
+pub mod plan_criteria;
 pub mod plans;
 pub mod preferences;
 pub mod prepared_views;
