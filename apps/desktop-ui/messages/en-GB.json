@@ -7402,7 +7402,7 @@
   "import_sources_kept": "Sources kept",
   "import_missing": "This import is not in the catalogue",
   "home_import_ellipsis": "Import…",
-  "home_no_criteria_yet": "No criteria set",
+  "home_criteria_unreadable": "The saved criteria could not be read",
   "home_set_criteria": "Set criteria",
   "home_edit_criteria": "Edit criteria",
   "home_save_criteria": "Save criteria",

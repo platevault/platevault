@@ -323,7 +323,7 @@ describe("Target page", () => {
       })
       renderTarget("/targets/t-m31?site=site-1&night=2026-10-29&rig=r1&fav=yes")
       await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
-      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" } } })
+      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" }, projectId: null } })
       await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(1))
       expect(await screen.findByRole("button", { name: m.targets_favourite(), pressed: false })).toBeInTheDocument()
       expect(screen.getByRole("heading", { name: "M 31" })).toBeInTheDocument()

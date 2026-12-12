@@ -2049,8 +2049,8 @@ export const commands = {
 	 *  Moon-avoidance curve, best first, with when they are next suited; the
 	 *  best window tonight of each Target in My targets that has one; the Moon
 	 *  and the darkness window, each naming the site and time zone. Without a
-	 *  default site or Home's criteria it computes nothing and names the reason
-	 *  (`no_site`, `no_criteria`). Read-only.
+	 *  default site it computes nothing and names the reason (`no_site`);
+	 *  unreadable library criteria fail the read. Read-only.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for a night outside the supported calendar;
@@ -5666,8 +5666,11 @@ export type HomeDashboard_Serialize = {
 export type HomePlanningUnavailable = 
 /**  "Add an observing site in Settings". */
 "no_site" | 
-/**  Home's criteria are not set yet; Home asks for them. */
-"no_criteria";
+/**
+ *  The library's recorded planning criteria are not valid; Home offers
+ *  the criteria dialog, whose save replaces them. Never the seed.
+ */
+"criteria_unreadable";
 
 /**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
 export type HomeProject = {
@@ -8016,16 +8019,16 @@ export type PlannerContext = {
 };
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar = PlanningCalendar_Serialize | PlanningCalendar_Deserialize;
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar_Deserialize = {
 	site: SiteBasis | null,
@@ -8037,9 +8040,9 @@ export type PlanningCalendar_Deserialize = {
 };
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar_Serialize = {
 	site: SiteBasis | null,
@@ -8070,8 +8073,6 @@ export type PlanningSites = {
 export type PlanningUnknownReason = 
 /**  "Add an observing site in Settings". */
 "no_site" | 
-/**  Home's criteria are not set yet; the planning values wait for them. */
-"no_criteria" | 
 /**  "This target has no catalogued coordinates, so visibility can't be computed." */
 "target_coordinates_unknown" | "unsupported_coordinate_frame";
 
@@ -11063,8 +11064,8 @@ export type ThumbnailState_Serialize =
 export type Tolerance = "none";
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
@@ -11130,8 +11131,8 @@ export type TonightWindow_Serialize = {
 };
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
@@ -11165,8 +11166,8 @@ export type Tonight_Deserialize = {
 };
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.

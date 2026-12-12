@@ -108,31 +108,6 @@ afterEach(() => {
 
 describe("Targets list", () => {
   it.each(["en-GB", "pt-BR"] as const)(
-    "lists My targets without Home's criteria, says why each planning value is unknown and sends the user to Home, in %s",
-    async (locale) => {
-      setLocale(locale)
-      const lib = host({
-        planning_target_rows: () =>
-          targetsPage([row(M31, { maxAltitudeDeg: null, imgTimeMinutes: null, lunarSeparationDeg: null, bands: [], altitudeSamplesDeg: [], recommendation: null, unknownReason: "no_criteria" })], {
-            basis: null,
-            moon: null,
-            darkness: null,
-            planningUnavailable: "no_criteria",
-          }),
-      })
-      renderAt("/targets")
-      expect(await screen.findByText(m.targets_needs_criteria())).toBeInTheDocument()
-      expect(screen.getByRole("button", { name: m.shell_not_found_home() })).toBeInTheDocument()
-      const table = screen.getByRole("table", { name: m.nav_targets() })
-      expect(await within(table).findByText("M 31")).toBeInTheDocument()
-      expect(within(table).getAllByText(`${m.status_unknown()} · ${m.targets_reason_no_criteria()}`).length).toBeGreaterThan(0)
-      // The library reads the stored criteria itself: the request carries no edits.
-      expect(lib.sent("planning_target_rows")[0]?.args.query).toMatchObject({ criteria: null })
-    },
-    TEST_MS,
-  )
-
-  it.each(["en-GB", "pt-BR"] as const)(
     "shows the library's graded bands, altitude samples, darkness and Moon, and sends the URL's view, night, site and sort, in %s",
     async (locale) => {
       setLocale(locale)
