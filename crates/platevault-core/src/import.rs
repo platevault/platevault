@@ -29,6 +29,7 @@
 //! Import review shows the sessions the lights form, split by framing, and
 //! the user can merge or re-split them before the import starts.
 
+mod calibration;
 pub mod devices;
 mod review;
 
@@ -55,16 +56,17 @@ use crate::naming::{names_no_folder, Rendered};
 use crate::{
     AssociationKind, AssociationState, Availability, CalibrationRules, CaptureMetadata,
     CorrectionInput, EntryKind, EvidenceItem, ExpectedAsset, ExpectedSession, FileIdentity,
-    FramingMargins, ImageTypeEvidence, ImportBlock, ImportChoice, ImportDestination, ImportDraft,
-    ImportDuplicate, ImportItem, ImportItemPhase, ImportItemRecord, ImportListEntry,
-    ImportListState, ImportMode, ImportOperation, ImportRecord, ImportRig, ImportSession,
-    ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary, ImportTargetChoice,
-    InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy, LibraryError, Location,
-    LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata, NativePath,
-    ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource, SavedSourceView,
-    ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem, StorageItemDraft,
-    StorageOperation, StorageOperationKind, StorageOperationState, StorageRef, TargetCandidate,
-    TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
+    FramingMargins, ImageTypeEvidence, ImportBlock, ImportCalibrationChoice,
+    ImportCalibrationInput, ImportChoice, ImportDestination, ImportDraft, ImportDuplicate,
+    ImportItem, ImportItemPhase, ImportItemRecord, ImportKindState, ImportListEntry,
+    ImportListState, ImportMode, ImportOperation, ImportReceiving, ImportRecord, ImportRepinOptIn,
+    ImportRig, ImportSession, ImportSessionTarget, ImportSourceSpec, ImportState, ImportSummary,
+    ImportTargetChoice, InputKind, IssueKind, ItemOutcome, ItemPhase, ItemReason, KeptCopy,
+    LibraryError, Location, LocationLifecycle, LocationRole, NamingFrameType, NamingMetadata,
+    NativePath, ObservationFingerprint, Provenance, ReasonCode, RigFilters, SavedSource,
+    SavedSourceView, ScanOperation, ScanState, SettleObservation, SplitLimits, StorageItem,
+    StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState, StorageRef,
+    TargetCandidate, TransferDestination, UnknownFilter, Writability, FRAMING_LABEL_FIELD,
 };
 
 /// How far apart the two settle checks of a source file are, at least.
@@ -319,6 +321,135 @@ impl Library {
         .await
     }
 
+    /// Answer one calibration kind of the new light session holding `seq`
+    /// (LIB-FR-24): Accept its suggestion, No, or Later; `None` takes the
+    /// answer back and leaves the kind to matching. Applied once the
+    /// session's lights are indexed.
+    ///
+    /// Accept names the input the review showed in `shown`: the suggestion is
+    /// read again now, because the import revision does not move when the
+    /// library does, and Accept pins only that input.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an item in no session, or an Accept without `shown`;
+    /// `Conflict` when the suggestion is no longer `shown`, so the review
+    /// reads the preview again; otherwise as [`Self::set_import_type`].
+    pub async fn choose_import_calibration(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        seq: u32,
+        kind: InputKind,
+        choice: Option<ImportCalibrationChoice>,
+        shown: Option<&ImportCalibrationInput>,
+    ) -> Result<ImportOperation, LibraryError> {
+        let reviewed = if choice == Some(ImportCalibrationChoice::Accept) {
+            let shown = shown.ok_or_else(|| {
+                LibraryError::InvalidInput(format!(
+                    "Accept names the {} input the review showed",
+                    kind.as_str()
+                ))
+            })?;
+            let current = self.import_operation(id).await?;
+            let state = current
+                .sessions
+                .iter()
+                .find(|session| session.items.contains(&seq))
+                .and_then(|session| session.calibration.iter().find(|review| review.kind == kind))
+                .map(|review| &review.state);
+            match state {
+                Some(
+                    ImportKindState::Suggested { input, .. } | ImportKindState::Pinned { input },
+                ) if input == shown => Some(input.clone()),
+                Some(ImportKindState::Suggested { .. } | ImportKindState::Pinned { .. }) => {
+                    // The library changed under the review: show it again.
+                    return Err(LibraryError::Conflict {
+                        id,
+                        current: current.revision,
+                        successors: Vec::new(),
+                    });
+                }
+                _ => {
+                    return Err(LibraryError::InvalidInput(format!(
+                        "the session of item {seq} has no {} suggestion to accept",
+                        kind.as_str()
+                    )))
+                }
+            }
+        } else {
+            None
+        };
+        self.revise_preview(id, expected_revision, |record, margins| {
+            review::choose_calibration(
+                &mut record.items,
+                seq,
+                margins,
+                kind,
+                choice,
+                reviewed.as_ref(),
+            )
+        })
+        .await
+    }
+
+    /// Tick (or untick) one library session to repin to the raw set the
+    /// import's calibration frame `seq` belongs to: an "Also use for" or
+    /// "Better for" opt-in (LIB-FR-25, LIB-FR-29). Applied once the raw set
+    /// is indexed; a session the raw set no longer passes is left as it is.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an item that is not a calibration frame of this
+    /// import, or a session the review does not offer it; otherwise as
+    /// [`Self::set_import_type`].
+    pub async fn choose_import_repin(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        seq: u32,
+        session_id: Uuid,
+        ticked: bool,
+    ) -> Result<ImportOperation, LibraryError> {
+        let current = self.import_operation(id).await?;
+        let set =
+            current.receiving.iter().find(|set| set.items.contains(&seq)).ok_or_else(|| {
+                LibraryError::InvalidInput(format!(
+                    "item {seq} is in no calibration set of the import"
+                ))
+            })?;
+        let offered = set
+            .also_use_for
+            .iter()
+            .chain(&set.better_for)
+            .any(|receiver| receiver.session_id == session_id);
+        if ticked && !offered {
+            return Err(LibraryError::InvalidInput(format!(
+                "session {session_id} is not offered this calibration set"
+            )));
+        }
+        let lead = set.items[0];
+        let reviewed = if ticked {
+            let status =
+                self.catalog().session_calibration(session_id, InventoryProbe::default()).await?;
+            Some(status.calibration.kind(set.kind).clone())
+        } else {
+            None
+        };
+        self.revise_preview(id, expected_revision, |record, _| {
+            let item = record
+                .items
+                .iter_mut()
+                .find(|record| record.item.seq == lead)
+                .map(|record| &mut record.item)
+                .ok_or_else(|| LibraryError::InvalidInput(format!("item {lead}")))?;
+            item.repin_opt_ins.retain(|known| known.session_id != session_id);
+            if let Some(reviewed) = reviewed.clone() {
+                item.repin_opt_ins.push(ImportRepinOptIn { session_id, reviewed });
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Give this import its own centre and rotation limits, or (`None`) split
     /// it with the Settings default again (CF2). Only this import's sessions
     /// change; the Settings default and every other import keep theirs.
@@ -357,8 +488,7 @@ impl Library {
         limits.validate()?;
         let record = self.catalog().import_record(id).await?;
         let margins = FramingMargins { split: *limits, ..self.framing_margins().await? };
-        let formed = review::sessions(&record.items, &margins, review::imported_light);
-        self.targeted(formed).await
+        Ok(self.reviewed_sessions(&record.items, &margins).await?.0)
     }
 
     /// Merge sessions of the import's lights into one before the import
@@ -732,6 +862,23 @@ impl Library {
                 (target, recommended)
             })
             .collect())
+    }
+
+    /// The formed sessions as import review shows them, each with its Target,
+    /// any recommendation and its calibration, and each incoming raw set's
+    /// receivers.
+    async fn reviewed_sessions(
+        &self,
+        items: &[ImportItemRecord],
+        margins: &FramingMargins,
+    ) -> Result<(Vec<ImportSession>, Vec<ImportReceiving>), LibraryError> {
+        let formed = review::sessions(items, margins, review::imported_light);
+        let shown = self.import_calibration(items, &formed, margins).await?;
+        let mut sessions = self.targeted(formed).await?;
+        for (session, calibration) in sessions.iter_mut().zip(shown.calibration) {
+            session.calibration = calibration;
+        }
+        Ok((sessions, shown.receiving))
     }
 
     /// The formed sessions as import review shows them, each with its Target
@@ -1306,6 +1453,8 @@ impl Library {
     /// is recorded on the frames. Returns whether a landed copy still waits
     /// for its offline destination; only a scan of that destination can index
     /// it and record what the user set (STO-IMP-FR-08).
+    // shortcut: sequential steps over one landed import; split when another step joins.
+    #[allow(clippy::cognitive_complexity)]
     async fn index_landed(self: &Arc<Self>, id: Uuid, roots: &Roots) -> Result<bool, LibraryError> {
         let record = self.catalog().import_record(id).await?;
         let landed: Vec<&ImportItemRecord> =
@@ -1338,6 +1487,7 @@ impl Library {
         let mut indexed = Vec::new();
         let mut decisions = Vec::new();
         let mut filed: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+        let mut answered = Vec::new();
         for record in landed {
             let (Some(location_id), Some(path), Some(written)) = (
                 record.item.destination_location_id,
@@ -1369,6 +1519,7 @@ impl Library {
             if let Some(target_id) = record.item.target_id {
                 filed.entry(target_id).or_default().insert(asset_id);
             }
+            answered.push((record, asset_id));
             let mut next = record.clone();
             next.item.indexed = true;
             indexed.push(next);
@@ -1382,6 +1533,11 @@ impl Library {
         // The review's frame types regroup the frames: match the sessions
         // that regroup made, after its commit. Import never waits on it.
         self.match_calibration_after_commit().await;
+        // Then what the user answered in review: confirmations, Nos and the
+        // ticked repins. Import never fails on calibration.
+        if let Err(error) = self.apply_import_calibration(&answered).await {
+            tracing::warn!(%error, "import calibration choices not applied");
+        }
         Ok(waiting)
     }
 
@@ -1549,8 +1705,7 @@ impl Library {
     async fn import_view(&self, record: ImportRecord) -> Result<ImportOperation, LibraryError> {
         let locations = self.active_locations().await?;
         let margins = self.import_margins(&record).await?;
-        let formed = review::sessions(&record.items, &margins, review::imported_light);
-        let sessions = self.targeted(formed).await?;
+        let (sessions, receiving) = self.reviewed_sessions(&record.items, &margins).await?;
         let source = record.source_path.to_path_buf();
         let identity = record.source_identity.clone();
         let probes = locations.clone();
@@ -1604,6 +1759,7 @@ impl Library {
             items,
             destinations,
             sessions,
+            receiving,
             split_limits: margins.split,
             split_overridden: record.split_override.is_some(),
             created_at: record.created_at,
@@ -1738,6 +1894,8 @@ fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> I
             user_type: None,
             framing_label: None,
             target_choice: None,
+            calibration_choice: Vec::new(),
+            repin_opt_ins: Vec::new(),
             target_id: None,
             excluded: false,
             role: None,

@@ -21,8 +21,9 @@ use platevault_core::custody::trash::{OsTrash, SystemTrash};
 use platevault_core::import::ImportCheck;
 use platevault_core::library::Library;
 use platevault_core::{
-    ImportListEntry, ImportListState, ImportMode, ImportOperation, ImportSession, ImportSourceSpec,
-    LocationRole, NamingFrameType, NativePath, SavedSource, SavedSourceView, SplitLimits,
+    ImportCalibrationChoice, ImportCalibrationInput, ImportListEntry, ImportListState, ImportMode,
+    ImportOperation, ImportSession, ImportSourceSpec, InputKind, LocationRole, NamingFrameType,
+    NativePath, SavedSource, SavedSourceView, SplitLimits,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -229,6 +230,52 @@ pub async fn import_choose_target(
 ) -> Reply<ImportOperation> {
     library
         .choose_import_target(id, expected_revision, seq, target_id)
+        .await
+        .map_err(fail(Some(id)))
+}
+
+/// Confirm, refuse or postpone the suggested `kind` calibration for the
+/// session holding item `seq` (LIB-FR-24); `null` leaves it to matching.
+/// Accept names in `shown` the input the review showed.
+///
+/// # Errors
+/// `InvalidInput` for an item in no session or an Accept without `shown`;
+/// `Conflict` for a stale revision or a suggestion that is no longer `shown`.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_choose_calibration(
+    library: State<'_, Arc<Library>>,
+    id: Uuid,
+    expected_revision: u64,
+    seq: u32,
+    kind: InputKind,
+    choice: Option<ImportCalibrationChoice>,
+    shown: Option<ImportCalibrationInput>,
+) -> Reply<ImportOperation> {
+    library
+        .choose_import_calibration(id, expected_revision, seq, kind, choice, shown.as_ref())
+        .await
+        .map_err(fail(Some(id)))
+}
+
+/// Tick or untick one library session to repin to the raw set that
+/// calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).
+///
+/// # Errors
+/// `InvalidInput` for a session the review does not offer; `Conflict` for a
+/// stale revision.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_choose_repin(
+    library: State<'_, Arc<Library>>,
+    id: Uuid,
+    expected_revision: u64,
+    seq: u32,
+    session_id: Uuid,
+    ticked: bool,
+) -> Reply<ImportOperation> {
+    library
+        .choose_import_repin(id, expected_revision, seq, session_id, ticked)
         .await
         .map_err(fail(Some(id)))
 }

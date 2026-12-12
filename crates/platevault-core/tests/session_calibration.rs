@@ -1025,6 +1025,7 @@ fn issues_but_calibration(view: &IssueView) -> Vec<&Issue> {
 /// master again takes the hint away.
 #[cfg(unix)]
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario: hide, restore and hide again")]
 async fn restoring_a_hidden_flat_master_matches_the_waiting_and_hints_the_pinned() {
     const WAITING: [&str; 2] = ["2026-10-03/Ha_001.fits", "2026-10-03/Ha_002.fits"];
 

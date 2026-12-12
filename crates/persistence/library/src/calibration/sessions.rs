@@ -55,6 +55,9 @@ use crate::{
 
 const KINDS: [InputKind; 3] = [InputKind::Bias, InputKind::Dark, InputKind::Flat];
 
+mod preview;
+pub use preview::{CalibrationPreview, DraftInput, DraftKind, DraftLight, Receiver, Receiving};
+
 const DATE: &[time::format_description::BorrowedFormatItem<'static>] =
     time::macros::format_description!("[year]-[month]-[day]");
 
@@ -501,28 +504,8 @@ impl Catalog {
             let calibration = read_calibration(&mut snapshot, session_id).await?;
             for kind in KINDS {
                 let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
-                // The pin is ranked as recorded, never as the set is now. A raw
-                // set's grouping revision can stay while its listing changes
-                // (a quality mark), or move on as it grows; either way only the
-                // recorded files count as pinned. Kind and rig version are the
-                // set's own. Any listing of the pinned set is not a candidate,
-                // so a frame it gained is neither pinned nor better.
-                let pinned = match target.input {
-                    InputRef::RawSet { session_id: set_id, .. } => {
-                        let Some(current) = facts.inputs.iter().find(|input| {
-                            matches!(input.input, InputRef::RawSet { session_id, .. } if session_id == set_id)
-                        }) else {
-                            continue;
-                        };
-                        recorded_raw_set(&mut snapshot, set_id, target, current, &facts.cameras)
-                            .await?
-                    }
-                    InputRef::Master { .. } => {
-                        match facts.inputs.iter().find(|input| input.input == target.input) {
-                            Some(pinned) => pinned.clone(),
-                            None => continue,
-                        }
-                    }
+                let Some(pinned) = pinned_side(&mut snapshot, &facts, target).await? else {
+                    continue;
                 };
                 let candidates = facts
                     .inputs
@@ -1339,6 +1322,32 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
         });
     }
     Ok(inputs)
+}
+
+/// The pinned side of a pin, ranked as recorded, never as the set is now. A
+/// raw set's grouping revision can stay while its listing changes (a quality
+/// mark), or move on as it grows; either way only the recorded files count as
+/// pinned. Kind and rig version are the set's own. Any listing of the pinned
+/// set is not a candidate, so a frame it gained is neither pinned nor better.
+/// `None` when the pinned input is no longer an input.
+async fn pinned_side(
+    conn: &mut SqliteConnection,
+    facts: &Facts,
+    target: &PinTarget,
+) -> Result<Option<SessionInput>> {
+    match target.input {
+        InputRef::RawSet { session_id: set_id, .. } => {
+            let Some(current) = facts.inputs.iter().find(|input| {
+                matches!(input.input, InputRef::RawSet { session_id, .. } if session_id == set_id)
+            }) else {
+                return Ok(None);
+            };
+            Ok(Some(recorded_raw_set(conn, set_id, target, current, &facts.cameras).await?))
+        }
+        InputRef::Master { .. } => {
+            Ok(facts.inputs.iter().find(|input| input.input == target.input).cloned())
+        }
+    }
 }
 
 /// What an input side adds to its inventory listing.
