@@ -110,8 +110,9 @@ export function formatDateTime(iso: string, timeZone?: string): string {
   return `${date}, ${time}`
 }
 
-/** The date alone in a named time zone: "18 Sep 2026". */
+/** The date alone in a named time zone: "18 Sep 2026". A date-only `YYYY-MM-DD` is a calendar date and reads as written, in any zone. */
 export function formatDate(iso: string, timeZone?: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatNight(iso, true)
   return dateParts(iso, timeZone).date
 }
 
