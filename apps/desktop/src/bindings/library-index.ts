@@ -520,6 +520,15 @@ export const commands = {
 	 */
 	projectInputs: (projectId: string) => typedError<ProjectInputs_Serialize, ErrorResponse>(__TAURI_INVOKE("project_inputs", { projectId })),
 	/**
+	 *  The Ready sessions the Project could take, its suggestions first, each
+	 *  with its match reason, blockers, field of view and provenance, separation,
+	 *  overlap and the group an add would put it in. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt record.
+	 */
+	projectSessionPicker: (projectId: string) => typedError<ProjectPicker, ErrorResponse>(__TAURI_INVOKE("project_session_picker", { projectId })),
+	/**
 	 *  Add whole Ready sessions, each at the admission basis the user saw, into
 	 *  `group_id` when given, else into the framing group of its rig and optics.
 	 * 
@@ -5076,6 +5085,13 @@ export type ForeignItem_Serialize = {
 	reason: ForeignItemFailure | null,
 };
 
+/**  Where a row's field of view comes from. */
+export type FovProvenance = 
+/**  The confirmed rig's sensor, pixel size and focal length. */
+"equipment" | 
+/**  The session's anchor frame header. */
+"header";
+
 /**  The basis summary shown with a frame state. */
 export type FrameBasis = FrameBasis_Serialize | FrameBasis_Deserialize;
 
@@ -7586,6 +7602,52 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  */
 export type PermissionState = { state: "granted" } | { state: "denied" } | { state: "not_determined" } | { state: "unavailable"; reason: UnavailableReason };
 
+/**  A row's field of view with where it comes from (VSEL-FR-04). */
+export type PickerFov = {
+	field: FieldOfView,
+	provenance: FovProvenance,
+};
+
+/**  The group an add would put a session in: a dry run of placement. */
+export type PickerGroup = {
+	/**  `None` for a group the add would create. */
+	groupId: string | null,
+	name: GroupName,
+	/**  The session joins flagged "Framing unknown" (PRJ-FR-31). */
+	framingUnknown: boolean,
+};
+
+/**  One Ready session of the picker. */
+export type PickerRow = {
+	sessionId: string,
+	/**  The session's confirmed Target and rig: the match reason, never OBJECT. */
+	targetId: string,
+	targetDesignation: string,
+	rigId: string,
+	rigName: string,
+	/**  The Project's suggestion: its Target is a subject and its rig is on the list. */
+	suggested: boolean,
+	/**  An add puts the Target on the Project's subjects (VSEL-FR-03). */
+	addsTarget: boolean,
+	/**  An add puts the rig on the Project's rigs (VSEL-AC-18). */
+	addsRig: boolean,
+	basis: AdmissionBasis,
+	/**  What keeps it from being added for now, such as calibration not settled. */
+	blockers: AdmissionBlocker[],
+	fov: PickerFov | null,
+	/**
+	 *  Degrees from the session's pointing to the nearest subject; `None`
+	 *  when either position is unknown.
+	 */
+	separationDeg: number | null,
+	/**
+	 *  Percent of the footprint shared with the group it would join; `None`
+	 *  without a footprint on both sides.
+	 */
+	overlapPercent: number | null,
+	joins: PickerGroup,
+};
+
 /**
  *  Whether a pin's files still hold what it recorded (D-W113). Computed on
  *  read, never stored: the pin stays, the session shows the file as changed
@@ -8507,6 +8569,12 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 "archive";
 
 export type ProjectOperationState = "active" | "settled";
+
+/**  The picker: rows in order, suggestions first. */
+export type ProjectPicker = {
+	projectId: string,
+	rows: PickerRow[],
+};
 
 /**
  *  A Project page's planning: only the Project's own subjects. Without a

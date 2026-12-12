@@ -77,7 +77,7 @@ pub struct ProjectInputs {
     pub held_frames: Vec<HeldFrame>,
 }
 
-const UNKNOWN_OPTICS: OpticsSignature = OpticsSignature {
+pub(crate) const UNKNOWN_OPTICS: OpticsSignature = OpticsSignature {
     camera_id: None,
     telescope_id: None,
     focal_length_mm: None,

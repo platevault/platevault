@@ -310,12 +310,11 @@ pub struct PanelOutline {
 #[must_use]
 pub fn panel_outline(group: &ProjectGroup) -> Option<PanelOutline> {
     let framing = group.framing.filter(|_| group.panel)?;
-    panel_group_outline(group, framing.sky_angle_deg?)
+    framing_outline(group.id, &framing, framing.sky_angle_deg?)
 }
 
 /// Shared footprint outline keeps the sky projection identical to the panel map.
-fn panel_group_outline(group: &ProjectGroup, angle_deg: f64) -> Option<PanelOutline> {
-    let framing = group.framing?;
+fn framing_outline(id: Uuid, framing: &FramingEvidence, angle_deg: f64) -> Option<PanelOutline> {
     let field = framing.field?;
     let anchor = Equatorial::j2000(
         Angle::from_degrees(framing.ra_deg),
@@ -338,7 +337,7 @@ fn panel_group_outline(group: &ProjectGroup, angle_deg: f64) -> Option<PanelOutl
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(PanelOutline { group_id: group.id, corners, sky_angle_deg: angle_deg })
+    Some(PanelOutline { group_id: id, corners, sky_angle_deg: angle_deg })
 }
 /// A suggestion that two group framings could be panels of one mosaic.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -383,9 +382,16 @@ pub fn panel_offers(groups: &[ProjectGroup], margins: &FramingMargins) -> Vec<Pa
 /// Construct the anchor framing's footprint, using sky position angle only.
 /// ROTATANG alone is not an orientation on the sky.
 fn panel_footprint(group: &ProjectGroup) -> Option<target_match::SkyFootprint> {
-    let framing = group.framing?;
+    framing_footprint(group.id, &group.framing?)
+}
+
+/// The footprint of a framing with a field and a sky position angle, named by `id`.
+pub(crate) fn framing_footprint(
+    id: Uuid,
+    framing: &FramingEvidence,
+) -> Option<target_match::SkyFootprint> {
     let angle_deg = framing.sky_angle_deg?;
-    let outline = panel_group_outline(group, angle_deg)?;
+    let outline = framing_outline(id, framing, angle_deg)?;
     let anchor = target_match::skymath::Equatorial::j2000(
         target_match::skymath::Angle::from_degrees(framing.ra_deg),
         target_match::skymath::Angle::from_degrees(framing.dec_deg),
@@ -407,7 +413,7 @@ fn panel_footprint(group: &ProjectGroup) -> Option<target_match::SkyFootprint> {
         corners,
         target_match::skymath::Angle::from_degrees(angle_deg),
         target_match::ImageParity::Direct,
-        target_match::FootprintProvenance::new(group.id.to_string()).ok()?,
+        target_match::FootprintProvenance::new(id.to_string()).ok()?,
     )
     .ok()
 }

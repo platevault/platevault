@@ -32,9 +32,10 @@ use platevault_model::{
     AssociationState, Availability, BasisCapture, BasisGroup, BasisSession, CaptureInclusion,
     CopyBasis, EvidenceItem, ExclusionBasis, FrameChoice, FramingEvidence, GroupKeywords,
     GroupName, GroupOrigin, InclusionBasis, LibraryError, NativePath, OpticsSignature,
-    PendingChange, ProjectBasis, ProjectCandidate, ProjectCapture, ProjectDesired, ProjectGroup,
-    ProjectLifecycle, ProjectSessionMember, ProjectSuggestion, ProjectViewSettings, Revision,
-    SessionAdmission, SessionIntake, SessionLineage, SessionPlacement, SessionReadiness, ViewMode,
+    PendingChange, PickerCandidate, ProjectBasis, ProjectCandidate, ProjectCapture, ProjectDesired,
+    ProjectGroup, ProjectLifecycle, ProjectSessionMember, ProjectSuggestion, ProjectViewSettings,
+    Revision, SessionAdmission, SessionIntake, SessionLineage, SessionPlacement, SessionReadiness,
+    ViewMode,
 };
 
 use sqlx::sqlite::SqliteConnection;
@@ -511,6 +512,75 @@ impl Catalog {
         snapshot.rollback().await?;
         Ok(suggestions)
     }
+}
+
+impl Catalog {
+    /// The sessions the Add sessions… picker lists for Project `id`
+    /// (VSEL-FR-03): current Ready sessions with a confirmed Target and rig
+    /// and a live frame, that the Project doesn't hold. A suggestion is one
+    /// whose Target is a subject and whose rig is on the Project's list. An
+    /// open Project only. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
+    /// record.
+    pub async fn project_picker_candidates(&self, id: Uuid) -> Result<Vec<PickerCandidate>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let found = picker_candidates(&mut snapshot, id).await?;
+        snapshot.rollback().await?;
+        Ok(found)
+    }
+}
+
+async fn picker_candidates(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<PickerCandidate>> {
+    if !read_lifecycle(conn, id).await?.is_open() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT s.id AS session_id, s.date_basis, ta.target_id, ta.state AS target_state, \
+         ta.evidence AS target_evidence, ea.equipment_id AS rig_id, \
+         EXISTS (SELECT 1 FROM project_subjects ps WHERE ps.project_id = ?1 \
+         AND ps.target_id = ta.target_id) AS is_subject, \
+         EXISTS (SELECT 1 FROM project_rigs pr WHERE pr.project_id = ?1 \
+         AND pr.equipment_id = ea.equipment_id) AS is_rig \
+         FROM sessions s \
+         JOIN associations ta ON ta.session_id = s.id AND ta.kind = 'target' \
+         AND ta.target_id IS NOT NULL \
+         JOIN associations ea ON ea.session_id = s.id AND ea.kind = 'equipment' \
+         AND ea.state = 'confirmed' \
+         WHERE s.superseded_by IS NULL \
+         AND EXISTS (SELECT 1 FROM live_assets a WHERE a.session_id = s.id) \
+         AND NOT EXISTS (SELECT 1 FROM project_sessions held WHERE held.project_id = ?1 \
+         AND held.session_id = s.id) \
+         ORDER BY s.date_basis, s.id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut found = Vec::new();
+    for row in &rows {
+        let state: AssociationState = from_text(&row.try_get::<String, _>("target_state")?)?;
+        let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("target_evidence")?)?;
+        if !counts_as_confirmed(&state, &evidence) {
+            continue;
+        }
+        let session_id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let admission = admission::read_admission(conn, session_id).await?;
+        if admission.intake.superseded || admission.intake.readiness() != SessionReadiness::Ready {
+            continue;
+        }
+        found.push(PickerCandidate {
+            session_id,
+            target_id: parse_uuid(&row.try_get::<String, _>("target_id")?)?,
+            rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
+            date_basis: row.try_get("date_basis")?,
+            suggested: row.try_get::<i64, _>("is_subject")? != 0
+                && row.try_get::<i64, _>("is_rig")? != 0,
+            admission,
+        });
+    }
+    Ok(found)
 }
 
 // ── Shared rules ─────────────────────────────────────────────────────────────
