@@ -1,8 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The Sessions filters "Needs a Target", "Not in any Project" and "Needs
-//! calibration", their counts, and a session row's Create Project and Add to
+//! The Sessions filters "Needs a Target", "Needs review", "Not in any
+//! Project" and "Needs calibration", their counts, and a session row's Create Project and Add to
 //! Project (LIB-FR-17, PRJ-FR-08, PRJ-FR-19, D-W59). The filters are derived
 //! on read from current associations, the sessions Projects hold
 //! (`project_sessions`) and session calibration. A Target associated by
@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use platevault_model::{
     counts_as_confirmed, AddedRig, AssociationState, EvidenceItem, ExpectedSession, LibraryError,
     Project, ProjectAdded, ProjectAddition, ProjectInput, Revision, Session, SessionFilterCounts,
-    SubjectInput,
+    SessionReadiness, SubjectInput,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -26,7 +26,7 @@ use uuid::Uuid;
 use super::project_inputs::{self, NewGroup, SessionAdd};
 use super::projects::{commit_revision, insert_project, load_project, require_project};
 use super::{
-    calibration, check_expected_sessions, from_json, from_text, lineage_successors,
+    admission, calibration, check_expected_sessions, from_json, from_text, lineage_successors,
     listed_sessions, load_equipment, load_session_row, load_target, parse_uuid, Catalog, Members,
     Result, SessionFilter, SourceProbe,
 };
@@ -42,8 +42,8 @@ const TARGET_ROWS: &str = "SELECT session_id, state, evidence FROM associations 
 const IN_A_PROJECT: &str = "SELECT DISTINCT session_id FROM project_sessions";
 
 impl Catalog {
-    /// The lengths of the "Needs a Target", "Not in any Project" and "Needs
-    /// calibration" lists over the default Sessions scope, from one catalog
+    /// The lengths of the "Needs a Target", "Needs review", "Not in any
+    /// Project" and "Needs calibration" lists over the default Sessions scope, from one catalog
     /// snapshot, after the Needs calibration sessions' drifted pins are hashed
     /// ([`Catalog::hash_queued_drift`]); nothing else is written. `probe`
     /// revalidates the live root around each read.
@@ -197,6 +197,7 @@ pub async fn retain(
             }
             return Ok(queue);
         }
+        Some(SessionFilter::NeedsReview) => return review_queue(conn, listed).await,
         Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => filter,
         Some(SessionFilter::Trashed) | None => return Ok(listed),
     };
@@ -214,8 +215,10 @@ pub async fn filter_counts(
 ) -> Result<SessionFilterCounts> {
     let standing = Standing::read(conn).await?;
     let count = |filter| listed.iter().filter(|id| standing.holds(filter, **id)).count() as u64;
+    let needs_review = review_queue(conn, listed.to_vec()).await?.len();
     Ok(SessionFilterCounts {
         needs_target: count(SessionFilter::NeedsTarget),
+        needs_review: u64::try_from(needs_review).unwrap_or(u64::MAX),
         not_in_any_project: count(SessionFilter::NotInAnyProject),
         needs_calibration,
     })
@@ -241,9 +244,28 @@ impl Standing {
             SessionFilter::NotInAnyProject => {
                 self.confirmed.contains(&id) && !self.in_project.contains(&id)
             }
-            SessionFilter::Trashed | SessionFilter::NeedsCalibration => true,
+            SessionFilter::Trashed
+            | SessionFilter::NeedsReview
+            | SessionFilter::NeedsCalibration => true,
         }
     }
+}
+
+/// The review queue over `listed`, in order: the sessions whose readiness
+/// reads Needs review (LIB-FR-17, LIB-FR-20), which takes a confirmed Target
+/// and rig. The one predicate for the list and its counts; a session with no
+/// confirmed Target is skipped before its intake is read.
+async fn review_queue(conn: &mut SqliteConnection, listed: Vec<Uuid>) -> Result<Vec<Uuid>> {
+    let confirmed = confirmed_targets(conn).await?;
+    let mut queue = Vec::new();
+    for id in listed {
+        if confirmed.contains(&id)
+            && admission::read_intake(conn, id).await?.readiness() == SessionReadiness::NeedsReview
+        {
+            queue.push(id);
+        }
+    }
+    Ok(queue)
 }
 
 async fn session_ids(conn: &mut SqliteConnection, sql: &'static str) -> Result<HashSet<Uuid>> {

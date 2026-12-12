@@ -502,6 +502,7 @@ async fn with_no_narrowing_the_counts_add_up_to_the_total() {
         StatusCounts {
             all: 12,
             needs_target: 12,
+            needs_review: 0,
             not_in_any_project: 0,
             needs_calibration: 12,
             trashed: 0

@@ -18,7 +18,7 @@ use std::path::Path;
 
 use membership_support::{add, add_at, admit, admit_leaving, hold, place, settle};
 use persistence_library::{
-    Catalog, SessionFilter, SessionQuery, SourceProbe, SuggestedAssociation,
+    Catalog, SessionBrowseQuery, SessionFilter, SessionQuery, SourceProbe, SuggestedAssociation,
 };
 use platevault_model::{
     AdmissionBasis, AssociationKind, AssociationState, Equipment, EvidenceItem, InputKind,
@@ -370,6 +370,53 @@ async fn a_target_associated_by_agreeing_evidence_counts_as_confirmed() {
     world.catalog.close().await.unwrap();
 }
 
+/// The "Needs review" list, its count, and the browse's rows, total and
+/// Status count all hold exactly the sessions of `paths`.
+async fn agrees(world: &World, paths: &[&str]) {
+    let expected = world.ids(paths).await;
+    let length = expected.len() as u64;
+    assert_eq!(world.listed(SessionFilter::NeedsReview).await, expected, "the list");
+    assert_eq!(world.counts().await.needs_review, length, "the count");
+    let query = SessionBrowseQuery {
+        status: Some(SessionFilter::NeedsReview),
+        ..SessionBrowseQuery::default()
+    };
+    let browse = world.catalog.sessions_browse(&query).await.unwrap();
+    let rows: BTreeSet<Uuid> = browse.rows.iter().map(|s| s.session.id).collect();
+    assert_eq!(rows, expected, "the browse rows");
+    assert_eq!(browse.total, length, "the browse total");
+    assert_eq!(browse.facets.status.needs_review, length, "the Status count");
+}
+
+/// LIB-FR-17, LIB-FR-20, LIB-AC-21, J20 S8: "Needs review" is the review
+/// queue: sessions with a confirmed Target and rig whose review is not
+/// finished. The list, its count and the browse's Status option agree. Marking
+/// every frame keeps a session in it until Finish review; reopening puts it
+/// back, and confirming a rig brings a session in.
+#[tokio::test]
+async fn needs_review_is_the_review_queue_with_one_count() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    agrees(&world, &[RC_HA, ES_HA, RC_L]).await;
+
+    let ha = world.id(RC_HA).await;
+    let detail = catalog.session(ha).await.unwrap();
+    let frames: Vec<_> = detail.assets.iter().map(expected).collect();
+    catalog.set_quality(&frames, Quality::Usable, DiskProbe).await.unwrap();
+    agrees(&world, &[RC_HA, ES_HA, RC_L]).await;
+
+    let grouping = catalog.session(ha).await.unwrap().summary.session.grouping_revision;
+    catalog.finish_session_review(ha, grouping).await.unwrap();
+    agrees(&world, &[ES_HA, RC_L]).await;
+
+    catalog.reopen_session_review(ha).await.unwrap();
+    agrees(&world, &[RC_HA, ES_HA, RC_L]).await;
+
+    world.confirm(RC_SII, None, Some(world.redcat.id)).await;
+    agrees(&world, &[RC_HA, ES_HA, RC_L, RC_SII]).await;
+    world.catalog.close().await.unwrap();
+}
+
 /// LIB-FR-17, LIB-AC-18, PRJ-FR-19, PRJ-AC-20, record §9: "Not in any
 /// Project" lists confirmed-Target sessions that no Project holds; a
 /// suggestion holds nothing. A held session stays out after its rig changes
@@ -382,7 +429,12 @@ async fn not_in_any_project_lists_sessions_no_project_holds() {
     let needs_calibration = world.listed(SessionFilter::NeedsCalibration).await.len() as u64;
     assert_eq!(
         world.counts().await,
-        SessionFilterCounts { needs_target: 4, not_in_any_project: 4, needs_calibration },
+        SessionFilterCounts {
+            needs_target: 4,
+            needs_review: 3,
+            not_in_any_project: 4,
+            needs_calibration
+        },
         "the counts are the filters' list lengths"
     );
 
