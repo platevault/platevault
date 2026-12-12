@@ -1,5 +1,7 @@
 # Spec 045 — Review-State Real (session + calibration provenance gate)
 
+> **Status: Superseded** by spec 041, then spec 063 D-W33 (2026-12-11). See specs/041-inbox-plan-surface/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **SUPERSEDED (2026-06-23) by [Spec 041 — Inbox Plan Surface](../041-inbox-plan-surface/spec.md), iteration "single-type inbox sub-items".**
 > Spec 041 reverses this spec's central premise: sessions become **derived, already-confirmed
 > inventory** (the `discovered/candidate/needs_review/confirmed/rejected` review lifecycle and the
