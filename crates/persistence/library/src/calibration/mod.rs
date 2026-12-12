@@ -16,6 +16,10 @@ pub use custody::{pinned_assets, pinned_calibration_kinds};
 mod inventory;
 mod process;
 mod sessions;
+mod trash;
+pub use trash::{
+    MasterTrashFile, MasterTrashOutcome, MasterTrashReport, MasterTrashResult, MasterTrashReview,
+};
 
 use std::collections::BTreeSet;
 

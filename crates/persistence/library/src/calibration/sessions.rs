@@ -1905,7 +1905,7 @@ async fn input_use(conn: &mut SqliteConnection, input: &InputRef) -> Result<Cali
 /// Who uses `input`; for a master, every version of its library master
 /// (CAL-FR-16), so Hide's confirmation lists each Project it refuses on and
 /// each pin it releases. An unknown master reads as unused.
-async fn record_input_use(
+pub(super) async fn record_input_use(
     conn: &mut SqliteConnection,
     input: &InputRef,
 ) -> Result<CalibrationInputUse> {
@@ -1970,6 +1970,16 @@ async fn release_input(conn: &mut SqliteConnection, input: &InputRef) -> Result<
             names.join(", ")
         )));
     }
+    unpin_input(conn, input).await
+}
+
+/// Every session pinned to `input`, or offered it as a suggestion, needs
+/// calibration again and is matched again; no Project check. Returns those
+/// sessions.
+pub(super) async fn unpin_input(
+    conn: &mut SqliteConnection,
+    input: &InputRef,
+) -> Result<Vec<Uuid>> {
     let column = input_column(input);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT session_id, kind FROM session_calibration_kinds \

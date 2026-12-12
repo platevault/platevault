@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use persistence_library::{MasterTrashReport, MasterTrashReview};
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
     AdoptedMaster, BetterMatch, InputKind, InputRef, MatchCaution, MatchOffer, Revision,
@@ -26,6 +27,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
+use super::project_wrap_up::WrapUpTrash;
 
 /// The Needs calibration queue, in Sessions order: every listed session with a
 /// kind neither pinned nor No, and every one whose pinned file changed or went
@@ -120,6 +122,41 @@ pub async fn calibration_hide_master(
     master_id: Uuid,
 ) -> Reply<Vec<Uuid>> {
     library.hide_master(master_id).await.map_err(fail(Some(master_id)))
+}
+
+/// Review Move to Trash on a library master (CAL-FR-17): every version's file
+/// with its identity and SHA-256, and the sessions pinned to one, which then
+/// need calibration again. Read-only.
+///
+/// # Errors
+/// `NotFound` for an unknown master; `InvalidInput` for a master a Project
+/// uses (the Projects are named).
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_trash_master_review(
+    library: State<'_, Arc<Library>>,
+    master_id: Uuid,
+) -> Reply<MasterTrashReview> {
+    library.trash_master_review(master_id).await.map_err(fail(Some(master_id)))
+}
+
+/// Move to Trash on the reviewed library master (CAL-FR-17): each file is
+/// re-verified immediately before it goes to the OS Trash; a file that
+/// changed or that the OS Trash cannot take stays, named. Returns each file's
+/// outcome and the sessions that need calibration again.
+///
+/// # Errors
+/// `Conflict` when the master changed since the review; `InvalidInput` for a
+/// master a Project uses.
+#[tauri::command]
+#[specta::specta]
+pub async fn calibration_trash_master(
+    library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
+    review: MasterTrashReview,
+) -> Reply<MasterTrashReport> {
+    let master_id = review.master_id;
+    library.trash_master(&review, trash.get()).await.map_err(fail(Some(master_id)))
 }
 
 /// Restore a hidden master: sessions still waiting are matched again; no pin

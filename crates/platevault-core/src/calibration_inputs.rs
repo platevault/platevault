@@ -6,15 +6,21 @@
 //! composes one catalog method with the calibration [`Rules`] and, where
 //! files are hashed, the disk probe.
 
-use persistence_library::{CalibrationInputDetail, CalibrationInputSummary, InputQuery};
+use std::sync::Arc;
+
+use persistence_library::{
+    CalibrationInputDetail, CalibrationInputSummary, InputQuery, MasterTrashFile,
+    MasterTrashOutcome, MasterTrashReport, MasterTrashResult, MasterTrashReview,
+};
 use uuid::Uuid;
 
 use crate::calibration::Rules;
-use crate::library::{InventoryProbe, Library};
+use crate::custody::trash::{self, OsTrash, Retirement};
+use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
-    AdoptionState, BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError,
-    MatchCaution, MatchOffer, Revision, SessionCalibration,
+    AdoptionState, BetterMatch, CandidateRef, CustodyFact, EntryEvidence, EntryKind, InputKind,
+    InputRef, LibraryError, MatchCaution, MatchOffer, Revision, SessionCalibration,
 };
 
 impl Library {
@@ -138,6 +144,64 @@ impl Library {
         Ok(())
     }
 
+    /// Review Move to Trash on a library master (CAL-FR-17): each version's
+    /// file with its identity and SHA-256, and the sessions pinned to one.
+    /// Read-only.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::trash_master_review`].
+    pub async fn trash_master_review(
+        &self,
+        master_id: Uuid,
+    ) -> Result<MasterTrashReview, LibraryError> {
+        self.catalog().trash_master_review(master_id).await
+    }
+
+    /// Move to Trash on a library master (CAL-FR-17, STO-FR-04/05): the
+    /// review is taken again and must still be `reviewed`; then each version
+    /// file is re-verified immediately before its move (D19) and goes to the
+    /// OS Trash only. A file the OS Trash cannot take, or that changed, stays
+    /// with its version and pins, named. The versions whose file moved leave
+    /// the library, releasing their sessions, which are matched again.
+    ///
+    /// # Errors
+    /// `Conflict` when the master changed since `reviewed`; as
+    /// [`Self::trash_master_review`]; catalog errors.
+    pub async fn trash_master(
+        &self,
+        reviewed: &MasterTrashReview,
+        os_trash: Arc<dyn OsTrash>,
+    ) -> Result<MasterTrashReport, LibraryError> {
+        let review = self.catalog().trash_master_review(reviewed.master_id).await?;
+        if review != *reviewed {
+            return Err(LibraryError::Conflict {
+                id: reviewed.master_id,
+                current: review.files.first().map_or(0, |file| file.revision),
+                successors: Vec::new(),
+            });
+        }
+        let files = review.files.clone();
+        let results = blocking(move || {
+            Ok(files.iter().map(|file| retire_file(file, os_trash.as_ref())).collect::<Vec<_>>())
+        })
+        .await?;
+        let moved: Vec<Uuid> = results
+            .iter()
+            .filter(|result| result.outcome == MasterTrashOutcome::Trashed)
+            .map(|result| result.master_id)
+            .collect();
+        let released = if moved.is_empty() {
+            Vec::new()
+        } else {
+            self.catalog().trash_master_files(review.master_id, &moved).await?
+        };
+        if !released.is_empty() {
+            log_matching(self.match_pending_calibration().await);
+        }
+        let master_removed = moved.len() == review.files.len();
+        Ok(MasterTrashReport { results, released, master_removed })
+    }
+
     /// Add an adopted master as a dated version of a library master
     /// (CAL-FR-14, CAL-AC-16). No pin moves: each version was already
     /// matched on its own. Returns the record's versions in capture order.
@@ -210,6 +274,24 @@ impl Library {
             )
             .await
     }
+}
+
+/// Move one reviewed version file to the OS Trash, re-verified first.
+fn retire_file(file: &MasterTrashFile, os_trash: &dyn OsTrash) -> MasterTrashResult {
+    let evidence = EntryEvidence {
+        path: file.path.clone(),
+        root: Some(file.root.clone()),
+        kind: EntryKind::File,
+        fingerprint: file.fingerprint.clone(),
+        sha256: Some(file.sha256.clone()),
+    };
+    let outcome = match trash::retire(os_trash, &evidence, &[], || Ok(())) {
+        Retirement::Moved => MasterTrashOutcome::Trashed,
+        Retirement::Unsupported(reason)
+        | Retirement::Blocked(reason)
+        | Retirement::Uncertain(reason) => MasterTrashOutcome::Kept { reason },
+    };
+    MasterTrashResult { master_id: file.master_id, path: file.path.clone(), outcome }
 }
 
 /// Matching after a committed change never fails that change (LIB-FR-24).
