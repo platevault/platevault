@@ -150,7 +150,11 @@ pub struct CalibrationInputDetail {
 impl Catalog {
     /// The last rehash of the adopted masters' copies, as a snapshot.
     pub(crate) fn master_checks(&self) -> MasterChecks {
-        self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.master_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default()
     }
 
     /// Raw sets, adopted masters and detected candidates from indexed Active

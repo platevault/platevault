@@ -600,8 +600,9 @@ pub struct Catalog {
     ///
     /// shortcut: held in memory, so a restart forgets it until the next
     /// rehash, which listing, matching, Confirm and Reassign each run first;
-    /// persist it if a read without a rehash must see it.
-    master_checks: std::sync::Mutex<calibration::MasterChecks>,
+    /// persist it if a read without a rehash must see it. `None` until the
+    /// first rehash since the catalog opened.
+    master_checks: std::sync::Mutex<Option<calibration::MasterChecks>>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,

@@ -803,3 +803,102 @@ async fn confirm_refuses_a_suggested_master_whose_copy_drifted() {
     let reassigned = lib.reassign(session).await;
     assert!(refused(&reassigned), "{reassigned:?}");
 }
+
+/// Write `bytes` to `path` as a new file with a modification time a minute
+/// ahead, so no recorded observation matches it.
+fn restore_with_new_mtime(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+}
+
+/// A light session of `lib` whose flat match pins automatically.
+async fn trained_light(lib: &Adopted) -> uuid::Uuid {
+    lib.light_session(with_train(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20"))).await
+}
+
+/// The session's flat is pinned automatically to the adopted master.
+async fn assert_pinned_automatically(lib: &Adopted, session: uuid::Uuid) {
+    use platevault_model::{PinOrigin, PinState};
+    let pinned = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    let PinState::Pinned { target, origin } = &pinned.flat else {
+        panic!("the restored master pins automatically: {:?}", pinned.flat);
+    };
+    assert_eq!(target.input, lib.input());
+    assert_eq!(*origin, PinOrigin::Automatic);
+}
+
+/// CAL-FR-08: Confirm pins only a copy the rehash read as a regular file; a
+/// directory in the copy's place is refused and the suggestion stays.
+#[tokio::test]
+async fn confirm_refuses_a_suggested_master_whose_copy_is_a_directory() {
+    use platevault_model::PinState;
+
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    let session =
+        lib.light_session(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")).await;
+    let seen = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert!(matches!(seen.flat, PinState::Suggested { .. }), "{:?}", seen.flat);
+
+    std::fs::remove_file(&lib.copy).unwrap();
+    std::fs::create_dir(&lib.copy).unwrap();
+    let confirmed =
+        lib.catalog.confirm_calibration(session, InputKind::Flat, seen.generation, DiskProbe).await;
+    assert!(refused(&confirmed), "{confirmed:?}");
+    let now = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert!(!matches!(now.flat, PinState::Pinned { .. }), "never pinned: {:?}", now.flat);
+    let reassigned = lib.reassign(session).await;
+    assert!(refused(&reassigned), "{reassigned:?}");
+}
+
+/// CAL-FR-08, CAL-AC-10: an indexed copy the rehash recorded Missing lists
+/// Available and pins again once its adopted bytes return, with no scan.
+#[tokio::test]
+async fn an_indexed_copy_recorded_missing_matches_again_when_its_bytes_return() {
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    let adopted = std::fs::read(&lib.copy).unwrap();
+    std::fs::remove_file(&lib.copy).unwrap();
+    let session = trained_light(&lib).await;
+    assert_eq!(lib.listed().await.state.availability, Availability::Missing);
+
+    restore_with_new_mtime(&lib.copy, &adopted);
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    let row = lib.listed().await;
+    assert_eq!(row.state.availability, Availability::Available, "{row:?}");
+    assert!(!row.state.drifted, "{row:?}");
+    assert_pinned_automatically(&lib, session).await;
+}
+
+/// CAL-FR-08, CAL-AC-10: an indexed copy recorded drifted reads usable and
+/// pins again when its adopted bytes return with a new mtime, with no scan.
+#[tokio::test]
+async fn an_indexed_drifted_copy_matches_again_when_its_bytes_return_with_a_new_mtime() {
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    let adopted = lib.change_copy();
+    let session = trained_light(&lib).await;
+    assert!(lib.listed().await.state.drifted, "the drift is recorded");
+
+    restore_with_new_mtime(&lib.copy, &adopted);
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    assert!(!lib.listed().await.state.drifted, "the adopted bytes returned");
+    assert_pinned_automatically(&lib, session).await;
+}
+
+/// CAL-AC-10: a session waiting on an unindexed drifted copy pins it
+/// automatically once its bytes return, also across a catalog reopen.
+#[tokio::test]
+async fn an_unindexed_copy_restored_across_a_reopen_pins_automatically() {
+    let mut lib = Box::pin(adopted_flat()).await;
+    let adopted = lib.change_copy();
+    let session = trained_light(&lib).await;
+    assert!(lib.listed().await.state.drifted);
+
+    rewrite_in_place(&lib.copy, &adopted);
+    lib.catalog = Catalog::open(&lib.fx.db).await.unwrap();
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    assert!(!lib.listed().await.state.drifted, "the adopted bytes returned");
+    assert_pinned_automatically(&lib, session).await;
+}

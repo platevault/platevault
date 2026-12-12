@@ -146,31 +146,44 @@ impl Catalog {
             Ok((checked, probe))
         })
         .await?;
-        let before = self.master_checks();
+        let before =
+            self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let mut checks = MasterChecks::new();
         for (found, copy) in checked {
-            if let Some(check) = self.record_copy_read(found, &copy, &before).await? {
+            let previous = before.as_ref().and_then(|before| before.get(&copy.master_id)).copied();
+            if let Some(check) = self.record_copy_read(found, &copy, previous).await? {
                 checks.insert(copy.master_id, check);
             }
         }
-        let restored = before.keys().any(|id| !checks.contains_key(id));
-        self.master_checks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone_from(&checks);
+        // A copy usable again matches the sessions still waiting. On the
+        // first rehash since the catalog opened, what it held before is
+        // unknown, so every verified copy counts.
+        let unusable = |check: Option<&CopyCheck>| {
+            matches!(check, Some(CopyCheck::Missing | CopyCheck::Drifted))
+        };
+        let restored = match &before {
+            Some(before) => {
+                before.iter().any(|(id, check)| unusable(Some(check)) && !unusable(checks.get(id)))
+            }
+            None => checks.values().any(|check| *check == CopyCheck::Verified),
+        };
+        *self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(checks.clone());
         self.withdraw_unusable_suggestions(&checks, restored).await?;
         Ok(probe)
     }
 
     /// Record what one rehash found at a master's copy and return its check.
+    /// A copy that can't be read keeps a `previous` Missing or Drifted, never
+    /// a verification.
     async fn record_copy_read(
         &self,
         found: CopyRead,
         copy: &MasterCopy,
-        before: &MasterChecks,
+        previous: Option<CopyCheck>,
     ) -> Result<Option<CopyCheck>> {
         Ok(match found {
-            CopyRead::Unread => before.get(&copy.master_id).copied(),
+            CopyRead::Unread => previous.filter(|check| *check != CopyCheck::Verified),
             CopyRead::Missing => {
                 if let Some(indexed) = &copy.indexed {
                     write_txn!(self, |conn| record_master_missing(conn, indexed).await?);
@@ -184,7 +197,7 @@ impl Catalog {
                         record_master_digest(conn, indexed, sha256, &copy.adopted).await?;
                     });
                 }
-                drifted.then_some(CopyCheck::Drifted)
+                Some(if drifted { CopyCheck::Drifted } else { CopyCheck::Verified })
             }
         })
     }
@@ -1501,7 +1514,8 @@ async fn record_digests(conn: &mut SqliteConnection, target: &PinTarget, at: &st
 }
 
 /// Refuse an adopted master whose library copy is missing or drifted
-/// (CAL-FR-08); a raw set passes.
+/// (CAL-FR-08), or that the last rehash did not read as the adopted bytes of
+/// a regular file; a raw set passes.
 async fn require_usable_master(
     conn: &mut SqliteConnection,
     input: &InputRef,
@@ -1511,7 +1525,8 @@ async fn require_usable_master(
     let problem = match inventory::copy_states(conn, checked).await?.get(&master_id) {
         Some(CopyCheck::Missing) => "is missing",
         Some(CopyCheck::Drifted) => "holds other bytes than it was adopted with",
-        None => return Ok(()),
+        _ if checked.get(&master_id) == Some(&CopyCheck::Verified) => return Ok(()),
+        _ => "could not be read as a file",
     };
     Err(LibraryError::InvalidInput(format!("the library copy of {} {problem}", input_label(input))))
 }

@@ -49,11 +49,14 @@ const MISSING_MASTERS: &str = "SELECT m.id FROM adopted_masters m WHERE EXISTS \
 
 /// Why an adopted master's library copy can't be used (CAL-FR-08): it is
 /// gone from a live location, or it holds other bytes than the adoption
-/// digest.
+/// digest. `Verified` records a rehash that read the adopted bytes from a
+/// regular file: it clears what a scan recorded before, and only a
+/// verified copy is newly pinned.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CopyCheck {
     Missing,
     Drifted,
+    Verified,
 }
 
 /// The copy checks of adopted masters, by master id.
@@ -61,7 +64,8 @@ pub type MasterChecks = BTreeMap<Uuid, CopyCheck>;
 
 /// Every adopted master whose copy can't be used: the copies a scan recorded
 /// drifted, then `checked` (the last rehash of the copies, indexed or not),
-/// then the copies a scan recorded Missing.
+/// then the copies a scan recorded Missing. A copy the last rehash verified
+/// is usable whatever a scan recorded before it.
 pub async fn copy_states(
     conn: &mut SqliteConnection,
     checked: &MasterChecks,
@@ -74,8 +78,12 @@ pub async fn copy_states(
     states.extend(checked.iter().map(|(id, check)| (*id, *check)));
     let missing: Vec<String> = sqlx::query_scalar(MISSING_MASTERS).fetch_all(&mut *conn).await?;
     for id in missing {
-        states.insert(parse_uuid(&id)?, CopyCheck::Missing);
+        let id = parse_uuid(&id)?;
+        if checked.get(&id) != Some(&CopyCheck::Verified) {
+            states.insert(id, CopyCheck::Missing);
+        }
     }
+    states.retain(|_, check| *check != CopyCheck::Verified);
     Ok(states)
 }
 
