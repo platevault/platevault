@@ -463,15 +463,13 @@ pub(super) async fn finish_run(
             )
             .await;
         }
-        ApplyOutcome::Cancelled(counts) => {
-            super::terminal::handle_cancelled(
-                pool, bus, plan_id, run_id, op_emitter, counts, run_guard,
-            )
-            .await;
+        ApplyOutcome::Cancelled(_) => {
+            super::terminal::handle_cancelled(pool, bus, plan_id, run_id, op_emitter, run_guard)
+                .await;
         }
-        ApplyOutcome::Paused { reason, counts } => {
+        ApplyOutcome::Paused { reason, .. } => {
             super::terminal::handle_paused(
-                pool, bus, plan_id, run_id, &reason, op_emitter, counts, run_guard,
+                pool, bus, plan_id, run_id, &reason, op_emitter, run_guard,
             )
             .await;
         }

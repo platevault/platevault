@@ -503,9 +503,19 @@ async fn resume_refused_while_volume_still_unavailable() {
         "volume.unavailable: move failed: simulated disconnect",
     )
     .await;
-    apply_repo::pause_run(db.pool(), &plan_id, &run_id, "volume.unavailable", 0, 1, 0, 0, 1)
-        .await
-        .expect("pause_run");
+    apply_repo::pause_run_with_counts(
+        db.pool(),
+        &plan_id,
+        &run_id,
+        "volume.unavailable",
+        0,
+        1,
+        0,
+        0,
+        1,
+    )
+    .await
+    .expect("pause_run");
 
     // The registered root's directory is now gone — the volume is still
     // "unavailable" from the probe's perspective.
@@ -545,9 +555,19 @@ async fn resume_succeeds_after_volume_available_again() {
         "volume.unavailable: move failed: simulated disconnect",
     )
     .await;
-    apply_repo::pause_run(db.pool(), &plan_id, &run_id, "volume.unavailable", 0, 1, 0, 0, 1)
-        .await
-        .expect("pause_run");
+    apply_repo::pause_run_with_counts(
+        db.pool(),
+        &plan_id,
+        &run_id,
+        "volume.unavailable",
+        0,
+        1,
+        0,
+        0,
+        1,
+    )
+    .await
+    .expect("pause_run");
 
     // Volume reconnected: the root directory exists again (never actually
     // removed here, but re-assert to make the "resolved" precondition explicit).
@@ -605,7 +625,7 @@ async fn resume_refused_while_disk_still_full() {
         "disk.full: move failed: simulated storage-full",
     )
     .await;
-    apply_repo::pause_run(db.pool(), &plan_id, &run_id, "disk.full", 0, 1, 0, 0, 1)
+    apply_repo::pause_run_with_counts(db.pool(), &plan_id, &run_id, "disk.full", 0, 1, 0, 0, 1)
         .await
         .expect("pause_run");
 
@@ -648,7 +668,7 @@ async fn resume_succeeds_after_disk_space_available_again() {
         "disk.full: move failed: simulated storage-full",
     )
     .await;
-    apply_repo::pause_run(db.pool(), &plan_id, &run_id, "disk.full", 0, 1, 0, 0, 1)
+    apply_repo::pause_run_with_counts(db.pool(), &plan_id, &run_id, "disk.full", 0, 1, 0, 0, 1)
         .await
         .expect("pause_run");
 
@@ -716,7 +736,7 @@ async fn cancel_signals_the_executor_restarted_by_resume() {
         "volume.unavailable: move failed: simulated disconnect",
     )
     .await;
-    apply_repo::pause_run(
+    apply_repo::pause_run_with_counts(
         db.pool(),
         &plan_id,
         &run_id,

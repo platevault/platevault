@@ -311,13 +311,99 @@ pub async fn complete_run(
     Ok(())
 }
 
-/// Pause a run (R-Pause-1): transition plan → paused, update run row.
+/// What [`pause_run`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PauseOutcome {
+    /// The plan moved `applying -> paused`. Carries the committed counters the
+    /// run row now records and the count of items still `pending`.
+    Paused { counts: CommittedCounts, items_pending: i64 },
+    /// The plan was no longer `applying` (for example a Cancel committed
+    /// first). Nothing was written; carries the state that won.
+    NotApplying(String),
+}
+
+/// Pause a run (R-Pause-1) as a compare-and-set: the plan moves to `paused`
+/// only while it is still `applying`. A terminal state is final, so a pause
+/// that lost the race to Cancel writes nothing (review 2119-12).
+///
+/// The run row records the plan's committed counters and the item rows still
+/// `pending`, both read in the same transaction. Every counter change is a SQL
+/// delta on the plan row, so a count read earlier would undo a delta committed
+/// in between (see [`complete_run_committed`]).
+///
+/// # Errors
+///
+/// Returns [`persistence_core::DbError::NotFound`] if the plan does not exist.
+/// Returns [`persistence_core::DbError::Database`] on connection failure.
+pub async fn pause_run(
+    pool: &SqlitePool,
+    plan_id: &str,
+    run_id: &str,
+    pause_reason: &str,
+) -> DbResult<PauseOutcome> {
+    let mut tx = pool.begin().await?;
+
+    let rows = sqlx::query("UPDATE plans SET state = 'paused' WHERE id = ? AND state = 'applying'")
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?;
+    if rows.rows_affected() == 0 {
+        let state: Option<String> = sqlx::query_scalar("SELECT state FROM plans WHERE id = ?")
+            .bind(plan_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        return match state {
+            None => Err(DbError::NotFound(format!("plan {plan_id}"))),
+            Some(s) => Ok(PauseOutcome::NotApplying(s)),
+        };
+    }
+
+    let counts: CommittedCounts = sqlx::query_as(
+        "SELECT items_applied, items_failed, items_skipped, items_cancelled \
+         FROM plans WHERE id = ?",
+    )
+    .bind(plan_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    // Counted from the item rows, not `plans.items_pending`, which lags a skip
+    // the run never reached (astro-plan-ajy4v).
+    let items_pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plan_items WHERE plan_id = ? AND item_state = 'pending'",
+    )
+    .bind(plan_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE plan_apply_runs SET \
+           terminal_state = 'paused', pause_reason = ?, \
+           items_applied = ?, items_failed = ?, items_skipped = ?, \
+           items_cancelled = ?, items_pending = ? \
+         WHERE id = ?",
+    )
+    .bind(pause_reason)
+    .bind(counts.0)
+    .bind(counts.1)
+    .bind(counts.2)
+    .bind(counts.3)
+    .bind(items_pending)
+    .bind(run_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(PauseOutcome::Paused { counts, items_pending })
+}
+
+/// Test fixture: put a plan and run into `paused` with explicit counts,
+/// whatever the plan's state. Production code pauses through [`pause_run`].
 ///
 /// # Errors
 ///
 /// Returns [`persistence_core::DbError::Database`] on connection failure.
+#[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub async fn pause_run(
+pub async fn pause_run_with_counts(
     pool: &SqlitePool,
     plan_id: &str,
     run_id: &str,
@@ -2405,7 +2491,9 @@ mod tests {
         // A plan in 'paused' state should not be affected.
         setup_with_approved_plan(&db, "pp1", 1).await;
         cas_approved_to_applying(db.pool(), "pp1", "run-pp1", "test-token", 1, 1).await.unwrap();
-        pause_run(db.pool(), "pp1", "run-pp1", "item.stale", 0, 1, 0, 0, 0).await.unwrap();
+        pause_run_with_counts(db.pool(), "pp1", "run-pp1", "item.stale", 0, 1, 0, 0, 0)
+            .await
+            .unwrap();
 
         assert_eq!(list_applying_plan_ids(db.pool()).await.unwrap(), Vec::<String>::new());
         assert!(!recover_crashed_plan(db.pool(), "pp1", "2026-12-11T00:00:00Z").await.unwrap());
@@ -2502,7 +2590,9 @@ mod tests {
         setup_with_approved_plan(&db, "pn", 1).await;
         cas_approved_to_applying(db.pool(), "pc", "run-pc", "test-token", 1, 1).await.unwrap();
         cas_approved_to_applying(db.pool(), "pn", "run-pn", "test-token", 1, 1).await.unwrap();
-        pause_run(db.pool(), "pn", "run-pn", "item.stale", 0, 1, 0, 0, 0).await.unwrap();
+        pause_run_with_counts(db.pool(), "pn", "run-pn", "item.stale", 0, 1, 0, 0, 0)
+            .await
+            .unwrap();
 
         // Before the sweep: pc is still 'applying'.
         let before = list_crash_interrupted_plans(db.pool()).await.unwrap();

@@ -2603,7 +2603,7 @@ async fn gf5_cancel_paused_plan_transitions_db_directly() {
     apply_repo::cas_approved_to_applying(db.pool(), plan_id, "run-gf5", "test-token", 3, 3)
         .await
         .unwrap();
-    apply_repo::pause_run(db.pool(), plan_id, "run-gf5", "item.stale", 0, 0, 0, 0, 3)
+    apply_repo::pause_run_with_counts(db.pool(), plan_id, "run-gf5", "item.stale", 0, 0, 0, 0, 3)
         .await
         .unwrap();
 
@@ -2637,9 +2637,19 @@ async fn cancelling_a_paused_plan_appends_one_paused_to_cancelled_row() {
     )
     .await
     .unwrap();
-    apply_repo::pause_run(db.pool(), plan_id, "run-cancel-audit", "disk.full", 0, 0, 0, 0, 2)
-        .await
-        .unwrap();
+    apply_repo::pause_run_with_counts(
+        db.pool(),
+        plan_id,
+        "run-cancel-audit",
+        "disk.full",
+        0,
+        0,
+        0,
+        0,
+        2,
+    )
+    .await
+    .unwrap();
 
     cancel_plan(db.pool(), &bus, plan_id).await.unwrap();
 
@@ -3734,7 +3744,6 @@ async fn a_pause_records_the_items_still_to_run_not_the_settled_ones() {
         "run-pause-count",
         "item.stale",
         None,
-        TerminalCounts { succeeded: 1, ..TerminalCounts::default() },
         unshared_claim("p-pause-count"),
     )
     .await;
@@ -3788,7 +3797,6 @@ async fn a_pause_that_cannot_be_written_is_not_reported_as_paused() {
         "run-pause-fail",
         "disk.full",
         Some(&emitter),
-        TerminalCounts::default(),
         unshared_claim("p-pause-fail"),
     )
     .await;
@@ -3822,7 +3830,7 @@ async fn a_paused_cancel_whose_item_write_fails_is_refused() {
     )
     .await
     .unwrap();
-    apply_repo::pause_run(
+    apply_repo::pause_run_with_counts(
         db.pool(),
         "p-cancel-refuse",
         "run-cancel-refuse",
@@ -3946,7 +3954,6 @@ async fn a_cancelled_run_whose_terminal_write_fails_is_not_reported_as_cancelled
         "p-cancel-write",
         "run-cancel-write",
         Some(&emitter),
-        TerminalCounts::default(),
         unshared_claim("p-cancel-write"),
     )
     .await;
@@ -4141,9 +4148,19 @@ async fn a_paused_cancel_whose_audit_row_is_lost_is_logged_and_still_cancels() {
     apply_repo::cas_approved_to_applying(db.pool(), plan_id, "run-cancel-lost", "test-token", 1, 1)
         .await
         .unwrap();
-    apply_repo::pause_run(db.pool(), plan_id, "run-cancel-lost", "disk.full", 0, 0, 0, 0, 1)
-        .await
-        .unwrap();
+    apply_repo::pause_run_with_counts(
+        db.pool(),
+        plan_id,
+        "run-cancel-lost",
+        "disk.full",
+        0,
+        0,
+        0,
+        0,
+        1,
+    )
+    .await
+    .unwrap();
     reject_plan_level_audit_rows(&db).await;
 
     let errors = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4197,7 +4214,6 @@ async fn a_pause_after_a_skip_counts_the_rows_not_the_lagging_plan_counter() {
         "run-pause-skip",
         "disk.full",
         None,
-        TerminalCounts::default(),
         unshared_claim("p-pause-skip"),
     )
     .await;
@@ -4210,6 +4226,51 @@ async fn a_pause_after_a_skip_counts_the_rows_not_the_lagging_plan_counter() {
     assert_eq!(pending, 2, "the skipped item is not part of the work still to run");
 
     active_runs().remove("p-pause-skip");
+}
+
+// ── astro-plan-krqge: prepared lifecycle closure ─────────────────────────────
+
+/// Review 2119-12: a terminal plan state is final. A pause that reaches its
+/// write after Cancel has committed must change nothing: the plan and run stay
+/// `cancelled` and the run keeps Cancel's counts.
+#[tokio::test]
+async fn a_late_pause_after_cancel_leaves_the_plan_cancelled() {
+    let (db, bus) = setup().await;
+    let plan_id = "p-late-pause";
+    let run_id = "run-late-pause";
+    insert_approved_plan_with_items(&db, plan_id, 3).await;
+    apply_repo::cas_approved_to_applying(db.pool(), plan_id, run_id, "test-token", 3, 3)
+        .await
+        .unwrap();
+    apply_repo::pause_run_with_counts(db.pool(), plan_id, run_id, "item.stale", 0, 0, 0, 0, 3)
+        .await
+        .unwrap();
+
+    cancel_plan(db.pool(), &bus, plan_id).await.expect("cancel succeeds");
+
+    // The resumed executor's pause lands after Cancel committed.
+    terminal::handle_paused(
+        db.pool(),
+        &bus,
+        plan_id,
+        run_id,
+        "item.stale",
+        None,
+        unshared_claim(plan_id),
+    )
+    .await;
+
+    let plan = repo::get_plan(db.pool(), plan_id, false).await.unwrap();
+    assert_eq!(plan.state, "cancelled", "a terminal plan state is final");
+    let run: (Option<String>, i64, i64) = sqlx::query_as(
+        "SELECT terminal_state, items_cancelled, items_pending FROM plan_apply_runs WHERE id = ?",
+    )
+    .bind(run_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(run, (Some("cancelled".to_owned()), plan.items_cancelled, 0));
+    assert_eq!(plan.items_cancelled, 3);
 }
 
 // ── astro-plan-krqge: prepared lifecycle closure ─────────────────────────────
