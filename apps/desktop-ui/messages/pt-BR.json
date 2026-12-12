@@ -7630,6 +7630,7 @@
   "action_failure_metadata_unreadable": "Não é possível ler os metadados do arquivo.",
   "action_failure_provider_unavailable": "O serviço de consulta está indisponível. Tente de novo mais tarde.",
   "action_failure_persistence_failure": "O PlateVault não conseguiu salvar a alteração.",
+  "action_failure_read_persistence_failure": "O PlateVault não conseguiu ler isto da biblioteca.",
   "action_failure_no_byte_proof": "O PlateVault não conseguiu comprovar que a cópia é idêntica ao original byte a byte.",
   "action_failure_symlinks_unavailable": "Links simbólicos não estão disponíveis aqui. Use cópias.",
   "action_failure_links_unsupported": "Este volume não é compatível com links.",

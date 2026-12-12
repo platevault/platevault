@@ -7130,6 +7130,7 @@
   "action_failure_metadata_unreadable": "The file's metadata can't be read.",
   "action_failure_provider_unavailable": "The lookup service is unavailable. Retry later.",
   "action_failure_persistence_failure": "PlateVault couldn't save the change.",
+  "action_failure_read_persistence_failure": "PlateVault couldn't read this from the library.",
   "action_failure_no_byte_proof": "PlateVault couldn't prove the copy matches the original byte for byte.",
   "action_failure_symlinks_unavailable": "Symlinks aren't available here. Use copies.",
   "action_failure_links_unsupported": "This volume doesn't support links.",

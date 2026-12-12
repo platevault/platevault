@@ -16,7 +16,7 @@ import { Box } from "@/components/app/box"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
 import { UnknownValue } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { type CutoutKind, StarCutouts } from "@/components/domain/star-cutouts"
 import { formatDecimal, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -114,7 +114,7 @@ export function StarDetails({ frame, chosen, onChoose }: StarDetailsProps) {
     const failure = failureOf(query.error)
     return (
       <Section title={title} level={3}>
-        <UnknownValue label={title} reason={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} />
+        <UnknownValue label={title} reason={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} />
       </Section>
     )
   }
@@ -164,7 +164,7 @@ function Cutouts({ asset, measurementId, star }: { asset: Asset_Serialize; measu
   const render = useCallback((kind: CutoutKind) => cutoutImage(data!, kind), [data])
   const error = open.error ?? query.error
   const failure = error ? failureOf(error) : null
-  if (error) return <UnknownValue label={m.frame_cutouts()} reason={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} />
+  if (error) return <UnknownValue label={m.frame_cutouts()} reason={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} />
   if (!data) return <span role="status">{m.common_loading()}</span>
   return <StarCutouts star={{ id: star.index + 1, state: star.state === "fitted" && data.fitted !== null ? "fitted" : "failed" }} render={render} />
 }

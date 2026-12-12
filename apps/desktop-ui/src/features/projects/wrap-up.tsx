@@ -58,7 +58,7 @@ import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feed
 import { FileReview, FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { startClose, stopClose, useCloseRun } from "./close-run"
 import { useFinishChoice, WrapUpFlowDialog, wrapUpFlowStep } from "./wrap-up-flow"
 import { formatBytes, formatCount } from "@/lib/format"
@@ -99,7 +99,7 @@ export function useWrapUp(header: ProjectHeader): WrapUpChrome {
     archive: useArchiveAction(header, status, showing("archive") && finish === "archive"),
   }
   const readFailure = read.error ? failureOf(read.error) : null
-  const readError = read.error ? (readFailure ? failureMessage(m, readFailure) : m.action_failure_unreachable()) : null
+  const readError = read.error ? (readFailure ? readFailureMessage(m, readFailure) : m.action_failure_unreachable()) : null
   const label = m.wrapup_action()
   const item: Action = {
     id: "wrap-up",
@@ -159,7 +159,7 @@ function Reviewed<T>({ read, children }: { read: { data: T | undefined; error: u
   const m = useMessages()
   if (read.error) {
     const failure = failureOf(read.error)
-    return <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
+    return <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
   }
   // A read that is not enabled (a step neither viewed nor current) shows nothing rather than loading for ever.
   if (read.data === undefined && read.fetchStatus === "idle") return null

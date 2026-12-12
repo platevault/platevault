@@ -197,12 +197,12 @@ describe("New Project", () => {
       return RIGS
     })
     const { user } = renderDialog()
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     expect(screen.queryByRole("checkbox")).toBeNull()
     await user.click(screen.getByRole("button", { name: m.verb_retry() }))
     expect(await screen.findByRole("checkbox", { name: "Esprit 100" })).toBeInTheDocument()
     expect(screen.getByRole("checkbox", { name: "RedCat 51" })).toBeInTheDocument()
-    expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+    expect(screen.queryByText("PlateVault couldn't read this from the library.")).toBeNull()
   })
 
   it("copies HOO's two goals into the sheet and creates the Project with those two only, adding no quality bar", async () => {
@@ -261,12 +261,12 @@ describe("New Project", () => {
       return TEMPLATES
     })
     const { user } = renderDialog()
-    expect(await screen.findByText(m.newproject_templates_failed({ reason: m.action_failure_persistence_failure() }))).toBeInTheDocument()
+    expect(await screen.findByText(m.newproject_templates_failed({ reason: "PlateVault couldn't read this from the library." }))).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.goal_add() }))
     await user.click(await screen.findByRole("menuitem", { name: "Ha" }))
     expect(await screen.findByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.verb_retry() }))
-    await waitFor(() => expect(screen.queryByText(m.newproject_templates_failed({ reason: m.action_failure_persistence_failure() }))).toBeNull())
+    await waitFor(() => expect(screen.queryByText(m.newproject_templates_failed({ reason: "PlateVault couldn't read this from the library." }))).toBeNull())
     expect(screen.getByRole("group", { name: m.goal_channel_goal({ channel: "Ha" }) })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.goal_add() }))
     expect(await screen.findByRole("menuitem", { name: m.goal_from_template() })).toBeInTheDocument()

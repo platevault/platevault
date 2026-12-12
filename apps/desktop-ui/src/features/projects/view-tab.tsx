@@ -31,7 +31,7 @@ import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatBytes, formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -133,7 +133,7 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     return (
       <Notice tone="info" title={canceling ? m.view_apply_canceling() : m.view_apply_running()}>
         {waiting ? <p>{m.project_apply_waiting({ time: formatDateTime(waiting.since), path: pathText(waiting.held) })}</p> : null}
-        {readFailure ? <p>{`${m.view_apply_status_unread()} ${failureMessage(m, readFailure)}`}</p> : null}
+        {readFailure ? <p>{`${m.view_apply_status_unread()} ${readFailureMessage(m, readFailure)}`}</p> : null}
         <ActionButton action={cancel} />
       </Notice>
     )

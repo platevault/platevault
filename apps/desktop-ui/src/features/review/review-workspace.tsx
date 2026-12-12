@@ -40,7 +40,7 @@ import { DisplayMenu, type DisplayGroup } from "@/components/app/display-menu"
 import { announce, EmptyState, toast, UnknownValue } from "@/components/app/feedback"
 import { FilterControls } from "@/components/app/filter-bar"
 import { Pill } from "@/components/app/pill"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import type { CornerOverlay } from "@/components/domain/corner-grid"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail } from "@/components/domain/frame-thumbnails"
 import { type PlateView, STRETCH_LABEL, STRETCHES, type Stretch, ZOOM_LABEL, ZOOMS, type Zoom } from "@/components/domain/plate"
@@ -619,7 +619,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         batchActions={(ids) => marksFor(frames.filter((f) => ids.includes(f.asset.id)))}
         empty={emptyList}
         loading={review.isPending}
-        error={review.error ? { message: loadFailure ? failureMessage(m, loadFailure) : m.action_failure_unreachable(), onRetry: () => void review.refetch() } : undefined}
+        error={review.error ? { message: loadFailure ? readFailureMessage(m, loadFailure) : m.action_failure_unreachable(), onRetry: () => void review.refetch() } : undefined}
         scroll="fill"
         stickyFirstColumn
       />

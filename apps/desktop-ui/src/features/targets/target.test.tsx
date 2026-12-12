@@ -376,11 +376,11 @@ describe("Target page", () => {
         planning_target_gaps: () => refuse("persistence_failure"),
       })
       renderTarget()
-      expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       await user.click(screen.getByRole("button", { name: m.verb_retry() }))
       expect(await screen.findByRole("heading", { name: "M 31" })).toBeInTheDocument()
       // The Target came back; the goal gaps did not, and say so with their own Retry.
-      expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       expect(screen.getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
     },
     TEST_MS,
@@ -980,7 +980,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(await within(box).findByRole("alert")).toBeInTheDocument()
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
-      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
+      expect(alert).toHaveTextContent("PlateVault couldn't read this from the library.")
       expect(within(dialog).queryByText(m.target_no_sessions())).not.toBeInTheDocument()
       fail = false
       const before = lib.sent("library_target_coverage").length
@@ -1024,7 +1024,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const dialog = await openAdd(user)
       const alert = await within(dialog).findByRole("alert")
       // The alert names the read that Retry repeats, not the Add action's own reason.
-      expect(alert).toHaveTextContent(m.action_failure_persistence_failure())
+      expect(alert).toHaveTextContent("PlateVault couldn't read this from the library.")
       expect(alert).not.toHaveTextContent(m.home_reading())
       fail = false
       await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))

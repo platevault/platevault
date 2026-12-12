@@ -4,7 +4,7 @@
 import { failureOf } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { Notice } from "@/components/app/feedback"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import type { Messages } from "@/lib/i18n"
 
 /**
@@ -20,5 +20,5 @@ export function Unavailable({ what }: { what: string }) {
 /** A failed read, worded for a table's error row: the library's code from the catalogue, or the transport failure. */
 export function readError(m: Messages, error: unknown): string {
   const failure = failureOf(error)
-  return failure ? failureMessage(m, failure) : m.home_read_failed()
+  return failure ? readFailureMessage(m, failure) : m.home_read_failed()
 }

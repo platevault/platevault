@@ -20,7 +20,7 @@ import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts
 import { EmptyState } from "@/components/app/feedback"
 import { type IssueFilter, issuesFacet, matchesIssueFilter, parseIssueFilter, withIssueItems } from "@/components/app/issue-actions"
 import { ListPage } from "@/components/templates/list-page"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge, statusMeta } from "@/components/app/status"
 import { projectNextStep, projectNextStepOrder } from "@/components/domain/project-next-step"
 import { formatCount } from "@/lib/format"
@@ -115,7 +115,7 @@ export function ProjectsPage() {
           rowLabel: (p) => p.name,
           rowActions,
           loading: list.isPending,
-          error: list.error ? { message: failure ? failureMessage(m, failure) : m.projects_read_failed(), onRetry: () => void list.refetch() } : undefined,
+          error: list.error ? { message: failure ? readFailureMessage(m, failure) : m.projects_read_failed(), onRetry: () => void list.refetch() } : undefined,
           toolbar: {
             search: { label: m.projects_search(), placeholder: m.projects_search_placeholder(), value: query, onChange: setQuery },
             facets: {
