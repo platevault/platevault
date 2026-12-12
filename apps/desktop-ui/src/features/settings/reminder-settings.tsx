@@ -132,10 +132,10 @@ export function ReminderSettings({ editing, onEditing }: { editing: boolean; onE
           return (
             <KeyValueList
               items={[
-                { label: m.status_on(), value: count("enabled") },
-                { label: m.status_off(), value: count("disabled") },
-                { label: m.status_blocked(), value: count("blocked") },
-                { label: m.settings_reminders_reconfirm(), value: count("needs_reconfirmation") },
+                { label: m.settings_reminders_subs_on(), value: count("enabled") },
+                { label: m.settings_reminders_subs_off(), value: count("disabled") },
+                { label: m.settings_reminders_subs_blocked(), value: count("blocked") },
+                { label: m.settings_reminders_subs_reconfirm(), value: count("needs_reconfirmation") },
                 { label: m.targets_permission(), value: permissionText(m, read.permission) },
                 { label: m.targets_app_closed(), value: read.appClosedDelivery.available ? m.targets_app_closed_yes() : m.plan_reminders_while_open() },
               ]}

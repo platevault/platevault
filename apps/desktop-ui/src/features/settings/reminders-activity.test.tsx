@@ -209,8 +209,10 @@ describe("Settings › Observing sites › reminders", () => {
       const user = renderAt("/settings/sites")
       expect(await screen.findByText(m.plan_lead_hours({ count: 12 }))).toBeInTheDocument()
       expect(screen.getByText(m.targets_permission_denied())).toBeInTheDocument()
-      const off = screen.getByText(m.status_off())
+      const off = screen.getByText("Subscriptions off")
       expect(off.nextElementSibling?.textContent ?? off.parentElement?.textContent).toContain("1")
+      for (const label of ["Subscriptions on", "Subscriptions blocked", "Subscriptions to confirm again", "Not sent"]) expect(screen.getByText(label)).toBeInTheDocument()
+      expect(screen.queryByText(/asks when you enable|run only while/i)).toBeNull()
       const reminders = screen.getByRole("heading", { name: m.plan_reminders() }).closest("section") as HTMLElement
       await user.click(within(reminders).getByRole("button", { name: new RegExp(`^${m.settings_edit()}`) }))
       const dialog = await screen.findByRole("dialog")
