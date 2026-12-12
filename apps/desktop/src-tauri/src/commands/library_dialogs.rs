@@ -341,10 +341,28 @@ pub async fn library_pick_file(app: AppHandle) -> Result<Option<NativePath>, Err
 
 /// File filters of the Copy to Output picker (RES-AC-25): the first is the one
 /// selected on open, the last leaves every file available.
+///
+/// rfd 0.16.0 on macOS (`panel_ffi.rs`, `add_filters`) drops the filter names,
+/// merges every filter's extensions and calls `setAllowedFileTypes` once, so
+/// there is no Images/All files switch and the `*` entry restricts nothing.
+/// It skips `add_filters` when no filter is set (`if !opt.filters.is_empty()`),
+/// so macOS gets no filter and every file stays selectable.
 pub(crate) const OUTPUT_PICKER_FILTERS: [(&str, &[&str]); 2] = [
     ("Images", &["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"]),
     ("All files", &["*"]),
 ];
+
+/// The filters passed to the picker on a platform: none on macOS, where the
+/// dialog cannot switch between them.
+pub(crate) fn output_picker_filters(
+    macos: bool,
+) -> &'static [(&'static str, &'static [&'static str])] {
+    if macos {
+        &[]
+    } else {
+        &OUTPUT_PICKER_FILTERS
+    }
+}
 
 /// Pick a file, the picker opening in the Project's `Processing/` folder,
 /// which the library resolves from the Project's record (a folder that is
@@ -365,7 +383,7 @@ pub async fn library_pick_file_in(
     let start =
         library.project_processing_folder(project_id).await.map_err(fail(Some(project_id)))?;
     let mut dialog = app.dialog().file();
-    for (name, extensions) in OUTPUT_PICKER_FILTERS {
+    for &(name, extensions) in output_picker_filters(cfg!(target_os = "macos")) {
         dialog = dialog.add_filter(name, extensions);
     }
     if let Some(start) = start.filter(|start| start.is_dir()) {
@@ -452,6 +470,16 @@ mod tests {
             ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"]
         );
         assert_eq!(super::OUTPUT_PICKER_FILTERS[1], ("All files", &["*"][..]));
+    }
+
+    #[test]
+    fn output_picker_has_no_filter_on_macos() {
+        assert_eq!(super::output_picker_filters(true), []);
+    }
+
+    #[test]
+    fn output_picker_keeps_both_filters_off_macos() {
+        assert_eq!(super::output_picker_filters(false), &super::OUTPUT_PICKER_FILTERS[..]);
     }
 
     use std::path::Path;
