@@ -404,6 +404,29 @@ async fn multi_band_filter_takes_the_strictest_band() {
     assert_eq!((duo.band, duo.grade), (Some(Band::Oiii), Some(BandGrade::Poor)));
 }
 
+/// A graded goal's window carries the Moon's separation from its Target at
+/// the window's middle, the number the Plan area's calendar review gives;
+/// a goal without a window has none.
+#[tokio::test]
+async fn tonight_goal_window_carries_the_moon_separation() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let site = home_site(&library).await;
+    curves(&library).await;
+    let target = ngc7000(&library).await;
+    let rig = mono(&library).await;
+    project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
+
+    let tonight = tonight(&library, FULL).await;
+    let ha = grade(&tonight.goals, Some("Ha"));
+    let window = ha.window.as_ref().unwrap();
+    let middle = window.start_utc + (window.end_utc - window.start_utc) / 2;
+    let record = library.catalog().target(target).await.unwrap();
+    let expected = planning::moon_separation_deg(&record, &site, middle).unwrap().unwrap();
+    assert_eq!(ha.moon_separation_deg, Some(expected));
+    assert_eq!(grade(&tonight.goals, Some("OIII")).moon_separation_deg, None);
+}
+
 /// PLAN-FR-11: a subject Target without coordinates has no window, so its
 /// goal is ungraded with the reason, never counts as ruled out by the Moon
 /// and leaves no goal to search a next good night for.
