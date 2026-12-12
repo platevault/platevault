@@ -27,9 +27,9 @@ use std::path::PathBuf;
 use platevault_model::{
     pin_matches, Asset, Availability, CalibrationHealth, CalibrationInputProject,
     CalibrationInputUse, CalibrationNeed, CalibrationRules, Camera, CameraBasis, CameraLink,
-    CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputKind, InputRef,
-    LibraryError, LightRig, MatchCamera, ObservationFingerprint, PendingChange, PinHealth,
-    PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
+    CameraResolution, CaptureEvidence, CaptureKey, DeclineOrigin, InputForm, InputKind, InputRef,
+    LibraryError, LibraryErrorCode, LightRig, MatchCamera, ObservationFingerprint, PendingChange,
+    PinHealth, PinOrigin, PinState, PinTarget, PinnedFile, ProcessingMasterOffer, ProjectBasis,
     ProjectLifecycle, Revision, SessionCalibration, SessionCalibrationStatus, SessionInput,
     SessionLight, SessionNeeds, WorkflowSettings,
 };
@@ -38,7 +38,7 @@ use sqlx::{Connection, Row};
 use time::Date;
 use uuid::Uuid;
 
-use super::inventory::{self, Listed};
+use super::inventory::{self, CopyCheck, Listed, MasterChecks};
 use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
 use crate::project_output::require_open;
@@ -97,31 +97,35 @@ impl Catalog {
         P: SourceProbe,
     {
         let probe = self.verify_adopted_masters(probe).await?;
+        let checked = self.master_checks();
         let work = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
-            let work = unhashed_work(&mut snapshot, rules).await?;
+            let work = unhashed_work(&mut snapshot, rules, &checked).await?;
             snapshot.rollback().await?;
             work
         };
         let digests = hash_frames(work, probe).await?;
-        let matched = write_txn!(self, |conn| reconcile(conn, rules, &digests).await?);
+        let matched = write_txn!(self, |conn| reconcile(conn, rules, &digests, &checked).await?);
         Ok(matched)
     }
 
-    /// Rehash each adopted master's indexed library copy against the
-    /// observation the catalog records, outside the writer, and record the
-    /// digest it holds now (CAL-FR-08, CAL-AC-10). A copy replaced in place
-    /// with its size and mtime kept reads its new digest, so the master lists
-    /// drifted and matching neither pins nor suggests it. When the bytes
-    /// return to the adoption digest the master matches again with no new
-    /// adoption, and the sessions still waiting are matched again. A copy
-    /// that can't be read, or whose identity changed while hashed, keeps the
-    /// digest it had. Returns `probe` for the reads that follow.
+    /// Rehash each adopted master's library copy, outside the writer, from
+    /// its adoption on (CAL-FR-08, CAL-AC-10). An indexed copy is hashed
+    /// against the observation the catalog records and the digest it holds
+    /// now is recorded; a copy no scan indexed yet is hashed as it is now. A
+    /// copy replaced in place with its size and mtime kept reads its new
+    /// digest, so the master lists drifted, and a copy gone from its live
+    /// location lists Missing; matching neither pins nor suggests either, a
+    /// suggestion of either is withdrawn and its session matched again, and
+    /// Confirm and Reassign refuse them. When the bytes return to the
+    /// adoption digest the master matches again with no new adoption, and
+    /// the sessions still waiting are matched again. A copy that can't be
+    /// read keeps what it had. Returns `probe` for the reads that follow.
     ///
-    /// shortcut: every Available copy is hashed on each call, which stays
-    /// cheap while a library holds few masters; upgrade to a last-verified
-    /// window if masters grow into the hundreds.
+    /// shortcut: every copy is hashed on each call, which stays cheap while
+    /// a library holds few masters; upgrade to a last-verified window if
+    /// masters grow into the hundreds.
     ///
     /// # Errors
     /// `PersistenceFailure` for an unreadable or corrupt catalog.
@@ -136,24 +140,78 @@ impl Catalog {
         if work.is_empty() {
             return Ok(probe);
         }
-        let (hashed, probe) = blocking(move || {
-            let mut hashed = Vec::with_capacity(work.len());
-            for (adopted, frame, revision) in work {
-                let FrameWork { asset_id, root, relative, fingerprint } = frame;
-                if let Ok(sha256) = hash_recorded(&root, &relative, &fingerprint, &probe) {
-                    hashed.push((asset_id, revision, fingerprint, sha256, adopted));
-                }
-            }
-            Ok((hashed, probe))
+        let (checked, probe) = blocking(move || {
+            let checked: Vec<_> =
+                work.into_iter().map(|copy| (check_copy(&copy, &probe), copy)).collect();
+            Ok((checked, probe))
         })
         .await?;
-        for (asset_id, revision, fingerprint, sha256, adopted) in hashed {
+        let before = self.master_checks();
+        let mut checks = MasterChecks::new();
+        for (found, copy) in checked {
+            if let Some(check) = self.record_copy_read(found, &copy, &before).await? {
+                checks.insert(copy.master_id, check);
+            }
+        }
+        let restored = before.keys().any(|id| !checks.contains_key(id));
+        self.master_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&checks);
+        self.withdraw_unusable_suggestions(&checks, restored).await?;
+        Ok(probe)
+    }
+
+    /// Record what one rehash found at a master's copy and return its check.
+    async fn record_copy_read(
+        &self,
+        found: CopyRead,
+        copy: &MasterCopy,
+        before: &MasterChecks,
+    ) -> Result<Option<CopyCheck>> {
+        Ok(match found {
+            CopyRead::Unread => before.get(&copy.master_id).copied(),
+            CopyRead::Missing => {
+                if let Some(indexed) = &copy.indexed {
+                    write_txn!(self, |conn| record_master_missing(conn, indexed).await?);
+                }
+                Some(CopyCheck::Missing)
+            }
+            CopyRead::Hashed(sha256, as_recorded) => {
+                let drifted = sha256 != copy.adopted;
+                if let Some(indexed) = copy.indexed.as_ref().filter(|_| as_recorded) {
+                    write_txn!(self, |conn| {
+                        record_master_digest(conn, indexed, sha256, &copy.adopted).await?;
+                    });
+                }
+                drifted.then_some(CopyCheck::Drifted)
+            }
+        })
+    }
+
+    /// Withdraw the suggestions of masters `checks` finds unusable, and
+    /// match waiting sessions again when a copy became usable.
+    async fn withdraw_unusable_suggestions(
+        &self,
+        checks: &MasterChecks,
+        restored: bool,
+    ) -> Result<()> {
+        let stale = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let stale = stale_master_suggestions(&mut snapshot, checks).await?;
+            snapshot.rollback().await?;
+            stale
+        };
+        if restored || !stale.is_empty() {
             write_txn!(self, |conn| {
-                record_master_digest(conn, asset_id, revision, &fingerprint, sha256, &adopted)
-                    .await?;
+                withdraw_suggestions(conn, &stale, checks).await?;
+                if restored {
+                    calibration_arrived(conn).await?;
+                }
             });
         }
-        Ok(probe)
+        Ok(())
     }
 
     /// Hash each file the sessions in `sessions` pin whose observation
@@ -313,7 +371,9 @@ impl Catalog {
                 light,
             });
         }
-        let mut darks = session_inputs(&mut snapshot, rules, &cameras, &Digests::new()).await?;
+        let checked = self.master_checks();
+        let mut darks =
+            session_inputs(&mut snapshot, rules, &cameras, &Digests::new(), &checked).await?;
         darks.retain(|input| input.kind == InputKind::Dark);
         snapshot.rollback().await?;
         Ok(ProjectDarkBasis { settings, lights, darks })
@@ -321,17 +381,23 @@ impl Catalog {
 
     /// Confirm a kind's suggestion: it is pinned as the user confirmed it,
     /// with any unknown criterion recorded in its evaluation (CAL-FR-05).
+    /// The adopted masters' copies are rehashed first: a suggested master
+    /// whose copy is missing or drifted is refused, never pinned (CAL-FR-08).
     ///
     /// # Errors
     /// `NotFound` for an unknown session; `Conflict` (with successors for a
     /// superseded session) when the generation is not `expected`;
-    /// `InvalidInput` when the kind has no suggestion.
-    pub async fn confirm_calibration(
+    /// `InvalidInput` when the kind has no suggestion or its master's copy
+    /// is missing or drifted.
+    pub async fn confirm_calibration<P: SourceProbe>(
         &self,
         session_id: Uuid,
         kind: InputKind,
         expected: Revision,
+        probe: P,
     ) -> Result<SessionCalibration> {
+        self.verify_adopted_masters(probe).await?;
+        let checked = self.master_checks();
         let confirmed = write_txn!(self, |conn| {
             let calibration = require_generation(conn, session_id, expected).await?;
             let PinState::Suggested { target } = calibration.kind(kind) else {
@@ -340,6 +406,7 @@ impl Catalog {
                     kind.as_str()
                 )));
             };
+            require_usable_master(conn, &target.input, &checked).await?;
             let state = PinState::Pinned { target: target.clone(), origin: PinOrigin::Confirmed };
             write_kind(conn, session_id, kind, &state, &now()?).await?;
             read_calibration(conn, session_id).await?
@@ -384,8 +451,10 @@ impl Catalog {
     /// # Errors
     /// `NotFound` for an unknown session or input; `Conflict` (with
     /// successors for a superseded session) for a generation other than
-    /// `expected`; `InvalidInput` for an input of another kind or one a hard
-    /// check refuses; `SourceUnavailable` when a frame to hash can't be read.
+    /// `expected`; `InvalidInput` for an input of another kind, one a hard
+    /// check refuses, or a master whose library copy is missing or drifted
+    /// (rehashed first); `SourceUnavailable` when a frame to hash can't be
+    /// read.
     pub async fn reassign_calibration<R, P>(
         &self,
         session_id: Uuid,
@@ -399,11 +468,24 @@ impl Catalog {
         R: CalibrationRules + ?Sized,
         P: SourceProbe,
     {
+        let probe = match input {
+            InputRef::Master { .. } => self.verify_adopted_masters(probe).await?,
+            InputRef::RawSet { .. } => probe,
+        };
+        let checked = self.master_checks();
         let work = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
-            let target =
-                reassigned(&mut snapshot, rules, session_id, kind, input, &Digests::new()).await?;
+            let target = reassigned(
+                &mut snapshot,
+                rules,
+                session_id,
+                kind,
+                input,
+                &Digests::new(),
+                &checked,
+            )
+            .await?;
             let work = frames_to_hash(&mut snapshot, &target).await?;
             snapshot.rollback().await?;
             work
@@ -418,7 +500,8 @@ impl Catalog {
         }
         let reassigned = write_txn!(self, |conn| {
             require_generation(conn, session_id, expected).await?;
-            let target = reassigned(conn, rules, session_id, kind, input, &digests).await?;
+            let target =
+                reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
             if !hashed(&target) {
                 return Err(LibraryError::Conflict {
                     id: input.id(),
@@ -531,7 +614,7 @@ impl Catalog {
     ) -> Result<Vec<platevault_model::BetterMatch>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let facts = Facts::read(&mut snapshot, rules, digests).await?;
+        let facts = Facts::read(&mut snapshot, rules, digests, &self.master_checks()).await?;
         let sessions: Vec<String> = sqlx::query_scalar(
             "SELECT session_id FROM session_calibration_kinds WHERE state = 'pinned' \
              AND session_id IN (SELECT id FROM sessions WHERE superseded_by IS NULL) \
@@ -936,10 +1019,11 @@ impl Facts {
         conn: &mut SqliteConnection,
         rules: &R,
         digests: &Digests,
+        checked: &MasterChecks,
     ) -> Result<Self> {
         let (settings, _) = read_workflow_settings(conn).await?;
         let cameras = load_cameras(conn).await?;
-        let inputs = session_inputs(conn, rules, &cameras, digests).await?;
+        let inputs = session_inputs(conn, rules, &cameras, digests, checked).await?;
         Ok(Self { settings, cameras, inputs })
     }
 }
@@ -990,12 +1074,13 @@ struct FrameWork {
 async fn unhashed_work<R: CalibrationRules + ?Sized>(
     conn: &mut SqliteConnection,
     rules: &R,
+    checked: &MasterChecks,
 ) -> Result<Vec<FrameWork>> {
     let pending = pending_sessions(conn).await?;
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    let facts = Facts::read(conn, rules, &Digests::new()).await?;
+    let facts = Facts::read(conn, rules, &Digests::new(), checked).await?;
     let mut work = Vec::new();
     let mut seen = BTreeSet::new();
     for session_id in pending {
@@ -1128,57 +1213,112 @@ async fn record_drift_digest(
     Ok(())
 }
 
-/// Each adopted master's Available library copy in an Active location, with
-/// the master's adoption digest and the observation revision it was read at.
-async fn master_copy_work(
-    conn: &mut SqliteConnection,
-) -> Result<Vec<(String, FrameWork, Revision)>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT m.content_sha256, a.id FROM adopted_masters m \
-         JOIN assets a ON a.location_id = m.location_id AND a.path_key = m.path_key \
-         JOIN locations l ON l.id = m.location_id \
-         WHERE a.availability = 'available' AND l.lifecycle = 'active' ORDER BY m.id",
+/// One adopted master's library copy to rehash: its location root and
+/// path, its adoption digest and, once a scan indexed it, its asset.
+struct MasterCopy {
+    master_id: Uuid,
+    adopted: String,
+    root: SourceRoot,
+    relative: PathBuf,
+    indexed: Option<IndexedCopy>,
+}
+
+/// An indexed copy's asset and the observation it was recorded at.
+struct IndexedCopy {
+    asset_id: Uuid,
+    fingerprint: ObservationFingerprint,
+    revision: Revision,
+}
+
+/// What a rehash found at a master's copy.
+enum CopyRead {
+    /// The location is live and the file is gone.
+    Missing,
+    /// The digest of the bytes there now, and whether they were read as the
+    /// indexed copy's recorded observation.
+    Hashed(String, bool),
+    /// The location or file couldn't be read.
+    Unread,
+}
+
+/// Each adopted master in an Active location, indexed or not, with the
+/// copy's Available asset when a scan recorded one at its path.
+async fn master_copy_work(conn: &mut SqliteConnection) -> Result<Vec<MasterCopy>> {
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT m.id, m.content_sha256, (SELECT a.id FROM assets a \
+         WHERE a.location_id = m.location_id AND a.path_key = m.path_key \
+         AND a.availability = 'available') FROM adopted_masters m \
+         JOIN locations l ON l.id = m.location_id WHERE l.lifecycle = 'active' ORDER BY m.id",
     )
     .fetch_all(&mut *conn)
     .await?;
     let mut work = Vec::with_capacity(rows.len());
-    for (adopted, asset_id) in rows {
-        let ids = BTreeSet::from([parse_uuid(&asset_id)?]);
-        let Some(asset) = load_assets(conn, &ids).await?.into_iter().next() else { continue };
-        let location = load_location(conn, asset.location_id).await?;
-        let revision = asset.observation_revision;
-        work.push((
+    for (master_id, adopted, asset_id) in rows {
+        let master = load_master(conn, parse_uuid(&master_id)?).await?;
+        let indexed = match asset_id {
+            Some(id) => {
+                let ids = BTreeSet::from([parse_uuid(&id)?]);
+                load_assets(conn, &ids).await?.into_iter().next().map(|asset| IndexedCopy {
+                    asset_id: asset.id,
+                    revision: asset.observation_revision,
+                    fingerprint: asset.fingerprint,
+                })
+            }
+            None => None,
+        };
+        let location = load_location(conn, master.location_id).await?;
+        work.push(MasterCopy {
+            master_id: master.id,
             adopted,
-            FrameWork {
-                asset_id: asset.id,
-                relative: asset.relative_path.relative_path()?,
-                root: SourceRoot::new(location)?,
-                fingerprint: asset.fingerprint,
-            },
-            revision,
-        ));
+            relative: master.relative_path.relative_path()?,
+            root: SourceRoot::new(location)?,
+            indexed,
+        });
     }
     Ok(work)
 }
 
-/// Record `sha256`, hashed from the observation `hashed` at `revision`, on
-/// the adopted master copy `asset_id` when it differs from the digest the
-/// asset carries, unless a scan observed it again since. Bytes back at the
-/// `adopted` digest match the master again: waiting sessions are marked for
-/// matching (CAL-AC-10).
+/// Rehash one master's copy: against its recorded observation while an
+/// indexed copy still shows it, else as the file is now.
+fn check_copy<P: SourceProbe>(copy: &MasterCopy, probe: &P) -> CopyRead {
+    let missing = |error: &LibraryError| error.code() == LibraryErrorCode::NotFound;
+    if copy.root.verify(probe).is_err() {
+        return CopyRead::Unread;
+    }
+    let observed = match probe.fingerprint(&copy.root.path.join(&copy.relative)) {
+        Ok(observed) => observed,
+        Err(error) if missing(&error) => return CopyRead::Missing,
+        Err(_) => return CopyRead::Unread,
+    };
+    let (recorded, as_recorded) = match &copy.indexed {
+        Some(indexed) if fingerprint_matches(&indexed.fingerprint, &observed) => {
+            (&indexed.fingerprint, true)
+        }
+        _ => (&observed, false),
+    };
+    match hash_recorded(&copy.root, &copy.relative, recorded, probe) {
+        Ok(sha256) => CopyRead::Hashed(sha256, as_recorded),
+        Err(error) if missing(&error) => CopyRead::Missing,
+        Err(_) => CopyRead::Unread,
+    }
+}
+
+/// Record `sha256`, hashed from the indexed copy's recorded observation, on
+/// its asset when it differs from the digest the asset carries, unless a
+/// scan observed it again since. Bytes back at the `adopted` digest match
+/// the master again: waiting sessions are marked for matching (CAL-AC-10).
 async fn record_master_digest(
     conn: &mut SqliteConnection,
-    asset_id: Uuid,
-    revision: Revision,
-    hashed: &ObservationFingerprint,
+    indexed: &IndexedCopy,
     sha256: String,
     adopted: &str,
 ) -> Result<()> {
-    let Some(asset) = load_assets(conn, &BTreeSet::from([asset_id])).await?.into_iter().next()
+    let IndexedCopy { asset_id, fingerprint: hashed, revision } = indexed;
+    let Some(asset) = load_assets(conn, &BTreeSet::from([*asset_id])).await?.into_iter().next()
     else {
         return Ok(());
     };
-    if asset.observation_revision != revision
+    if asset.observation_revision != *revision
         || !fingerprint_matches(&asset.fingerprint, hashed)
         || asset.fingerprint.content_sha256.as_deref() == Some(sha256.as_str())
     {
@@ -1195,6 +1335,72 @@ async fn record_master_digest(
         .await?;
     if restored {
         calibration_arrived(conn).await?;
+    }
+    Ok(())
+}
+
+/// Record an indexed copy the rehash found gone from its live location as
+/// Missing, as a complete scan would, unless a scan observed it again since.
+async fn record_master_missing(conn: &mut SqliteConnection, indexed: &IndexedCopy) -> Result<()> {
+    sqlx::query(
+        "UPDATE assets SET availability = 'missing', verification_pending = 0 \
+         WHERE id = ?1 AND observation_revision = ?2 AND availability = 'available'",
+    )
+    .bind(indexed.asset_id.to_string())
+    .bind(crate::db_revision(indexed.revision)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The sessions and kinds a suggestion of an adopted master whose copy is
+/// missing or drifted still waits on.
+async fn stale_master_suggestions(
+    conn: &mut SqliteConnection,
+    checked: &MasterChecks,
+) -> Result<Vec<(Uuid, InputKind, Uuid)>> {
+    let unusable = inventory::copy_states(conn, checked).await?;
+    if unusable.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT session_id, kind, input_master_id FROM session_calibration_kinds \
+         WHERE state = 'suggested' AND input_master_id IS NOT NULL ORDER BY session_id, kind",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut stale = Vec::new();
+    for (session_id, kind, master_id) in rows {
+        let master_id = parse_uuid(&master_id)?;
+        if unusable.contains_key(&master_id) {
+            stale.push((parse_uuid(&session_id)?, from_text(&kind)?, master_id));
+        }
+    }
+    Ok(stale)
+}
+
+/// Withdraw the `stale` suggestions that still offer an unusable master:
+/// each kind waits again and its session is matched again.
+async fn withdraw_suggestions(
+    conn: &mut SqliteConnection,
+    stale: &[(Uuid, InputKind, Uuid)],
+    checked: &MasterChecks,
+) -> Result<()> {
+    let current = stale_master_suggestions(conn, checked).await?;
+    let at = now()?;
+    for (session_id, kind, master_id) in stale {
+        if !current.contains(&(*session_id, *kind, *master_id)) {
+            continue;
+        }
+        write_kind(conn, *session_id, *kind, &PinState::Unresolved, &at).await?;
+        sqlx::query(
+            "UPDATE session_calibration SET matching_pending = 1, updated_at = ?2 \
+             WHERE session_id = ?1",
+        )
+        .bind(session_id.to_string())
+        .bind(&at)
+        .execute(&mut *conn)
+        .await?;
     }
     Ok(())
 }
@@ -1233,12 +1439,13 @@ async fn reconcile<R: CalibrationRules + ?Sized>(
     conn: &mut SqliteConnection,
     rules: &R,
     digests: &Digests,
+    checked: &MasterChecks,
 ) -> Result<Vec<Uuid>> {
     let pending = pending_sessions(conn).await?;
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    let facts = Facts::read(conn, rules, digests).await?;
+    let facts = Facts::read(conn, rules, digests, checked).await?;
     let at = now()?;
     let mut matched = Vec::new();
     for session_id in pending {
@@ -1293,8 +1500,25 @@ async fn record_digests(conn: &mut SqliteConnection, target: &PinTarget, at: &st
     Ok(())
 }
 
+/// Refuse an adopted master whose library copy is missing or drifted
+/// (CAL-FR-08); a raw set passes.
+async fn require_usable_master(
+    conn: &mut SqliteConnection,
+    input: &InputRef,
+    checked: &MasterChecks,
+) -> Result<()> {
+    let InputRef::Master { master_id, .. } = *input else { return Ok(()) };
+    let problem = match inventory::copy_states(conn, checked).await?.get(&master_id) {
+        Some(CopyCheck::Missing) => "is missing",
+        Some(CopyCheck::Drifted) => "holds other bytes than it was adopted with",
+        None => return Ok(()),
+    };
+    Err(LibraryError::InvalidInput(format!("the library copy of {} {problem}", input_label(input))))
+}
+
 /// The pin a reassignment writes: `input` evaluated against the session,
-/// refused when a hard check fails.
+/// refused when a hard check fails or its master's copy is missing or
+/// drifted.
 async fn reassigned<R: CalibrationRules + ?Sized>(
     conn: &mut SqliteConnection,
     rules: &R,
@@ -1302,9 +1526,11 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     kind: InputKind,
     input: InputRef,
     digests: &Digests,
+    checked: &MasterChecks,
 ) -> Result<PinTarget> {
     load_session_row(conn, session_id).await?;
-    let facts = Facts::read(conn, rules, digests).await?;
+    require_usable_master(conn, &input, checked).await?;
+    let facts = Facts::read(conn, rules, digests, checked).await?;
     let candidate = facts
         .inputs
         .iter()
@@ -1422,7 +1648,7 @@ async fn session_light(
 }
 
 /// Every raw set and adopted master a light session may use. Superseded raw
-/// sets, drifted masters and detected candidates are never inputs. A frame
+/// sets, drifted or missing masters and detected candidates are never inputs. A frame
 /// with no recorded digest takes the one matching hashed, if its
 /// observation is unchanged, and otherwise an empty digest that keeps a
 /// target from being written.
@@ -1431,11 +1657,18 @@ async fn session_inputs<R: CalibrationRules + ?Sized>(
     rules: &R,
     cameras: &[Camera],
     digests: &Digests,
+    checked: &MasterChecks,
 ) -> Result<Vec<SessionInput>> {
     let mut inputs = Vec::new();
-    for listed in inventory::list_inputs(conn, rules).await? {
+    for listed in inventory::list_inputs(conn, rules, checked).await? {
         let summary = &listed.summary;
-        if summary.state.superseded || summary.state.drifted || summary.state.hidden {
+        let missing_master = summary.form == InputForm::Master
+            && summary.state.availability == Availability::Missing;
+        if summary.state.superseded
+            || summary.state.drifted
+            || summary.state.hidden
+            || missing_master
+        {
             continue;
         }
         let Some(input) = summary.input.input() else { continue };

@@ -594,6 +594,14 @@ pub struct Catalog {
     /// Durable options the writer was opened with; a replacement writer reuses them.
     writer_options: SqliteConnectOptions,
     readers: SqlitePool,
+    /// The last rehash of the adopted masters' library copies
+    /// ([`Catalog::verify_adopted_masters`]): a copy gone or changed that no
+    /// scan has recorded yet, an unindexed copy included (CAL-FR-08).
+    ///
+    /// shortcut: held in memory, so a restart forgets it until the next
+    /// rehash, which listing, matching, Confirm and Reassign each run first;
+    /// persist it if a read without a rehash must see it.
+    master_checks: std::sync::Mutex<calibration::MasterChecks>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -691,6 +699,7 @@ impl Catalog {
             writer: Mutex::new(writer),
             writer_options,
             readers,
+            master_checks: std::sync::Mutex::default(),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })

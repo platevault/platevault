@@ -577,3 +577,229 @@ async fn an_adopted_master_changed_in_place_reads_drifted_until_its_bytes_return
     assert_eq!(operations.len(), 1, "no new adoption");
     assert_eq!(dump_tables(&fx.db, &["adopted_masters"]).await["adopted_masters"].len(), 1);
 }
+
+/// A master flat adopted into `masters/master_flat_Ha.fit` of a Calibration
+/// location whose copy no scan indexed, and a light session of `light`.
+struct Adopted {
+    fx: Fixture,
+    catalog: Catalog,
+    calibration: Location,
+    calibration_root: PathBuf,
+    master: platevault_model::AdoptedMaster,
+    flat: platevault_model::CaptureMetadata,
+    copy: PathBuf,
+}
+
+const COPY: &str = "masters/master_flat_Ha.fit";
+
+async fn adopted_flat() -> Adopted {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let (results, results_root) =
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+    let mut flat = with_train(calibration_frame("Flat", Some("Ha"), 2.0, "2026-09-20"));
+    flat.stack_count = Some(30);
+    scan_frames(&catalog, &results, vec![frame(&results_root, MASTER, flat.clone())]).await;
+    let (calibration, calibration_root) =
+        location_at(&catalog, &fx, "Astro-T7/Calibration", LocationRole::Calibration).await;
+    std::fs::create_dir_all(calibration_root.join("masters")).unwrap();
+    let source = asset_at(&catalog, &results, MASTER).await;
+    let review = catalog
+        .review_adoption(
+            &AdoptionSource::Asset { asset_id: source.id, expected: expected(&source) },
+            &into(&calibration, COPY),
+            &TestRules,
+            DiskProbe,
+        )
+        .await
+        .unwrap();
+    let operation = catalog.adopt_master(review.id, review.revision, DiskProbe).await.unwrap();
+    let master = operation.master.expect("the adoption completed");
+    let copy = calibration_root.join(COPY);
+    Adopted { fx, catalog, calibration, calibration_root, master, flat, copy }
+}
+
+impl Adopted {
+    /// Index the copy with a scan and record its digest.
+    async fn index_copy(&self) {
+        scan_frames(
+            &self.catalog,
+            &self.calibration,
+            vec![frame(&self.calibration_root, COPY, self.flat.clone())],
+        )
+        .await;
+        let destination = asset_at(&self.catalog, &self.calibration, COPY).await;
+        self.catalog.verify_digest(destination.id, DiskProbe).await.unwrap();
+    }
+
+    /// A new light session of `light`, matched.
+    async fn light_session(&self, light: platevault_model::CaptureMetadata) -> uuid::Uuid {
+        use persistence_library::SessionQuery;
+        let (captures, captures_root) =
+            location_at(&self.catalog, &self.fx, "Astro-T7/Captures", LocationRole::Captures).await;
+        scan_frames(
+            &self.catalog,
+            &captures,
+            vec![frame(&captures_root, "lights/Ha_001.fits", light)],
+        )
+        .await;
+        let light = asset_at(&self.catalog, &captures, "lights/Ha_001.fits").await;
+        let session = self
+            .catalog
+            .list_sessions(&SessionQuery::default())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.session.asset_ids.contains(&light.id))
+            .unwrap()
+            .session
+            .id;
+        self.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+        session
+    }
+
+    async fn listed(&self) -> persistence_library::CalibrationInputSummary {
+        let query = InputQuery { form: Some(InputForm::Master), ..InputQuery::default() };
+        self.catalog
+            .calibration_inputs(&query, &TestRules)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.input.id() == self.master.id)
+            .expect("the master lists")
+    }
+
+    fn input(&self) -> platevault_model::InputRef {
+        platevault_model::InputRef::Master {
+            master_id: self.master.id,
+            revision: self.master.revision,
+        }
+    }
+
+    /// Reassign the session's flats to the master at its current generation.
+    async fn reassign(&self, session: uuid::Uuid) -> Result<(), platevault_model::LibraryError> {
+        let generation =
+            self.catalog.session_calibration(session, DiskProbe).await?.calibration.generation;
+        self.catalog
+            .reassign_calibration(
+                session,
+                InputKind::Flat,
+                self.input(),
+                generation,
+                &TestRules,
+                DiskProbe,
+            )
+            .await
+            .map(drop)
+    }
+
+    fn change_copy(&self) -> Vec<u8> {
+        let adopted = std::fs::read(&self.copy).unwrap();
+        let other: Vec<u8> = adopted.iter().map(|byte| !byte).collect();
+        rewrite_in_place(&self.copy, &other);
+        adopted
+    }
+}
+
+fn refused(result: &Result<impl std::fmt::Debug, platevault_model::LibraryError>) -> bool {
+    matches!(result, Err(platevault_model::LibraryError::InvalidInput(_)))
+}
+
+/// CAL-FR-08: a verified copy deleted from a live location lists Missing,
+/// before and after a scan records it, and is neither matched nor
+/// reassigned.
+#[tokio::test]
+async fn an_adopted_master_whose_copy_is_gone_lists_missing_and_is_never_pinned() {
+    use platevault_model::PinState;
+
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    std::fs::remove_file(&lib.copy).unwrap();
+    let session = lib
+        .light_session(with_train(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")))
+        .await;
+
+    let row = lib.listed().await;
+    assert_eq!(row.state.availability, Availability::Missing, "before a scan: {row:?}");
+    assert!(!row.state.drifted, "missing, not drifted");
+    let waiting = lib.catalog.session_calibration(session, DiskProbe).await.unwrap();
+    assert_eq!(waiting.calibration.flat, PinState::Unresolved, "neither pinned nor suggested");
+    let reassigned = lib.reassign(session).await;
+    assert!(refused(&reassigned), "{reassigned:?}");
+
+    scan_frames(&lib.catalog, &lib.calibration, Vec::new()).await;
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    let row = lib.listed().await;
+    assert_eq!(row.state.availability, Availability::Missing, "after a scan: {row:?}");
+    assert!(!row.state.drifted, "missing, not drifted");
+    let waiting = lib.catalog.session_calibration(session, DiskProbe).await.unwrap();
+    assert_eq!(waiting.calibration.flat, PinState::Unresolved);
+    let reassigned = lib.reassign(session).await;
+    assert!(refused(&reassigned), "{reassigned:?}");
+}
+
+/// CAL-FR-08: a copy changed before any scan indexed it reads drifted from
+/// its adoption record; restoring its bytes pins it automatically.
+#[tokio::test]
+async fn an_unindexed_adopted_copy_changed_in_place_reads_drifted() {
+    use platevault_model::{PinOrigin, PinState};
+
+    let lib = Box::pin(adopted_flat()).await;
+    let adopted = lib.change_copy();
+    let session = lib
+        .light_session(with_train(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")))
+        .await;
+
+    assert!(lib.listed().await.state.drifted, "drifted with no asset row");
+    let waiting = lib.catalog.session_calibration(session, DiskProbe).await.unwrap();
+    assert_eq!(waiting.calibration.flat, PinState::Unresolved, "neither pinned nor suggested");
+    let reassigned = lib.reassign(session).await;
+    assert!(refused(&reassigned), "{reassigned:?}");
+
+    rewrite_in_place(&lib.copy, &adopted);
+    lib.catalog.match_pending_calibration(&TestRules, DiskProbe).await.unwrap();
+    assert!(!lib.listed().await.state.drifted, "the adopted bytes returned");
+    let pinned = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    let PinState::Pinned { target, origin } = &pinned.flat else {
+        panic!("the restored master pins automatically: {:?}", pinned.flat);
+    };
+    assert_eq!(target.input, lib.input());
+    assert_eq!(*origin, PinOrigin::Automatic);
+}
+
+/// CAL-FR-08: a saved suggestion of a master whose copy then changes is
+/// withdrawn when the masters are listed, and Confirm refuses it.
+#[tokio::test]
+async fn confirm_refuses_a_suggested_master_whose_copy_drifted() {
+    use platevault_model::PinState;
+
+    let lib = Box::pin(adopted_flat()).await;
+    lib.index_copy().await;
+    // No optical train in the light's headers: the flat match is a suggestion.
+    let session =
+        lib.light_session(calibration_frame("LIGHT", Some("Ha"), 300.0, "2026-09-20")).await;
+    let seen = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    let PinState::Suggested { target } = &seen.flat else {
+        panic!("the master is suggested: {:?}", seen.flat);
+    };
+    assert_eq!(target.input, lib.input());
+
+    lib.change_copy();
+    let confirmed =
+        lib.catalog.confirm_calibration(session, InputKind::Flat, seen.generation, DiskProbe).await;
+    // The rehash withdraws the suggestion first, so the generation seen is stale.
+    assert!(
+        matches!(
+            confirmed,
+            Err(platevault_model::LibraryError::Conflict { .. }
+                | platevault_model::LibraryError::InvalidInput(_))
+        ),
+        "{confirmed:?}"
+    );
+
+    assert!(lib.listed().await.state.drifted);
+    let now = lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration;
+    assert_eq!(now.flat, PinState::Unresolved, "the stale suggestion is withdrawn");
+    let reassigned = lib.reassign(session).await;
+    assert!(refused(&reassigned), "{reassigned:?}");
+}

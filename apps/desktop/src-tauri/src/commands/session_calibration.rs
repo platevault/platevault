@@ -67,7 +67,8 @@ pub async fn calibration_reassign(
 /// # Errors
 /// `NotFound` for an unknown session; `Conflict` (with successors for a
 /// superseded session) for another generation than `expected_generation`;
-/// `InvalidInput` when the kind has no suggestion.
+/// `InvalidInput` when the kind has no suggestion, or its master's library
+/// copy is missing or drifted.
 #[tauri::command]
 #[specta::specta]
 pub async fn calibration_confirm(
@@ -78,7 +79,7 @@ pub async fn calibration_confirm(
 ) -> Reply<SessionCalibration> {
     library
         .catalog()
-        .confirm_calibration(session_id, kind, expected_generation)
+        .confirm_calibration(session_id, kind, expected_generation, InventoryProbe::default())
         .await
         .map_err(fail(Some(session_id)))
 }
