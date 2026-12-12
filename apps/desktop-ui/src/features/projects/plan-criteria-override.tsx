@@ -7,7 +7,7 @@
  * following the library.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { type Darkness, failureOf, library, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -47,20 +47,26 @@ function readFailure(m: Messages, error: unknown): string {
   return failure ? failureMessage(m, failure) : m.action_failure_unreachable()
 }
 
-export function PlanCriteriaOverrides({ projectId }: { projectId: string }) {
+export function PlanCriteriaOverrides({ projectId, locked = false }: { projectId: string; locked?: boolean }) {
   const m = useMessages()
+  /** Unsaved edits that survive a reset: the reset save re-keys the form, which would otherwise start them over. */
+  const carry = useRef<Partial<PlanCriteriaValues> | null>(null)
   const read = useQuery(libraryQuery("projectPlanCriteria", projectId))
   if (read.error) return <ActionError message={readFailure(m, read.error)} onRetry={() => void read.refetch()} />
   if (!read.data) return null
   // A save or a re-read at another revision starts the draft over from what the library now says.
-  return <CriteriaForm key={`${read.data.revision}:${read.data.effective.libraryRevision}`} read={read.data} />
+  return <CriteriaForm key={`${read.data.revision}:${read.data.effective.libraryRevision}`} read={read.data} locked={locked} carry={carry} />
 }
 
-function CriteriaForm({ read }: { read: ProjectPlanCriteria }) {
+function CriteriaForm({ read, locked, carry }: { read: ProjectPlanCriteria; locked: boolean; carry: { current: Partial<PlanCriteriaValues> | null } }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, sources } = read.effective
-  const [draft, setDraft] = useState<PlanCriteriaValues>(values)
+  const [draft, setDraft] = useState<PlanCriteriaValues>(() => {
+    const kept = carry.current
+    carry.current = null
+    return kept ? { ...values, ...kept, moon: { ...values.moon, ...kept.moon } } : values
+  })
   const save = (override: PlanCriteriaOverride) => async () => {
     const result = await library.projectSavePlanCriteria(read.projectId, override, read.revision)
     if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict"))
@@ -68,7 +74,7 @@ function CriteriaForm({ read }: { read: ProjectPlanCriteria }) {
     return result
   }
   const invalid =
-    MOON_BANDS.some((band) => Object.values(curveInvalid(draft.moon[band])).some(Boolean)) || !Number.isFinite(draft.minAltitudeDeg) || !Number.isInteger(draft.minDurationMinutes) || draft.minDurationMinutes < 1
+    MOON_BANDS.some((band) => Object.values(curveInvalid(draft.moon[band])).some(Boolean)) || !(draft.minAltitudeDeg >= 0 && draft.minAltitudeDeg < 90) || !Number.isInteger(draft.minDurationMinutes) || draft.minDurationMinutes < 1 || draft.minDurationMinutes > 1440
   const dirty = JSON.stringify(draft) !== JSON.stringify(values)
   const label = m.settings_save()
   const saveAction: Action = {
@@ -79,10 +85,19 @@ function CriteriaForm({ read }: { read: ProjectPlanCriteria }) {
     run: save(overrideOf(read, draft)),
   }
   /** Clears one field of the stored override, leaving every other stored override and any unsaved edit alone. */
-  const reset = (id: string, clear: (o: PlanCriteriaOverride) => PlanCriteriaOverride): Action => ({
+  const reset = (id: string, field: Scalar | Band, clear: (o: PlanCriteriaOverride) => PlanCriteriaOverride): Action => ({
     id,
     label: m.plan_criteria_reset(),
-    run: save(clear(read.override)),
+    run: async () => {
+      const kept: Partial<PlanCriteriaValues> = {}
+      const moon: Partial<PlanCriteriaValues["moon"]> = {}
+      for (const key of ["minAltitudeDeg", "darkness", "minDurationMinutes"] as const) if (key !== field && draft[key] !== values[key]) Object.assign(kept, { [key]: draft[key] })
+      for (const band of MOON_BANDS) if (band !== field && JSON.stringify(draft.moon[band]) !== JSON.stringify(values.moon[band])) moon[band] = draft.moon[band]
+      carry.current = { ...kept, moon: moon as PlanCriteriaValues["moon"] }
+      const result = await save(clear(read.override))()
+      if (!result.ok) carry.current = null
+      return result
+    },
   })
   const curve = (band: Band, patch: Partial<PlanMoonCurve>) => setDraft({ ...draft, moon: { ...draft.moon, [band]: { ...draft.moon[band], ...patch } } })
   const darkness: Record<Darkness, string> = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }
@@ -95,6 +110,7 @@ function CriteriaForm({ read }: { read: ProjectPlanCriteria }) {
       static: true,
       header: m.ds_value_column(),
       cell: (r) => {
+        if (locked) return isBand(r.id) ? String(values.moon[r.id].distanceDeg) : r.id === "darkness" ? darkness[values.darkness] : String(values[r.id])
         if (r.id === "minAltitudeDeg") return <NumberField hideLabel label={nameOf(m, r.id)} min={0} max={89.9} step={1} value={num(draft.minAltitudeDeg)} onChange={(v) => setDraft({ ...draft, minAltitudeDeg: v ?? Number.NaN })} />
         if (r.id === "darkness") return <SelectField hideLabel label={nameOf(m, r.id)} value={draft.darkness} options={DARKNESS.map((value) => ({ value, label: darkness[value] }))} onChange={(next) => setDraft({ ...draft, darkness: next })} />
         if (r.id === "minDurationMinutes") return <NumberField hideLabel label={nameOf(m, r.id)} unit={m.criteria_unit_minutes()} min={1} max={1440} step={5} value={num(draft.minDurationMinutes)} onChange={(v) => setDraft({ ...draft, minDurationMinutes: v ?? Number.NaN })} />
@@ -109,6 +125,7 @@ function CriteriaForm({ read }: { read: ProjectPlanCriteria }) {
       cell: (r) => {
         if (!isBand(r.id)) return null
         const band = r.id
+        if (locked) return String(values.moon[band].widthDays)
         return <NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_width() })} min={WIDTH.min} max={WIDTH.max} step={0.5} value={num(draft.moon[band].widthDays)} onChange={(v) => curve(band, { widthDays: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).widthDays} />
       },
     },
@@ -117,17 +134,18 @@ function CriteriaForm({ read }: { read: ProjectPlanCriteria }) {
       static: true,
       header: m.settings_default(),
       cell: (r) => {
+        if (locked) return null
         if (isBand(r.id)) {
           const band = r.id
-          return sources.moon[band] === "project" ? <ActionButton action={reset(`planning-reset-moon-${band}`, (o) => ({ ...o, moon: Object.fromEntries(Object.entries(o.moon).filter(([b]) => b !== band)) }))} size="xs" /> : null
+          return sources.moon[band] === "project" ? <ActionButton action={reset(`planning-reset-moon-${band}`, band, (o) => ({ ...o, moon: Object.fromEntries(Object.entries(o.moon).filter(([b]) => b !== band)) }))} size="xs" /> : null
         }
         const key = r.id
-        return sources[key] === "project" ? <ActionButton action={reset(`planning-reset-${key}`, (o) => ({ ...o, [key]: null }))} size="xs" /> : null
+        return sources[key] === "project" ? <ActionButton action={reset(`planning-reset-${key}`, key, (o) => ({ ...o, [key]: null }))} size="xs" /> : null
       },
     },
   ]
   return (
-    <Box id="planning-criteria" level={3} title={m.plan_criteria()} flush actions={<ActionButton action={saveAction} />}>
+    <Box id="planning-criteria" level={3} title={m.plan_criteria()} flush actions={locked ? undefined : <ActionButton action={saveAction} />}>
       <BoxTable label={m.plan_criteria()} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.status_not_set()} />
     </Box>
   )

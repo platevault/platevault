@@ -33,7 +33,8 @@ const read = (project: boolean): ProjectPlanCriteria => ({
 
 const summary: ProjectSummary = { id: P, name: "NGC 7000 HOO", lifecycle: "open", revision: 4, subjects: [], rigCount: 0, goalCount: 0 }
 
-function host(project: boolean) {
+function host(project: boolean, opts: { lifecycle?: ProjectSummary["lifecycle"]; afterSave?: () => ProjectPlanCriteria } = {}) {
+  let saved = false
   const calls: { command: string; args: Record<string, unknown> }[] = []
   mockIPC((command, args) => {
     const fields = (args ?? {}) as Record<string, unknown>
@@ -42,10 +43,11 @@ function host(project: boolean) {
     calls.push({ command, args: fields })
     switch (command) {
       case "project_list":
-        return [summary]
+        return [{ ...summary, lifecycle: opts.lifecycle ?? "open" }]
       case "project_plan_criteria":
-        return read(project)
+        return saved && opts.afterSave ? opts.afterSave() : read(project)
       case "project_save_plan_criteria":
+        saved = true
         return read(true)
       case "library_issues":
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
@@ -130,5 +132,43 @@ describe("Planning box criteria override", { timeout: 30_000 }, () => {
     await user.click(within(group).getByRole("button", { name: "Save" }))
     await act(() => new Promise((resolve) => setTimeout(resolve, 30)))
     expect(sent("project_save_plan_criteria").at(-1)?.args).toEqual({ projectId: P, override: { minAltitudeDeg: null, darkness: null, moon: {}, minDurationMinutes: 90 }, expectedRevision: 0 })
+  })
+
+  it.each(["closed", "archived"] as const)("shows values without edit controls in a %s project", async (lifecycle) => {
+    host(true, { lifecycle })
+    renderAt(`/projects/${P}`)
+    const group = await criteriaGroup()
+    await within(group).findByText("45")
+    expect(within(group).queryAllByRole("spinbutton")).toHaveLength(0)
+    expect(within(group).queryByRole("button", { name: "Save" })).toBeNull()
+    expect(within(group).queryByRole("button", { name: "Use library default" })).toBeNull()
+  })
+
+  it("keeps another unsaved edit editable after a reset and refetch", async () => {
+    const user = userEvent.setup()
+    const after = { ...read(false), revision: 3, effective: { ...read(false).effective, overrideRevision: 3, libraryRevision: 1 } }
+    host(true, { afterSave: () => after })
+    renderAt(`/projects/${P}`)
+    const group = await criteriaGroup()
+    const duration = within(group).getByRole("spinbutton", { name: /Shortest window/ })
+    await user.clear(duration)
+    await user.type(duration, "90")
+    await user.click(within(within(group).getByRole("row", { name: /Minimum altitude/ })).getByRole("button", { name: "Use library default" }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(within(await criteriaGroup()).getByRole("spinbutton", { name: /Minimum altitude/ })).toHaveValue(30)
+    expect(within(await criteriaGroup()).getByRole("spinbutton", { name: /Shortest window/ })).toHaveValue(90)
+  })
+
+  it.each([["Minimum altitude", "90"], ["Shortest window", "1441"]])("sends no write for %s = %s", async (name, value) => {
+    const user = userEvent.setup()
+    const { sent } = host(false)
+    renderAt(`/projects/${P}`)
+    const group = await criteriaGroup()
+    const field = within(group).getByRole("spinbutton", { name: new RegExp(name) })
+    await user.clear(field)
+    await user.type(field, value)
+    await user.click(within(group).getByRole("button", { name: "Save" }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)))
+    expect(sent("project_save_plan_criteria")).toHaveLength(0)
   })
 })
