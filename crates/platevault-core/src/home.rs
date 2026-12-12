@@ -28,11 +28,12 @@ use crate::subject_deadline::deadline_night;
 use crate::tonight::{Tonight, TonightQuery};
 use crate::ObservingSite;
 use crate::{
-    AdmissionBlocker, ApplyJournal, ApplyOutcome, GoalProgress, GoalShortfall, HomeAction,
-    HomeProject, ImportState, LibraryError, NextAction, PreviousItemReview, Project, ProjectQuery,
-    ProjectRow, ProjectSuggestion, ProjectSummary, ProjectWait, ProjectWork, ReadyToAdd,
-    ReviewContext, ReviewFilter, RunState, RunningWork, ScanState, SessionAction,
-    SessionFilterCounts, StorageOperationState, TargetStatus, UnmetGoal, UnreviewedSession,
+    AdmissionBlocker, ApplyJournal, ApplyOutcome, DeadlineState, GoalProgress, GoalShortfall,
+    HomeAction, HomeProject, ImportState, LibraryError, NextAction, PreviousItemReview, Project,
+    ProjectQuery, ProjectRow, ProjectSuggestion, ProjectSummary, ProjectWait, ProjectWork,
+    ReadyToAdd, ReviewContext, ReviewFilter, RunState, RunningWork, ScanState, SessionAction,
+    SessionFilterCounts, StorageOperationState, SubjectDeadlineProgress, TargetStatus, UnmetGoal,
+    UnreviewedSession,
 };
 
 /// Home (PRJ-FR-17, root FR-020): the top line, then its six sections in
@@ -202,18 +203,26 @@ impl Library {
                 status.entry(target).or_default().push(goal);
             }
             let next = next_action(&reads, |target| tonight.has_window(target));
-            let nights_left = reads
+            let deadlines: Vec<SubjectDeadlineProgress> = reads
                 .project
                 .subjects
                 .iter()
-                .filter_map(|subject| subject.deadline?.progress(night).urgency())
-                .min();
+                .filter_map(|subject| {
+                    subject.deadline.map(|deadline| SubjectDeadlineProgress {
+                        subject_id: subject.id,
+                        progress: deadline.progress(night),
+                    })
+                })
+                .collect();
+            let nights_left = deadlines.iter().filter_map(|entry| entry.progress.urgency()).min();
+            let deadline = shown_deadline(&deadlines);
             projects.push(HomeProject {
                 project: summary,
                 pending_changes: reads.pending_changes,
                 next,
                 goals: reads.goals,
                 nights_left,
+                deadline,
             });
         }
         // Stable, so Projects without an open deadline keep their name order.
@@ -377,6 +386,21 @@ impl Library {
 
 /// The first rule of PRJ-FR-18 that applies to the open Project, rule 3
 /// asking `has_window` whether a Target has a window tonight.
+/// The deadline an Open work row shows (PRJ-FR-23): the open one with the
+/// fewest nights left, else the season that opens soonest, else the one that
+/// passed last; the first subject of a tie.
+fn shown_deadline(deadlines: &[SubjectDeadlineProgress]) -> Option<SubjectDeadlineProgress> {
+    let key = |entry: &&SubjectDeadlineProgress| {
+        let progress = &entry.progress;
+        match progress.state {
+            DeadlineState::Open => (0, i64::from(progress.nights_left)),
+            DeadlineState::Upcoming => (1, i64::from(progress.opens_in)),
+            DeadlineState::Passed => (2, -i64::from(progress.deadline.last().to_julian_day())),
+        }
+    };
+    deadlines.iter().min_by_key(key).copied()
+}
+
 fn next_action(reads: &ProjectReads, has_window: impl Fn(Uuid) -> bool) -> NextAction {
     let frames: u64 = reads.unreviewed.iter().map(|(_, frames)| frames).sum();
     if frames > 0 {

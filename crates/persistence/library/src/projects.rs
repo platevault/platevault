@@ -185,9 +185,12 @@ impl Catalog {
     /// subject's deadline (PRJ-FR-23): its "Finish by" night, or for a season
     /// rule `season`, the Target's season window the caller read; `None` there
     /// (visible all year) clears it. A template without a rule leaves it.
+    /// `template_revision` is the template revision the caller read its rule
+    /// at, so a rule changed since cannot write a `season` read for another.
     ///
     /// # Errors
-    /// `Conflict` for a stale revision; `NotFound` for an unknown Project,
+    /// `Conflict` for a stale Project revision, or scoped to the template
+    /// when it changed since `template_revision`; `NotFound` for an unknown Project,
     /// template or group, or a Target that is no subject; `InvalidInput` for
     /// a group that is not a mosaic panel.
     pub async fn apply_goal_template(
@@ -195,6 +198,7 @@ impl Catalog {
         id: Uuid,
         expected: Revision,
         template_id: Uuid,
+        template_revision: Revision,
         target_id: Uuid,
         group_id: Option<Uuid>,
         season: Option<SubjectDeadline>,
@@ -202,6 +206,7 @@ impl Catalog {
         let project = write_txn!(self, |conn| {
             let next = next_project_revision(conn, id, expected).await?;
             let template = load_template(conn, template_id).await?;
+            require_revision(template_id, template.revision, template_revision)?;
             let Some(subject) = subject_ids(conn, id).await?.get(&target_id).copied() else {
                 return Err(not_a_subject(id, target_id));
             };
@@ -1159,6 +1164,8 @@ pub struct ProgressBasis {
     pub goals: Vec<GoalProgress>,
     /// What [`Catalog::project_suggestions`] reads, from the same snapshot.
     pub suggestions: Vec<ProjectSuggestion>,
+    /// The Project's subjects at `revision`, with their deadlines (PRJ-FR-23).
+    pub subjects: Vec<ProjectSubject>,
 }
 
 impl Catalog {
@@ -1261,7 +1268,13 @@ pub async fn progress_basis(
     }
     let goals = project.goals.iter().map(|goal| goal_progress(goal, &frames)).collect();
     let suggestions = suggested.iter().map(project_inputs::suggestion_of).collect();
-    Ok(ProgressBasis { project_id: project.id, revision: project.revision, goals, suggestions })
+    Ok(ProgressBasis {
+        project_id: project.id,
+        revision: project.revision,
+        goals,
+        suggestions,
+        subjects: project.subjects,
+    })
 }
 
 /// Group counted copies into content-identical frames: logical captures (D16)

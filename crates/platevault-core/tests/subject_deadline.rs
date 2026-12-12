@@ -121,9 +121,10 @@ fn tonight(site: &ObservingSite) -> Date {
     planning::night_of(OffsetDateTime::now_utc(), site).unwrap()
 }
 
-/// PRJ-AC-33: a subject whose last night is the 12th from tonight, tonight
-/// counted, reads "12 nights left" in progress, and Home's Open work ranks its Project above one with
-/// no date, though name order puts it last.
+/// PRJ-AC-33: a subject whose last night is 12 nights from tonight reads
+/// "12 nights left" in progress, and Home's Open work ranks its Project above
+/// one with no date, though name order puts it last, naming the subject and
+/// its deadline.
 #[tokio::test]
 async fn a_near_deadline_counts_nights_left_and_ranks_first_on_home() {
     let temp = tempfile::tempdir().unwrap();
@@ -133,8 +134,7 @@ async fn a_near_deadline_counts_nights_left_and_ranks_first_on_home() {
     let rig = rig(&library).await;
     project(&library, "Alpha", ngc, rig).await;
     let zeta = project(&library, "Zeta", ngc, rig).await;
-    // Tonight and the last night both count.
-    let due = tonight(&site) + Duration::days(11);
+    let due = tonight(&site) + Duration::days(12);
     let zeta = finish_by(&library, &zeta, ngc, due).await;
 
     let progress = library.project_progress(zeta.id).await.unwrap();
@@ -152,6 +152,44 @@ async fn a_near_deadline_counts_nights_left_and_ranks_first_on_home() {
         .map(|project| (project.project.name.as_str(), project.nights_left))
         .collect();
     assert_eq!(open_work, [("Zeta", Some(12)), ("Alpha", None)]);
+    let row = home.projects[0].deadline.expect("Zeta's subject and deadline");
+    assert_eq!(row.subject_id, zeta.subjects[0].id);
+    assert_eq!(row.progress.deadline, SubjectDeadline::FinishBy { night: due });
+    assert_eq!((row.progress.state, row.progress.nights_left), (DeadlineState::Open, 12));
+    assert_eq!(home.projects[1].deadline, None, "no date");
+}
+
+/// PRJ-FR-23: an Open work row whose subject's season opens later keeps that
+/// subject and its deadline, though it has no nights left to sort by yet.
+#[tokio::test]
+async fn open_work_names_an_upcoming_season_without_ranking_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let site = default_site(&library).await;
+    let ngc = target(&library, "NGC 7000", 314.75, 44.3).await;
+    let rig = rig(&library).await;
+    let alpha = project(&library, "Alpha", ngc, rig).await;
+    let first = tonight(&site);
+    let season = SubjectDeadline::Season {
+        from: first + Duration::days(30),
+        to: first + Duration::days(60),
+    };
+    library
+        .catalog()
+        .set_subject_deadline(alpha.id, alpha.revision, ngc, Some(season))
+        .await
+        .unwrap();
+
+    let home = library.home_dashboard(&TonightQuery::default()).await.unwrap();
+    let [row] = home.projects.as_slice() else { panic!("{:?}", home.projects) };
+    assert_eq!(row.nights_left, None, "an upcoming season does not rank");
+    let deadline = row.deadline.expect("the subject and its season");
+    assert_eq!(deadline.subject_id, alpha.subjects[0].id);
+    assert_eq!(deadline.progress.deadline, season);
+    assert_eq!(
+        (deadline.progress.state, deadline.progress.opens_in),
+        (DeadlineState::Upcoming, 30)
+    );
 }
 
 /// PRJ-FR-23: of two goals Tonight grades alike, the one whose subject's
@@ -165,7 +203,7 @@ async fn tonight_ranks_a_near_deadline_above_no_date() {
     let rig = rig(&library).await;
     project(&library, "Alpha", ngc, rig).await;
     let zeta = project(&library, "Zeta", ngc, rig).await;
-    finish_by(&library, &zeta, ngc, FULL + Duration::days(11)).await;
+    finish_by(&library, &zeta, ngc, FULL + Duration::days(12)).await;
 
     let tonight = library.tonight(&TonightQuery { night: Some(FULL) }).await.unwrap();
     let goals: Vec<_> = tonight

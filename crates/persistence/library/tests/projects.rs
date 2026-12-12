@@ -20,10 +20,10 @@ use persistence_library::{Catalog, NewGroup, SessionQuery, SourceProbe, Suggeste
 use platevault_model::{
     Asset, AssociationKind, AssociationState, Availability, DeadlineRule, DuplicateRequest,
     Equipment, EvidenceItem, GoalInput, GoalSpec, GoalTemplate, GoalTemplateInput, GroupName,
-    GroupOrigin, LibraryError, Location, OpticsSignature, Project, ProjectCandidate, ProjectInput,
-    ProjectLifecycle, ProjectQuery, ProjectSummary, Provenance, Quality, QualityCriterion,
-    ReferenceKind, Revision, ScanFile, ScanObservation, ScanProgress, ScanState, Session,
-    SubjectDeadline, SubjectInput, TargetRecord,
+    GroupOrigin, LibraryError, Location, MeasurementMethod, OpticsSignature, Project,
+    ProjectCandidate, ProjectInput, ProjectLifecycle, ProjectQuery, ProjectSummary, Provenance,
+    Quality, QualityCriterion, ReferenceKind, Revision, ScanFile, ScanObservation, ScanProgress,
+    ScanState, Session, SubjectDeadline, SubjectInput, TargetRecord,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -646,7 +646,7 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
     let project = catalog.create_project(&hoo(&world)).await.unwrap();
     let ngc = world.ngc7000.candidate.id;
     let project =
-        catalog.apply_goal_template(project.id, 1, hoo_template, ngc, None, None).await.unwrap();
+        catalog.apply_goal_template(project.id, 1, hoo_template, 1, ngc, None, None).await.unwrap();
     assert_eq!(project.revision, 2);
     assert_eq!(
         integration_goals(&project),
@@ -682,7 +682,8 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
     let other =
         catalog.create_project(&ProjectInput { name: "Ha only".into(), ..hoo(&world) }).await;
     let other = other.unwrap();
-    let other = catalog.apply_goal_template(other.id, 1, saved.id, ngc, None, None).await.unwrap();
+    let other =
+        catalog.apply_goal_template(other.id, 1, saved.id, 1, ngc, None, None).await.unwrap();
     let changed = GoalTemplateInput {
         id: Some(saved.id),
         goals: vec![GoalSpec::Integration {
@@ -722,7 +723,8 @@ async fn hoo_template_copies_goals_editable_and_rig_independent() {
         templates,
         "templates are never filtered by rig"
     );
-    let unknown = catalog.apply_goal_template(project.id, 4, Uuid::new_v4(), ngc, None, None).await;
+    let unknown =
+        catalog.apply_goal_template(project.id, 4, Uuid::new_v4(), 1, ngc, None, None).await;
     assert_eq!(kind(&unknown.unwrap_err()), "not_found");
     world.catalog.close().await.unwrap();
 }
@@ -837,6 +839,7 @@ async fn panel_groups_take_their_own_goals() {
                 project.id,
                 revision,
                 hoo_template,
+                1,
                 ngc.candidate.id,
                 Some(group),
                 None,
@@ -851,6 +854,7 @@ async fn panel_groups_take_their_own_goals() {
             project.id,
             revision,
             hoo_template,
+            1,
             ngc.candidate.id,
             Some(panel),
             None,
@@ -956,6 +960,7 @@ async fn removed_subject_goals_stay_hidden_and_return_when_added_back() {
             project.id,
             desired.revision,
             hoo_template,
+            1,
             m81.candidate.id,
             None,
             None,
@@ -1048,7 +1053,7 @@ async fn project_write_changes_no_file_quality_or_membership() {
     let hoo_template = catalog.goal_templates().await.unwrap()[0].id;
     let ngc = world.ngc7000.candidate.id;
     let project =
-        catalog.apply_goal_template(project.id, 5, hoo_template, ngc, None, None).await.unwrap();
+        catalog.apply_goal_template(project.id, 5, hoo_template, 1, ngc, None, None).await.unwrap();
     assert_eq!(project.revision, 6, "each write adds exactly one revision");
     let template = GoalTemplateInput {
         id: None,
@@ -1070,7 +1075,7 @@ async fn project_write_changes_no_file_quality_or_membership() {
         catalog.set_project_rigs(project.id, 5, &[world.redcat.id]).await.unwrap_err(),
         catalog.set_project_goals(project.id, 5, &goals).await.unwrap_err(),
         catalog
-            .apply_goal_template(project.id, 5, hoo_template, ngc, None, None)
+            .apply_goal_template(project.id, 5, hoo_template, 1, ngc, None, None)
             .await
             .unwrap_err(),
     ] {
@@ -1228,13 +1233,13 @@ async fn applying_a_template_copies_its_deadline_rule() {
         quality_bars: Vec::new(),
     }];
     let night = date!(2026 - 12 - 01);
-    let by = GoalTemplateInput {
+    let by_input = GoalTemplateInput {
         id: None,
         name: "By December".into(),
         goals: goals.clone(),
         deadline: Some(DeadlineRule::FinishBy { night }),
     };
-    let by = catalog.save_goal_template(&by, None).await.unwrap();
+    let by = catalog.save_goal_template(&by_input, None).await.unwrap();
     assert_eq!(by.deadline, Some(DeadlineRule::FinishBy { night }));
     let season = GoalTemplateInput {
         id: None,
@@ -1245,11 +1250,14 @@ async fn applying_a_template_copies_its_deadline_rule() {
     let season = catalog.save_goal_template(&season, None).await.unwrap();
     assert!(catalog.goal_templates().await.unwrap().contains(&season), "it reads back");
 
-    let project = catalog.apply_goal_template(project.id, 1, by.id, ngc, None, None).await.unwrap();
+    let project = catalog
+        .apply_goal_template(project.id, 1, by.id, by.revision, ngc, None, None)
+        .await
+        .unwrap();
     assert_eq!(project.subjects[0].deadline, Some(SubjectDeadline::FinishBy { night }));
     let hoo_template = builtin(catalog, "HOO").await;
     let project =
-        catalog.apply_goal_template(project.id, 2, hoo_template, ngc, None, None).await.unwrap();
+        catalog.apply_goal_template(project.id, 2, hoo_template, 1, ngc, None, None).await.unwrap();
     assert_eq!(
         project.subjects[0].deadline,
         Some(SubjectDeadline::FinishBy { night }),
@@ -1257,13 +1265,37 @@ async fn applying_a_template_copies_its_deadline_rule() {
     );
     let window = SubjectDeadline::Season { from: date!(2026 - 07 - 01), to: date!(2026 - 10 - 15) };
     let project = catalog
-        .apply_goal_template(project.id, 3, season.id, ngc, None, Some(window))
+        .apply_goal_template(project.id, 3, season.id, season.revision, ngc, None, Some(window))
         .await
         .unwrap();
     assert_eq!(project.subjects[0].deadline, Some(window));
-    let project =
-        catalog.apply_goal_template(project.id, 4, season.id, ngc, None, None).await.unwrap();
+    let project = catalog
+        .apply_goal_template(project.id, 4, season.id, season.revision, ngc, None, None)
+        .await
+        .unwrap();
     assert_eq!(project.subjects[0].deadline, None, "visible all year: no season window");
+
+    // A rule changed after the caller read it is a conflict on the template
+    // and writes nothing, so a valid date is never cleared.
+    let project = catalog.apply_goal_template(project.id, 5, by.id, by.revision, ngc, None, None);
+    let project = project.await.unwrap();
+    let to_season =
+        GoalTemplateInput { id: Some(by.id), deadline: Some(DeadlineRule::Season), ..by_input };
+    let changed = catalog.save_goal_template(&to_season, Some(by.revision)).await.unwrap();
+    let stale = catalog
+        .apply_goal_template(project.id, project.revision, by.id, by.revision, ngc, None, None)
+        .await
+        .unwrap_err();
+    conflict_at(&stale, by.id, changed.revision);
+    assert_eq!(catalog.project(project.id).await.unwrap(), project, "nothing written");
+    assert_eq!(project.subjects[0].deadline, Some(SubjectDeadline::FinishBy { night }));
+
+    // Progress reads the deadlines from the snapshot it reads the revision
+    // from.
+    let method = MeasurementMethod::new("platevault.stars", 1);
+    let basis = catalog.project_progress_basis(project.id, &method).await.unwrap();
+    assert_eq!(basis.revision, project.revision);
+    assert_eq!(basis.subjects, project.subjects);
 }
 
 async fn builtin(catalog: &Catalog, name: &str) -> Uuid {

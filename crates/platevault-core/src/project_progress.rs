@@ -41,9 +41,10 @@ impl Library {
             Some(snapshot) => snapshot.goals,
             None => basis.goals,
         };
-        let project = self.catalog().project(id).await?;
         let tonight = deadline_night(self.catalog().default_site().await?.as_ref())?;
-        let deadlines = project
+        // The deadlines come from the basis's snapshot, so they match its
+        // revision.
+        let deadlines = basis
             .subjects
             .iter()
             .filter_map(|subject| {

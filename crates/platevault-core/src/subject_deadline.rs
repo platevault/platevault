@@ -55,7 +55,9 @@ impl Library {
     }
 
     /// As [`persistence_library::Catalog::apply_goal_template`], with the
-    /// season window a "Season" rule sets read first.
+    /// season window a "Season" rule sets read first, at the template
+    /// revision the catalog then checks: a rule changed in between is a
+    /// `Conflict` scoped to the template, never a cleared deadline.
     ///
     /// # Errors
     /// As both.
@@ -69,12 +71,23 @@ impl Library {
     ) -> Result<Project, LibraryError> {
         let template =
             self.catalog().goal_templates().await?.into_iter().find(|t| t.id == template_id);
+        // An unknown template reads revision 0; the catalog refuses it as
+        // NotFound before it compares revisions.
+        let template_revision = template.as_ref().map_or(0, |template| template.revision);
         let season = match template.and_then(|template| template.deadline) {
             Some(DeadlineRule::Season) => self.season_window(target_id).await?,
             _ => None,
         };
         self.catalog()
-            .apply_goal_template(id, expected, template_id, target_id, group_id, season)
+            .apply_goal_template(
+                id,
+                expected,
+                template_id,
+                template_revision,
+                target_id,
+                group_id,
+                season,
+            )
             .await
     }
 }

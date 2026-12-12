@@ -68,8 +68,10 @@ pub enum DeadlineState {
 pub struct DeadlineProgress {
     pub deadline: SubjectDeadline,
     pub state: DeadlineState,
-    /// Nights left to image in it, tonight and the last night included; an
-    /// upcoming season counts all its nights; 0 once passed.
+    /// Nights from tonight to its last night: 12 when the last night is 12
+    /// nights away, 0 on the last night itself, which is still open. An
+    /// upcoming season counts from its first night to its last; 0 once
+    /// passed.
     pub nights_left: u32,
     /// Nights until an upcoming season opens; 0 otherwise.
     pub opens_in: u32,
@@ -107,9 +109,9 @@ impl SubjectDeadline {
         let (state, nights_left, opens_in) = match self {
             _ if tonight > last => (DeadlineState::Passed, 0, 0),
             Self::Season { from, .. } if tonight < *from => {
-                (DeadlineState::Upcoming, nights(*from, last) + 1, nights(tonight, *from))
+                (DeadlineState::Upcoming, nights(*from, last), nights(tonight, *from))
             }
-            _ => (DeadlineState::Open, nights(tonight, last) + 1, 0),
+            _ => (DeadlineState::Open, nights(tonight, last), 0),
         };
         DeadlineProgress { deadline: *self, state, nights_left, opens_in }
     }
@@ -132,10 +134,18 @@ mod tests {
 
     #[test]
     fn a_finish_by_twelve_nights_away_has_twelve_nights_left_and_ranks() {
-        let deadline = SubjectDeadline::FinishBy { night: date!(2026 - 10 - 12) };
+        let deadline = SubjectDeadline::FinishBy { night: date!(2026 - 10 - 13) };
         let progress = deadline.progress(date!(2026 - 10 - 01));
         assert_eq!((progress.state, progress.nights_left), (DeadlineState::Open, 12));
         assert_eq!(progress.urgency(), Some(12));
+    }
+
+    #[test]
+    fn the_due_night_is_still_open_with_no_nights_left_and_ranks_first() {
+        let night = date!(2026 - 10 - 13);
+        let progress = SubjectDeadline::FinishBy { night }.progress(night);
+        assert_eq!((progress.state, progress.nights_left), (DeadlineState::Open, 0));
+        assert_eq!(progress.urgency(), Some(0));
     }
 
     #[test]
@@ -151,7 +161,7 @@ mod tests {
                 .progress(tonight);
         assert_eq!(
             (season.state, season.nights_left, season.opens_in, season.urgency()),
-            (DeadlineState::Upcoming, 10, 10, None)
+            (DeadlineState::Upcoming, 9, 10, None)
         );
     }
 

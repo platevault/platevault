@@ -4620,8 +4620,10 @@ export type DeadlineProgress_Deserialize = {
 	deadline: SubjectDeadline_Deserialize,
 	state: DeadlineState,
 	/**
-	 *  Nights left to image in it, tonight and the last night included; an
-	 *  upcoming season counts all its nights; 0 once passed.
+	 *  Nights from tonight to its last night: 12 when the last night is 12
+	 *  nights away, 0 on the last night itself, which is still open. An
+	 *  upcoming season counts from its first night to its last; 0 once
+	 *  passed.
 	 */
 	nightsLeft: number,
 	/**  Nights until an upcoming season opens; 0 otherwise. */
@@ -4633,8 +4635,10 @@ export type DeadlineProgress_Serialize = {
 	deadline: SubjectDeadline_Serialize,
 	state: DeadlineState,
 	/**
-	 *  Nights left to image in it, tonight and the last night included; an
-	 *  upcoming season counts all its nights; 0 once passed.
+	 *  Nights from tonight to its last night: 12 when the last night is 12
+	 *  nights away, 0 on the last night itself, which is still open. An
+	 *  upcoming season counts from its first night to its last; 0 once
+	 *  passed.
 	 */
 	nightsLeft: number,
 	/**  Nights until an upcoming season opens; 0 otherwise. */
@@ -5706,7 +5710,7 @@ export type HomeDashboard_Deserialize = {
 	 *  2. Open work: the open Projects, those with a subject's deadline open
 	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
 	 */
-	projects: HomeProject[],
+	projects: HomeProject_Deserialize[],
 	/**  3. New sessions needing work. */
 	newSessions: NewSessions,
 	/**  4. Tonight at the default site (PLAN-FR-11). */
@@ -5734,7 +5738,7 @@ export type HomeDashboard_Serialize = {
 	 *  2. Open work: the open Projects, those with a subject's deadline open
 	 *     first by the fewest nights left, then by name (PRJ-FR-23, PRJ-FR-32).
 	 */
-	projects: HomeProject[],
+	projects: HomeProject_Serialize[],
 	/**  3. New sessions needing work. */
 	newSessions: NewSessions,
 	/**  4. Tonight at the default site (PLAN-FR-11). */
@@ -5757,7 +5761,10 @@ export type HomePlanningUnavailable =
 "no_criteria";
 
 /**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
-export type HomeProject = {
+export type HomeProject = HomeProject_Serialize | HomeProject_Deserialize;
+
+/**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
+export type HomeProject_Deserialize = {
 	project: ProjectSummary,
 	/**
 	 *  "in project" and "captured" of each integration and frame-count goal,
@@ -5768,10 +5775,40 @@ export type HomeProject = {
 	pendingChanges: number,
 	next: NextAction,
 	/**
-	 *  The fewest nights left of a subject's open deadline (PRJ-FR-23);
-	 *  absent when no subject has one open.
+	 *  The fewest nights left of a subject's open deadline, which Open work
+	 *  sorts by (PRJ-FR-23); absent when no subject has one open.
 	 */
 	nightsLeft: number | null,
+	/**
+	 *  The subject whose deadline the row shows and its progress: the open
+	 *  one with the fewest nights left, else the season that opens soonest,
+	 *  else the deadline passed last; absent when no subject has one.
+	 */
+	deadline: SubjectDeadlineProgress_Deserialize | null,
+};
+
+/**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
+export type HomeProject_Serialize = {
+	project: ProjectSummary,
+	/**
+	 *  "in project" and "captured" of each integration and frame-count goal,
+	 *  in goal order.
+	 */
+	goals: GoalProgress[],
+	/**  How many changes wait for the next Apply. */
+	pendingChanges: number,
+	next: NextAction,
+	/**
+	 *  The fewest nights left of a subject's open deadline, which Open work
+	 *  sorts by (PRJ-FR-23); absent when no subject has one open.
+	 */
+	nightsLeft: number | null,
+	/**
+	 *  The subject whose deadline the row shows and its progress: the open
+	 *  one with the fewest nights left, else the season that opens soonest,
+	 *  else the deadline passed last; absent when no subject has one.
+	 */
+	deadline: SubjectDeadlineProgress_Serialize | null,
 };
 
 /**  A Sessions row with its one-click actions. */
