@@ -300,11 +300,16 @@ async fn a_linked_processing_folder_is_refused_and_nothing_below_it_moves() {
     link_folder(&elsewhere, &world.folder().join("Processing"));
     let trash = ScopedTrash::new(&world.temp.path().join("bin"));
     // Wrap up runs Clean up before Trash; nothing is selected.
-    let clean = world.library.clean_up_review(world.project).await.unwrap();
+    let clean = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: clean.desired_revision,
         generation: clean.generation,
+        digest: clean.digest.clone(),
         selected: Vec::new(),
     };
     world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();

@@ -257,6 +257,7 @@ fn clean_up_nothing(shell: &Shell, project: Uuid) -> (Value, Value) {
                 "projectId": project,
                 "desiredRevision": review["desiredRevision"],
                 "generation": review["generation"],
+                "digest": review["digest"],
                 "selected": [],
             } }),
         )
@@ -788,6 +789,7 @@ fn clean_up_family_reviews_and_records_the_step() {
             "projectId": unknown,
             "desiredRevision": 1,
             "generation": null,
+            "digest": "",
             "selected": [unix_path("View/Lights/frame.fits")],
         } }),
         NOT_FOUND,

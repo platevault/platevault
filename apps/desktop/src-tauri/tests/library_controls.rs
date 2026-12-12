@@ -459,11 +459,12 @@ fn set_details_keeps_a_results_kind_and_channel() {
 /// Clean up proceeds with nothing selected, as its review offers it.
 async fn clean_up_nothing(world: &World, trash: &Arc<ScopedTrash>) {
     let library = &world.library;
-    let review = library.clean_up_review(world.project).await.unwrap();
+    let review = library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: Vec::new(),
     };
     library.clean_up(&request, trash.dyn_trash()).await.unwrap();

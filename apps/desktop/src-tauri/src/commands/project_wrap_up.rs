@@ -228,7 +228,9 @@ pub async fn project_closed_snapshot(
 
 /// Clean up as it opens (STO-FR-01): every entry still in the installed
 /// View, Copies ticked and Symlinks unticked, and every file
-/// `View (previous)/` still holds, unticked. Read-only; it hashes nothing.
+/// `View (previous)/` still holds, unticked. Each row names its evidence
+/// and whether the OS Trash can take it, and each folder its Trash support
+/// with movable and blocked counts. Read-only; it hashes no file.
 ///
 /// # Errors
 /// `InvalidInput` for a Project that is not open; `NotFound` for an unknown
@@ -237,20 +239,21 @@ pub async fn project_closed_snapshot(
 #[specta::specta]
 pub async fn project_clean_up_review(
     library: State<'_, Arc<Library>>,
+    trash: State<'_, WrapUpTrash>,
     project_id: Uuid,
 ) -> Reply<CleanUpReview> {
-    library.clean_up_review(project_id).await.map_err(fail(Some(project_id)))
+    library.clean_up_review(project_id, trash.get()).await.map_err(fail(Some(project_id)))
 }
 
 /// Clean up the rows the user confirmed (STO-FR-04/05), echoing the
-/// review's revisions: a placed link is deleted, a copy or leftover goes to
+/// review's revisions and digest: a placed link is deleted, a copy or leftover goes to
 /// the OS Trash, each once it re-verifies, and anything else stays, named.
 /// Records the step: Finished, or Skipped when nothing was selected though
 /// something was offered.
 ///
 /// # Errors
-/// `Conflict` when the Project or its View moved since the review;
-/// `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
+/// `Conflict` when the Project, its View or the review moved since the
+/// user saw it; `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
 /// open or out of order; `NotFound` for an unknown Project.
 #[tauri::command]
 #[specta::specta]

@@ -42,6 +42,92 @@ impl ScopedTrash {
     }
 }
 
+/// An OS Trash for reviews only: every location keeps what it takes, and
+/// it moves nothing.
+pub fn review_trash() -> Arc<dyn OsTrash> {
+    struct Review;
+    impl OsTrash for Review {
+        fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+            TrashSupport::Supported
+        }
+
+        fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+            Err(format!("a review moves nothing: {}", entry.display()))
+        }
+    }
+    Arc::new(Review)
+}
+
+/// An OS Trash with no safe Trash anywhere below `folder`: it reports every
+/// entry there as deleting immediately, and counts each move it is asked for.
+pub struct NoTrashBelow {
+    pub folder: PathBuf,
+    pub asked: AtomicUsize,
+}
+
+impl NoTrashBelow {
+    pub fn new(folder: &Path) -> Arc<Self> {
+        Arc::new(Self { folder: folder.to_path_buf(), asked: AtomicUsize::new(0) })
+    }
+
+    pub fn dyn_trash(self: &Arc<Self>) -> Arc<dyn OsTrash> {
+        Arc::clone(self) as Arc<dyn OsTrash>
+    }
+}
+
+impl OsTrash for NoTrashBelow {
+    fn support(&self, entry: &Path, _size_bytes: u64) -> TrashSupport {
+        if entry.starts_with(&self.folder) {
+            TrashSupport::Unsupported {
+                reason: TrashUnsupported::DeletesImmediately,
+                detail: "Scratch has no Trash".into(),
+            }
+        } else {
+            TrashSupport::Supported
+        }
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Err(format!("no Trash: {}", entry.display()))
+    }
+}
+
+/// An OS Trash that has no safe Trash for its first `unsupported` support
+/// checks, then takes everything into `bin`, as if the Trash came back.
+pub struct TrashReturns {
+    pub bin: Arc<ScopedTrash>,
+    pub unsupported: AtomicUsize,
+}
+
+impl TrashReturns {
+    pub fn new(bin: &Path, unsupported: usize) -> Arc<Self> {
+        Arc::new(Self { bin: ScopedTrash::new(bin), unsupported: AtomicUsize::new(unsupported) })
+    }
+
+    pub fn dyn_trash(self: &Arc<Self>) -> Arc<dyn OsTrash> {
+        Arc::clone(self) as Arc<dyn OsTrash>
+    }
+}
+
+impl OsTrash for TrashReturns {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        let left = self.unsupported.load(Ordering::SeqCst);
+        if left == 0 {
+            return TrashSupport::Supported;
+        }
+        self.unsupported.store(left - 1, Ordering::SeqCst);
+        TrashSupport::Unsupported {
+            reason: TrashUnsupported::DeletesImmediately,
+            detail: "Scratch has no Trash".into(),
+        }
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        self.bin.move_to_trash(entry)
+    }
+}
+
 impl OsTrash for ScopedTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported

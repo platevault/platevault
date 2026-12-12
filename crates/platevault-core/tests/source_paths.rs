@@ -94,11 +94,16 @@ fn bin(world: &World) -> Arc<ScopedTrash> {
 
 /// Proceed through Clean up with nothing ticked.
 async fn skip_clean_up(world: &World, trash: &Arc<ScopedTrash>) {
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: Vec::new(),
     };
     world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
@@ -266,7 +271,11 @@ async fn clean_up_keeps_a_copy_whose_original_is_reached_through_a_link() {
     world.apply().await;
     let moved = swap_night_for_link(&world);
     let trash = bin(&world);
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let ha: Vec<NativePath> = review
         .entries
         .iter()
@@ -281,6 +290,7 @@ async fn clean_up_keeps_a_copy_whose_original_is_reached_through_a_link() {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: ha.clone(),
     };
     let report = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();

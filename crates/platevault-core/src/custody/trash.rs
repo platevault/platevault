@@ -96,13 +96,8 @@ pub(crate) fn retire(
         Ok(path) => path,
         Err(reason) => return Retirement::Blocked(reason),
     };
-    if let TrashSupport::Unsupported { reason, detail } =
-        trash.support(&path, source.fingerprint.size_bytes)
-    {
-        return Retirement::Unsupported(ItemReason::new(
-            ReasonCode::TrashUnsupported,
-            format!("{detail} ({reason:?}); {} stays in place", path.display()),
-        ));
+    if let Some(reason) = refusal(&trash.support(&path, source.fingerprint.size_bytes), &path) {
+        return Retirement::Unsupported(reason);
     }
     if let Err(reason) = before_move() {
         return Retirement::Blocked(reason);
@@ -143,6 +138,18 @@ pub(crate) fn retire(
 
 fn unsupported(reason: TrashUnsupported, detail: impl Into<String>) -> TrashSupport {
     TrashSupport::Unsupported { reason, detail: detail.into() }
+}
+
+/// Why the entry at `path` stays when its location's Trash `support` can't
+/// take it; `None` when it can.
+pub(crate) fn refusal(support: &TrashSupport, path: &Path) -> Option<ItemReason> {
+    match support {
+        TrashSupport::Supported => None,
+        TrashSupport::Unsupported { reason, detail } => Some(ItemReason::new(
+            ReasonCode::TrashUnsupported,
+            format!("{detail} ({reason:?}); {} stays in place", path.display()),
+        )),
+    }
 }
 
 // ── macOS ─────────────────────────────────────────────────────────────────────

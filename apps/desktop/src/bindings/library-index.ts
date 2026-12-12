@@ -849,7 +849,9 @@ export const commands = {
 	/**
 	 *  Clean up as it opens (STO-FR-01): every entry still in the installed
 	 *  View, Copies ticked and Symlinks unticked, and every file
-	 *  `View (previous)/` still holds, unticked. Read-only; it hashes nothing.
+	 *  `View (previous)/` still holds, unticked. Each row names its evidence
+	 *  and whether the OS Trash can take it, and each folder its Trash support
+	 *  with movable and blocked counts. Read-only; it hashes no file.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for a Project that is not open; `NotFound` for an unknown
@@ -858,14 +860,14 @@ export const commands = {
 	projectCleanUpReview: (projectId: string) => typedError<CleanUpReview, ErrorResponse>(__TAURI_INVOKE("project_clean_up_review", { projectId })),
 	/**
 	 *  Clean up the rows the user confirmed (STO-FR-04/05), echoing the
-	 *  review's revisions: a placed link is deleted, a copy or leftover goes to
+	 *  review's revisions and digest: a placed link is deleted, a copy or leftover goes to
 	 *  the OS Trash, each once it re-verifies, and anything else stays, named.
 	 *  Records the step: Finished, or Skipped when nothing was selected though
 	 *  something was offered.
 	 * 
 	 *  # Errors
-	 *  `Conflict` when the Project or its View moved since the review;
-	 *  `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
+	 *  `Conflict` when the Project, its View or the review moved since the
+	 *  user saw it; `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
 	 *  open or out of order; `NotFound` for an unknown Project.
 	 */
 	projectCleanUp: (request: CleanUpRequest) => typedError<CleanUpReport, ErrorResponse>(__TAURI_INVOKE("project_clean_up", { request })),
@@ -4054,6 +4056,24 @@ export type Classification = {
 	master: MasterEvidence | null,
 };
 
+/**
+ *  What reviewed Clean up does with one row, decided before anything moves
+ *  (STO-FR-04/05). Execution still checks each row again.
+ */
+export type CleanUpAction = 
+/**
+ *  A link `PlateVault` placed: deleted after its no-follow check, never
+ *  sent to the Trash.
+ */
+{ action: "delete" } | 
+/**  Moved to the OS Trash. */
+{ action: "trash" } | 
+/**
+ *  Its location has no safe OS Trash, so it stays; Keep files or Reveal
+ *  location instead (STO-FR-05). There is no permanent-delete fallback.
+ */
+{ action: "blocked"; reason: ItemReason };
+
 /**  One Clean up row (STO-FR-01/02). */
 export type CleanUpEntry = {
 	/**  Relative to the Project folder: below `View/` or `View (previous)/`. */
@@ -4064,9 +4084,11 @@ export type CleanUpEntry = {
 	/**  Other open Projects that reference the entry's original, by name. */
 	otherProjects: CleanUpReference[],
 	retainedOriginal: RetainedOriginal,
+	evidence: CleanUpEvidence,
+	action: CleanUpAction,
 	/**
-	 *  Copies are ticked, unless another Project references them; Symlinks
-	 *  and leftovers are not.
+	 *  Copies are ticked, unless another Project references them or the OS
+	 *  Trash can't take them; Symlinks and leftovers are not.
 	 */
 	preselected: boolean,
 };
@@ -4077,6 +4099,36 @@ export type CleanUpEntryKind =
 { kind: "placed"; seq: number; placement: EntryPlacement } | 
 /**  A file `View (previous)/` still holds. */
 { kind: "leftover"; reason: PreviousItemReason };
+
+/**
+ *  What review recorded for a row and execution re-verifies before it
+ *  moves (STO-FR-04, D19).
+ */
+export type CleanUpEvidence = {
+	/**  The no-follow identity on record; `None` when none was recorded. */
+	identity: FileIdentity | null,
+	/**
+	 *  The SHA-256 a file must still hold: a copy's placed (or patched)
+	 *  bytes. `None` for a link, or when no digest is on record.
+	 */
+	sha256: string | null,
+	/**  A link's recorded target path, read without following it. */
+	linkTarget: NativePathWire | null,
+};
+
+/**
+ *  Trash support for one folder Clean up offers rows from (`View/` or
+ *  `View (previous)/`), with how many of its rows can go and how many stay.
+ */
+export type CleanUpLocation = {
+	/**  Relative to the Project folder. */
+	folder: NativePathWire,
+	support: TrashSupport,
+	/**  Rows Clean up can delete or move to the OS Trash. */
+	movable: number,
+	/**  Rows refused because the OS Trash can't take them. */
+	blocked: number,
+};
 
 export type CleanUpOutcome = 
 /**  A link `PlateVault` placed, deleted after its no-follow check. */
@@ -4109,6 +4161,8 @@ export type CleanUpRequest = {
 	projectId: string,
 	desiredRevision: number,
 	generation: number | null,
+	/**  The reviewed [`CleanUpReview::digest`]. */
+	digest: string,
 	selected: NativePathWire[],
 };
 
@@ -4126,6 +4180,13 @@ export type CleanUpReview = {
 	desiredRevision: number,
 	/**  The installed View's generation, if there is one. */
 	generation: number | null,
+	/**
+	 *  SHA-256 of this review; Clean up refuses a request that no longer
+	 *  matches it.
+	 */
+	digest: string,
+	/**  One per folder that has rows, in row order. */
+	locations: CleanUpLocation[],
 	entries: CleanUpEntry[],
 };
 
@@ -11199,6 +11260,20 @@ export type TrashReview = {
 	 */
 	protectedMasters: NativePathWire[],
 };
+
+/**  Whether the OS Trash keeps an entry restorable, decided per location. */
+export type TrashSupport = { support: "supported" } | { support: "unsupported"; reason: TrashUnsupported; detail: string };
+
+/**  Why an entry's volume cannot take it to the OS Trash. */
+export type TrashUnsupported = 
+/**  The OS would delete the entry immediately instead of keeping it restorable. */
+"deletes_immediately" | 
+/**  The volume has no Trash this platform can use. */
+"no_trash" | 
+/**  The volume is read-only. */
+"read_only" | 
+/**  The volume's Trash behaviour could not be established. */
+"unqualified";
 
 /**  A Trashed frame as the Sessions "Trashed" filter lists it. */
 export type TrashedAsset = TrashedAsset_Serialize | TrashedAsset_Deserialize;
