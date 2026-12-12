@@ -7668,6 +7668,21 @@
       }
     }
   ],
+  "wrapup_moved_to_trash": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} file moved to the Trash",
+        "countPlural=*": "{count} files moved to the Trash"
+      }
+    }
+  ],
   "wrapup_cleanup_done": "Cleaned up: {deleted} links deleted, {trashed} files moved to the Trash, {kept} kept",
   "wrapup_trash_done": "Moved {moved} files to the Trash · {refused} stayed",
   "wrapup_protected_masters": [

@@ -8198,6 +8198,23 @@
       }
     }
   ],
+  "wrapup_moved_to_trash": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} arquivos movidos para a Lixeira",
+        "count=*, countPlural=one": "{count} arquivo movido para a Lixeira",
+        "count=*, countPlural=*": "{count} arquivos movidos para a Lixeira"
+      }
+    }
+  ],
   "wrapup_cleanup_done": "Limpeza feita: {deleted} links apagados, {trashed} arquivos movidos para a Lixeira, {kept} mantidos",
   "wrapup_trash_done": "{moved} arquivos movidos para a Lixeira · {refused} ficaram",
   "wrapup_protected_masters": [
