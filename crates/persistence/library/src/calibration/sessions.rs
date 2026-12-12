@@ -1681,17 +1681,20 @@ async fn require_usable_master(
     Err(LibraryError::InvalidInput(format!("the library copy of {} {problem}", input_label(input))))
 }
 
-/// Whether the cautions the user reviewed are the input's cautions now. A
-/// ranking tie belongs to the list, not the input: one input matched alone
-/// never ties, so it is left out on both sides.
+/// Whether the cautions the user reviewed are the input's cautions now, in
+/// full: any caution added, removed or changed, a ranking tie included, is a
+/// difference. Order is not.
 fn same_cautions(reviewed: &[MatchCaution], now: &[MatchCaution]) -> bool {
-    let own = |c: &&MatchCaution| !matches!(c, MatchCaution::RankingTie);
-    reviewed.iter().filter(own).eq(now.iter().filter(own))
+    let mut left: Vec<&MatchCaution> = now.iter().collect();
+    reviewed.len() == now.len()
+        && reviewed.iter().all(|caution| {
+            left.iter().position(|other| *other == caution).map(|at| left.swap_remove(at)).is_some()
+        })
 }
 
-/// The offer a reassignment writes: `input` evaluated against the session,
-/// refused when a hard check fails or its master's copy is missing or
-/// drifted.
+/// The offer a reassignment writes: `input` as the session's ranking offers
+/// it among every input of its kind, so its cautions include a tie; refused
+/// when a hard check fails or its master's copy is missing or drifted.
 async fn reassigned<R: CalibrationRules + ?Sized>(
     conn: &mut SqliteConnection,
     rules: &R,
@@ -1727,9 +1730,8 @@ async fn reassigned<R: CalibrationRules + ?Sized>(
     let light = session_light(conn, session_id, &facts.cameras).await?.ok_or_else(|| {
         LibraryError::InvalidInput(format!("session {session_id} is not a light session"))
     })?;
-    let offered =
-        rules.match_session(kind, &light, std::slice::from_ref(candidate), &facts.settings);
-    offered.offers.into_iter().next().ok_or_else(|| {
+    let offered = rules.match_session(kind, &light, &facts.inputs, &facts.settings);
+    offered.offers.into_iter().find(|offer| offer.target.input == input).ok_or_else(|| {
         LibraryError::InvalidInput(format!(
             "{} fails a hard {} check for session {session_id}",
             input_label(&input),
