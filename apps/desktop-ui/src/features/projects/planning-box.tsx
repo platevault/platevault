@@ -17,7 +17,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { MapPin, SlidersHorizontal, Telescope } from "lucide-react"
+import { SlidersHorizontal, Telescope } from "lucide-react"
 import { useEffect, useState } from "react"
 import { failureOf, type GoalGap, library, type NoWindowReason, type ObservingWindow_Serialize, type PlanningUnknownReason, type SubjectPlanning_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
@@ -26,7 +26,7 @@ import { ActionButton } from "@/components/app/actions"
 import { BoxTable, Box } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, EmptyState, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, EmptyState, Notice, TableSkeleton } from "@/components/app/feedback"
 import { SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
@@ -148,7 +148,8 @@ function Unavailable({ reason, hasSites }: { reason: PlanningUnknownReason; hasS
   const client = useQueryClient()
   const criteria = useQuery(homeCriteriaQuery())
   const [editing, setEditing] = useState(false)
-  if (reason !== "no_criteria") return <EmptyState icon={MapPin} title={hasSites ? m.project_planning_pick_site() : m.home_no_site_yet()} action={null} />
+  // One line, not the dashed empty state: the Planning box sits above every tab, so a missing site must not push the tabs down.
+  if (reason !== "no_criteria") return <Notice tone="info" title={hasSites ? m.project_planning_pick_site() : m.home_no_site_yet()} />
   const label = m.home_set_criteria()
   const setCriteria: Action = {
     id: "planning-set-criteria",
