@@ -7,13 +7,15 @@
  * the choice, and the preview reads again.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ExpectedSession, library } from "@/api/ipc"
+import { type ComponentType, useRef, useState } from "react"
+import { type ExpectedSession, type LibraryFailure, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { toast } from "@/components/app/feedback"
+import { failureMessage } from "@/components/app/run-result"
 import { homeWrite } from "./queries"
 import { readError } from "./parts"
 
@@ -61,6 +63,90 @@ export function AddToProjectDialog({ session, sessionName, open, onOpenChange }:
           ]}
         />
       ) : null}
+    </FormDialog>
+  )
+}
+
+/** The New Project sheet, passed in by the route: features do not import each other (I6). */
+export type NewProjectSheet = ComponentType<{ open: boolean; onOpenChange: (open: boolean) => void; onCreated: (id: string, revision: number, name: string) => void }>
+
+const NEW_PROJECT = "\u0000new"
+const PROJECT_GONE: LibraryFailure = {
+  source: "library",
+  command: "projectAddSessions",
+  error: { code: "not_found", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null },
+}
+
+/**
+ * Add to Project for the selected sessions (VSEL-AC-16): the user picks an
+ * open Project or New Project…; the sessions are added only once that
+ * Project exists, in one `project_add_sessions` call at its revision.
+ * Cancelling at either step adds nothing.
+ */
+export function AddSessionsToProjectDialog({ sessionIds, newProject: NewProject, onClose }: { sessionIds: string[]; newProject: NewProjectSheet; onClose: () => void }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const projects = useQuery(openProjectsQuery())
+  const openProjects = (projects.data ?? []).filter((p) => p.lifecycle === "open")
+  const { values, set } = useDialogForm(true, () => ({ projectId: "", projectName: "" }))
+  const [creating, setCreating] = useState(false)
+  // Confirming New Project… closes this dialog as a step, not as a cancel: the sheet takes over.
+  const handingOver = useRef(false)
+  const projectId = values.projectId || openProjects[0]?.id || NEW_PROJECT
+  const isNew = projectId === NEW_PROJECT
+  const addTo = async (id: string, revision: number, name: string) => {
+    const result = await homeWrite(client, () => library.projectAddSessions(id, revision, sessionIds.map((sessionId) => ({ sessionId, expected: null })), null))
+    if (result.ok) toast({ message: m.sessions_added_to_project({ count: sessionIds.length, project: name }) })
+    return result
+  }
+  const label = isNew ? m.newproject_title() : m.sessions_add_count({ count: sessionIds.length })
+  const project = openProjects.find((p) => p.id === projectId)
+  // The chosen Project left the list (it closed). It stays shown but cannot be added to, so the choice is made again.
+  const gone = !isNew && !project && values.projectId !== "" ? [{ value: values.projectId, label: values.projectName, disabled: true }] : []
+  if (creating)
+    return (
+      <NewProject
+        open
+        onOpenChange={(open) => !open && onClose()}
+        onCreated={(id, revision, name) => {
+          void addTo(id, revision, name).then((result) => {
+            if (!result.ok) toast({ message: failureMessage(m, result.failure) })
+          })
+        }}
+      />
+    )
+  return (
+    <FormDialog
+      open
+      onOpenChange={(open) => !open && !handingOver.current && onClose()}
+      title={m.session_add_to_project()}
+      confirm={{
+        id: "add-sessions",
+        label,
+        kind: "primary",
+        opensDialog: isNew,
+        unavailable: projects.isError
+          ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
+          : projects.isPending
+            ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
+            : undefined,
+        run: async () => {
+          if (isNew) {
+            handingOver.current = true
+            setCreating(true)
+            return { ok: true as const, data: undefined }
+          }
+          // The chosen Project left the list (it closed): refuse, so the dialog stays open and the user chooses again.
+          return project ? addTo(project.id, project.revision, project.name) : { ok: false as const, failure: PROJECT_GONE }
+        },
+      }}
+    >
+      <SelectField
+        label={m.nav_projects()}
+        value={projectId}
+        options={[...openProjects.map((p) => ({ value: p.id, label: p.name })), ...gone, { value: NEW_PROJECT, label: m.newproject_title() }]}
+        onChange={(next) => set({ projectId: next, projectName: openProjects.find((p) => p.id === next)?.name ?? "" })}
+      />
     </FormDialog>
   )
 }

@@ -33,10 +33,10 @@ const rig = (id: string, name: string): Equipment => ({
 const RIGS = [rig("rig-esprit", "Esprit 100"), rig("rig-redcat", "RedCat 51")]
 
 /** The dialog at `/`, with `/settings/equipment` registered only when `withEquipmentSettings`. */
-function renderDialog({ withEquipmentSettings = false } = {}) {
+function renderDialog({ withEquipmentSettings = false, onCreated }: { withEquipmentSettings?: boolean; onCreated?: (id: string, revision: number, name: string) => void } = {}) {
   const root = createRootRoute()
   const routes = [
-    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={() => undefined} /> }),
+    createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={() => undefined} onCreated={onCreated} /> }),
     createRoute({ getParentRoute: () => root, path: "/projects/$projectId", component: () => <h1>project page</h1> }),
     ...(withEquipmentSettings ? [createRoute({ getParentRoute: () => root, path: "/settings/equipment", component: () => <h1>equipment</h1> })] : []),
   ]
@@ -82,7 +82,7 @@ const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retr
 const ONLINE: LookupSettingsRecord = { settings: { online: true, provider: "sesame" }, revision: 0 }
 
 /** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), the `lookup` setting, and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord } = {}) {
+function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE, createFails = false }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord; createFails?: boolean } = {}) {
   const created: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_equipment") return rigs()
@@ -91,7 +91,8 @@ function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplat
     if (command === "lookup_provider_get") return lookup
     if (command === "project_create") {
       created.push(args)
-      return { id: "p-new" }
+      if (createFails) throw UNSAVED
+      return { id: "p-new", name: "Cygnus HOO", revision: 4 }
     }
     return null
   })
@@ -132,6 +133,30 @@ const createdGoals = async (created: unknown[]) => {
 }
 
 describe("New Project", () => {
+  it("hands the created Project's id, revision and name to onCreated and stays where it is", async () => {
+    const created = host()
+    const handed: unknown[] = []
+    const { user, router } = renderDialog({ onCreated: (...args) => handed.push(args) })
+    await readySheet(user)
+    await user.click(createButton())
+    await waitFor(() => expect(handed).toEqual([["p-new", 4, "Cygnus HOO"]]))
+    expect(created).toHaveLength(1)
+    expect(router.state.location.pathname).toBe("/")
+  })
+
+  it("a failed create leaves the sheet open and hands nothing to onCreated", async () => {
+    const created = host(undefined, undefined, { createFails: true })
+    const handed: unknown[] = []
+    const { user, router } = renderDialog({ onCreated: (...args) => handed.push(args) })
+    await readySheet(user)
+    await user.click(createButton())
+    await waitFor(() => expect(created).toHaveLength(1))
+    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: new RegExp(m.newproject_field_name()) })).toBeInTheDocument()
+    expect(handed).toEqual([])
+    expect(router.state.location.pathname).toBe("/")
+  })
+
   it("creates the Project with its picked subject and rigs", async () => {
     const created = host()
     const { user, router } = renderDialog()
