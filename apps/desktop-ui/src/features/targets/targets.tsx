@@ -184,7 +184,14 @@ export function TargetsPage() {
       ? undefined
       : async (): Promise<ActionResult<string>> => {
           const saved = await library.targetsSearchResultAction(asResult(row))
-          return saved.ok ? { ok: true, data: saved.data.target.candidate.id } : saved
+          if (!saved.ok) return saved
+          const id = saved.data.target.candidate.id
+          // The save action also stars the row; planning must leave Favourite as the user had it.
+          if (saved.data.action === "added") {
+            const unstarred = await library.targetsSetFavourite(id, false)
+            if (!unstarred.ok) return unstarred
+          }
+          return { ok: true, data: id }
         }
     const plan = planAction(m, client, row.target.id, data?.basis?.night ?? null, planRecord, saveFirst)
     return [...open, fav, plan]

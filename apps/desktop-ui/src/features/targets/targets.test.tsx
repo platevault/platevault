@@ -1204,22 +1204,36 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
   )
 
   it(
-    "saves an unsaved catalogue row before planning it, sending the saved id to the plan write",
+    "saves an unsaved catalogue row without starring it, plans it, and lists it in Planned",
     async () => {
       const user = userEvent.setup()
       const events: string[] = []
+      const written: string[] = []
+      let starred = false
       const lib = host({
         planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
-        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        planning_plan: () => ({ night: NIGHT, targets: [...written], revision: 3 + written.length, updatedAt: null }),
         targets_search_result_action: (args) => {
           events.push("save")
+          starred = true
           const result = args.result as { target: typeof M33 }
           return { action: "added", target: { candidate: { ...result.target, id: "t-m33-saved" }, decisionRevision: 1 } }
         },
-        planning_set_planned: () => {
-          events.push("plan")
-          return { night: NIGHT, targets: ["t-m33-saved"], revision: 4, updatedAt: null }
+        targets_set_favourite: (args) => {
+          events.push(`favourite:${String(args.favourite)}`)
+          starred = args.favourite as boolean
+          return starred
         },
+        planning_set_planned: (args) => {
+          events.push("plan")
+          written.push(args.targetId as string)
+          return { night: NIGHT, targets: [...written], revision: 4, updatedAt: null }
+        },
+        planning_review_plan_calendar_export: () =>
+          planReview(
+            written.map((targetId) => ({ targetId, designation: "M 33" })),
+            written.map((targetId) => snapshot(targetId, "M 33", [planWindow(targetId, NIGHT, "2026-10-29T21:00:00Z", "2026-10-30T02:00:00Z")])),
+          ),
       })
       renderAt("/targets")
       const table = await screen.findByRole("table")
@@ -1234,8 +1248,52 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
       expect(add).not.toHaveAttribute("aria-disabled", "true")
       await user.click(add)
       await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(1))
-      expect(events).toEqual(["save", "plan"])
+      expect(events).toEqual(["save", "favourite:false", "plan"])
+      expect(starred).toBe(false)
       expect(lib.sent("planning_set_planned")[0]?.args).toEqual({ targetId: "t-m33-saved", night: NIGHT, planned: true, expectedRevision: 3 })
+      // Open Planned: the saved Target is listed for the selected night.
+      await user.click(await screen.findByRole("tab", { name: new RegExp(`^${m.targets_view_planned()}`) }))
+      const calendar = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-night-week]")
+        expect(found).not.toBeNull()
+        return found!
+      })
+      const nights = [...calendar.querySelectorAll<HTMLElement>("[data-week-night]")]
+      expect(nights[0]!.textContent).toContain("M 33")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "leaves the row unstarred when the plan write is refused after the save",
+    async () => {
+      const user = userEvent.setup()
+      let starred = false
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })], { total: 1 }),
+        planning_plan: () => ({ night: NIGHT, targets: [], revision: 3, updatedAt: null }),
+        targets_search_result_action: (args) => {
+          starred = true
+          const result = args.result as { target: typeof M33 }
+          return { action: "added", target: { candidate: { ...result.target, id: "t-m33-saved" }, decisionRevision: 1 } }
+        },
+        targets_set_favourite: (args) => {
+          starred = args.favourite as boolean
+          return starred
+        },
+        planning_set_planned: () => refuse("conflict"),
+      })
+      renderAt("/targets")
+      const table = await screen.findByRole("table")
+      const target = await within(table).findByRole("row", { name: /M 33/ })
+      await waitFor(() => expect(lib.sent("planning_plan")).toHaveLength(1))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 200))
+      })
+      fireEvent.contextMenu(within(target).getByRole("rowheader"))
+      await user.click(await screen.findByRole("menuitem", { name: "Add to Plan" }))
+      await waitFor(() => expect(lib.sent("planning_set_planned")).toHaveLength(1))
+      await waitFor(() => expect(starred).toBe(false))
     },
     TEST_MS,
   )
