@@ -1,0 +1,94 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Add sessions… picker's read (spec 066 VSEL-FR-03, VSEL-FR-04): the
+//! Ready sessions a Project could take, the Project's suggestions first,
+//! each with the evidence that orders it. Unknown geometry is `None`, never
+//! zero.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{AdmissionBasis, AdmissionBlocker, FieldOfView, GroupName, SessionAdmission};
+
+/// Where a row's field of view comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum FovProvenance {
+    /// The confirmed rig's sensor, pixel size and focal length.
+    Equipment,
+    /// The session's anchor frame header.
+    Header,
+}
+
+/// A row's field of view with where it comes from (VSEL-FR-04).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PickerFov {
+    pub field: FieldOfView,
+    pub provenance: FovProvenance,
+}
+
+/// The group an add would put a session in: a dry run of placement.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PickerGroup {
+    /// `None` for a group the add would create.
+    pub group_id: Option<Uuid>,
+    pub name: GroupName,
+    /// The session joins flagged "Framing unknown" (PRJ-FR-31).
+    pub framing_unknown: bool,
+}
+
+/// One Ready session of the picker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PickerRow {
+    pub session_id: Uuid,
+    /// The session's confirmed Target and rig: the match reason, never OBJECT.
+    pub target_id: Uuid,
+    pub target_designation: String,
+    pub rig_id: Uuid,
+    pub rig_name: String,
+    /// The Project's suggestion: its Target is a subject and its rig is on the list.
+    pub suggested: bool,
+    /// An add puts the Target on the Project's subjects (VSEL-FR-03).
+    pub adds_target: bool,
+    /// An add puts the rig on the Project's rigs (VSEL-AC-18).
+    pub adds_rig: bool,
+    pub basis: AdmissionBasis,
+    /// What keeps it from being added for now, such as calibration not settled.
+    pub blockers: Vec<AdmissionBlocker>,
+    pub fov: Option<PickerFov>,
+    /// Degrees from the session's pointing to the nearest subject; `None`
+    /// when either position is unknown.
+    pub separation_deg: Option<f64>,
+    /// Percent of the footprint shared with the group it would join; `None`
+    /// without a footprint on both sides.
+    pub overlap_percent: Option<f64>,
+    pub joins: PickerGroup,
+}
+
+/// The picker: rows in order, suggestions first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ProjectPicker {
+    pub project_id: Uuid,
+    pub rows: Vec<PickerRow>,
+}
+
+/// A session the catalog offers a Project before its evidence is read.
+#[derive(Clone, Debug)]
+pub struct PickerCandidate {
+    pub session_id: Uuid,
+    pub target_id: Uuid,
+    pub rig_id: Uuid,
+    pub date_basis: Option<String>,
+    pub suggested: bool,
+    pub admission: SessionAdmission,
+}

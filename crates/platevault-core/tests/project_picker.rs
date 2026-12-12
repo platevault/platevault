@@ -1,0 +1,109 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Add sessions… picker read (spec 066 VSEL-FR-03, VSEL-FR-04,
+//! VSEL-AC-01, VSEL-AC-02, VSEL-AC-08, VSEL-AC-18):
+//! - the Project's suggestions come before a session of another rig;
+//! - a session without pointing sorts after, with no separation (never 0);
+//! - a session with no confirmed Target is not offered;
+//! - a held session is not offered again.
+
+#[path = "support/apply.rs"]
+mod apply_support;
+
+use apply_support::{catalogued, HA, HA_GAIN_0, OIII};
+use platevault_core::projects::SessionToAdd;
+use platevault_core::*;
+use uuid::Uuid;
+
+fn row(session: &Session) -> ExpectedSession {
+    ExpectedSession {
+        session_id: session.id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    }
+}
+
+fn esprit() -> Equipment {
+    Equipment {
+        id: Uuid::new_v4(),
+        name: "Esprit 100".into(),
+        camera: Some("ASI533MC".into()),
+        telescope: Some("Esprit 100".into()),
+        focal_length_mm: Some(550.0),
+        pixel_size_um: Some(3.76),
+        sensor_width_px: Some(3008),
+        sensor_height_px: Some(3008),
+        color_kind: None,
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    }
+}
+
+#[tokio::test]
+async fn suggestions_come_first_and_a_session_without_pointing_has_no_distance() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let catalog = world.catalog();
+    let esprit = catalog.save_equipment(&esprit(), None).await.unwrap();
+    // The Esprit session: another rig, no pointing.
+    let oiii = world.session_of(&world.captures, OIII[0]).await;
+    catalog.confirm_equipment(&[row(&oiii)], esprit.id).await.unwrap();
+    let ha = world.admissible(HA[0]).await;
+    let oiii = world.admissible(OIII[0]).await;
+    let gain = world.admissible(HA_GAIN_0).await;
+    // No confirmed Target.
+    world
+        .sql(
+            "DELETE FROM associations WHERE session_id = ?1 AND kind = 'target'",
+            &[&gain.id.to_string()],
+        )
+        .await;
+    let framing = SessionFraming {
+        ordinal: 1,
+        anchor_asset_id: Uuid::new_v4(),
+        ra_deg: 314.8,
+        dec_deg: 44.33,
+        rotator_deg: Some(10.0),
+        sky_angle_deg: None,
+        field: Some(FieldOfView { width_deg: 3.0, height_deg: 2.0 }),
+        label: None,
+        split_limits: SplitLimits::default(),
+    };
+    world
+        .sql(
+            "UPDATE sessions SET framing = ?2 WHERE id = ?1",
+            &[&ha.id.to_string(), &serde_json::to_string(&framing).unwrap()],
+        )
+        .await;
+
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+
+    let listed: Vec<Uuid> = picker.rows.iter().map(|row| row.session_id).collect();
+    assert_eq!(listed, vec![ha.id, oiii.id], "suggestion first, no session without a Target");
+    let (suggested, other) = (&picker.rows[0], &picker.rows[1]);
+    assert!(suggested.suggested && !suggested.adds_rig && !suggested.adds_target);
+    assert_eq!(suggested.rig_id, world.rig);
+    assert_eq!(suggested.target_designation, "NGC 7000");
+    assert!(suggested.separation_deg.is_some_and(|degrees| degrees > 0.0 && degrees < 0.1));
+    assert!(!suggested.joins.framing_unknown);
+    assert_eq!(
+        suggested.fov.map(|fov| fov.provenance),
+        Some(FovProvenance::Equipment),
+        "the rig's own sensor and optics give the field"
+    );
+    assert!(!other.suggested && other.adds_rig && !other.adds_target);
+    assert_eq!(other.rig_name, "Esprit 100");
+    assert_eq!(other.separation_deg, None, "no pointing is unknown, never 0");
+    assert_eq!(other.overlap_percent, None);
+    assert!(other.joins.framing_unknown);
+
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    let add = [SessionToAdd { session_id: ha.id, expected: Some(suggested.basis) }];
+    world.library.add_project_sessions(world.project, revision, &add, None).await.unwrap();
+    let after = world.library.project_session_picker(world.project).await.unwrap();
+    let listed: Vec<Uuid> = after.rows.iter().map(|row| row.session_id).collect();
+    assert_eq!(listed, vec![oiii.id], "a held session is not offered again");
+}

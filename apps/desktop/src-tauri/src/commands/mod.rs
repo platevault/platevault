@@ -64,6 +64,7 @@ pub mod project_apply;
 pub mod project_goals;
 pub mod project_inputs;
 pub mod project_output;
+pub mod project_picker;
 pub mod project_progress;
 pub mod project_wrap_up;
 pub mod projects;
