@@ -1480,3 +1480,47 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
   })
 })
+
+describe("Sessions location scope and per-queue row action (J19 S6, S8, S9a)", () => {
+  const listed = (id: string, night: string, provisional: boolean) => ({
+    session: { id, key: `night=${night}|filter=Ha|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: null },
+    locationIds: ["loc-1"],
+    assetCount: 10,
+    captureCount: 10,
+    availability: "available",
+    lastObservedAt: null,
+    provisional,
+    successors: [],
+  })
+  const host = (list: unknown[]) =>
+    mockIPC((command) => {
+      if (command === "library_list_sessions") return list
+      if (command === "library_list_locations") return [{ location: { id: "loc-1", name: "Captures", path: encode("/Astro/Captures"), role: "captures", identity: FINGERPRINT.identity, decisionRevision: 1, availability: "available", freeBytes: null, usedBytes: null, lowSpace: null, lastObservedAt: null, lifecycle: "active", volumeKind: "local" }, failure: null }]
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      if (command === "project_list") return []
+      return null
+    })
+
+  it("names the locations the totals cover and reads Provisional", async () => {
+    host([listed("s-1", "2026-09-30", true), listed("s-2", "2026-09-24", false)])
+    renderAt("/sessions")
+    expect(await screen.findByText("2 light sessions · In Captures · 1 Provisional")).toBeInTheDocument()
+    expect(await within(await screen.findByRole("table")).findAllByText("Captures")).toHaveLength(2)
+  })
+
+  it("offers Choose Target on a Needs a Target row, not Add to Project", async () => {
+    host([listed("s-1", "2026-09-24", false)])
+    const { user } = renderAt("/sessions?filter=needs-target")
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    expect(await screen.findByRole("menuitem", { name: "Choose Target" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Add to Project…" })).toBeNull()
+  })
+
+  it("offers Add to Project on a Not in any Project row, not Choose Target", async () => {
+    host([listed("s-1", "2026-09-12", false)])
+    const { user } = renderAt("/sessions?filter=not-in-project")
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    expect(await screen.findByRole("menuitem", { name: "Add to Project…" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Choose Target" })).toBeNull()
+  })
+})
