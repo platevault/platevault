@@ -45,7 +45,7 @@ const SESSIONS: Fixture[] = [
   { id: "s-20-none", night: "2026-09-20", filter: "OIII", frames: 1, framing: null, blockers: [{ blocker: "calibration_unsettled", kinds: ["flat"] }] },
 ]
 
-const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
+const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
 
 /** Sessions the next `project_inputs` read leaves out of the suggestions. */
 let withdrawn: string[] = []

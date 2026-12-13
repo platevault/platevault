@@ -372,7 +372,7 @@ export const commands = {
 	 *  confirmed Target or rig; `Conflict` for a session changed since it was
 	 *  read; `NotFound` for an unknown session, Target or rig.
 	 */
-	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input })),
+	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput, targetId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input, targetId })),
 	/**
 	 *  What Add to Project would add for the session, with the note naming a rig
 	 *  it adds. Nothing is saved.
@@ -393,7 +393,7 @@ export const commands = {
 	 *  blocker, such as the calibration kinds to choose first, or for a session
 	 *  with no confirmed Target or rig or one the Project already holds.
 	 */
-	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision })),
+	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number, targetId: string, addsSubject: boolean) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision, targetId, addsSubject })),
 	/**
 	 *  Create an open Project at revision 1 with its subjects (the Target it was
 	 *  opened from first), rigs and goals. Writes only Project rows.
@@ -1675,6 +1675,15 @@ export const commands = {
 	 *  session; `Conflict` for a stale revision.
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
+	/**
+	 *  Choose which of several cameras of one model the darks or bias `seqs`
+	 *  were taken with; once indexed, their sessions match by that camera.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item that asks no camera question or a camera it
+	 *  does not offer; `Conflict` for a stale revision.
+	 */
+	importChooseCamera: (id: string, expectedRevision: number, seqs: number[], cameraId: string) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_camera", { id, expectedRevision, seqs, cameraId })),
 	/**
 	 *  The connected removable devices, by name. A device whose layout no rule
 	 *  recognised has no `layout`: a generic device.
@@ -5795,6 +5804,31 @@ export type ImportBlock =
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
 { kind: "duplicate_unproven"; assetId: string; detail: string };
 
+/**  A camera import review offers, named by its alias. */
+export type ImportCameraOption = {
+	cameraId: string,
+	/**  The camera's alias, else its model. */
+	name: string,
+};
+
+/**
+ *  Which of several cameras of one model a dark or bias was taken with
+ *  (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+ *  model, which several cameras of it leave ambiguous.
+ */
+export type ImportCameraQuestion = {
+	/**  The camera model the header names. */
+	model: string,
+	/**
+	 *  The cameras of that model, in id order. Empty when no camera of the
+	 *  rigs matches any more: the user adds a matching camera and rechecks,
+	 *  or excludes the file.
+	 */
+	choices: ImportCameraOption[],
+	/**  The camera the user chose, while it is still one of `choices`. */
+	chosen: string | null,
+};
+
 /**
  *  One cell of a mapped column: the raw text and the parsed number, or a
  *  parse reason.
@@ -5882,6 +5916,18 @@ export type ImportItem = {
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
 	 */
 	targetId?: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice?: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera?: ImportCameraQuestion | null,
 	excluded: boolean,
 	role: LocationRole | null,
 	destinationLocationId: string | null,
@@ -8499,6 +8545,8 @@ export type ProjectCandidate = {
 	decisionRevision: number,
 	dateBasis: string | null,
 	subjectId: string,
+	/**  The subject's Target, the session's current Target when read. */
+	targetId: string,
 	rigId: string,
 	/**  The session's frames outside the Trash, in id order. */
 	assetIds: string[],
@@ -8835,6 +8883,11 @@ export type ProjectSubject = {
 export type ProjectSuggestion = {
 	sessionId: string,
 	subjectId: string,
+	/**
+	 *  The subject's Target the session was suggested on; adding it names
+	 *  this Target, so a session that moved since is refused.
+	 */
+	targetId: string,
 	rigId: string,
 	basis: AdmissionBasis,
 	blockers: AdmissionBlocker[],
@@ -9005,7 +9058,14 @@ export type ReasonCode =
  *  A library frame, an original source, a file in `Output/` or a master
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
-"protected";
+"protected" | 
+/**
+ *  Import only: the raw set this calibration frame joins reads another
+ *  camera than the one Start saved for it. Found before the transfer,
+ *  nothing moved; found after indexing, the frame is in the library but
+ *  its set does not read that camera.
+ */
+"camera_mismatch";
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
@@ -10242,11 +10302,13 @@ export type SessionSummary = {
 
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
- *  the current one).
+ *  the current one), on the Target the user saw it on: the add refuses it
+ *  with `StalePrefill` when the session's current Target is another.
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	targetId: string,
 };
 
 /**  `planning_open_notification_settings` result. */

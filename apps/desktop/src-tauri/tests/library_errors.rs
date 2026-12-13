@@ -40,6 +40,7 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::Conflict { id, current: 3, successors: vec![Uuid::new_v4()] },
         LibraryError::WindowConflict { key, site: DIAGNOSTIC.into(), current: 2 },
         LibraryError::ApprovalRefused { id, current: 3, refused: Box::default() },
+        LibraryError::StalePrefill { session_id: id, current: Some(Uuid::new_v4()) },
         LibraryError::IdentityConflict(text()),
         LibraryError::AccessDenied(text()),
         LibraryError::SourceUnavailable(text()),
@@ -101,9 +102,10 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::InvalidField { .. } => 19,
         LibraryError::ViewDrift { .. } => 20,
         LibraryError::ApprovalRefused { .. } => 21,
+        LibraryError::StalePrefill { .. } => 22,
     };
     let seen: BTreeSet<usize> = errors.iter().map(variant).collect();
-    assert_eq!(seen, (0..=21).collect(), "one error per variant");
+    assert_eq!(seen, (0..=22).collect(), "one error per variant");
     errors
 }
 

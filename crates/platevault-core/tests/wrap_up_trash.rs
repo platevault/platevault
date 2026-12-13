@@ -132,7 +132,11 @@ async fn other_project(world: &World, name: &str, light: &str) -> World {
         .await;
     let session = world.session_of(&world.captures, light).await.id;
     let expected = catalog.project_desired(other.id).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: session, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: session,
+        expected: None,
+        target_id: catalog.session_current_target(session).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
     let other = World {
         temp: tempfile::tempdir().unwrap(),
@@ -234,7 +238,11 @@ async fn rejected_frames_in_an_open_view_are_refused_and_a_closed_kept_view_is_o
     world.apply().await;
     let archive_root = archive(&archived).await;
     let expected = world.catalog().project_desired(world.project).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: oiii.id, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: oiii.id,
+        expected: None,
+        target_id: world.catalog().session_current_target(oiii.id).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(world.project, expected, &adds, None).await.unwrap();
     for session in [&ha, &oiii] {
         world.mark(session, Quality::Unusable).await;
