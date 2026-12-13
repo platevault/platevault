@@ -40,7 +40,7 @@ export function row(o: Opts): PickerRow {
     assets,
     members: qualities.map((q, i) => ({ copies: [assets[i]!.id], contentSha256: null, applicableQuality: q, duplicateCandidate: false })),
   } as unknown as SessionDetail_Serialize
-  const suggestion: ProjectSuggestion = { sessionId: o.id, subjectId: "sub", targetId: "tgt_ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 1 }, blockers: [] }
+  const suggestion: ProjectSuggestion = { sessionId: o.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 1 }, blockers: [] }
   return pickerRow({ suggestion, detail, label: o.id, rigName: "RedCat", subjectName: "NGC 7000", equipment: o.equipment, target: TARGET, framings: o.framings, blocked: o.blocked ?? null })
 }
 
