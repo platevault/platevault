@@ -88,7 +88,11 @@ import type {
   // does not create an import cycle with `ipc.ts` (which the bindings import).
   commands,
   MatchingSettings,
+  MatchingSettingsPatch,
+  MatchingSettingsUpdateRequest,
   MatchingSettingsUpdateResponse,
+  MatchingSettingsValidateRequest,
+  SettingsIssue,
   SettingsValidation,
 } from '@/bindings/index';
 import {
@@ -263,41 +267,270 @@ let mockCalibrationTolerances: CalibrationTolerances = {
   requireSameOffset: true,
 };
 
-// Spec 054 matching settings (`matching_settings_*`): defaults mirror the
-// backend's fixed thresholds closely enough for panes to load. Mutable so
-// `matching_settings_update` bumps the revision seen by a later `_get`; the
-// patch itself is not merged (shortcut: mock ignores patch contents).
+// Spec 054 matching settings (`matching_settings_*`). Seed values are the
+// backend defaults (crates/app/projects/src/matching_settings.rs
+// `default_settings`); fixed rules are the required tuple
+// (crates/contracts/core/src/sessions/heterogeneity/settings.rs). Mutable so
+// `matching_settings_update` stores the accepted values for a later `_get`.
 let mockMatchingSettings: MatchingSettings = {
   revision: 1,
   sameSession: {
-    coverageMinPercent: 90,
-    centerSeparationMaxPercent: 5,
-    rotationMaxDeg: 2,
+    coverageMinPercent: 95,
+    centerSeparationMaxPercent: 2,
+    rotationMaxDeg: 1,
   },
   sibling: {
-    coverageMinPercent: 70,
-    centerSeparationMaxPercent: 20,
+    coverageMinPercent: 90,
+    centerSeparationMaxPercent: 5,
     rotationMaxDeg: 5,
   },
   mosaic: {
-    overlapMinPercent: 10,
-    overlapMaxPercent: 50,
-    residualSkyRotationCapDeg: 5,
+    overlapMinPercent: 5,
+    overlapMaxPercent: 40,
+    residualSkyRotationCapDeg: 10,
   },
-  darkThermal: { moderateDeg: 2, severeDeg: 5 },
+  darkThermal: { moderateDeg: 0.5, severeDeg: 2 },
   calibrationAge: [],
-  flatOrientation: { normalThroughDeg: 5, redAboveDeg: 15 },
-  flatAge: { redAfterNights: 30 },
+  flatOrientation: { normalThroughDeg: 2, redAboveDeg: 5 },
+  flatAge: { redAfterNights: 7 },
   fixedRules: {
-    opticalProfileSameMaxPercent: 2,
-    opticalProfileReviewMaxPercent: 5,
+    opticalProfileSameMaxPercent: 5,
+    opticalProfileReviewMaxPercent: 10,
     opticalProfileEvidenceConflictPercent: 10,
     flatSameNightFreshMaxNights: 1,
-    flatYellowStartsNights: 7,
+    flatYellowStartsNights: 2,
   },
   updatedAt: '2026-01-01T00:00:00Z',
   updatedBy: 'mock-user',
 };
+
+// Mirrors `MatchingSettings::apply_patch`: omitted/null fields keep the base.
+function applyMatchingPatch(
+  base: MatchingSettings,
+  patch: MatchingSettingsPatch | undefined,
+): MatchingSettings {
+  const merge = <T extends object>(cur: T, p: object | null | undefined): T => {
+    const out = { ...cur } as Record<string, unknown>;
+    for (const [k, v] of Object.entries(p ?? {})) {
+      if (v !== null && v !== undefined) out[k] = v;
+    }
+    return out as T;
+  };
+  return {
+    ...base,
+    sameSession: merge(base.sameSession, patch?.sameSession),
+    sibling: merge(base.sibling, patch?.sibling),
+    mosaic: merge(base.mosaic, patch?.mosaic),
+    darkThermal: merge(base.darkThermal, patch?.darkThermal),
+    calibrationAge: patch?.calibrationAge ?? base.calibrationAge,
+    flatOrientation: merge(base.flatOrientation, patch?.flatOrientation),
+    flatAge: patch?.flatAge ?? base.flatAge,
+  };
+}
+
+const nn = (v: number | null | undefined): number => v ?? Number.NaN;
+
+type MatchingIssueAdder = (
+  code: string,
+  severity: 'red' | 'yellow',
+  field: string,
+) => void;
+
+function validateMatchingFixedAndFlat(
+  s: MatchingSettings,
+  add: MatchingIssueAdder,
+): void {
+  if (s.mosaic.residualSkyRotationCapDeg !== 10)
+    add(
+      'settings.fixed_rule_changed',
+      'red',
+      'mosaic.residualSkyRotationCapDeg',
+    );
+  const n = s.flatAge.redAfterNights;
+  if (n < 7 || n > 365)
+    add('settings.out_of_bounds', 'red', 'flatAge.redAfterNights');
+  else if (n > 90)
+    add('settings.warning.flat_age', 'yellow', 'flatAge.redAfterNights');
+  const fr = s.fixedRules;
+  if (
+    fr.opticalProfileSameMaxPercent !== 5 ||
+    fr.opticalProfileReviewMaxPercent !== 10 ||
+    fr.opticalProfileEvidenceConflictPercent !== 10 ||
+    fr.flatSameNightFreshMaxNights !== 1 ||
+    fr.flatYellowStartsNights !== 2
+  )
+    add('settings.fixed_rule_changed', 'red', 'fixedRules');
+}
+
+function validateMatchingCross(
+  ok: Map<string, boolean>,
+  val: Map<string, number>,
+  add: MatchingIssueAdder,
+): void {
+  // Cross checks; skipped when an operand is already out of range.
+  const cross = (a: string, b: string, bad: boolean, code: string): void => {
+    if (ok.get(a) && ok.get(b) && bad) add(code, 'red', a);
+  };
+  const g = (f: string): number => val.get(f) ?? Number.NaN;
+  cross(
+    'sibling.coverageMinPercent',
+    'sameSession.coverageMinPercent',
+    g('sibling.coverageMinPercent') > g('sameSession.coverageMinPercent'),
+    'settings.sibling_coverage_stricter',
+  );
+  cross(
+    'sibling.centerSeparationMaxPercent',
+    'sameSession.centerSeparationMaxPercent',
+    g('sibling.centerSeparationMaxPercent') <
+      g('sameSession.centerSeparationMaxPercent'),
+    'settings.sibling_center_stricter',
+  );
+  cross(
+    'sibling.rotationMaxDeg',
+    'sameSession.rotationMaxDeg',
+    g('sibling.rotationMaxDeg') < g('sameSession.rotationMaxDeg'),
+    'settings.sibling_rotation_stricter',
+  );
+  cross(
+    'mosaic.overlapMinPercent',
+    'mosaic.overlapMaxPercent',
+    g('mosaic.overlapMinPercent') >= g('mosaic.overlapMaxPercent'),
+    'settings.mosaic_overlap_order',
+  );
+  cross(
+    'mosaic.overlapMaxPercent',
+    'sibling.coverageMinPercent',
+    g('mosaic.overlapMaxPercent') > g('sibling.coverageMinPercent') - 10,
+    'settings.mosaic_sibling_gap',
+  );
+  cross(
+    'darkThermal.severeDeg',
+    'darkThermal.moderateDeg',
+    g('darkThermal.severeDeg') < g('darkThermal.moderateDeg') + 0.5,
+    'settings.dark_thermal_gap',
+  );
+  cross(
+    'flatOrientation.redAboveDeg',
+    'flatOrientation.normalThroughDeg',
+    g('flatOrientation.redAboveDeg') <= g('flatOrientation.normalThroughDeg'),
+    'settings.flat_orientation_order',
+  );
+}
+
+// Mirrors `MatchingSettings::validate` limits (settings.rs RANGE_CHECKS and
+// cross checks). shortcut: calibration-age overrides are not range-checked;
+// the mock never produces them. Upgrade if a test needs those issues.
+function validateMatchingSettings(s: MatchingSettings): SettingsValidation {
+  const issues: SettingsIssue[] = [];
+  const add = (
+    code: string,
+    severity: 'red' | 'yellow',
+    field: string,
+  ): void => {
+    issues.push({
+      code,
+      severity,
+      fieldPaths: [field],
+      values: [],
+      messageKey: code,
+    });
+  };
+  // [field, value, min, max, warn boundary, warn when above]
+  const ranges: [string, number, number, number, number, boolean][] = [
+    [
+      'sameSession.coverageMinPercent',
+      nn(s.sameSession.coverageMinPercent),
+      90,
+      99.5,
+      93,
+      false,
+    ],
+    [
+      'sameSession.centerSeparationMaxPercent',
+      nn(s.sameSession.centerSeparationMaxPercent),
+      0.5,
+      5,
+      3,
+      true,
+    ],
+    [
+      'sameSession.rotationMaxDeg',
+      nn(s.sameSession.rotationMaxDeg),
+      0.25,
+      3,
+      2,
+      true,
+    ],
+    [
+      'sibling.coverageMinPercent',
+      nn(s.sibling.coverageMinPercent),
+      80,
+      95,
+      85,
+      false,
+    ],
+    [
+      'sibling.centerSeparationMaxPercent',
+      nn(s.sibling.centerSeparationMaxPercent),
+      2,
+      15,
+      10,
+      true,
+    ],
+    ['sibling.rotationMaxDeg', nn(s.sibling.rotationMaxDeg), 1, 15, 10, true],
+    [
+      'mosaic.overlapMinPercent',
+      nn(s.mosaic.overlapMinPercent),
+      1,
+      20,
+      3,
+      false,
+    ],
+    [
+      'mosaic.overlapMaxPercent',
+      nn(s.mosaic.overlapMaxPercent),
+      20,
+      60,
+      50,
+      true,
+    ],
+    ['darkThermal.moderateDeg', nn(s.darkThermal.moderateDeg), 0.1, 2, 1, true],
+    ['darkThermal.severeDeg', nn(s.darkThermal.severeDeg), 0.5, 5, 3, true],
+    [
+      'flatOrientation.normalThroughDeg',
+      nn(s.flatOrientation.normalThroughDeg),
+      0.5,
+      5,
+      3,
+      true,
+    ],
+    [
+      'flatOrientation.redAboveDeg',
+      nn(s.flatOrientation.redAboveDeg),
+      0.5,
+      15,
+      8,
+      true,
+    ],
+  ];
+  const ok = new Map<string, boolean>();
+  const val = new Map<string, number>();
+  for (const [f, v, min, max, wb, above] of ranges) {
+    val.set(f, v);
+    const inRange = v >= min && v <= max;
+    ok.set(f, inRange);
+    if (!inRange) add('settings.out_of_bounds', 'red', f);
+    else if (above ? v > wb : v < wb)
+      add('settings.warning.risky_value', 'yellow', f);
+  }
+  validateMatchingFixedAndFlat(s, add);
+  validateMatchingCross(ok, val, add);
+  return {
+    valid: !issues.some((i) => i.severity === 'red'),
+    issues,
+    effective: s,
+  };
+}
 
 // ── Onboarding (spec 056) ─────────────────────────────────────────────────
 //
@@ -1655,20 +1888,30 @@ const mockHandlers = {
     return mockCalibrationTolerances satisfies CalibrationTolerances;
   },
   matching_settings_get: async () => mockMatchingSettings,
-  matching_settings_validate: async () =>
-    ({
-      valid: true,
-      issues: [],
-      effective: mockMatchingSettings,
-    }) satisfies SettingsValidation,
-  matching_settings_update: async () => {
+  matching_settings_validate: async (_args) => {
+    const req = (
+      _args as { request?: MatchingSettingsValidateRequest } | undefined
+    )?.request;
+    return validateMatchingSettings(
+      applyMatchingPatch(mockMatchingSettings, req?.patch),
+    ) satisfies SettingsValidation;
+  },
+  matching_settings_update: async (_args) => {
+    const req = (
+      _args as { request?: MatchingSettingsUpdateRequest } | undefined
+    )?.request;
+    const next = applyMatchingPatch(mockMatchingSettings, req?.patch);
+    const result = validateMatchingSettings(next);
+    if (!result.valid) {
+      throw new Error('matching_settings.invalid');
+    }
     mockMatchingSettings = {
-      ...mockMatchingSettings,
+      ...next,
       revision: mockMatchingSettings.revision + 1,
     };
     return {
       settings: mockMatchingSettings,
-      warnings: [],
+      warnings: result.issues,
       auditId: 'mock-audit-matching-settings',
     } satisfies MatchingSettingsUpdateResponse;
   },
