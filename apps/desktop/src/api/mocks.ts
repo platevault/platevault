@@ -87,6 +87,9 @@ import type {
   // Value imported in type position only, so this stays erased at runtime and
   // does not create an import cycle with `ipc.ts` (which the bindings import).
   commands,
+  MatchingSettings,
+  MatchingSettingsUpdateResponse,
+  SettingsValidation,
 } from '@/bindings/index';
 import {
   PATH_PREVIEW_TOKEN_FIELDS,
@@ -258,6 +261,42 @@ let mockCalibrationTolerances: CalibrationTolerances = {
   requireSameGain: true,
   requireSameBinning: true,
   requireSameOffset: true,
+};
+
+// Spec 054 matching settings (`matching_settings_*`): defaults mirror the
+// backend's fixed thresholds closely enough for panes to load. Mutable so
+// `matching_settings_update` bumps the revision seen by a later `_get`; the
+// patch itself is not merged (shortcut: mock ignores patch contents).
+let mockMatchingSettings: MatchingSettings = {
+  revision: 1,
+  sameSession: {
+    coverageMinPercent: 90,
+    centerSeparationMaxPercent: 5,
+    rotationMaxDeg: 2,
+  },
+  sibling: {
+    coverageMinPercent: 70,
+    centerSeparationMaxPercent: 20,
+    rotationMaxDeg: 5,
+  },
+  mosaic: {
+    overlapMinPercent: 10,
+    overlapMaxPercent: 50,
+    residualSkyRotationCapDeg: 5,
+  },
+  darkThermal: { moderateDeg: 2, severeDeg: 5 },
+  calibrationAge: [],
+  flatOrientation: { normalThroughDeg: 5, redAboveDeg: 15 },
+  flatAge: { redAfterNights: 30 },
+  fixedRules: {
+    opticalProfileSameMaxPercent: 2,
+    opticalProfileReviewMaxPercent: 5,
+    opticalProfileEvidenceConflictPercent: 10,
+    flatSameNightFreshMaxNights: 1,
+    flatYellowStartsNights: 7,
+  },
+  updatedAt: '2026-01-01T00:00:00Z',
+  updatedBy: 'mock-user',
 };
 
 // ── Onboarding (spec 056) ─────────────────────────────────────────────────
@@ -1614,6 +1653,24 @@ const mockHandlers = {
       ?.request;
     mockCalibrationTolerances = { ...mockCalibrationTolerances, ...req };
     return mockCalibrationTolerances satisfies CalibrationTolerances;
+  },
+  matching_settings_get: async () => mockMatchingSettings,
+  matching_settings_validate: async () =>
+    ({
+      valid: true,
+      issues: [],
+      effective: mockMatchingSettings,
+    }) satisfies SettingsValidation,
+  matching_settings_update: async () => {
+    mockMatchingSettings = {
+      ...mockMatchingSettings,
+      revision: mockMatchingSettings.revision + 1,
+    };
+    return {
+      settings: mockMatchingSettings,
+      warnings: [],
+      auditId: 'mock-audit-matching-settings',
+    } satisfies MatchingSettingsUpdateResponse;
   },
   roots_register: async (_args) => {
     // `rootsRegister(path, category, scanSettings)` answers with the source
