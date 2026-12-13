@@ -1,8 +1,12 @@
 [package]
-name = "calibration_core"
+name = "calibration-match"
 version = "0.1.0"
 edition.workspace = true
-license.workspace = true
+license = "MPL-2.0"
+description = "Calibration frame matching for astrophotography: rank dark, flat and bias masters against a light session by gain, offset, exposure, temperature, filter, binning, rotation and age, with no image I/O."
+readme = "README.md"
+keywords = ["astronomy", "astrophotography", "calibration", "fits"]
+categories = ["science"]
 
 [lib]
 path = "src/lib.rs"
@@ -10,11 +14,9 @@ path = "src/lib.rs"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-# Issue #921: circular_distance replaces the hand-rolled `(a - b).abs()` flat
-# rotation delta, which max-penalized correct flats straddling the 0/360 seam.
+# circular_distance compares flat rotation across the 0/360 degree seam.
 skymath = "0.7.2"
-# spec 042 (T201): ISO-8601 date parsing + Julian-day arithmetic for
-# observing-night proximity (replaces the hand-rolled YMD parse + JDN math).
+# ISO-8601 date parsing and Julian-day arithmetic for observing-night proximity.
 time = { workspace = true }
 
 [dev-dependencies]

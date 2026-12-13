@@ -29,6 +29,7 @@ import type {
   StarRecord,
   ThumbnailEntry_Serialize,
 } from "@/api/ipc"
+import { countsOf } from "../model"
 
 export const SESSION_ID = "8f0c5e2a-3d1b-4c7e-9a6f-1b2c3d4e5f60"
 export const FRAME_WIDTH = 1200
@@ -330,8 +331,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
     if (refused) return Promise.reject(refused)
     switch (command) {
       case "pix_session_review_list": {
-        const counts = { all: host.frames.length, picked: 0, rejected: 0, unreviewed: 0 }
-        for (const f of host.frames) counts[f.label] += 1
+        const counts = countsOf(host.frames)
         const list: SessionReviewList_Serialize = { sessionId: SESSION_ID, groupingRevision: host.groupingRevision, filter: "all", counts, frames: structuredClone(host.frames) }
         // A token preset names every frame by its template and place; the path stays the file's (PIX-FR-16).
         const names = args.names as { kind: "file_name" } | { kind: "tokens"; template: string } | null | undefined

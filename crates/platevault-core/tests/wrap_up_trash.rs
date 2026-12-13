@@ -198,6 +198,7 @@ async fn archive(world: &World) -> PathBuf {
             destination: location.id,
             sessions,
             digest: review.digest,
+            originals: platevault_core::ArchiveOriginals::Trash,
         }),
     };
     let report = world.library.close_project(&request, trash.dyn_trash(), &Unattended).await;
