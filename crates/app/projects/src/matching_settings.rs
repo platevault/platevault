@@ -264,7 +264,7 @@ pub async fn matching_settings_validate(
     evaluate(&mut conn, &base, &request.patch)
         .await
         .map(|(checked, _)| checked)
-        .map_err(|f| f.error)
+        .map_err(|f| *f.error)
 }
 
 /// The check `validate` and `update` share: every override camera must
@@ -419,18 +419,19 @@ fn details(value: &SafeErrorDetails) -> Result<serde_json::Value, ContractError>
 /// A failed update: the error to return and, for a refusal, the codes to
 /// audit in the same transaction before it commits.
 struct Failure {
-    error: ContractError,
+    /// Boxed: `ContractError` is large and `Failure` rides in many `Result`s.
+    error: Box<ContractError>,
     audit: Option<Vec<String>>,
 }
 
 impl From<ContractError> for Failure {
     fn from(error: ContractError) -> Self {
-        Self { error, audit: None }
+        Self { error: Box::new(error), audit: None }
     }
 }
 
 fn refused(error: ContractError, codes: Vec<String>) -> Failure {
-    Failure { error, audit: Some(codes) }
+    Failure { error: Box::new(error), audit: Some(codes) }
 }
 
 /// The wire name of an error code, such as `concurrency.stale_revision`.
@@ -706,9 +707,9 @@ async fn update_inner(
             .await
             .map_err(storage)?;
             record_refusal(conn, actor, request, base.revision, &error, &codes).await?;
-            Ok(Outcome::Refused(error))
+            Ok(Outcome::Refused(*error))
         }
-        Err(Failure { error, audit: None }) => Err(error),
+        Err(Failure { error, audit: None }) => Err(*error),
     }
 }
 
