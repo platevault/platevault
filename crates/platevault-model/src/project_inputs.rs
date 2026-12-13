@@ -48,8 +48,13 @@ pub enum ViewMode {
 /// letters and digits, because WBPP reads `KEYWORD_value` folder names and an
 /// underscore ends the keyword. NIGHT, GAIN and OFFSET are the View's own
 /// keywords and never a group's.
+//
+// Decoding takes any string (STO-IMP-FR-09): a save checks the name with
+// `GroupKeywords::validate`, which names the field and the WBPP reason, and a
+// read of stored keywords checks their shape with
+// `GroupKeywords::check_recorded` before any folder is named from them.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(from = "String", into = "String")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct GroupKeyword(String);
 
@@ -57,16 +62,40 @@ impl GroupKeyword {
     pub const RESERVED: [&'static str; 3] = ["NIGHT", "GAIN", "OFFSET"];
 
     /// # Errors
-    /// `InvalidInput` for an empty name, any character other than an ASCII
-    /// letter or digit, or a reserved keyword in any case.
+    /// `InvalidInput` for a name that does not start with an ASCII letter, has
+    /// any character other than an ASCII letter, digit or `-`, or reads a
+    /// reserved keyword (in any case) whole or at a hyphen.
     pub fn new(name: &str) -> Result<Self, LibraryError> {
-        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        let valid = name.bytes().next().is_some_and(|byte| byte.is_ascii_alphabetic())
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if !valid {
             return Err(invalid(format!(
-                "keyword {name:?} must be ASCII letters and digits, with no underscore"
+                "keyword {name:?} must start with a letter and hold only ASCII letters, digits \
+                 and -, because WBPP keeps only those in a keyword"
             )));
         }
-        if Self::RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(name)) {
-            return Err(invalid(format!("keyword {name} is reserved for the View")));
+        if let Some(reserved) = Self::RESERVED.iter().find(|reserved| reads(name, reserved)) {
+            return Err(invalid(format!(
+                "keyword {name} reads {reserved}, which is reserved for the View: WBPP would \
+                 read {reserved} in it"
+            )));
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    /// A keyword as it was recorded (STO-IMP-FR-09): only its shape is
+    /// checked, ASCII letters, digits and `-`, so a row saved under an older
+    /// rule still reads while no stored name can leave its folder.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an empty name or any other character.
+    pub fn recorded(name: &str) -> Result<Self, LibraryError> {
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(invalid(format!(
+                "keyword {name:?} must hold only ASCII letters, digits and -, because WBPP \
+                 keeps only those in a keyword"
+            )));
         }
         Ok(Self(name.to_owned()))
     }
@@ -77,10 +106,9 @@ impl GroupKeyword {
     }
 }
 
-impl TryFrom<String> for GroupKeyword {
-    type Error = LibraryError;
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        Self::new(&name)
+impl From<String> for GroupKeyword {
+    fn from(name: String) -> Self {
+        Self(name)
     }
 }
 
@@ -88,6 +116,18 @@ impl From<GroupKeyword> for String {
     fn from(keyword: GroupKeyword) -> Self {
         keyword.0
     }
+}
+
+/// Whether WBPP would read `keyword` in `name`: it matches a keyword
+/// literally after any non-alphanumeric character (STO-IMP-FR-09), so the
+/// whole name or any run of its hyphen-separated parts that equals the
+/// keyword's parts, in any case: SET-MOSAIC-PANEL reads MOSAIC-PANEL.
+fn reads(name: &str, keyword: &str) -> bool {
+    let parts: Vec<&str> = name.split('-').collect();
+    let wanted: Vec<&str> = keyword.split('-').collect();
+    parts
+        .windows(wanted.len())
+        .any(|run| run.iter().zip(&wanted).all(|(part, want)| part.eq_ignore_ascii_case(want)))
 }
 
 /// The two group keyword names, distinct in any case.
@@ -109,7 +149,7 @@ struct KeywordNames {
 impl TryFrom<KeywordNames> for GroupKeywords {
     type Error = LibraryError;
     fn try_from(names: KeywordNames) -> Result<Self, Self::Error> {
-        Self::from_keywords(names.group, names.panel)
+        Ok(Self { group: names.group, panel: names.panel })
     }
 }
 
@@ -128,12 +168,63 @@ impl GroupKeywords {
         Self::from_keywords(group, panel)
     }
 
-    fn from_keywords(group: GroupKeyword, panel: GroupKeyword) -> Result<Self, LibraryError> {
-        if group.as_str().eq_ignore_ascii_case(panel.as_str()) {
-            let message = format!("GROUP and PANEL keywords both read {}", group.as_str());
-            return Err(LibraryError::invalid_field("panel", message));
+    /// Two keywords as they were recorded, checked for shape only
+    /// ([`GroupKeyword::recorded`]).
+    ///
+    /// # Errors
+    /// `InvalidInput` for a name that is not keyword-shaped.
+    pub fn recorded(group: &str, panel: &str) -> Result<Self, LibraryError> {
+        Ok(Self { group: GroupKeyword::recorded(group)?, panel: GroupKeyword::recorded(panel)? })
+    }
+
+    /// The shape check of [`GroupKeywords::recorded`] for decoded keywords:
+    /// stored ones are read with it, so a name that could leave its folder
+    /// is never used for one.
+    ///
+    /// # Errors
+    /// `InvalidField` naming `group` or `panel` for a name that is not
+    /// keyword-shaped.
+    pub fn check_recorded(&self) -> Result<(), LibraryError> {
+        GroupKeyword::recorded(self.group.as_str()).map_err(|error| error.within_field("group"))?;
+        GroupKeyword::recorded(self.panel.as_str()).map_err(|error| error.within_field("panel"))?;
+        Ok(())
+    }
+
+    /// The WBPP rules of [`GroupKeywords::new`] for keywords about to be
+    /// saved (STO-IMP-FR-09, STO-IMP-AC-12).
+    ///
+    /// # Errors
+    /// `InvalidField` naming `group` or `panel`, with a reason naming WBPP.
+    pub fn validate(&self) -> Result<(), LibraryError> {
+        let (group, panel) = (self.group.as_str(), self.panel.as_str());
+        GroupKeyword::new(group).map_err(|error| error.within_field("group"))?;
+        GroupKeyword::new(panel).map_err(|error| error.within_field("panel"))?;
+        if group.eq_ignore_ascii_case(panel) {
+            return Err(LibraryError::invalid_field(
+                "panel",
+                format!(
+                    "GROUP and PANEL keywords both read {group}: WBPP would not tell them apart"
+                ),
+            ));
         }
-        Ok(Self { group, panel })
+        for (field, name, other) in [("group", group, panel), ("panel", panel, group)] {
+            if reads(name, other) {
+                return Err(LibraryError::invalid_field(
+                    field,
+                    format!(
+                        "keyword {name} reads the other keyword {other}: WBPP would read {other} \
+                         in it at the hyphen"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn from_keywords(group: GroupKeyword, panel: GroupKeyword) -> Result<Self, LibraryError> {
+        let keywords = Self { group, panel };
+        keywords.validate()?;
+        Ok(keywords)
     }
 
     #[must_use]

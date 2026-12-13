@@ -661,6 +661,51 @@ async fn a_relative_processing_location_is_refused_and_an_absolute_one_saves() {
     assert_eq!(desired(&world).await.settings, settings, "the absolute location is stored");
 }
 
+/// STO-IMP-FR-09, STO-IMP-AC-12 (astro_plan-fwlbz): a Project's own keywords
+/// are refused at save, naming the field and WBPP, when WBPP would read one
+/// in the other; MOSAIC-PANEL saves.
+#[tokio::test]
+async fn project_keywords_wbpp_would_misread_are_refused_naming_the_field() {
+    let world = world().await;
+    let before = desired(&world).await;
+    let mut settings = before.settings.clone();
+    settings.keywords = Some(
+        serde_json::from_str(r#"{"group":"MOSAIC-PANEL","panel":"SET-MOSAIC-PANEL"}"#).unwrap(),
+    );
+    let error = world
+        .library
+        .set_project_view_settings(world.project, before.revision, &settings)
+        .await
+        .unwrap_err();
+    assert_eq!(error.field().map(FieldPath::as_str), Some("keywords.panel"), "{error:?}");
+    assert!(error.to_string().contains("WBPP"), "{error}");
+    assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+
+    // STO-IMP-AC-12: an underscore reaches the save and is named there.
+    for (json, field) in [
+        (r#"{"group":"GROUP","panel":"MOSAIC_PANEL"}"#, "keywords.panel"),
+        (r#"{"group":"MOSAIC_PANEL","panel":"PANEL"}"#, "keywords.group"),
+    ] {
+        settings.keywords = Some(serde_json::from_str(json).unwrap());
+        let error = world
+            .library
+            .set_project_view_settings(world.project, before.revision, &settings)
+            .await
+            .unwrap_err();
+        assert_eq!(error.field().map(FieldPath::as_str), Some(field), "{error:?}");
+        let message = error.to_string();
+        assert!(message.contains("MOSAIC_PANEL") && message.contains("WBPP"), "{message}");
+        assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+    }
+
+    settings.keywords = Some(GroupKeywords::new("GROUP", "MOSAIC-PANEL").unwrap());
+    world
+        .library
+        .set_project_view_settings(world.project, before.revision, &settings)
+        .await
+        .unwrap();
+}
+
 // ── Goals and counts ─────────────────────────────────────────────────────────
 
 /// PRJ-FR-03/04/29, D-W96: each Project counts its own sessions, so a session
