@@ -1,0 +1,273 @@
+/**
+ * Add sessions… on the Sessions step over a mocked library host (066
+ * VSEL-FR-03 to 09, J21 S3-S8): the picker lists the Project's suggestions
+ * with their reason and geometry, filters never drop the selection, the sky
+ * view and the table highlight each other, the summary leaves the offline
+ * session's last-observed frames out of the verified total, and adding sends
+ * the explicit add with each row's basis.
+ */
+import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import type { Availability, NativePathWire, ProjectInputs_Serialize, ProjectSuggestion, ProjectSummary } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
+import { setLocale } from "@/app/preferences"
+import { m } from "@/lib/i18n"
+import { formatCount, formatDuration } from "@/lib/format"
+import { createShellRouter } from "@/routes"
+import { resetApplyRuns } from "./apply-run"
+import { ProjectPage } from "./project-page"
+
+const P = "11111111-1111-1111-1111-111111111111"
+const G1 = "33333333-3333-3333-3333-333333333333"
+const path = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
+const TEST_MS = 30_000
+
+const summary: ProjectSummary = { id: P, name: "NGC 7000 HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
+
+interface Fixture {
+  id: string
+  night: string
+  filter: string
+  availability?: Availability
+  frames: number
+  framing: { raDeg: number | null; decDeg: number | null; skyAngleDeg?: number | null } | null
+  blockers?: ProjectSuggestion["blockers"]
+}
+
+const SESSIONS: Fixture[] = [
+  { id: "s-18-ha", night: "2026-09-18", filter: "Ha", frames: 2, framing: { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: 10 } },
+  { id: "s-19-oiii", night: "2026-09-19", filter: "OIII", frames: 3, framing: { raDeg: 315.4, decDeg: 44.9 } },
+  { id: "s-12-off", night: "2026-09-12", filter: "Ha", availability: "offline", frames: 4, framing: { raDeg: 314.78, decDeg: 44.52, skyAngleDeg: 10 } },
+  { id: "s-20-none", night: "2026-09-20", filter: "OIII", frames: 1, framing: null, blockers: [{ blocker: "calibration_unsettled", kinds: ["flat"] }] },
+]
+
+const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
+
+/** Sessions the next `project_inputs` read leaves out of the suggestions. */
+let withdrawn: string[] = []
+let client: ReturnType<typeof createQueryClient> | null = null
+
+function inputs(): ProjectInputs_Serialize {
+  return {
+    desired: {
+      projectId: P,
+      revision: 4,
+      lifecycle: "open",
+      settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
+      groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0 }],
+      sessions: [],
+      captures: [],
+    },
+    keywords: { group: "GROUP", panel: "PANEL" },
+    folders: [],
+    pending: [],
+    suggestions: SESSIONS.filter((f) => !withdrawn.includes(f.id)).map(suggestion),
+    panels: [],
+    panelOffers: [],
+    heldFrames: [],
+  }
+}
+
+const key = (f: Fixture) => `capture-v1|type=light|night=${f.night}|filter=${f.filter}|exposure_s=300`
+
+function session(id: string) {
+  const f = SESSIONS.find((s) => s.id === id)!
+  const availability = f.availability ?? "available"
+  const assets = Array.from({ length: f.frames }, (_, i) => ({ id: `${id}-a${i}`, availability, effective: { object: "NGC 7000", width: 6248, height: 4176, binningX: 1, gain: 100, offset: 50, setTemperatureC: -10, dateObs: `${f.night}T21:00:00Z` } }))
+  return {
+    detail: {
+      summary: { session: { id, key: key(f), framing: f.framing, dateBasis: null }, locationIds: ["loc-1"], availability, lastObservedAt: "2026-10-01T00:00:00Z", assetCount: f.frames, captureCount: f.frames, provisional: false, successors: [] },
+      assets,
+      members: assets.map((a) => ({ copies: [a.id], contentSha256: null, applicableQuality: "usable", duplicateCandidate: false })),
+    },
+    targetAssessments: [],
+  }
+}
+
+const record = { id: P, name: "NGC 7000 HOO", notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", subjects: [{ id: "sub", targetId: "t-ngc7000", designation: "NGC 7000", name: null }], rigIds: ["rig-redcat"], goals: [] }
+const rig = { equipment: { id: "rig-redcat", name: "RedCat", camera: "ASI2600MM", telescope: "RedCat 51", focalLengthMm: 250, pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: "user" }, filters: { equipmentId: "rig-redcat", revision: 1, filters: [] }, bands: [] }
+const target = { row: { target: { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonName: null, objectType: "neb", coordinates: { raDeg: 314.75, decDeg: 44.5, frame: "icrs" }, provenance: "seed", providerId: null } } }
+
+function host() {
+  const calls: { command: string; args: Record<string, unknown> }[] = []
+  mockIPC((command, args) => {
+    const fields = (args ?? {}) as Record<string, unknown>
+    if (command === "plugin:event|listen") return fields.handler
+    if (command === "plugin:event|unlisten") return null
+    calls.push({ command, args: fields })
+    switch (command) {
+      case "library_issues":
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      case "library_list_locations":
+      case "library_list_operations":
+      case "project_previous_items":
+      case "prepare_profiles":
+        return []
+      case "project_list":
+        return [summary]
+      case "project_get":
+        return record
+      case "project_inputs":
+        return inputs()
+      case "project_progress":
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "library_session":
+        return session(String(fields.sessionId))
+      case "rig_filters_get":
+        return rig
+      case "targets_get":
+        return target
+      case "project_add_sessions":
+        return { ...inputs().desired, revision: 5 }
+      default:
+        return null
+    }
+  })
+  return { sent: (command: string) => calls.filter((c) => c.command === command) }
+}
+
+function renderSessions() {
+  const history = createMemoryHistory({ initialEntries: [`/projects/${P}`] })
+  const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/projects/$projectId", component: ProjectPage })]
+  client = createQueryClient()
+  render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
+}
+
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Element.prototype.scrollIntoView = () => {}
+})
+afterAll(() => {
+  globalThis.ResizeObserver = original.resizeObserver
+  Element.prototype.scrollIntoView = original.scrollIntoView
+})
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  withdrawn = []
+  resetApplyRuns()
+  act(() => setLocale("en-GB"))
+})
+
+async function openPicker() {
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+  const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+  await within(dialog).findByRole("rowheader", { name: /18 Sep/ })
+  return { user, dialog }
+}
+
+const rowNames = (dialog: HTMLElement) => within(dialog).getAllByRole("rowheader").map((r) => r.textContent ?? "")
+
+describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
+  it("lists each suggestion with its reason, footprint first and Position unknown last", async () => {
+    host()
+    renderSessions()
+    const { dialog } = await openPicker()
+    await waitFor(() => expect(rowNames(dialog)).toHaveLength(4))
+    const names = rowNames(dialog)
+    expect(names[0]).toMatch(/12 Sep/)
+    expect(names[1]).toMatch(/18 Sep/)
+    expect(names[2]).toMatch(/19 Sep/)
+    expect(names[3]).toMatch(/20 Sep/)
+    expect(within(dialog).getAllByText(m.domain_candidate_reason({ target: "NGC 7000", rig: "RedCat" })).length).toBe(3)
+    expect(within(dialog).getByText(m.domain_join_choose_flats())).toBeInTheDocument()
+    expect(within(dialog).getByText(m.project_search_position_unknown())).toBeInTheDocument()
+    expect(within(dialog).getAllByText(m.project_add_fov_equipment()).length).toBeGreaterThan(0)
+    expect(within(dialog).getByText(m.project_add_pointing_only())).toBeInTheDocument()
+  })
+
+  it("keeps the selection when a filter hides it and Select matching adds the rows shown", async () => {
+    host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    await user.click(within(within(dialog).getAllByRole("group", { name: m.filter_bar_label() })[0]!).getByRole("button", { name: new RegExp(`^${m.run_col_channel()}`) }))
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /OIII/ }))
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(rowNames(dialog).every((n) => /19 Sep|20 Sep/.test(n))).toBe(true))
+    expect(within(dialog).getByText(m.project_add_selected_outside({ n: "1" }))).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_select_matching() }))
+    // The blocked 20 Sep session stays out.
+    expect(within(dialog).getByText(m.project_sessions_selected({ count: 2 }), { selector: "dd *, dd" })).toBeInTheDocument()
+  })
+
+  it("links a footprint click to its table row", async () => {
+    host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("switch", { name: m.project_add_sky() }))
+    const footprint = within(dialog).getByRole("button", { name: /18 Sep/, pressed: false })
+    await user.click(footprint)
+    expect(within(dialog).getByRole("button", { name: /18 Sep/, pressed: true })).toBeInTheDocument()
+    const row = within(dialog).getByRole("rowheader", { name: /18 Sep/ }).closest("tr")!
+    expect(row).toHaveAttribute("aria-current")
+  })
+
+  it("leaves offline last-observed frames out of the total and names them", async () => {
+    host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    await user.click(within(dialog).getByRole("checkbox", { name: /12 Sep/ }))
+    const total = within(dialog).getByText(m.project_add_total()).closest("div")!
+    expect(within(total).getByText(`${formatCount(2)} · ${formatDuration(600)}`)).toBeInTheDocument()
+    const unresolved = within(dialog).getByText(m.project_add_unresolved()).closest("div")!
+    expect(within(unresolved).getByText(new RegExp(m.project_add_last_observed({ count: 4, n: "4" })))).toBeInTheDocument()
+    const offline = within(dialog).getByRole("rowheader", { name: /12 Sep/ }).closest("tr")!
+    expect(within(offline).getByText(m.project_add_last_observed({ count: 4, n: "4" }))).toBeInTheDocument()
+  })
+
+  it("offers Reconnect and Locate a copy on the offline row only", async () => {
+    host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    const menus = within(dialog).getAllByRole("button", { name: new RegExp(`^${m.actions_for({ name: "" })}`) })
+    expect(menus).toHaveLength(1)
+    await user.click(menus[0]!)
+    expect(await screen.findByRole("menuitem", { name: m.project_add_reconnect() })).toBeInTheDocument()
+    expect(screen.getByRole("menuitem", { name: m.project_add_locate() })).toBeInTheDocument()
+  })
+
+  it("blocks Add while a selected session has left the suggestions", async () => {
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    withdrawn = ["s-18-ha"]
+    await act(() => client!.invalidateQueries())
+    await waitFor(() => expect(within(dialog).queryByRole("rowheader", { name: /18 Sep/ })).toBeNull())
+    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    await user.click(add)
+    expect(sent("project_add_sessions")).toEqual([])
+  })
+
+  it("adds the selected sessions with the basis each row was read at", async () => {
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    await user.click(within(dialog).getByRole("checkbox", { name: /19 Sep/ }))
+    expect(within(dialog).getByRole("checkbox", { name: /20 Sep/ })).toHaveAttribute("aria-disabled", "true")
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 2, n: "2" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect(sent("project_add_sessions")[0]!.args).toMatchObject({
+      projectId: P,
+      expectedRevision: 4,
+      sessions: [
+        { sessionId: "s-18-ha", expected: { groupingRevision: 1, calibrationGeneration: 2 } },
+        { sessionId: "s-19-oiii", expected: { groupingRevision: 1, calibrationGeneration: 2 } },
+      ],
+    })
+  })
+})
