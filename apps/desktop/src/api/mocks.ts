@@ -371,48 +371,58 @@ function validateMatchingCross(
   const cross = (a: string, b: string, bad: boolean, code: string): void => {
     if (ok.get(a) && ok.get(b) && bad) add(code, 'red', a);
   };
-  const g = (f: string): number => val.get(f) ?? Number.NaN;
+  // Cross checks compare the integer units the backend stores (percent
+  // 1e-4, rotation/flat 1e-6 deg, thermal 1e-3 deg), not raw decimals.
+  const g = (f: string, scale: number): number =>
+    Math.round((val.get(f) ?? Number.NaN) * scale);
+  const PCT = 10_000;
+  const ROT = 1e6;
+  const THERMAL = 1_000;
   cross(
     'sibling.coverageMinPercent',
     'sameSession.coverageMinPercent',
-    g('sibling.coverageMinPercent') > g('sameSession.coverageMinPercent'),
+    g('sibling.coverageMinPercent', PCT) >
+      g('sameSession.coverageMinPercent', PCT),
     'settings.sibling_coverage_stricter',
   );
   cross(
     'sibling.centerSeparationMaxPercent',
     'sameSession.centerSeparationMaxPercent',
-    g('sibling.centerSeparationMaxPercent') <
-      g('sameSession.centerSeparationMaxPercent'),
+    g('sibling.centerSeparationMaxPercent', PCT) <
+      g('sameSession.centerSeparationMaxPercent', PCT),
     'settings.sibling_center_stricter',
   );
   cross(
     'sibling.rotationMaxDeg',
     'sameSession.rotationMaxDeg',
-    g('sibling.rotationMaxDeg') < g('sameSession.rotationMaxDeg'),
+    g('sibling.rotationMaxDeg', ROT) < g('sameSession.rotationMaxDeg', ROT),
     'settings.sibling_rotation_stricter',
   );
   cross(
     'mosaic.overlapMinPercent',
     'mosaic.overlapMaxPercent',
-    g('mosaic.overlapMinPercent') >= g('mosaic.overlapMaxPercent'),
+    g('mosaic.overlapMinPercent', PCT) >= g('mosaic.overlapMaxPercent', PCT),
     'settings.mosaic_overlap_order',
   );
   cross(
     'mosaic.overlapMaxPercent',
     'sibling.coverageMinPercent',
-    g('mosaic.overlapMaxPercent') > g('sibling.coverageMinPercent') - 10,
+    g('mosaic.overlapMaxPercent', PCT) >
+      g('sibling.coverageMinPercent', PCT) - 10 * PCT,
     'settings.mosaic_sibling_gap',
   );
   cross(
     'darkThermal.severeDeg',
     'darkThermal.moderateDeg',
-    g('darkThermal.severeDeg') < g('darkThermal.moderateDeg') + 0.5,
+    g('darkThermal.severeDeg', THERMAL) <
+      g('darkThermal.moderateDeg', THERMAL) + 500,
     'settings.dark_thermal_gap',
   );
   cross(
     'flatOrientation.redAboveDeg',
     'flatOrientation.normalThroughDeg',
-    g('flatOrientation.redAboveDeg') <= g('flatOrientation.normalThroughDeg'),
+    g('flatOrientation.redAboveDeg', ROT) <=
+      g('flatOrientation.normalThroughDeg', ROT),
     'settings.flat_orientation_order',
   );
 }

@@ -53,4 +53,24 @@ describe('matching_settings mocks', () => {
       }),
     ).rejects.toThrow();
   });
+
+  it('compares the thermal gap in stored millidegrees', async () => {
+    const validate = async (moderateDeg: number, severeDeg: number) =>
+      (await mockInvoke('matching_settings_validate', {
+        request: {
+          baseRevision: 1,
+          patch: { darkThermal: { moderateDeg, severeDeg } },
+        },
+      })) as { valid: boolean; issues: { code: string }[] };
+    const ok = await validate(0.189, 0.689);
+    expect(ok.issues.map((i) => i.code)).not.toContain(
+      'settings.dark_thermal_gap',
+    );
+    expect(ok.valid).toBe(true);
+    const bad = await validate(0.189, 0.688);
+    expect(bad.issues.map((i) => i.code)).toContain(
+      'settings.dark_thermal_gap',
+    );
+    expect(bad.valid).toBe(false);
+  });
 });
