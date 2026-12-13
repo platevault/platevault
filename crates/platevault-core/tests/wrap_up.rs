@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use apply_support::{
     corrected, digest, world, World, DARKS, HA, HA_GAIN_0, OIII, OIII_FLATS, PROJECT, SEP24, SEP28,
@@ -1978,7 +1979,20 @@ async fn close_status_reads_durable_archive_progress_before_and_after_restart() 
             library.close_project(&request, worker_trash.dyn_trash(), worker_control.as_ref()),
         )
     });
-    wait_for_release.recv().expect("archive reached its first durable step");
+    match wait_for_release.recv_timeout(Duration::from_secs(120)) {
+        Ok(()) => {}
+        // The gate is dropped only when close ended without reaching it: name why.
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let ended = close.join().expect("close thread panicked");
+            panic!("close ended before the archive gate opened: {ended:#?}");
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!(
+                "archive never reached its first durable step in 120s; close finished: {}",
+                close.is_finished()
+            )
+        }
+    }
 
     let running = world.library.project_close_status(world.project).await.unwrap().unwrap();
     let ProjectCloseStatus::Running { progress } = running else { panic!("{running:#?}") };

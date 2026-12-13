@@ -1345,6 +1345,11 @@
   "project_col_field": "Field",
   "project_camera_osc": "OSC",
   "project_camera_mono": "Mono",
+  "project_add_col_overlap": "Overlap",
+  "project_add_exposure_from": "Exposure from",
+  "project_add_exposure_to": "Exposure to",
+  "project_add_start_from": "Start from",
+  "project_add_start_to": "Start to",
   "project_add_suggested": [
     {
       "declarations": [
@@ -1499,7 +1504,7 @@
       }
     }
   ],
-  "wrapup_refused": "refused",
+  "wrapup_refused": "Refused",
   "wrapup_archive_title": "Archive",
   "wrapup_archive_confirm_title": "Archive {name}?",
   "wrapup_archive_change": [
@@ -3018,6 +3023,7 @@
   "review_empty_none": "No frames",
   "review_empty_usable": "No Usable frames",
   "review_empty_unreviewed": "No Unreviewed frames",
+  "review_empty_changed_content": "No Changed content frames",
   "review_show_all": "Show all",
   "review_frame_position": "Frame {index} of {total}",
   "review_cfa": "CFA {cfa}",
@@ -4162,6 +4168,7 @@
   "domain_device_evidence_nina": "N.I.N.A. LIGHT folders",
   "domain_template_osc_broadband": "OSC broadband",
   "domain_template_osc_dualband": "OSC dual-band",
+  "domain_template_osc_broadband_channel": "OSC (broadband)",
   "op_measure_title": "Measure frames",
   "op_apply_copied": "Copied",
   "op_apply_failed": "Apply failed",
@@ -5245,6 +5252,21 @@
       }
     }
   ],
+  "flow_frames_changed_content": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} frame with changed content",
+        "countPlural=*": "{count} frames with changed content"
+      }
+    }
+  ],
   "flow_reason_sessions_need_review": "Matching sessions need review",
   "flow_master_old": "Old · {n} d",
   "flow_match_new": "New",
@@ -5754,6 +5776,7 @@
   "project_group_framing_n": "{rig} · Framing {n}",
   "project_group_kind_group": "Group",
   "project_group_mark_panel": "Mark as panel",
+  "project_group_marked_panel": "{name} marked as panel",
   "project_group_missing": "a group missing from the Project",
   "project_group_new": "New group",
   "project_group_remove": "Remove group",
@@ -7091,6 +7114,57 @@
   "project_add_other": "Other Target or rig",
   "project_add_sessions_title": "Add sessions to {name}",
   "project_add_sessions": "Add sessions",
+  "project_add_col_footprint": "Footprint",
+  "project_add_col_start": "Start",
+  "project_add_confirm": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Add {n} session",
+        "countPlural=*": "Add {n} sessions"
+      }
+    }
+  ],
+  "project_add_focal_length": "Effective focal length",
+  "project_add_fov_equipment": "FOV from confirmed equipment",
+  "project_add_fov_header": "FOV from headers",
+  "project_add_image_size": "Image size",
+  "project_add_last_observed": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} last-observed frame",
+        "countPlural=*": "{n} last-observed frames"
+      }
+    }
+  ],
+  "project_add_locate": "Locate a copy",
+  "project_add_more_filters": "More filters",
+  "project_add_no_unresolved": "No unresolved input",
+  "project_add_pointing_only": "Pointing only",
+  "project_add_reconnect": "Reconnect",
+  "project_add_select_matching": "Select matching",
+  "project_add_select_none": "No session selected",
+  "project_add_selected_outside": "Selected outside current filters: {n}",
+  "project_add_selection": "Selection",
+  "project_add_sky": "Sky coverage",
+  "project_add_total": "Total",
+  "project_add_unresolved": "Unresolved inputs",
+  "project_add_with_object": "With OBJECT",
   "project_add_waiting_review": [
     {
       "declarations": [
@@ -7147,6 +7221,7 @@
   "action_failure_session_not_ready": "A session in this Project isn't Ready, so Apply waits.",
   "action_failure_input_write_risk": "The inputs aren't proven read-only, so Symlinks is refused. Use Copies.",
   "action_failure_unreachable": "PlateVault couldn't reach the library. Retry.",
+  "action_undo_unconfirmed": "Undo didn't confirm. The page now shows the current state.",
   "menu_about": "About PlateVault",
   "menu_edit": "Edit",
   "menu_undo": "Undo",
@@ -7410,7 +7485,7 @@
   "import_sources_kept": "Sources kept",
   "import_missing": "This import is not in the catalogue",
   "home_import_ellipsis": "Import…",
-  "home_no_criteria_yet": "No criteria set",
+  "home_criteria_unreadable": "The saved criteria could not be read",
   "home_set_criteria": "Set criteria",
   "home_edit_criteria": "Edit criteria",
   "home_save_criteria": "Save criteria",

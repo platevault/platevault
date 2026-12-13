@@ -1451,6 +1451,11 @@
   "project_col_field": "Campo",
   "project_camera_osc": "OSC",
   "project_camera_mono": "Mono",
+  "project_add_col_overlap": "Sobreposição",
+  "project_add_exposure_from": "Exposição a partir de",
+  "project_add_exposure_to": "Exposição até",
+  "project_add_start_from": "Início a partir de",
+  "project_add_start_to": "Início até",
   "project_add_suggested": [
     {
       "declarations": [
@@ -1619,7 +1624,7 @@
       }
     }
   ],
-  "wrapup_refused": "recusado",
+  "wrapup_refused": "Recusado",
   "wrapup_archive_title": "Arquivar",
   "wrapup_archive_confirm_title": "Arquivar {name}?",
   "wrapup_archive_change": [
@@ -3224,6 +3229,7 @@
   "review_empty_none": "Nenhum frame",
   "review_empty_usable": "Nenhum frame Utilizável",
   "review_empty_unreviewed": "Nenhum frame Não revisado",
+  "review_empty_changed_content": "Nenhum frame com Conteúdo alterado",
   "review_show_all": "Mostrar todos",
   "review_frame_position": "Frame {index} de {total}",
   "review_cfa": "CFA {cfa}",
@@ -4460,6 +4466,7 @@
   "domain_device_evidence_nina": "Pastas LIGHT do N.I.N.A.",
   "domain_template_osc_broadband": "OSC banda larga",
   "domain_template_osc_dualband": "OSC banda dupla",
+  "domain_template_osc_broadband_channel": "OSC (banda larga)",
   "op_measure_title": "Medição de frames",
   "op_apply_copied": "Copiado",
   "op_apply_failed": "Falha ao aplicar",
@@ -5617,6 +5624,23 @@
       }
     }
   ],
+  "flow_frames_changed_content": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} frames com conteúdo alterado",
+        "count=*, countPlural=one": "{count} frame com conteúdo alterado",
+        "count=*, countPlural=*": "{count} frames com conteúdo alterado"
+      }
+    }
+  ],
   "flow_reason_sessions_need_review": "Sessões correspondentes precisam de revisão",
   "flow_master_old": "Antigo · {n} d",
   "flow_match_new": "Novo",
@@ -6156,6 +6180,7 @@
   "project_group_framing_n": "{rig} · Enquadramento {n}",
   "project_group_kind_group": "Grupo",
   "project_group_mark_panel": "Marcar como painel",
+  "project_group_marked_panel": "{name} marcado como painel",
   "project_group_missing": "um grupo ausente do Projeto",
   "project_group_new": "Novo grupo",
   "project_group_remove": "Remover grupo",
@@ -7587,6 +7612,57 @@
   "project_add_other": "Outro alvo ou setup",
   "project_add_sessions_title": "Adicionar sessões a {name}",
   "project_add_sessions": "Adicionar sessões",
+  "project_add_col_footprint": "Área no céu",
+  "project_add_col_start": "Início",
+  "project_add_confirm": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Adicionar {n} sessão",
+        "countPlural=*": "Adicionar {n} sessões"
+      }
+    }
+  ],
+  "project_add_focal_length": "Distância focal efetiva",
+  "project_add_fov_equipment": "Campo pelo equipamento confirmado",
+  "project_add_fov_header": "Campo pelos cabeçalhos",
+  "project_add_image_size": "Tamanho da imagem",
+  "project_add_last_observed": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} frame observado por último",
+        "countPlural=*": "{n} frames observados por último"
+      }
+    }
+  ],
+  "project_add_locate": "Localizar uma cópia",
+  "project_add_more_filters": "Mais filtros",
+  "project_add_no_unresolved": "Nenhuma entrada não resolvida",
+  "project_add_pointing_only": "Só apontamento",
+  "project_add_reconnect": "Reconectar",
+  "project_add_select_matching": "Selecionar correspondentes",
+  "project_add_select_none": "Nenhuma sessão selecionada",
+  "project_add_selected_outside": "Selecionadas fora dos filtros atuais: {n}",
+  "project_add_selection": "Seleção",
+  "project_add_sky": "Cobertura do céu",
+  "project_add_total": "Total",
+  "project_add_unresolved": "Entradas não resolvidas",
+  "project_add_with_object": "Com OBJECT",
   "project_add_waiting_review": [
     {
       "declarations": [
@@ -7647,6 +7723,7 @@
   "action_failure_session_not_ready": "Uma sessão deste Projeto não está Pronta, então a aplicação aguarda.",
   "action_failure_input_write_risk": "Não há prova de que as entradas são somente leitura, então Links simbólicos foi recusado. Use Cópias.",
   "action_failure_unreachable": "O PlateVault não conseguiu acessar a biblioteca. Tente de novo.",
+  "action_undo_unconfirmed": "O Desfazer não foi confirmado. A página agora mostra o estado atual.",
   "menu_about": "Sobre o PlateVault",
   "menu_edit": "Editar",
   "menu_undo": "Desfazer",
@@ -7916,7 +7993,7 @@
   "import_sources_kept": "Origens mantidas",
   "import_missing": "Esta importação não está no catálogo",
   "home_import_ellipsis": "Importar…",
-  "home_no_criteria_yet": "Nenhum critério definido",
+  "home_criteria_unreadable": "Não foi possível ler os critérios salvos",
   "home_set_criteria": "Definir critérios",
   "home_edit_criteria": "Editar critérios",
   "home_save_criteria": "Salvar critérios",

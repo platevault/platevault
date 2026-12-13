@@ -681,11 +681,15 @@ impl Library {
         &self,
     ) -> Result<(crate::LookupSettings, Revision), LibraryError> {
         let (settings, revision) = self.catalog.lookup_settings().await?;
-        if self.launch_endpoint && revision == 0 {
-            let simbad = crate::LookupSettings { online: true, provider: LookupProvider::Simbad };
-            return Ok((simbad, revision));
-        }
-        Ok((settings, revision))
+        Ok((
+            crate::lookup_provider::effective_lookup(self.launch_endpoint, settings, revision),
+            revision,
+        ))
+    }
+
+    /// Whether a launch endpoint serves while no lookup setting is saved.
+    pub(crate) fn launch_endpoint(&self) -> bool {
+        self.launch_endpoint
     }
 
     /// Inspect recorded membership and non-confirming target evidence.
