@@ -286,6 +286,7 @@ fn project_inputs_family_takes_its_arguments() {
             "sessions": [{
                 "sessionId": session,
                 "expected": { "groupingRevision": 1, "calibrationGeneration": 1 },
+                "targetId": Uuid::new_v4(),
             }],
             "groupId": null,
         }),

@@ -223,7 +223,9 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
           run: async () => {
             const input = await library.projectPrefillFromSession(w.sessionId)
             if (!input.ok) return input
-            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), input.data))
+            // The prefill's one subject is the Target it resolved; the write refuses if that changed.
+            const targetId = input.data.subjects[0]?.targetId ?? ""
+            const created = await homeWrite(client, () => library.projectCreateFromSession(expectedOf(summary), input.data, targetId))
             if (created.ok) follow(projectLink(created.data.id))
             return created
           },
@@ -267,7 +269,7 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
       />
       {/* Readable rows from the other lists stay; this list's own failure shows beside them. */}
       {calibrationError && calibrationUnread && !unreadEmpty ? <ActionError message={calibrationError.message} onRetry={calibrationError.onRetry} /> : null}
-      {adding ? <AddToProjectDialog session={adding.session} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
+      {adding ? <AddToProjectDialog session={adding.session} target={null} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
     </>
   )
 }
