@@ -343,6 +343,15 @@ export const commands = {
 	 */
 	librarySessionFilterCounts: () => typedError<SessionFilterCounts, ErrorResponse>(__TAURI_INVOKE("library_session_filter_counts")),
 	/**
+	 *  One Sessions browse page: rows, matched-set total, group totals and facet
+	 *  counts, all from one snapshot, after the drifted pins it reads are hashed
+	 *  (LIB-AC-33). Writes only those digests.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or the issue set cannot be read.
+	 */
+	librarySessionsBrowse: (query: SessionBrowseQuery) => typedError<SessionBrowse, ErrorResponse>(__TAURI_INVOKE("library_sessions_browse", { query })),
+	/**
 	 *  Create Project's prefill from a session: its confirmed Target as the one
 	 *  subject and its confirmed rig. Nothing is saved;
 	 *  `project_create_from_session` saves.
@@ -502,6 +511,55 @@ export const commands = {
 	 *  for a stale revision.
 	 */
 	goalTemplateDelete: (templateId: string, expectedRevision: number) => typedError<null, ErrorResponse>(__TAURI_INVOKE("goal_template_delete", { templateId, expectedRevision })),
+	/**
+	 *  The library's planning criteria at their revision. A catalog always holds
+	 *  them: they are seeded at revision 1.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	planningLibraryCriteria: () => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_library_criteria")),
+	/**
+	 *  Save the library's criteria over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming the field; `Conflict` for a stale revision. Nothing
+	 *  is stored on either.
+	 */
+	planningSaveLibraryCriteria: (criteria: PlanCriteriaValues, expectedRevision: number) => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_save_library_criteria", { criteria, expectedRevision })),
+	/**
+	 *  Restore the seed (30°, astronomical, the spec 047 Moon curves, 60 min)
+	 *  over `expected_revision`, at the next revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; nothing is stored.
+	 */
+	planningResetLibraryCriteria: (expectedRevision: number) => typedError<LibraryPlanCriteria, ErrorResponse>(__TAURI_INVOKE("planning_reset_library_criteria", { expectedRevision })),
+	/**
+	 *  A Project's override, its own revision (0 until the first save) and its
+	 *  effective criteria with each field's source.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure`.
+	 */
+	projectPlanCriteria: (projectId: string) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_plan_criteria", { projectId })),
+	/**
+	 *  Replace a Project's whole override over its `expected_revision`
+	 *  (contract v4.1, Override save). The save is a full replace, not a patch:
+	 *  `minAltitudeDeg`, `darkness` or `minDurationMinutes` sent as `null` or
+	 *  left out inherits the library value from then on, so a stored value is
+	 *  kept only by sending it again; a band left out of `moon` inherits too.
+	 *  `moon` itself is required. The override is decoded before anything is
+	 *  replaced, so an unknown band or field is refused and the stored override
+	 *  stays.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `InvalidInput` naming the field
+	 *  (`moon.Ha.widthDays`, `moon.Oiii` for an unknown band, `moon` when it is
+	 *  missing), or `projectId` for a Closed or Archived Project;
+	 *  `Conflict` for a stale override revision. Nothing is stored on failure.
+	 */
+	projectSavePlanCriteria: (projectId: string, override: PlanCriteriaOverride, expectedRevision: number) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_save_plan_criteria", { projectId, override, expectedRevision })),
 	/**
 	 *  The Project's goal progress, in goal order, and its warnings. Read-only.
 	 * 
@@ -2000,8 +2058,8 @@ export const commands = {
 	 *  Moon-avoidance curve, best first, with when they are next suited; the
 	 *  best window tonight of each Target in My targets that has one; the Moon
 	 *  and the darkness window, each naming the site and time zone. Without a
-	 *  default site or Home's criteria it computes nothing and names the reason
-	 *  (`no_site`, `no_criteria`). Read-only.
+	 *  default site it computes nothing and names the reason (`no_site`);
+	 *  unreadable library criteria fail the read. Read-only.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for a night outside the supported calendar;
@@ -2123,7 +2181,7 @@ export const commands = {
 	 */
 	targetsSearchResultAction: (result: TargetsSearchResult) => typedError<TargetsSearchAction, ErrorResponse>(__TAURI_INVOKE("targets_search_result_action", { result })),
 	/**
-	 *  Add or remove a saved Target's ★; returns the new state.
+	 *  Add or remove a saved Target's ★; returns whether this write changed it.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unsaved Target.
@@ -2348,6 +2406,8 @@ export const commands = {
 };
 
 /* Constants */
+export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
+
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
@@ -2361,6 +2421,12 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
+/**  A committed settings edit's value before and after, each as JSON text. */
+export type ActivityChange = {
+	before: string,
+	after: string,
+};
+
 export type ActivityItemOutcome = {
 	item: string,
 	path: NativePathWire,
@@ -2377,7 +2443,9 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 /**  An operation the app refused before any effect. */
 "refusal" | 
 /**  A save that did not commit. */
-"failed_save";
+"failed_save" | 
+/**  A settings save that committed a changed value. */
+"settings_edit";
 
 export type ActivityOperation = {
 	id: string,
@@ -2391,6 +2459,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	change: ActivityChange | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -2819,6 +2888,13 @@ export type ApplyPreview_Deserialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Deserialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
@@ -2872,6 +2948,13 @@ export type ApplyPreview_Serialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Serialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
@@ -3413,6 +3496,17 @@ export type BandSeparation = {
 	band: Band,
 	/**  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon. */
 	requiredSeparationDeg: number | null,
+};
+
+/**  One source per band, keyed like `MoonAvoidance`. */
+export type BandSources = {
+	L: CriteriaSource,
+	R: CriteriaSource,
+	G: CriteriaSource,
+	B: CriteriaSource,
+	Ha: CriteriaSource,
+	SII: CriteriaSource,
+	OIII: CriteriaSource,
 };
 
 /**
@@ -4455,6 +4549,19 @@ export type CreatedFile = {
 	identity: FileIdentity,
 };
 
+/**  Where an effective criteria field came from. */
+export type CriteriaSource = "library" | "project" | 
+/**  The caller's criteria for one read, never stored. */
+"request";
+
+/**  The source of each effective field. */
+export type CriteriaSources = {
+	minAltitudeDeg: CriteriaSource,
+	darkness: CriteriaSource,
+	moon: BandSources,
+	minDurationMinutes: CriteriaSource,
+};
+
 export type CriterionId = "image_type" | "camera" | "dimensions" | "binning" | "gain" | "offset" | "exposure" | "set_temperature" | "channel" | "optical_train" | 
 /**
  *  F4 flats: the rig version the flats were taken with is the lights'
@@ -4654,6 +4761,18 @@ export type DuplicateRequest = {
 	goals: boolean,
 	notes: boolean,
 	settings: boolean,
+};
+
+/**  The criteria a read used, with the source of each field. */
+export type EffectivePlanCriteria = {
+	values: PlanCriteriaValues,
+	sources: CriteriaSources,
+	/**  The library row's revision the values were merged from. */
+	libraryRevision: number,
+	/**  The Project the values were merged for; `null` for a library-only read. */
+	projectId: string | null,
+	/**  That Project's override revision; `null` when `projectId` is. */
+	overrideRevision: number | null,
 };
 
 /**  Reviewed evidence of one entry, re-verified immediately before it moves (D19). */
@@ -5495,6 +5614,12 @@ export type GroupName = string;
  */
 export type GroupOrigin = "framing" | "user";
 
+/**  One group's size over the whole matched set. */
+export type GroupTotal = {
+	key: string | null,
+	count: number,
+};
+
 /**  One copy a Project holds and whether it resolves to a live frame. */
 export type HeldFrame = {
 	captureKey: string,
@@ -5596,8 +5721,11 @@ export type HomeDashboard_Serialize = {
 export type HomePlanningUnavailable = 
 /**  "Add an observing site in Settings". */
 "no_site" | 
-/**  Home's criteria are not set yet; Home asks for them. */
-"no_criteria";
+/**
+ *  The library's recorded planning criteria are not valid; Home offers
+ *  the criteria dialog, whose save replaces them. Never the seed.
+ */
+"criteria_unreadable";
 
 /**  One open Project on Home (PRJ-FR-17 section 3, PRJ-FR-32). */
 export type HomeProject = {
@@ -6585,6 +6713,12 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  *  refused and Copies offered.
  */
 "input_write_risk";
+
+/**  The library's stored criteria at their revision. */
+export type LibraryPlanCriteria = {
+	criteria: PlanCriteriaValues,
+	revision: number,
+};
 
 export type LibrarySession = LibrarySession_Serialize | LibrarySession_Deserialize;
 
@@ -7782,6 +7916,59 @@ export type PlanCriteria = {
 	minDurationMinutes: number,
 };
 
+/**  A Project's overrides: `null`, or a band left out of `moon`, inherits. */
+export type PlanCriteriaOverride = {
+	minAltitudeDeg: number | null,
+	darkness: Darkness | null,
+	/**  Only the bands the Project overrides; `{}` overrides none. */
+	moon: PlanMoonOverride,
+	minDurationMinutes: number | null,
+};
+
+/**  A full criteria set: the library's, or the effective one after a merge. */
+export type PlanCriteriaValues = {
+	/**  Geometric altitude above a flat horizon, without refraction, in [0, 90). */
+	minAltitudeDeg: number,
+	darkness: Darkness,
+	/**  The input Moon rule of every band. */
+	moon: PlanMoonAvoidance,
+	/**  Shortest window kept after inward rounding, 1 to 1440. */
+	minDurationMinutes: number,
+};
+
+/**  Every band's Moon-avoidance curve. */
+export type PlanMoonAvoidance = {
+	L: PlanMoonCurve,
+	R: PlanMoonCurve,
+	G: PlanMoonCurve,
+	B: PlanMoonCurve,
+	Ha: PlanMoonCurve,
+	SII: PlanMoonCurve,
+	OIII: PlanMoonCurve,
+};
+
+/**  One band's Moon-avoidance curve (spec 047 FR-009/010). */
+export type PlanMoonCurve = {
+	/**  The separation required at full Moon, in [0, 180] degrees. */
+	distanceDeg: number,
+	/**  The half width in days from full Moon, in [0.5, 30]. */
+	widthDays: number,
+};
+
+/**
+ *  The bands a Project overrides: each optional, never `null`; a band
+ *  left out inherits the library's curve.
+ */
+export type PlanMoonOverride = {
+	L?: PlanMoonCurve,
+	R?: PlanMoonCurve,
+	G?: PlanMoonCurve,
+	B?: PlanMoonCurve,
+	Ha?: PlanMoonCurve,
+	SII?: PlanMoonCurve,
+	OIII?: PlanMoonCurve,
+};
+
 /**  One night of a [`PlanCalendarReview`]'s range. */
 export type PlanNight = PlanNight_Serialize | PlanNight_Deserialize;
 
@@ -7887,16 +8074,16 @@ export type PlannerContext = {
 };
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar = PlanningCalendar_Serialize | PlanningCalendar_Deserialize;
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar_Deserialize = {
 	site: SiteBasis | null,
@@ -7908,9 +8095,9 @@ export type PlanningCalendar_Deserialize = {
 };
 
 /**
- *  Home's calendar at the default site under Home's criteria. Without
- *  either nothing is computed: `nights` is empty and `unavailableReason`
- *  names what is missing, the site first.
+ *  Home's calendar at the default site under the library criteria. Without
+ *  a default site nothing is computed: `nights` is empty and
+ *  `unavailableReason` says so.
  */
 export type PlanningCalendar_Serialize = {
 	site: SiteBasis | null,
@@ -7941,8 +8128,6 @@ export type PlanningSites = {
 export type PlanningUnknownReason = 
 /**  "Add an observing site in Settings". */
 "no_site" | 
-/**  Home's criteria are not set yet; the planning values wait for them. */
-"no_criteria" | 
 /**  "This target has no catalogued coordinates, so visibility can't be computed." */
 "target_coordinates_unknown" | "unsupported_coordinate_frame";
 
@@ -8510,6 +8695,15 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 "archive";
 
 export type ProjectOperationState = "active" | "settled";
+
+/**  A Project's stored override and the criteria it plans under. */
+export type ProjectPlanCriteria = {
+	projectId: string,
+	override: PlanCriteriaOverride,
+	/**  The override's own revision: 0 until the first save. */
+	revision: number,
+	effective: EffectivePlanCriteria,
+};
 
 /**
  *  A Project page's planning: only the Project's own subjects. Without a
@@ -9196,10 +9390,24 @@ export type ReviewCounts = {
 	picked: number,
 	rejected: number,
 	unreviewed: number,
+	/**
+	 *  Frames the `ChangedContent` filter admits. They count in no other
+	 *  bucket but `all`, though their label reads Unreviewed (LIB-FR-09).
+	 */
+	changedContent: number,
 };
 
-/**  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14). */
-export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed";
+/**
+ *  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14), and `ChangedContent`:
+ *  only the frames whose bytes drifted from their review (LIB-FR-09).
+ */
+export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed" | 
+/**
+ *  Frames whose applicable quality is `ChangedContent`; each keeps its
+ *  historical decision in `quality.previous` and its Unreviewed label,
+ *  and the `Unreviewed` filter leaves it out.
+ */
+"changed_content";
 
 /**
  *  One listed frame: a logical capture (D16) shown, previewed and marked
@@ -9376,6 +9584,19 @@ export type Rig = {
 	bands: Band[],
 	/**  `None` when the sensor size, pixel size or focal length is unknown. */
 	fieldOfView: FieldOfView | null,
+};
+
+/**  One Rig facet option's count; `None` id is No rig. */
+export type RigCount = {
+	equipmentId: string | null,
+	name: string | null,
+	count: number,
+};
+
+/**  The Rig facet: any of these rigs, or No rig; an unknown id is ignored. */
+export type RigFacet = {
+	equipmentIds?: string[],
+	includeNoRig?: boolean,
 };
 
 /**  One filter on a rig's list. */
@@ -9734,6 +9955,31 @@ export type SessionAdmission_Serialize = {
 	blockers: AdmissionBlocker[],
 };
 
+/**  A Sessions browse page. */
+export type SessionBrowse = {
+	rows: SessionSummary[],
+	total: number,
+	groups: GroupTotal[],
+	facets: SessionFacets,
+};
+
+/**
+ *  One Sessions browse read. `status` `None` is All; `search` is trimmed,
+ *  case-insensitive and blank means none; `limit` 0 reads a full page.
+ */
+export type SessionBrowseQuery = {
+	locationId?: string | null,
+	includeSuperseded?: boolean,
+	status?: SessionFilter | null,
+	rig?: RigFacet | null,
+	withIssues?: boolean,
+	search?: string | null,
+	sort?: SessionSort,
+	group?: SessionGroup,
+	offset: number,
+	limit: number,
+};
+
 /**
  *  One light session's calibration. `generation` 0 means no record yet:
  *  every kind reads unresolved.
@@ -9792,6 +10038,13 @@ export type SessionDetail_Serialize = {
 	members: SessionMember[],
 	associations: Association_Serialize[],
 	lineage: SessionLineage[],
+};
+
+/**  Every facet count; each leaves out only its own narrowing (EQB-FR-04). */
+export type SessionFacets = {
+	status: StatusCounts,
+	rig: RigCount[],
+	withIssues: number,
 };
 
 /**  A Sessions filter (LIB-FR-17, LIB-FR-18). */
@@ -9870,6 +10123,9 @@ export type SessionFraming = {
 	 */
 	splitLimits: SplitLimits,
 };
+
+/**  How Sessions groups its rows. */
+export type SessionGroup = "none" | "night" | "rig";
 
 /**  The facts readiness is computed from, read in one catalog snapshot. */
 export type SessionIntake = {
@@ -9960,6 +10216,21 @@ export type SessionReviewList_Serialize = {
 	frames: ReviewFrame_Serialize[],
 };
 
+/**  A session's confirmed rig, named as it is now (EQB-FR-11). */
+export type SessionRig = {
+	equipmentId: string,
+	name: string,
+};
+
+/**  A Sessions sort: column and direction. */
+export type SessionSort = {
+	column: SessionSortColumn,
+	descending: boolean,
+};
+
+/**  A Sessions sort column; `rig` puts No rig last in both directions. */
+export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "availability" | "provisional" | "rig";
+
 export type SessionSummary = {
 	session: Session,
 	locationIds: string[],
@@ -9972,6 +10243,8 @@ export type SessionSummary = {
 	provisional: boolean,
 	/**  Successor sessions when this record was superseded by a regroup. */
 	successors: string[],
+	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
+	rig?: SessionRig | null,
 };
 
 /**
@@ -10213,6 +10486,15 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  The Status facet's five options' counts. */
+export type StatusCounts = {
+	all: number,
+	needsTarget: number,
+	notInAnyProject: number,
+	needsCalibration: number,
+	trashed: number,
+};
 
 /**  One step's state, when it last read Done, and why it is not Done. */
 export type StepRecord = {
@@ -10934,8 +11216,8 @@ export type ThumbnailState_Serialize =
 export type Tolerance = "none";
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
@@ -11001,8 +11283,8 @@ export type TonightWindow_Serialize = {
 };
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
@@ -11036,8 +11318,8 @@ export type Tonight_Deserialize = {
 };
 
 /**
- *  Home's Tonight section. Without a default site, or with one but without
- *  Home's criteria, nothing is computed: `night`, `moon`, `darkness` and
+ *  Home's Tonight section. Without a default site, or on Home when the
+ *  library's recorded criteria are unreadable, nothing is computed: `night`, `moon`, `darkness` and
  *  `nextGoodNight` are absent, `goals` and `windows` are empty and
  *  `unavailableReason` names what is missing, the site first; `site` and
  *  `timeZone` name the default site when there is one.
