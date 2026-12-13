@@ -13,16 +13,19 @@
 
 use platevault_model::{
     admit_session, counts_as_confirmed, session_blockers, AdmissionBasis, ApplicableQuality, Asset,
-    AssociationKind, InputKind, LibraryError, PinState, ProjectLifecycle, SessionAdmission,
-    SessionCalibration, SessionIntake,
+    AssociationKind, Availability, InputKind, LibraryError, PinState, ProjectLifecycle,
+    SessionAdmission, SessionCalibration, SessionIntake,
 };
-use sqlx::sqlite::SqliteConnection;
+use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::Row;
 use uuid::Uuid;
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use super::{
-    calibration, from_json, from_text, load_associations, load_session_row, parse_uuid, revision,
-    scoped_members, successors_of, CaptureView, Catalog, Members, Result,
+    calibration, from_json, from_text, load_assets, load_associations, load_session_row,
+    logical_captures, parse_uuid, revision, scoped_members, successors_of, CaptureView, Catalog,
+    Members, Result,
 };
 
 impl Catalog {
@@ -170,6 +173,138 @@ pub async fn read_intake(conn: &mut SqliteConnection, session_id: Uuid) -> Resul
     })
 }
 
+/// Each listed session's calibration record, read in two queries; a session
+/// without one reads every kind unresolved at generation 0, as
+/// [`read_calibration`] does.
+pub async fn read_calibrations(
+    conn: &mut SqliteConnection,
+    session_ids: &[Uuid],
+) -> Result<HashMap<Uuid, SessionCalibration>> {
+    let mut calibrations: HashMap<Uuid, SessionCalibration> =
+        session_ids.iter().map(|id| (*id, SessionCalibration::unresolved(*id))).collect();
+    let rows =
+        sqlx::query("SELECT session_id, generation, matching_pending FROM session_calibration")
+            .fetch_all(&mut *conn)
+            .await?;
+    for row in &rows {
+        let id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let Some(calibration) = calibrations.get_mut(&id) else { continue };
+        calibration.generation = revision(row.try_get("generation")?)?;
+        calibration.matching_pending = row.try_get::<i64, _>("matching_pending")? == 1;
+    }
+    let kinds = sqlx::query("SELECT session_id, kind, pin FROM session_calibration_kinds")
+        .fetch_all(&mut *conn)
+        .await?;
+    for kind in &kinds {
+        let id = parse_uuid(&kind.try_get::<String, _>("session_id")?)?;
+        let Some(calibration) = calibrations.get_mut(&id) else { continue };
+        set_pin(calibration, kind)?;
+    }
+    Ok(calibrations)
+}
+
+fn set_pin(calibration: &mut SessionCalibration, kind: &SqliteRow) -> Result<()> {
+    let pin: PinState = from_json(&kind.try_get::<String, _>("pin")?)?;
+    let slot = match from_text::<InputKind>(&kind.try_get::<String, _>("kind")?)? {
+        InputKind::Bias => &mut calibration.bias,
+        InputKind::Dark => &mut calibration.dark,
+        InputKind::Flat => &mut calibration.flat,
+    };
+    *slot = pin;
+    Ok(())
+}
+
+/// Each listed session's Changed content frames over its Live members, as
+/// [`read_intake`] counts them, with one capture view for all of them.
+pub async fn changed_frames(
+    conn: &mut SqliteConnection,
+    session_ids: &[Uuid],
+) -> Result<HashMap<Uuid, u64>> {
+    let wanted: HashSet<Uuid> = session_ids.iter().copied().collect();
+    let wanted = candidates_for_changes(conn, wanted).await?;
+    let mut changed: HashMap<Uuid, u64> = session_ids.iter().map(|id| (*id, 0)).collect();
+    if wanted.is_empty() {
+        return Ok(changed);
+    }
+    let rows = sqlx::query("SELECT session_id, asset_id FROM session_members")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut members_of: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+    for row in &rows {
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        if wanted.contains(&session) {
+            let asset = parse_uuid(&row.try_get::<String, _>("asset_id")?)?;
+            members_of.entry(session).or_default().insert(asset);
+        }
+    }
+    let ids: BTreeSet<Uuid> = members_of.values().flatten().copied().collect();
+    let assets: HashMap<Uuid, Asset> = load_assets(conn, &ids)
+        .await?
+        .into_iter()
+        .filter(|asset| Members::Live.holds(asset))
+        .map(|asset| (asset.id, asset))
+        .collect();
+    let all: Vec<Asset> = assets.values().cloned().collect();
+    let sessions: Vec<Uuid> = wanted.iter().copied().collect();
+    let view = CaptureView::read(conn, &sessions, &all).await?;
+    for &session in &sessions {
+        let own: Vec<Asset> = members_of
+            .get(&session)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| assets.get(id).cloned())
+            .collect();
+        let count = view
+            .members(&own)
+            .iter()
+            .filter(|m| matches!(m.applicable_quality, ApplicableQuality::ChangedContent { .. }))
+            .count();
+        changed.insert(session, u64::try_from(count).unwrap_or(u64::MAX));
+    }
+    Ok(changed)
+}
+
+/// The listed sessions that can hold a Changed content capture: one of the
+/// capture's copies carries a decision, so each decided copy's logical
+/// capture marks its sessions. A decided copy that is Trashed or Retired is
+/// followed as if live, which can only add sessions.
+async fn candidates_for_changes(
+    conn: &mut SqliteConnection,
+    wanted: HashSet<Uuid>,
+) -> Result<HashSet<Uuid>> {
+    let decided: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM assets WHERE quality != 'unreviewed'")
+            .fetch_all(&mut *conn)
+            .await?;
+    if decided.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids = decided.iter().map(|id| parse_uuid(id)).collect::<Result<BTreeSet<_>>>()?;
+    let decided: Vec<Asset> = load_assets(conn, &ids)
+        .await?
+        .into_iter()
+        .map(|mut asset| {
+            asset.availability = Availability::Available;
+            asset
+        })
+        .collect();
+    let (_, copies) = logical_captures(conn, &decided).await?;
+    let copies: HashSet<Uuid> = copies.values().flatten().map(|copy| copy.id).collect();
+    let rows = sqlx::query("SELECT session_id, asset_id FROM session_members")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut candidates = HashSet::new();
+    for row in &rows {
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        if wanted.contains(&session)
+            && copies.contains(&parse_uuid(&row.try_get::<String, _>("asset_id")?)?)
+        {
+            candidates.insert(session);
+        }
+    }
+    Ok(candidates)
+}
+
 /// The session's calibration record; a session without one reads every kind
 /// unresolved at generation 0.
 pub async fn read_calibration(
@@ -194,13 +329,7 @@ pub async fn read_calibration(
             .fetch_all(&mut *conn)
             .await?;
     for kind in kinds {
-        let pin: PinState = from_json(&kind.try_get::<String, _>("pin")?)?;
-        let slot = match from_text::<InputKind>(&kind.try_get::<String, _>("kind")?)? {
-            InputKind::Bias => &mut calibration.bias,
-            InputKind::Dark => &mut calibration.dark,
-            InputKind::Flat => &mut calibration.flat,
-        };
-        *slot = pin;
+        set_pin(&mut calibration, &kind)?;
     }
     Ok(calibration)
 }
