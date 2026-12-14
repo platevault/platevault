@@ -7422,7 +7422,6 @@
   "home_wait_calibration": "Calibration needed",
   "home_wait_apply": "Apply not finished",
   "home_wait_view": "Old View to check",
-  "home_deadlines_processes": "Goal deadlines and calibration processes",
   "home_job_scan": "Scan",
   "home_job_measurement": "Measurement run",
   "home_job_project": "{name} operation",

@@ -48,7 +48,7 @@ import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { useHomeArrangement } from "./home-order"
-import { readError, Unavailable } from "./parts"
+import { readError } from "./parts"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
 import { allSessionsQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
 import { sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
@@ -305,8 +305,6 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
         onRowClick={(p) => follow(projectNextStep(m, p.project.id, p.next).link)}
         empty={<EmptyState icon={FolderPlus} title={m.home_no_projects_in_progress()} action={<ActionButton action={{ id: "new-project", label: m.newproject_open_ellipsis(), opensDialog: true, run: () => follow({ to: "/projects", search: { new: "open" } }) }} />} />}
       />
-      {/* astro-plan-wre19.28: goal deadlines and season windows ("N nights left", PRJ-FR-23); 1dhpb: calibration processes. */}
-      <Unavailable what={m.home_deadlines_processes()} />
     </>
   )
 }
