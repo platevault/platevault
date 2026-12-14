@@ -889,6 +889,90 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
     assert!(new_age > 10.0, "new Moon age {new_age}");
 }
 
+/// astro_plan-9vpwc: the page's required separations and its band grades take
+/// the saved library Moon curves, as Tonight does, not the workflow settings'
+/// copy: a library-only save moves them.
+#[tokio::test]
+async fn page_takes_the_saved_library_moon_curves() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let before = library.workflow_settings().await.unwrap();
+    let catalog = library.catalog();
+    let saved = catalog.library_plan_criteria().await.unwrap();
+    let mut values = saved.criteria;
+    let ha = MoonAvoidanceCurve { distance_deg: 177.0, width_days: 7.0 };
+    values.moon.set(Band::Ha, ha);
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    assert_eq!(library.workflow_settings().await.unwrap(), before);
+    let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    let page = library.target_rows(&full).await.unwrap();
+    let age = page.moon.as_ref().unwrap().age_days;
+    let required =
+        page.band_separations.iter().find(|s| s.band == Band::Ha).unwrap().required_separation_deg;
+    assert!((required - ha.min_separation_deg(age)).abs() < 1e-9, "Ha required {required}");
+    assert!((required - 176.32).abs() < 0.01, "Ha required {required}");
+    // 176° from a full Moon that is up all night leaves Ha no window.
+    let ha_state = row(&page, andromeda).bands.iter().find(|s| s.band == Band::Ha).unwrap();
+    assert_eq!((ha_state.grade, ha_state.clear_minutes), (BandGrade::Poor, 0));
+}
+
+/// astro_plan-9vpwc: a Project's list row and the Target page opened from it
+/// grade one band the same, under the Project's Moon curve over the library's.
+#[tokio::test]
+async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let esprit = rig(&library).await;
+    let ha = RigFilter {
+        id: Uuid::new_v4(),
+        name: "Ha".into(),
+        match_values: vec!["Ha".into()],
+        bands: vec![Band::Ha],
+    };
+    library.save_rig_filters(esprit, &[ha], 0).await.unwrap();
+    let catalog = library.catalog();
+    let saved = catalog.library_plan_criteria().await.unwrap();
+    let mut values = saved.criteria;
+    values.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Galaxies".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: andromeda, name: None }],
+            rig_ids: vec![esprit],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let over = PlanCriteriaOverride {
+        moon: MoonAvoidanceOverride {
+            ha: Some(MoonAvoidanceCurve { distance_deg: 177.0, width_days: 7.0 }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    catalog.save_project_plan_criteria(project.id, 0, &over).await.unwrap();
+    let mut list = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    list.rigs = RigSelection::Project { project_id: project.id };
+    list.project_id = Some(project.id);
+    let page = library.target_rows(&list).await.unwrap();
+    let detail = library.targets_get(andromeda, &list).await.unwrap();
+    let band = |row: &TargetRow| {
+        let s = row.bands.iter().find(|s| s.band == Band::Ha).unwrap();
+        (s.grade, s.clear_minutes)
+    };
+    let listed = band(row(&page, andromeda));
+    assert_eq!(listed, (BandGrade::Poor, 0), "the Project curve applies in the list");
+    assert_eq!(band(&detail.row), listed, "the detail grades as the list does");
+}
+
 /// PLAN-FR-02, PLAN-TGT-FR-06 (D-W88): each band of the Filters strip is
 /// graded under its own saved Moon-avoidance curve, saved through the
 /// library's revision-checked workflow settings.

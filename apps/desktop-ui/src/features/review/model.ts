@@ -5,7 +5,7 @@
  * functions over frame ids, so every view and every hotkey moves through the
  * same rules.
  */
-import type { Quality, QualityLabel, ReviewFilter } from "@/api/ipc"
+import type { ApplicableQuality, Quality, QualityLabel, ReviewCounts, ReviewFilter } from "@/api/ipc"
 import type { WorkspaceListHeight } from "@/components/templates/workspace"
 
 export type ListView = "table" | "filmstrip" | "grid"
@@ -16,6 +16,32 @@ export const HEIGHT_NEXT: Record<TableHeight, TableHeight> = { rows: "strip", st
 
 /** ⌥1 to ⌥4, in order (D-W14). */
 export const FILTER_ORDER: readonly ReviewFilter[] = ["all", "picked", "rejected", "unreviewed"]
+
+/** The filter choices: ⌥1 to ⌥4, then Changed content, which has no key (LIB-FR-09). */
+export const FILTER_CHOICES: readonly ReviewFilter[] = [...FILTER_ORDER, "changed_content"]
+
+type Bucket = Exclude<ReviewFilter, "all">
+
+/** The one bucket a frame counts in: a drifted frame counts under Changed content, never under its Unreviewed label (LIB-FR-09). */
+export function bucketOf(frame: { label: QualityLabel; quality: ApplicableQuality }): Bucket {
+  return typeof frame.quality === "object" && "changed_content" in frame.quality ? "changed_content" : frame.label
+}
+
+/** Frames per bucket, as the host counts them. */
+export function countsOf(frames: readonly { label: QualityLabel; quality: ApplicableQuality }[]): ReviewCounts {
+  const counts: ReviewCounts = { all: frames.length, picked: 0, rejected: 0, unreviewed: 0, changedContent: 0 }
+  for (const f of frames) counts[countKey(bucketOf(f))] += 1
+  return counts
+}
+
+/** The count a filter shows: the wire names it in camel case. */
+export function countOf(counts: ReviewCounts, filter: ReviewFilter): number {
+  return counts[filter === "all" ? "all" : countKey(filter)]
+}
+
+function countKey(bucket: Bucket): Exclude<keyof ReviewCounts, "all"> {
+  return bucket === "changed_content" ? "changedContent" : bucket
+}
 
 /** How the selection was made: a mark on an "all" (⌘A) or "threshold" (Select by threshold…) selection asks first, whatever its count (PIX-FR-14). */
 export type SelectionOrigin = "hand" | "all" | "threshold"
@@ -33,8 +59,8 @@ export function labelAfterMark(quality: Quality): QualityLabel {
 }
 
 /** The frames the filter admits, in list order. */
-export function admitted<F extends { label: QualityLabel }>(frames: readonly F[], filter: ReviewFilter): F[] {
-  return filter === "all" ? [...frames] : frames.filter((f) => f.label === filter)
+export function admitted<F extends { label: QualityLabel; quality: ApplicableQuality }>(frames: readonly F[], filter: ReviewFilter): F[] {
+  return filter === "all" ? [...frames] : frames.filter((f) => bucketOf(f) === filter)
 }
 
 /** The current frame: the stored one while the list shows it, else the first. */
