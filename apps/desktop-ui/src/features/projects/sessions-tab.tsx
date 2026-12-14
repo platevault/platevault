@@ -156,6 +156,8 @@ interface Writes {
   removeSessions: (sessions: string[]) => Promise<ActionResult<unknown>>
   moveSessions: (sessions: string[], groupId: string) => Promise<ActionResult<unknown>>
   addSessions: (suggestions: ProjectSuggestion[]) => Promise<ActionResult<unknown>>
+  /** True while an add call has not settled, so a second click cannot send the same revision twice. */
+  adding: boolean
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
   splitGroup: (groupId: string, sessions: string[], name: string | null) => Promise<ActionResult<unknown>>
   renameGroup: (groupId: string, name: string) => Promise<ActionResult<unknown>>
@@ -173,11 +175,16 @@ interface Writes {
 function useWrites(projectId: string, revision: number): Writes {
   const client = useQueryClient()
   const write = <T,>(call: () => Promise<ActionResult<T>>) => projectWrite(client, call)
+  const [adding, setAdding] = useState(false)
   return {
+    adding,
     removeSessions: (sessions) => write(() => library.projectRemoveSessions(projectId, revision, sessions)),
     moveSessions: (sessions, groupId) => write(() => library.projectMoveSessions(projectId, revision, sessions, groupId)),
     // Each suggestion carries the admission basis and the Target the user saw; the library refuses one that moved since.
-    addSessions: (suggestions) => write(() => library.projectAddSessions(projectId, revision, suggestions.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)),
+    addSessions: (suggestions) => {
+      setAdding(true)
+      return write(() => library.projectAddSessions(projectId, revision, suggestions.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
+    },
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
@@ -440,7 +447,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
     id: "add-suggested",
     label: addLabel,
     icon: Plus,
-    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : missing ? { action: m.actions_blocked({ action: addLabel }), reason: missing, blockers: [] } : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : undefined,
+    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : missing ? { action: m.actions_blocked({ action: addLabel }), reason: missing, blockers: [] } : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : ctx.writes.adding ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_pending(), blockers: [] } : undefined,
     run: () => ctx.writes.addSessions(ready),
   }
   const columns: Column<ProjectSuggestion>[] = [
@@ -456,7 +463,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
         id: "add",
         label,
         icon: Plus,
-        unavailable: ctx.locked ? lockedReason(ctx, label) : missing ? { action: m.actions_blocked({ action: label }), reason: missing, blockers: [] } : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : undefined,
+        unavailable: ctx.locked ? lockedReason(ctx, label) : missing ? { action: m.actions_blocked({ action: label }), reason: missing, blockers: [] } : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : ctx.writes.adding ? { action: m.actions_blocked({ action: label }), reason: m.project_add_pending(), blockers: [] } : undefined,
         run: () => ctx.writes.addSessions([s]),
       },
     ]
