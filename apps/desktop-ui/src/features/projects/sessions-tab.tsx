@@ -32,14 +32,17 @@ import { KeyValueList } from "@/components/app/data"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
+import { reversible } from "@/components/app/reversible"
 import { readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { failureOf } from "@/api/ipc"
 import { formatCount, formatDateTime, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { ProjectTabProps } from "./project-page"
-import { inputsQuery, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
+import { inputsQuery, invalidateProjectReads, isLocked, missingInputs, type ProjectHeader, type ProjectRecord, progressQuery, projectWrite, rigQuery, useProjectRecord } from "./queries"
 import { GoalsDialog } from "./goals-dialog"
+import { SessionPicker } from "./session-picker"
+import { framingFootprint } from "./session-picker-model"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
@@ -84,6 +87,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     // One subject is unambiguous without the record.
     return header.subjects.length === 1 ? header.subjects[0]! : m.project_unknown_subject()
   }
+  const targetOf = (subjectId: string): string | null => (record.state === "ready" ? (record.project.subjects.find((s) => s.id === subjectId)?.targetId ?? null) : null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
@@ -124,6 +128,19 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
         record.state === "ready" ? <SubjectsRigsDialog project={record.project} onClose={() => setDialog(null)} /> : null
       ) : dialog?.kind === "goals" ? (
         record.state === "ready" ? <GoalsDialog project={record.project} panels={desired.groups.filter((g) => g.panel).map((g) => ({ id: g.id, name: g.name }))} onClose={() => setDialog(null)} /> : null
+      ) : dialog?.kind === "picker" ? (
+        <SessionPicker
+          projectName={header.name}
+          suggestions={inputs.suggestions}
+          targetOf={targetOf}
+          subjectName={subjectName}
+          rigName={rigName}
+          sessionName={sessionName}
+          framings={groups.map((g) => framingFootprint(g.framing)).filter((f) => f !== null)}
+          unavailable={locked ? m.project_closed() : missingInputs(m, header)}
+          add={writes.addSessions}
+          onClose={() => setDialog(null)}
+        />
       ) : dialog ? (
         <SessionsDialog ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
       ) : null}
@@ -139,32 +156,46 @@ interface Writes {
   removeSessions: (sessions: string[]) => Promise<ActionResult<unknown>>
   moveSessions: (sessions: string[], groupId: string) => Promise<ActionResult<unknown>>
   addSessions: (suggestions: ProjectSuggestion[]) => Promise<ActionResult<unknown>>
+  /** True while an add call has not settled, so a second click cannot send the same revision twice. */
+  adding: boolean
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
   splitGroup: (groupId: string, sessions: string[], name: string | null) => Promise<ActionResult<unknown>>
   renameGroup: (groupId: string, name: string) => Promise<ActionResult<unknown>>
-  setPanel: (groupId: string, panel: boolean) => Promise<ActionResult<unknown>>
+  /**
+   * `atRevision` writes at a revision newer than the page read: an Undo right after the write it reverts.
+   * `name` sets the group's name in the same write; without one, marking names the panel and unmarking keeps the name.
+   */
+  setPanel: (groupId: string, panel: boolean, atRevision?: number, name?: string) => Promise<ActionResult<ProjectDesired_Serialize>>
   removeGroup: (groupId: string) => Promise<ActionResult<unknown>>
   setFrames: (captureKeys: string[], choice: "exclude" | "include" | "follow_library") => Promise<ActionResult<unknown>>
+  /** Re-read every Project read, after a write whose answer did not come back. */
+  reread: () => Promise<void>
 }
 
 function useWrites(projectId: string, revision: number): Writes {
   const client = useQueryClient()
   const write = <T,>(call: () => Promise<ActionResult<T>>) => projectWrite(client, call)
+  const [adding, setAdding] = useState(false)
   return {
+    adding,
     removeSessions: (sessions) => write(() => library.projectRemoveSessions(projectId, revision, sessions)),
     moveSessions: (sessions, groupId) => write(() => library.projectMoveSessions(projectId, revision, sessions, groupId)),
-    // Each suggestion carries the admission basis the user saw; the library refuses one that moved since.
-    addSessions: (suggestions) => write(() => library.projectAddSessions(projectId, revision, suggestions.map((s) => ({ sessionId: s.sessionId, expected: s.basis })), null)),
+    // Each suggestion carries the admission basis and the Target the user saw; the library refuses one that moved since.
+    addSessions: (suggestions) => {
+      setAdding(true)
+      return write(() => library.projectAddSessions(projectId, revision, suggestions.map((s) => ({ sessionId: s.sessionId, expected: s.basis, targetId: s.targetId })), null)).finally(() => setAdding(false))
+    },
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
-    setPanel: (groupId, panel) => write(() => library.projectSetGroupPanel(projectId, revision, groupId, panel, null)),
+    setPanel: (groupId, panel, atRevision, name) => write(() => library.projectSetGroupPanel(projectId, atRevision ?? revision, groupId, panel, name ?? null)),
     removeGroup: (groupId) => write(() => library.projectRemoveGroup(projectId, revision, groupId)),
     setFrames: (captureKeys, choice) => write(() => library.projectSetFrames(projectId, revision, captureKeys, choice)),
+    reread: () => invalidateProjectReads(client),
   }
 }
 
-type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" }
+type Dialog = { kind: "rename"; group: ProjectGroup } | { kind: "new-group"; sessions: string[] } | { kind: "split"; group: ProjectGroup; sessions: string[] } | { kind: "subjects" } | { kind: "goals" } | { kind: "picker" }
 
 interface SectionContext {
   m: Messages
@@ -215,7 +246,12 @@ function groupsSection(ctx: SectionContext, inputs: ProjectInputs_Serialize): De
       { id: "rename", label: m.project_group_rename(), icon: Pencil, opensDialog: true, run: () => ctx.open({ kind: "rename", group: g }) },
       g.panel
         ? { id: "unmark-panel", label: m.project_group_unmark_panel(), icon: LayoutGrid, confirm: { title: m.project_group_unmark_title({ name: g.name }), summary: m.project_group_unmark_goals(), confirm: { label: m.project_group_unmark_panel() } }, run: () => ctx.writes.setPanel(g.id, false) }
-        : { id: "mark-panel", label: m.project_group_mark_panel(), icon: LayoutGrid, run: () => ctx.writes.setPanel(g.id, true) },
+        : reversible({ id: "mark-panel", label: m.project_group_mark_panel(), icon: LayoutGrid }, () => ctx.writes.setPanel(g.id, true), {
+            message: m.project_group_marked_panel({ name: g.name }),
+            // The original name goes back in the same revision-checked write: marking renamed the group.
+            run: (desired) => ctx.writes.setPanel(g.id, false, desired.revision, g.name),
+            reread: ctx.writes.reread,
+          }),
       {
         id: "remove-group",
         label: removeLabel,
@@ -411,7 +447,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
     id: "add-suggested",
     label: addLabel,
     icon: Plus,
-    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : missing ? { action: m.actions_blocked({ action: addLabel }), reason: missing, blockers: [] } : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : undefined,
+    unavailable: ctx.locked ? lockedReason(ctx, addLabel) : missing ? { action: m.actions_blocked({ action: addLabel }), reason: missing, blockers: [] } : ready.length === 0 ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_none(), blockers: [] } : ctx.writes.adding ? { action: m.actions_blocked({ action: addLabel }), reason: m.project_add_pending(), blockers: [] } : undefined,
     run: () => ctx.writes.addSessions(ready),
   }
   const columns: Column<ProjectSuggestion>[] = [
@@ -427,7 +463,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
         id: "add",
         label,
         icon: Plus,
-        unavailable: ctx.locked ? lockedReason(ctx, label) : missing ? { action: m.actions_blocked({ action: label }), reason: missing, blockers: [] } : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : undefined,
+        unavailable: ctx.locked ? lockedReason(ctx, label) : missing ? { action: m.actions_blocked({ action: label }), reason: missing, blockers: [] } : s.blockers.length > 0 ? { action: m.actions_blocked({ action: label }), reason: admissionText(m, s), blockers: [{ label: ctx.sessionName(s.sessionId), link: { to: "/sessions/$sessionId", params: { sessionId: s.sessionId } } }] } : ctx.writes.adding ? { action: m.actions_blocked({ action: label }), reason: m.project_add_pending(), blockers: [] } : undefined,
         run: () => ctx.writes.addSessions([s]),
       },
     ]
@@ -436,7 +472,7 @@ function suggestionsSection(ctx: SectionContext, suggestions: ProjectSuggestion[
     id: "suggestions",
     title: m.project_suggestions(),
     count: suggestions.length,
-    actions: [add],
+    actions: [{ id: "pick-sessions", label: m.project_add_sessions(), opensDialog: true, run: () => ctx.open({ kind: "picker" }) }, add],
     flush: true,
     content: <BoxTable label={m.project_suggestions_of({ name: ctx.header.name })} rows={suggestions} columns={columns} getRowId={(s) => s.sessionId} rowLabel={(s) => ctx.sessionName(s.sessionId)} rowActions={rowActions} empty={m.project_no_suggestions()} />,
   }
@@ -535,7 +571,7 @@ function subjectsSection(ctx: SectionContext): DetailSection {
 // Dialogs: rename, split, new group
 // ---------------------------------------------------------------------------
 
-function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" }>; onClose: () => void }) {
+function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog: Exclude<Dialog, { kind: "subjects" | "goals" | "picker" }>; onClose: () => void }) {
   const { m } = ctx
   const initial = dialog.kind === "rename" ? dialog.group.name : ""
   const [name, setName] = useState(initial)
