@@ -74,8 +74,7 @@ function follow(projectId: string, status: ApplyStatus_Serialize) {
   }
   clearTimeout(polls.get(projectId))
   polls.delete(projectId)
-  // shortcut: the committed bindings type `error` without `refused`; the wire always sends it. Drop the default after the regen.
-  set(projectId, status.state === "stopped" ? { phase: "stopped", progress: status.progress, error: status.error && { refused: [], ...status.error } } : { phase: "settled", result: { ok: true, data: status.report } })
+  set(projectId, status.state === "stopped" ? { phase: "stopped", progress: status.progress, error: status.error } : { phase: "settled", result: { ok: true, data: status.report } })
   const client = clients.get(projectId)
   clients.delete(projectId)
   if (client) void invalidateProjectReads(client)
