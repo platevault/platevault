@@ -1188,6 +1188,8 @@
   "wrapup_files_to_archive": "Files to archive: {count}",
   "wrapup_entries_to_clean": "Entries to clean up: {count}",
   "wrapup_action": "Wrap up",
+  "wrapup_reopen": "Reopen",
+  "wrapup_reopen_off": "Reopening this Project is off for now.",
   "trash_title": "Trash",
   "projects_count": [
     {
@@ -5677,6 +5679,7 @@
   "goal_edit_title": "Edit {channel} goal",
   "project_all_rigs_added": "All rigs are in the Project",
   "project_closed": "Project closed",
+  "project_closed_edit_reason": "{closed} · {duplicate} ▸",
   "project_closed_notice": "Closed {date} · goal figures frozen",
   "project_col_below_bar": "Below bar",
   "project_col_channel_ratio": "Channel ratio",
@@ -6334,6 +6337,25 @@
   "equipment_deleted_elsewhere": "{name} was deleted elsewhere. Your changes stay in this dialog until you close it.",
   "equipment_no_telescopes": "No telescopes",
   "equipment_no_reducers": "No reducers",
+  "equipment_error_date": "A date, YYYY-MM-DD",
+  "equipment_error_version_date": "This rig already has a version from this date",
+  "equipment_error_filter_gone": "Deleted elsewhere: {names}. Clear it to save.",
+  "equipment_fov_value": "{width} × {height}",
+  "equipment_used_by_rigs": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} rig",
+        "countPlural=*": "{count} rigs"
+      }
+    }
+  ],
   "equipment_pixel_size_short": "Pixel size",
   "equipment_optics": "Optics",
   "equipment_add_reducer": "Add reducer",
@@ -6365,6 +6387,10 @@
   "equipment_unit_nights": "nights",
   "equipment_version_from": "Changes apply from",
   "equipment_version_from_help": "After {night}",
+  "equipment_version_saved_from": "A version from {night} is saved. Its date stays as it is.",
+  "equipment_rig_saved_without_version": "The rig is saved, but its version is not. Save to add the version, or Cancel to put the rig back.",
+  "equipment_rig_kept_other_edits": "Another editor changed {fields} since this dialog saved it, so it stays as they saved it. This dialog's other changes are put back.",
+  "equipment_rig_closed_without_version": "{name} is saved without its new version. Edit it and Save to add the version.",
   "equipment_version_since": "Version since",
   "equipment_version_current": "{night} · current",
   "equipment_versions_of": "Versions of {name}",
@@ -7183,6 +7209,7 @@
     }
   ],
   "project_add_none": "No Ready sessions to add",
+  "project_add_pending": "Adding sessions",
   "project_add_no_match": "No sessions match the filters",
   "project_duplicate_part_count": "{part} ({count})",
   "project_sessions_need_calibration": [
@@ -7222,6 +7249,7 @@
   "action_failure_correction_format_unpatchable": "Corrections can be written only into FITS or XISF files.",
   "action_failure_session_not_ready": "A session in this Project isn't Ready, so Apply waits.",
   "action_failure_input_write_risk": "The inputs aren't proven read-only, so Symlinks is refused. Use Copies.",
+  "action_failure_unknown": "PlateVault couldn't finish that. Try again.",
   "action_failure_unreachable": "PlateVault couldn't reach the library. Retry.",
   "action_undo_unconfirmed": "Undo didn't confirm. The page now shows the current state.",
   "menu_about": "About PlateVault",
@@ -7838,6 +7866,12 @@
   "targets_recommend_broadband": "Broadband OK",
   "targets_recommend_narrowband": "Narrowband only",
   "targets_recommend_avoid": "Avoid tonight",
+  "targets_explain_label": "Why: {recommendation}",
+  "targets_explain_moon": "Moon {illumination}% lit, {age} days from full",
+  "targets_explain_row": "This Target is {separation} from the Moon",
+  "targets_explain_row_unknown": "Separation from the Moon unknown",
+  "targets_explain_band": "{band} needs at least {required}",
+  "targets_explain_band_unknown": "{band} separation unknown",
   "targets_curve_distance_range": "Enter an angle from 0° to 180°.",
   "targets_curve_width_range": "Enter a width from 0.5 to 30 days.",
   "targets_rename_preset": "Rename preset",

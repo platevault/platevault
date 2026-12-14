@@ -70,7 +70,7 @@ export function useHeldSave<D, At, T>(initial: () => { draft: D; at: At }) {
   seen.current ??= initial()
   const held = useRef<{ id: string; send: (submissionId: string) => Promise<ActionResult<T>>; sent: D } | null>(null)
   const unread = useRef<{ sent: D; result: ActionResult<T> } | null>(null)
-  return async function save(typed: D, ops: HeldSaveOps<D, At, T>): Promise<ActionResult<T>> {
+  const save = async function save(typed: D, ops: HeldSaveOps<D, At, T>): Promise<ActionResult<T>> {
     let draft = typed
     for (;;) {
       const last = seen.current as { draft: D; at: At }
@@ -108,4 +108,11 @@ export function useHeldSave<D, At, T>(initial: () => { draft: D; at: At }) {
       draft = merged
     }
   }
+  /** The record as a write of the dialog's own outside this save left it (an undo): the next save goes over it, with nothing held. */
+  function reset(next: { draft: D; at: At }) {
+    seen.current = next
+    held.current = null
+    unread.current = null
+  }
+  return Object.assign(save, { reset })
 }
