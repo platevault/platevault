@@ -8,7 +8,6 @@
  *
  * - new group, first on its rig: the rig's name, then "<Rig> · Framing N"
  * - split: "<Rig> · N" from 2 up
- * - mosaic panel: "Panel N", the number the capture's name (its OBJECT) carries when free, else the next free one
  *
  * shortcut: the folder comparison skips the Library's length cap and reserved-name check; the Library still refuses a true clash, so an exotic name fails loudly instead of saving.
  */
@@ -47,16 +46,3 @@ export function defaultGroupName(kind: "new-group" | "split", rigName: string, g
   return firstFree(taken, [...first, ...numbered(Math.max(groupsOnRig, 1) + 1, (n) => `${rigName} · Framing ${n}`)])
 }
 
-/** The N of a "Panel N" in `name`, as NINA's mosaic names carry it. */
-function panelNumber(name: string): number | null {
-  const found = /panel[\s_#-]*(\d+)/i.exec(name)
-  const n = found ? Number.parseInt(found[1]!, 10) : 0
-  return n > 0 ? n : null
-}
-
-/** `captureName`: the first OBJECT the group's lights record, as `projects.rs` `capture_name` reads it; `taken`: the other groups' names; `panels`: how many other groups are panels. */
-export function defaultPanelName(captureName: string | null, taken: readonly string[], panels: number): string {
-  const hinted = captureName ? panelNumber(captureName) : null
-  const hint = hinted ? [`Panel ${hinted}`] : []
-  return firstFree(taken, [...hint, ...numbered(panels + 1, (n) => `Panel ${n}`)])
-}
