@@ -723,6 +723,29 @@ impl World {
         found
     }
 
+    /// Every entry below `root`, folders too (each ending `/`), relative,
+    /// sorted, as wire text: what an unrelated folder must keep, empty
+    /// folders included (PREP-AC-02).
+    pub fn entries(root: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let Ok(entries) = fs::read_dir(&folder) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let wire = fs_pathsafe::wire_path(path.strip_prefix(root).unwrap());
+                if fs::symlink_metadata(&path).unwrap().is_dir() {
+                    found.push(format!("{wire}/"));
+                    folders.push(path);
+                } else {
+                    found.push(wire);
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
     /// Re-open the library on the same catalog, as a restart does.
     pub async fn reopen(&mut self) {
         self.library = Library::open(&self.db, None).await.unwrap();

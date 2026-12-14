@@ -224,6 +224,7 @@ async fn a_folder_no_apply_made_is_never_adopted_even_empty_or_with_project_name
             fs::create_dir_all(world.folder().join(name)).unwrap();
         }
         let before = World::tree(&world.folder());
+        let folders = World::entries(&world.folder());
         let preview = world.preview().await;
         assert_eq!(preview.project_root, Some(ProjectRoot::Unrelated), "{names:?}");
         assert!(
@@ -237,7 +238,69 @@ async fn a_folder_no_apply_made_is_never_adopted_even_empty_or_with_project_name
             world.library.apply(&World::request(&preview), &Unattended).await.unwrap_err();
         assert!(matches!(refused, LibraryError::InvalidInput(_)), "{refused:?}");
         assert_eq!(World::tree(&world.folder()), before, "{names:?}");
+        assert_eq!(World::entries(&world.folder()), folders, "its empty folders stay too");
         assert!(!world.view().exists() && !world.building().exists(), "{names:?}");
+    }
+}
+
+/// Renames the Project folder away once `phase` is recorded and puts an
+/// unrelated folder at its path: a file and empty folders of its own, one
+/// of them named `View (previous)`.
+struct ReplaceFolderAt {
+    phase: ApplyPhase,
+    folder: PathBuf,
+    away: PathBuf,
+}
+
+impl ReplaceFolderAt {
+    fn new(world: &World, phase: ApplyPhase) -> Self {
+        let away = world.temp.path().join("Project moved away");
+        Self { phase, folder: world.folder(), away }
+    }
+}
+
+impl ApplyControl for ReplaceFolderAt {
+    fn interrupted(&self, phase: ApplyPhase) -> bool {
+        if phase == self.phase {
+            fs::rename(&self.folder, &self.away).unwrap();
+            fs::create_dir_all(self.folder.join("Processing/Siril")).unwrap();
+            fs::create_dir_all(self.folder.join("View (previous)/a")).unwrap();
+            fs::write(self.folder.join("notes.txt"), b"theirs").unwrap();
+        }
+        false
+    }
+}
+
+/// PREP-FR-06, PREP-AC-02 (review r1 finding 1): the Project folder
+/// replaced after Apply's check, before the build or before the swap, gets
+/// no write: Apply stops `ProjectFolderReplaced`, and the folder now at the
+/// path keeps every entry, its empty folders too; the Project's own, moved
+/// away, keeps its View.
+#[tokio::test]
+async fn a_project_folder_replaced_after_the_check_gets_no_write() {
+    for phase in [ApplyPhase::SourcesVerified, ApplyPhase::BuildVerified] {
+        let world = world(ViewMode::Copies).await;
+        world.apply().await;
+        world.bump().await;
+        let view = World::tree(&world.view());
+        let preview = world.preview().await;
+        assert_eq!(preview.project_root, Some(ProjectRoot::Owned), "{:#?}", preview.blockers);
+        let control = ReplaceFolderAt::new(&world, phase);
+        let report = world.library.apply(&World::request(&preview), &control).await.unwrap();
+        assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{phase:?}: {report:#?}");
+        assert_eq!(report.stop, Some(ApplyStop::ProjectFolderReplaced), "{phase:?}");
+        assert_eq!(
+            World::entries(&world.folder()),
+            [
+                "Processing/",
+                "Processing/Siril/",
+                "View (previous)/",
+                "View (previous)/a/",
+                "notes.txt"
+            ],
+            "{phase:?}: the folder at the path is as it was put there"
+        );
+        assert_eq!(World::tree(&control.away.join("View")), view, "{phase:?}");
     }
 }
 

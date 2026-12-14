@@ -424,8 +424,8 @@ impl Ours {
     }
 }
 
-/// Empty the `View (building)/` an earlier Apply of this Project left, then
-/// remove it: a symlink holds no data, a partial copy an interrupted write
+/// Empty the `View (building)/` an earlier Apply of this Project left; the
+/// caller then removes its emptied folders: a symlink holds no data, a partial copy an interrupted write
 /// left is this module's own by its name, and so is every file of `ours`.
 /// So is an unfinished copy of a partial beside it: where the volume has no
 /// no-replace rename (macOS exFAT) the partial is installed as a verified
@@ -485,7 +485,9 @@ pub fn clear_building(building: &Path, ours: &Ours) -> Vec<PathBuf> {
             kept.push(path);
         }
     }
-    remove_empty_folders(building);
+    // The emptied folders go through the Project folder's handle, bound to
+    // its proven identity ([`remove_empty_folders_in`]), which the caller
+    // holds; never by this path.
     kept
 }
 
@@ -651,38 +653,46 @@ pub fn remove_empty_folders(root: &Path) {
 /// Remove the folder `name` in the Project folder `root`, and every folder
 /// below it that holds nothing, deepest first, only once `root` is proven
 /// the folder `proven` names (PREP-FR-06, PREP-AC-02). Each removal goes
-/// through an open handle of its parent, after the parent's entry is
-/// re-checked to still be the folder that handle found empty, so renaming
-/// `root`, a folder above it or one below it never points a removal at
-/// another folder. Where no handle binds the removals (Windows), or `root`
-/// isn't proven, nothing is removed: an empty folder left in place is safe.
-pub fn remove_empty_folders_in(root: &Path, proven: &FileIdentity, name: &str) {
-    remove_empty_folders_in_with(root, proven, name, || {});
+/// through an open handle of its parent and removes only the folder that
+/// handle found empty, by its identity ([`held`]), so renaming `root`, a
+/// folder above it or one below it never points a removal at another
+/// folder. Where no handle binds the removals (Windows, review r1 finding
+/// 3), or `root` isn't proven, nothing is removed: an empty folder left in
+/// place is safe, and a swap that then finds `View (previous)/` there stops
+/// with `ApplyStop::PreviousAppeared` rather than clear a folder it can't
+/// tell apart.
+/// Whether `name` is gone now.
+pub fn remove_empty_folders_in(root: &Path, proven: &FileIdentity, name: &str) -> bool {
+    remove_empty_folders_in_with(root, proven, name, || {})
 }
 
-/// [`remove_empty_folders_in`], calling `before_removal` after each check
-/// and before its removal, where a test changes the tree.
+/// [`remove_empty_folders_in`], calling `before_removal` after each folder
+/// is found emptied and right before its removal, where a test changes the
+/// tree.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn remove_empty_folders_in_with(
     root: &Path,
     proven: &FileIdentity,
     name: &str,
     mut before_removal: impl FnMut(),
-) {
-    let Ok(handle) = held::open(rustix::fs::CWD, root) else { return };
-    let Ok(held) = rustix::fs::fstat(&handle) else { return };
-    if held::proves(root, &held, proven) {
-        held::clear(&handle, &held, std::ffi::OsStr::new(name), &mut before_removal);
+) -> bool {
+    let Ok(handle) = held::open(rustix::fs::CWD, root) else { return false };
+    let Ok(held) = rustix::fs::fstat(&handle) else { return false };
+    if !held::proves(root, &held, proven) {
+        return false;
     }
+    held::clear(&handle, &held, std::ffi::OsStr::new(name), &mut before_removal);
+    rustix::fs::statat(&handle, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_err()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn remove_empty_folders_in_with(
-    _root: &Path,
+    root: &Path,
     _proven: &FileIdentity,
-    _name: &str,
+    name: &str,
     _before_removal: impl FnMut(),
-) {
+) -> bool {
+    fs::symlink_metadata(root.join(name)).is_err()
 }
 
 /// Empty folders removed through open folder handles.
@@ -693,7 +703,10 @@ mod held {
     use std::path::Path;
 
     use rustix::fd::{AsFd, OwnedFd};
-    use rustix::fs::{fstat, lstat, statat, unlinkat, AtFlags, Dir, Mode, OFlags, Stat};
+    use rustix::fs::{
+        fstat, lstat, renameat_with, statat, unlinkat, AtFlags, Dir, Mode, OFlags, RenameFlags,
+        Stat,
+    };
 
     use crate::inventory::observe_folder_identity;
     use crate::FileIdentity;
@@ -761,10 +774,48 @@ mod held {
             return false;
         }
         before_removal();
-        let still = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-            .is_ok_and(|now| same(&now, &held))
-            && entries(&folder).is_some_and(|names| names.is_empty());
-        still && unlinkat(parent, name, AtFlags::REMOVEDIR).is_ok()
+        remove_if_held(parent, name, &held)
+    }
+
+    /// This cleanup's own names, so no two removals share one.
+    static ASIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// Remove the entry `name` of `parent` only while it is the folder `held`
+    /// describes (PREP-AC-02, review r1 finding 2). No call removes a folder
+    /// on condition of its identity, and a check followed by `rmdir` of the
+    /// name can remove another empty folder put there between the two. So
+    /// the entry is first renamed, in one step and replacing nothing, to a
+    /// hidden name of this cleanup's own in the same folder; whatever folder
+    /// moved is then the one checked, and `rmdir` removes it only while it
+    /// is the held one and empty. Anything else goes back under its name. A
+    /// volume with no no-replace rename (macOS exFAT) renames nothing, and
+    /// the folder stays: an empty folder left in place is safe.
+    ///
+    /// Accepted gap: an entry renamed to this cleanup's own hidden name
+    /// between the rename and the `rmdir` is not guarded against, as no
+    /// other process uses those names.
+    fn remove_if_held(parent: &OwnedFd, name: &OsStr, held: &Stat) -> bool {
+        let number = ASIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let aside = format!(".pv-clearing-{}-{number}", std::process::id());
+        if renameat_with(parent, name, parent, aside.as_str(), RenameFlags::NOREPLACE).is_err() {
+            return false;
+        }
+        let ours = statat(parent, aside.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|now| same(&now, held));
+        if ours && unlinkat(parent, aside.as_str(), AtFlags::REMOVEDIR).is_ok() {
+            return true;
+        }
+        if let Err(error) =
+            renameat_with(parent, aside.as_str(), parent, name, RenameFlags::NOREPLACE)
+        {
+            tracing::warn!(
+                name = %Path::new(name).display(),
+                kept_as = aside,
+                %error,
+                "a folder found in place of an emptied one couldn't go back under its name"
+            );
+        }
+        false
     }
 }
 
@@ -980,11 +1031,13 @@ pub fn kept_files(project: &Path) -> Result<Vec<PathBuf>, Unreadable> {
     files_below(&previous)
 }
 
-/// Remove an emptied `<project>/View (previous)/`; whether it is gone now.
-pub fn clear_previous(project: &Path) -> bool {
+/// Remove an emptied `<project>/View (previous)/` through the Project
+/// folder proven to be `proven` ([`remove_empty_folders_in`]), never by its
+/// path (review r1 finding 1); whether it is gone now.
+pub fn clear_previous(project: &Path, proven: &FileIdentity) -> bool {
     let previous = project.join(VIEW_PREVIOUS_FOLDER);
     if holds_nothing(&previous) {
-        remove_empty_folders(&previous);
+        return remove_empty_folders_in(project, proven, VIEW_PREVIOUS_FOLDER);
     }
     fs::symlink_metadata(&previous).is_err()
 }
