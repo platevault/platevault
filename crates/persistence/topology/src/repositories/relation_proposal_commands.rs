@@ -266,6 +266,10 @@ pub struct ProposalParts {
     pub panel_lineage: Vec<(i64, i64, &'static str)>,
     /// `(predecessor mosaic row, successor mosaic row, kind)`.
     pub mosaic_lineage: Vec<(i64, i64, &'static str)>,
+    /// The public ID a merge proposal gives its new group or mosaic. Its
+    /// predecessors are the proposal's source revisions; the successor does not
+    /// exist until acceptance, so no lineage row can name it.
+    pub merge_successor: Option<String>,
     /// Canonical target rows of the proposal's scope.
     pub target_rows: Vec<i64>,
 }
@@ -334,6 +338,25 @@ pub async fn insert_manual_proposal(
     .await?;
     insert_parts(conn, row_id, &p.parts).await?;
     Ok(row_id)
+}
+
+/// Record the identity a merge proposal names for its new group or mosaic.
+async fn insert_merge_successor(
+    conn: &mut SqliteConnection,
+    proposal_row_id: i64,
+    successor: Option<&str>,
+) -> DbResult<()> {
+    if let Some(successor) = successor {
+        sqlx::query(
+            "INSERT INTO proposal_merge_successor (proposal_row_id, successor_public_id)
+             VALUES (?, ?)",
+        )
+        .bind(proposal_row_id)
+        .bind(successor)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
 }
 
 async fn insert_parts(
@@ -443,6 +466,7 @@ async fn insert_parts(
         .execute(&mut *conn)
         .await?;
     }
+    insert_merge_successor(conn, proposal_row_id, parts.merge_successor.as_deref()).await?;
     for (ordinal, target) in (0_i64..).zip(&parts.target_rows) {
         sqlx::query(
             "INSERT INTO proposal_target_scope
@@ -534,6 +558,12 @@ pub async fn fetch_parts(
     {
         parts.mosaic_lineage.push((pred, succ, static_kind(&kind)));
     }
+    parts.merge_successor = sqlx::query_scalar(
+        "SELECT successor_public_id FROM proposal_merge_successor WHERE proposal_row_id = ?",
+    )
+    .bind(proposal_row_id)
+    .fetch_optional(&mut *conn)
+    .await?;
     parts.target_rows = sqlx::query_scalar(
         "SELECT canonical_target_row_id FROM proposal_target_scope
          WHERE proposal_row_id = ? ORDER BY ordinal",
@@ -657,7 +687,13 @@ macro_rules! proposal_select {
            (SELECT COUNT(*) FROM proposal_mosaic_edge e WHERE e.proposal_row_id = p.row_id)
                AS proposed_edge_count,
            (SELECT COUNT(*) FROM proposal_panel_lineage l WHERE l.proposal_row_id = p.row_id)
-           + (SELECT COUNT(*) FROM proposal_mosaic_lineage l WHERE l.proposal_row_id = p.row_id) AS proposed_lineage_count,
+            + (SELECT COUNT(*) FROM proposal_mosaic_lineage l WHERE l.proposal_row_id = p.row_id)
+            + CASE WHEN EXISTS (SELECT 1 FROM proposal_merge_successor s WHERE s.proposal_row_id = p.row_id)
+                   THEN (SELECT COUNT(*) FROM proposal_panel_revision_input i
+                         WHERE i.proposal_row_id = p.row_id AND i.role = 'source')
+                      + (SELECT COUNT(*) FROM proposal_mosaic_revision_input i
+                         WHERE i.proposal_row_id = p.row_id AND i.role = 'source')
+                   ELSE 0 END AS proposed_lineage_count,
            CASE WHEN ?1 IS NULL OR COALESCE(h.state, 'pending') = 'superseded'
                 THEN sup.public_id END AS superseded_by_public_id
     FROM relation_proposal p
@@ -1530,6 +1566,32 @@ pub async fn sessions_superseded_since(
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM session_supersession
              WHERE predecessor_session_row_id = ?1 AND created_sequence > ?2",
+        )
+        .bind(session)
+        .bind(since_sequence)
+        .fetch_one(&mut *conn)
+        .await?;
+        if n > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the accepted metadata evidence of any of these sessions moved after
+/// `since_sequence`: its resolution head was created after the proposal, so the
+/// proposal reviewed outdated evidence. A session without a resolution has no
+/// evidence to move.
+pub async fn session_evidence_changed_since(
+    conn: &mut SqliteConnection,
+    sessions: &[i64],
+    since_sequence: i64,
+) -> DbResult<bool> {
+    for session in sessions {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_metadata_resolution_head h
+             JOIN session_metadata_resolution r ON r.row_id = h.head_resolution_row_id
+             WHERE h.session_row_id = ?1 AND r.created_sequence > ?2",
         )
         .bind(session)
         .bind(since_sequence)

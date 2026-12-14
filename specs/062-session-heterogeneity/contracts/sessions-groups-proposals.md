@@ -689,10 +689,10 @@ unavailable rather than replaying the traversal against another snapshot.
   `validation.request_invalid` (`relationKind`, `split_unsupported`): the request
   carries no mapping of proposed members to successor groups, so an accepted
   split could not be applied. Every other kind stored here has an accept path.
-- Guard: under an `existing_cross_target` scope every subject, member, source and
-  lineage endpoint is checked against the association's own target rows and
-  groups; a lineage endpoint outside the declared scope is refused with
-  `relation_proposal.invalid_membership`.
+- Guard: under an `existing_cross_target` scope every subject, member and source
+  is checked against the association's own target rows and groups. A merge's
+  lineage must name its sources and one new identity (see
+  `relation_proposal.accept`); a non-merge kind takes no lineage.
 - Effect: a manual proposal has its own identity; rejecting one never blocks a
   later, deliberate manual proposal with the same content.
 - Idempotency: the shared `commandId` rule applies.
@@ -705,8 +705,9 @@ unavailable rather than replaying the traversal against another snapshot.
 - Guard: the proposal state must be `pending`.
 - Guard: every source revision must still be the accepted head.
 - Guard: every referenced session must exist and retain the evidence revision used by the proposal.
-  A session that a reclassification superseded after the proposal was created
-  makes it `relation_proposal.stale`; a revision never holds a session together
+  A session that a reclassification superseded, or whose accepted metadata
+  evidence moved, after the proposal was created makes it
+  `relation_proposal.stale`; a revision never holds a session together
   with its replacement (`relation_proposal.invalid_membership`,
   `supersession_conflict`).
 - Guard: panel membership uniqueness and predecessor/replacement exclusion must hold.
@@ -715,10 +716,17 @@ unavailable rather than replaying the traversal against another snapshot.
 - Guard: automatic cross-target relations require an existing accepted `crossTargetAssociationId`.
 - Guard: a manual `new_reviewed_cross_target` scope must still name at least two existing distinct canonical targets.
 - Effect: acceptance creates all revisions, edges, lineage links, and retirements in one transaction.
-  `mosaic_merge` names one existing successor mosaic (it may be one of the
-  source mosaics): its new revision holds the proposed panels and every edge of
-  the merged mosaics plus the proposed bridge edges, and the other source
-  mosaics retire with merge lineage.
+  A merge (`panel_merge`, `mosaic_merge`) follows FR-044: its `proposedLineage`
+  names every source group or mosaic as predecessor and one successor ID that
+  does not exist yet. Acceptance creates that new group or mosaic with the
+  merged members (and, for a mosaic, every edge of the merged mosaics plus the
+  proposed bridge edges) and retires every source with merge lineage to it;
+  the retired histories stay queryable. A successor that already exists, a
+  predecessor that is not a source, or two successors is refused
+  (`relation_proposal.invalid_membership`: `successor_exists`,
+  `lineage_sources_mismatch`, `one_successor_required`).
+- Guard: every edge of a mosaic revision joins two panel revisions that same
+  revision pins (`edge_endpoint_not_pinned`; the database refuses it too).
 - Effect: acceptance of `new_reviewed_cross_target` creates the reviewed association, its target rows, and the first accepted relation in that same transaction. The response returns the created association ID.
 - Effect: any failure creates neither the association nor a relation revision.
 - Idempotency: the shared `commandId` rule applies.

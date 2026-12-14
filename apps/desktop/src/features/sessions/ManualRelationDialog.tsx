@@ -22,7 +22,7 @@ import { useState, useRef, type FormEvent } from 'react';
 import { Modal } from '@/components';
 import { Btn, Banner } from '@/ui';
 import { m } from '@/lib/i18n';
-import { uuidV7 } from '@/lib/uuidV7';
+import { isUuidV7, uuidV7 } from '@/lib/uuidV7';
 import {
   useMatchingSettings,
   useRelationProposalManualCreate,
@@ -114,11 +114,17 @@ export function ManualRelationDialog({
 
   const crossTargetValid =
     targetScopeKind !== 'new_reviewed_cross_target' ||
-    uniqueCrossTargetIds.length >= 2;
+    (uniqueCrossTargetIds.length >= 2 && uniqueCrossTargetIds.every(isUuidV7));
+
+  // The scope decodes in Rust: typed IDs, and a purpose for a new association.
+  const scopeValid =
+    targetScopeKind === 'new_reviewed_cross_target'
+      ? crossTargetValid && crossTargetPurpose.trim().length > 0
+      : isUuidV7(canonicalTargetId.trim());
 
   const canSubmit =
     trimmedReason.length > 0 &&
-    crossTargetValid &&
+    scopeValid &&
     sourceRevisionRefs.length > 0 &&
     subjectIds.length > 0 &&
     allMissingAcknowledged &&
@@ -272,7 +278,6 @@ export function ManualRelationDialog({
             rows={3}
             required
             aria-required="true"
-            placeholder={m.manual_relation_reason_placeholder()}
             data-testid="manual-relation-reason"
           />
         </div>
@@ -328,7 +333,6 @@ export function ManualRelationDialog({
                 className="pv-input"
                 value={canonicalTargetId}
                 onChange={(e) => setCanonicalTargetId(e.target.value)}
-                placeholder={m.manual_relation_id_placeholder()}
                 aria-label={
                   targetScopeKind === 'same_target'
                     ? m.manual_relation_target_id_label()
@@ -361,7 +365,6 @@ export function ManualRelationDialog({
                   value={crossTargetIds}
                   onChange={(e) => setCrossTargetIds(e.target.value)}
                   rows={3}
-                  placeholder={m.manual_relation_cross_target_ids_placeholder()}
                   aria-invalid={!crossTargetValid}
                   aria-describedby={
                     !crossTargetValid ? 'cross-target-ids-error' : undefined
@@ -387,7 +390,6 @@ export function ManualRelationDialog({
                   className="pv-input"
                   value={crossTargetPurpose}
                   onChange={(e) => setCrossTargetPurpose(e.target.value)}
-                  placeholder={m.manual_relation_purpose_placeholder()}
                   aria-label={m.manual_relation_purpose_label()}
                 />
               </div>
@@ -401,9 +403,6 @@ export function ManualRelationDialog({
             <legend className="pv-field-label">
               {m.evidence_missing_codes_label()}
             </legend>
-            <p className="pv-field-hint">
-              {m.manual_relation_missing_evidence_desc()}
-            </p>
             {KNOWN_MISSING_EVIDENCE_CODES.map(({ code, label }) => (
               <label key={code} className="pv-check-label">
                 <input

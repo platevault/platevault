@@ -1058,14 +1058,6 @@ pub(crate) fn kind_is_mosaic_lineage(kind: ManualRelationKind) -> bool {
     matches!(kind, ManualRelationKind::MosaicSplit | ManualRelationKind::MosaicMerge)
 }
 
-pub(crate) fn lineage_kind(kind: ManualRelationKind) -> &'static str {
-    match kind {
-        ManualRelationKind::PanelSplit | ManualRelationKind::MosaicSplit => "split",
-        ManualRelationKind::PanelMerge | ManualRelationKind::MosaicMerge => "merge",
-        _ => "identity_change",
-    }
-}
-
 #[allow(clippy::too_many_lines)]
 async fn create_body(
     conn: &mut SqliteConnection,

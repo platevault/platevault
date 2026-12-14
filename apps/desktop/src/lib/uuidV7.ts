@@ -1,6 +1,14 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
+const UUID_V7 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Whether `value` is a lowercase `UUIDv7`, the form the spec 062 IDs take. */
+export function isUuidV7(value: string): boolean {
+  return UUID_V7.test(value);
+}
+
 /**
  * An RFC 9562 `UUIDv7`: 48-bit Unix milliseconds, then random bits. The spec
  * 062 contracts take `UUIDv7` for new public IDs, which `crypto.randomUUID()`

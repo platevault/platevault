@@ -43,7 +43,9 @@ use persistence_topology::repositories::cross_target::{
     insert_cross_target_association, InsertCrossTargetAssociation,
 };
 use persistence_topology::repositories::mosaics::{self, InsertMosaicRevision, RetireMosaic};
-use persistence_topology::repositories::panels::{self, AppendPanelRevision, RetirePanelGroup};
+use persistence_topology::repositories::panels::{
+    self, AppendPanelRevision, InsertMergedPanelGroup, RetirePanelGroup,
+};
 use persistence_topology::repositories::proposals::{self, AcceptProposal};
 use persistence_topology::repositories::relation_proposal_commands::{
     self as repo, DecisionResults, ProposalParts, ProposalView,
@@ -214,15 +216,18 @@ async fn accept_body(
         ));
     }
     let parts = repo::fetch_parts(conn, view.row_id).await?;
-    // The evidence the proposal used is gone when a referenced session was
-    // replaced by a reclassification after the proposal was made.
+    // The evidence the proposal reviewed is gone when a referenced session was
+    // replaced by a reclassification, or its accepted metadata evidence moved,
+    // after the proposal was made.
     let referenced: Vec<i64> = parts
         .session_inputs
         .iter()
         .map(|(s, _)| *s)
         .chain(parts.panel_memberships.iter().map(|(_, s)| *s))
         .collect();
-    if repo::sessions_superseded_since(conn, &referenced, view.created_sequence).await? {
+    if repo::sessions_superseded_since(conn, &referenced, view.created_sequence).await?
+        || repo::session_evidence_changed_since(conn, &referenced, view.created_sequence).await?
+    {
         return Err(refuse(stale_error(&view, &[])?, Some(view.row_id)));
     }
     let scope = stored_scope(conn, &view, &parts).await?;
@@ -482,7 +487,8 @@ async fn apply_panel_revision(
     Ok(applied)
 }
 
-/// `panel_merge`: the successor group gets one revision, the predecessors retire.
+/// `panel_merge` (FR-044): the merge creates a new panel group holding every
+/// member of the sources, and each source retires with merge lineage to it.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 async fn apply_panel_merge(
     conn: &mut SqliteConnection,
@@ -502,54 +508,38 @@ async fn apply_panel_merge(
             );
         }
     }
-    let successors: Vec<i64> = {
-        let mut s: Vec<i64> = parts.panel_lineage.iter().map(|(_, succ, _)| *succ).collect();
-        s.sort_unstable();
-        s.dedup();
-        s
-    };
-    let [successor_row] = successors.as_slice() else {
+    let Some(successor_id) = parts.merge_successor.as_deref() else {
         return Err(violation(view, &["one_successor_required"])?);
     };
-    let source_groups: Vec<i64> = sources.iter().map(|s| s.group_row_id).collect();
+    let mut source_groups: Vec<i64> = sources.iter().map(|s| s.group_row_id).collect();
+    source_groups.sort_unstable();
+    source_groups.dedup();
     let mut codes: Vec<&'static str> = Vec::new();
-    if sources.len() < 2 {
+    if source_groups.len() < 2 {
         codes.push("source_count");
     }
-    if source_groups.contains(successor_row) {
-        codes.push("successor_is_source");
+    if repo::panel_group_row(conn, successor_id).await?.is_some() {
+        codes.push("successor_exists");
     }
-    let lineage_preds: Vec<i64> = parts.panel_lineage.iter().map(|(p, _, _)| *p).collect();
-    if !source_groups.iter().all(|g| lineage_preds.contains(g))
-        || !lineage_preds.iter().all(|p| source_groups.contains(p))
-    {
-        codes.push("lineage_sources_mismatch");
+    let Some(first) = sources.first() else {
+        return Err(violation(view, &["source_count"])?);
+    };
+    if sources.iter().any(|s| {
+        s.target_row_id != first.target_row_id || s.association_row_id != first.association_row_id
+    }) {
+        codes.push("sources_span_scopes");
     }
-    if !codes.is_empty() {
-        return Err(violation(view, &codes)?);
-    }
-    let successor = repo::panel_head_ref_by_row(conn, *successor_row)
-        .await?
-        .ok_or_else(|| violation(view, &["successor_not_found"]).unwrap_or_else(Into::into))?;
-    if successor.group_status != "active" {
-        return Err(violation(view, &["successor_retired"])?);
+    if sources.iter().any(|s| s.group_status != "active") {
+        codes.push("source_retired");
     }
     if scope.is_some_and(|s| {
-        !panel_in_scope(s, successor.target_row_id, successor.association_row_id)
-            || s.kind == "new_reviewed_cross_target"
+        s.kind == "new_reviewed_cross_target"
+            || sources.iter().any(|p| !panel_in_scope(s, p.target_row_id, p.association_row_id))
     }) {
-        return Err(violation(view, &["successor_outside_scope"])?);
-    }
-    for (pred, succ, _) in &parts.panel_lineage {
-        if panels::lineage_cycle_exists(conn, *pred, *succ).await? {
-            return Err(refuse(
-                blocking(ErrorCode::RelationProposalLineageCycle, "lineage would contain a cycle"),
-                Some(view.row_id),
-            ));
-        }
+        codes.push("successor_outside_scope");
     }
     let proposed: Vec<i64> = parts.panel_memberships.iter().map(|(_, s)| *s).collect();
-    let mut required = repo::panel_revision_session_rows(conn, successor.revision_row_id).await?;
+    let mut required = Vec::new();
     for s in &sources {
         required.extend(repo::panel_revision_session_rows(conn, s.revision_row_id).await?);
     }
@@ -562,29 +552,26 @@ async fn apply_panel_merge(
     if required.iter().any(|s| !proposed.contains(s)) {
         codes.push("member_dropped");
     }
-    let mut allowed = source_groups.clone();
-    allowed.push(*successor_row);
     let added: Vec<i64> = proposed.iter().filter(|s| !required.contains(s)).copied().collect();
-    codes.extend(membership_violations(conn, &proposed, &added, &allowed, scope).await?);
+    codes.extend(membership_violations(conn, &proposed, &added, &source_groups, scope).await?);
     if !codes.is_empty() {
         codes.sort_unstable();
         codes.dedup();
         return Err(violation(view, &codes)?);
     }
-    let representative =
-        repo::panel_revision_representative(conn, successor.revision_row_id).await?;
+    let representative = repo::panel_revision_representative(conn, first.revision_row_id).await?;
     let representative =
         if proposed.contains(&representative) { representative } else { proposed[0] };
     let evidence_row = output_evidence(conn, cmd, view).await?;
     let new_public_id = uuid_v7();
     let members = ordinals(&proposed);
-    let new_row = panels::append_panel_revision(
+    let (group_row, new_row) = panels::insert_merged_panel_group(
         conn,
-        &AppendPanelRevision {
+        &InsertMergedPanelGroup {
+            group_public_id: successor_id,
             revision_public_id: &new_public_id,
-            panel_group_row_id: successor.group_row_id,
-            parent_revision_row_id: successor.revision_row_id,
-            current_revision_number: successor.revision_number,
+            canonical_target_row_id: first.target_row_id,
+            cross_target_association_row_id: first.association_row_id,
             members: &members,
             representative_session_row_id: representative,
             proposal_row_id: view.row_id,
@@ -594,24 +581,18 @@ async fn apply_panel_merge(
             reason_code: "accepted",
             created_sequence: cmd.sequence,
             created_at: &cmd.at,
-            expected_head_generation: successor.head_generation,
         },
     )
     .await?;
     let mut applied = Applied::default();
     applied.results.panel_revisions.push(new_row);
-    applied.head_changes.push((
-        "panel",
-        successor.group_public_id.clone(),
-        successor.revision_public_id.clone(),
-        new_public_id,
-    ));
+    applied.head_changes.push(("panel", successor_id.to_owned(), String::new(), new_public_id));
     for (ordinal, source) in (0_i64..).zip(&sources) {
         panels::retire_panel_group(
             conn,
             &RetirePanelGroup {
                 group_row_id: source.group_row_id,
-                successor_group_row_id: successor.group_row_id,
+                successor_group_row_id: group_row,
                 lineage_kind: "merge",
                 proposal_row_id: view.row_id,
                 lineage_ordinal: ordinal,
@@ -622,7 +603,7 @@ async fn apply_panel_merge(
         )
         .await?;
         applied.results.retired_panel_groups.push(source.group_row_id);
-        applied.results.panel_lineage.push((source.group_row_id, successor.group_row_id));
+        applied.results.panel_lineage.push((source.group_row_id, group_row));
     }
     Ok(applied)
 }
@@ -732,6 +713,10 @@ async fn apply_mosaic(
             edge_rows.push(*e);
         }
     }
+    let pinned: Vec<i64> = pins.iter().map(|(rev, _)| *rev).collect();
+    if !edges_inside_pins(conn, &edge_rows, &pinned).await? {
+        return Err(violation(view, &["edge_endpoint_not_pinned"])?);
+    }
     let panel_pins: Vec<(i64, i64, i64)> =
         (0_i64..).zip(&pins).map(|(o, (rev, group))| (*rev, *group, o)).collect();
     let edge_pins: Vec<(i64, i64)> = edge_rows.iter().copied().zip(0_i64..).collect();
@@ -827,12 +812,26 @@ async fn apply_mosaic(
     Ok(applied)
 }
 
-/// `mosaic_merge`: the successor mosaic gets one revision holding every
-/// panel and edge of the merged mosaics, and each predecessor retires.
-///
-/// The successor is the one existing mosaic every lineage edge names; it may be
-/// one of the source mosaics. The proposed memberships are the successor's
-/// complete panel set and the proposed edges join the mosaics.
+/// Whether every edge joins two panel revisions among `pinned`: a mosaic
+/// revision never holds an edge whose endpoint it does not pin.
+async fn edges_inside_pins(
+    conn: &mut SqliteConnection,
+    edge_rows: &[i64],
+    pinned: &[i64],
+) -> Result<bool, Failure> {
+    for edge in edge_rows {
+        let (left, right) = repo::edge_endpoints(conn, *edge).await?;
+        if !pinned.contains(&left) || !pinned.contains(&right) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `mosaic_merge` (FR-044): the merge creates a new mosaic holding every panel
+/// and edge of the merged mosaics plus the proposed bridge edges, and each
+/// merged mosaic retires with merge lineage to it. Their histories stay
+/// queryable under the retired IDs.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 async fn apply_mosaic_merge(
     conn: &mut SqliteConnection,
@@ -842,56 +841,20 @@ async fn apply_mosaic_merge(
     scope: Option<&Scope>,
     config: i64,
 ) -> Result<Applied, Failure> {
-    let mut sources = Vec::new();
-    for (row, role) in &parts.mosaic_revision_inputs {
-        if *role == "source" {
-            sources.push(
-                repo::mosaic_revision_ref_by_row(conn, *row)
-                    .await?
-                    .ok_or_else(|| ContractError::internal("source revision vanished"))?,
-            );
-        }
-    }
-    let mut successors: Vec<i64> = parts.mosaic_lineage.iter().map(|(_, s, _)| *s).collect();
-    successors.sort_unstable();
-    successors.dedup();
-    let [successor_row] = successors.as_slice() else {
+    let Some(successor_id) = parts.merge_successor.as_deref() else {
         return Err(violation(view, &["one_successor_required"])?);
     };
-    let mut preds: Vec<i64> = parts.mosaic_lineage.iter().map(|(p, _, _)| *p).collect();
-    preds.sort_unstable();
-    let mut expected: Vec<i64> =
-        sources.iter().map(|s| s.mosaic_row_id).filter(|m| m != successor_row).collect();
-    expected.sort_unstable();
-    if preds.is_empty() || preds != expected {
-        return Err(violation(view, &["lineage_sources_mismatch"])?);
-    }
-    let successor = repo::mosaic_head_ref_by_row(conn, *successor_row)
-        .await?
-        .ok_or_else(|| ContractError::internal("successor vanished"))?;
-    let mut codes: Vec<&'static str> = Vec::new();
-    if successor.mosaic_status != "active" {
-        codes.push("successor_retired");
-    }
-    if scope.is_some_and(|s| {
-        s.kind == "new_reviewed_cross_target"
-            || !in_scope(s, successor.target_row_id, successor.association_row_id)
-    }) {
-        codes.push("successor_outside_scope");
-    }
-    if !codes.is_empty() {
-        return Err(violation(view, &codes)?);
-    }
-    for pred in &preds {
-        if mosaics::mosaic_lineage_cycle_exists(conn, *pred, *successor_row).await? {
-            return Err(refuse(
-                blocking(ErrorCode::RelationProposalLineageCycle, "lineage would contain a cycle"),
-                Some(view.row_id),
-            ));
+    let mut preds: Vec<i64> = Vec::new();
+    for (row, role) in &parts.mosaic_revision_inputs {
+        if *role == "source" {
+            let source = repo::mosaic_revision_ref_by_row(conn, *row)
+                .await?
+                .ok_or_else(|| ContractError::internal("source revision vanished"))?;
+            if !preds.contains(&source.mosaic_row_id) {
+                preds.push(source.mosaic_row_id);
+            }
         }
     }
-
-    // The panel set: complete, current, and held by no other mosaic.
     let mut pred_heads = Vec::new();
     for pred in &preds {
         pred_heads.push(
@@ -900,9 +863,35 @@ async fn apply_mosaic_merge(
                 .ok_or_else(|| ContractError::internal("predecessor vanished"))?,
         );
     }
+    let mut codes: Vec<&'static str> = Vec::new();
+    if pred_heads.len() < 2 {
+        codes.push("source_count");
+    }
+    if repo::mosaic_row(conn, successor_id).await?.is_some() {
+        codes.push("successor_exists");
+    }
+    let Some(first) = pred_heads.first() else {
+        return Err(violation(view, &["source_count"])?);
+    };
+    if pred_heads.iter().any(|h| {
+        h.target_row_id != first.target_row_id || h.association_row_id != first.association_row_id
+    }) {
+        codes.push("sources_span_scopes");
+    }
+    if pred_heads.iter().any(|h| h.mosaic_status != "active") {
+        codes.push("source_retired");
+    }
+    if scope.is_some_and(|s| {
+        s.kind == "new_reviewed_cross_target"
+            || pred_heads.iter().any(|h| !in_scope(s, h.target_row_id, h.association_row_id))
+    }) {
+        codes.push("successor_outside_scope");
+    }
+
+    // The panel set: complete, current, and held by no other mosaic.
     let mut required_groups: Vec<i64> = Vec::new();
     let mut edge_rows: Vec<i64> = Vec::new();
-    for head in pred_heads.iter().chain(std::iter::once(&successor)) {
+    for head in &pred_heads {
         for (_, group) in repo::mosaic_revision_pins(conn, head.revision_row_id).await? {
             required_groups.push(group);
         }
@@ -934,33 +923,33 @@ async fn apply_mosaic_merge(
     if required_groups.iter().any(|g| !groups.contains(g)) {
         codes.push("member_dropped");
     }
-    let mut allowed: Vec<i64> = preds.clone();
-    allowed.push(*successor_row);
     for m in repo::active_mosaics_with_panel_groups(conn, &groups).await? {
-        if !allowed.contains(&m.mosaic_row_id) {
+        if !preds.contains(&m.mosaic_row_id) {
             codes.push("panel_in_other_mosaic");
         }
     }
-    // The merged edges connect every panel into one component.
-    let mut component: Vec<usize> = (0..groups.len()).collect();
-    for edge in &edge_rows {
-        let (left, right) = repo::edge_endpoints(conn, *edge).await?;
-        let mut ends = Vec::new();
-        for revision in [left, right] {
-            let panel = repo::panel_revision_ref_by_row(conn, revision).await?;
-            ends.push(panel.and_then(|p| groups.iter().position(|g| *g == p.group_row_id)));
-        }
-        if let [Some(a), Some(b)] = ends[..] {
-            let (from, to) = (component[a], component[b]);
-            for c in &mut component {
-                if *c == from {
-                    *c = to;
+    // Every edge joins two pinned revisions, and together the edges connect
+    // every panel into one component.
+    let pinned: Vec<i64> = pins.iter().map(|(rev, _)| *rev).collect();
+    if edges_inside_pins(conn, &edge_rows, &pinned).await? {
+        let mut component: Vec<usize> = (0..pinned.len()).collect();
+        for edge in &edge_rows {
+            let (left, right) = repo::edge_endpoints(conn, *edge).await?;
+            let ends = [left, right].map(|r| pinned.iter().position(|p| *p == r));
+            if let [Some(a), Some(b)] = ends {
+                let (from, to) = (component[a], component[b]);
+                for c in &mut component {
+                    if *c == from {
+                        *c = to;
+                    }
                 }
             }
         }
-    }
-    if component.iter().any(|c| *c != component[0]) {
-        codes.push("edges_not_connected");
+        if component.iter().any(|c| *c != component[0]) {
+            codes.push("edges_not_connected");
+        }
+    } else {
+        codes.push("edge_endpoint_not_pinned");
     }
     if !codes.is_empty() {
         codes.sort_unstable();
@@ -973,13 +962,13 @@ async fn apply_mosaic_merge(
     let panel_pins: Vec<(i64, i64, i64)> =
         (0_i64..).zip(&pins).map(|(o, (rev, group))| (*rev, *group, o)).collect();
     let edge_pins: Vec<(i64, i64)> = edge_rows.iter().copied().zip(0_i64..).collect();
-    let (_, new_row) = mosaics::upsert_mosaic_revision(
+    let (mosaic_row, new_row) = mosaics::upsert_mosaic_revision(
         conn,
         &InsertMosaicRevision {
-            mosaic_public_id: &successor.mosaic_public_id,
+            mosaic_public_id: successor_id,
             revision_public_id: &new_public_id,
-            canonical_target_row_id: successor.target_row_id,
-            cross_target_association_row_id: successor.association_row_id,
+            canonical_target_row_id: first.target_row_id,
+            cross_target_association_row_id: first.association_row_id,
             proposal_row_id: view.row_id,
             evidence_row_id: evidence_row,
             config_revision_row_id: config,
@@ -990,26 +979,21 @@ async fn apply_mosaic_merge(
             created_sequence: cmd.sequence,
             created_at: &cmd.at,
         },
-        Some(successor.mosaic_row_id),
-        Some(successor.head_generation),
-        Some(successor.revision_number),
-        Some(successor.revision_row_id),
+        None,
+        None,
+        None,
+        None,
     )
     .await?;
     let mut applied = Applied::default();
     applied.results.mosaic_revisions.push(new_row);
-    applied.head_changes.push((
-        "mosaic",
-        successor.mosaic_public_id.clone(),
-        successor.revision_public_id.clone(),
-        new_public_id,
-    ));
+    applied.head_changes.push(("mosaic", successor_id.to_owned(), String::new(), new_public_id));
     for (ordinal, pred) in (0_i64..).zip(&pred_heads) {
         mosaics::retire_mosaic(
             conn,
             &RetireMosaic {
                 mosaic_row_id: pred.mosaic_row_id,
-                successor_mosaic_row_id: successor.mosaic_row_id,
+                successor_mosaic_row_id: mosaic_row,
                 lineage_kind: "merge",
                 proposal_row_id: view.row_id,
                 lineage_ordinal: ordinal,
@@ -1020,7 +1004,7 @@ async fn apply_mosaic_merge(
         )
         .await?;
         applied.results.retired_mosaics.push(pred.mosaic_row_id);
-        applied.results.mosaic_lineage.push((pred.mosaic_row_id, successor.mosaic_row_id));
+        applied.results.mosaic_lineage.push((pred.mosaic_row_id, mosaic_row));
     }
     Ok(applied)
 }

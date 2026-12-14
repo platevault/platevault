@@ -20,8 +20,8 @@ use sqlx::SqliteConnection;
 use crate::group_queries::blocking;
 use crate::matching_settings::digest;
 use crate::relation_proposals::{
-    in_scope, invalid, kind_is_mosaic_lineage, kind_is_panel, lineage_kind, panel_in_scope, refuse,
-    stored, violation_error, Cmd, Failure, Scope,
+    in_scope, invalid, kind_is_mosaic_lineage, kind_is_panel, panel_in_scope, refuse, stored,
+    violation_error, Cmd, Failure, Scope,
 };
 
 /// The rows a request names, ready to store with its proposal.
@@ -81,8 +81,17 @@ pub async fn resolve_parts(
     for edge in request.proposed_edges.iter().flatten() {
         r.edge(edge, cmd).await?;
     }
-    for lineage in request.proposed_lineage.iter().flatten() {
-        r.lineage(lineage).await?;
+    let lineage: Vec<ProposedLineage> =
+        request.proposed_lineage.iter().flatten().cloned().collect();
+    match request.relation_kind {
+        ManualRelationKind::PanelMerge | ManualRelationKind::MosaicMerge => {
+            let sources: Vec<RevisionRef> = request.source_revision_refs.iter().cloned().collect();
+            r.merge_lineage(&sources, &lineage).await?;
+        }
+        _ if !lineage.is_empty() => {
+            return Err(invalid("proposedLineage", "unsupported_for_kind").into());
+        }
+        _ => {}
     }
     // Mosaic sources carry no panel config: anchor to the newest one.
     if r.max_config == 0 {
@@ -103,6 +112,13 @@ pub async fn resolve_parts(
         ));
     }
     Ok(Created { parts: r.parts, max_config_row: r.max_config })
+}
+
+/// Sorted, de-duplicated IDs.
+fn distinct(mut v: Vec<&str>) -> Vec<&str> {
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 impl Resolver<'_> {
@@ -323,41 +339,36 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    async fn lineage(&mut self, l: &ProposedLineage) -> Result<(), Failure> {
-        let kind = lineage_kind(self.kind);
-        let (pred, succ) = if kind_is_panel(self.kind) {
-            let pred = repo::panel_head_ref(self.conn, l.predecessor_group_id.as_str()).await?;
-            let succ = repo::panel_head_ref(self.conn, l.successor_group_id.as_str()).await?;
-            let (Some(p), Some(s)) = (pred, succ) else {
-                return Err(not_found(ErrorCode::PanelGroupNotFound));
-            };
-            for end in [&p, &s] {
-                if !panel_in_scope(self.scope, end.target_row_id, end.association_row_id) {
-                    self.violations.push("lineage_outside_scope");
-                }
-            }
-            (p.group_row_id, s.group_row_id)
-        } else {
-            let pred = repo::mosaic_scope(self.conn, l.predecessor_group_id.as_str()).await?;
-            let succ = repo::mosaic_scope(self.conn, l.successor_group_id.as_str()).await?;
-            let (Some(p), Some(s)) = (pred, succ) else {
-                return Err(not_found(ErrorCode::MosaicNotFound));
-            };
-            for end in [&p, &s] {
-                if !in_scope(self.scope, end.1, end.2) {
-                    self.violations.push("lineage_outside_scope");
-                }
-            }
-            (p.0, s.0)
+    /// A merge's lineage (FR-044): every source group or mosaic retires into
+    /// one new identity, named here and created on acceptance. The successor
+    /// must not exist yet, so it cannot be a predecessor or any other group.
+    async fn merge_lineage(
+        &mut self,
+        sources: &[RevisionRef],
+        lineage: &[ProposedLineage],
+    ) -> Result<(), Failure> {
+        let sources = distinct(sources.iter().map(|s| s.entity_id.as_str()).collect());
+        let preds = distinct(lineage.iter().map(|l| l.predecessor_group_id.as_str()).collect());
+        let successors = distinct(lineage.iter().map(|l| l.successor_group_id.as_str()).collect());
+        if sources.len() < 2 {
+            self.violations.push("source_count");
+        }
+        if preds != sources || lineage.len() != preds.len() {
+            self.violations.push("lineage_sources_mismatch");
+        }
+        let [successor] = successors.as_slice() else {
+            self.violations.push("one_successor_required");
+            return Ok(());
         };
-        if pred == succ {
-            return Err(invalid("proposedLineage", "endpoints_equal").into());
-        }
-        if kind_is_panel(self.kind) {
-            self.parts.panel_lineage.push((pred, succ, kind));
+        let exists = if kind_is_panel(self.kind) {
+            repo::panel_group_row(self.conn, successor).await?.is_some()
         } else {
-            self.parts.mosaic_lineage.push((pred, succ, kind));
+            repo::mosaic_row(self.conn, successor).await?.is_some()
+        };
+        if exists || sources.contains(successor) {
+            self.violations.push("successor_exists");
         }
+        self.parts.merge_successor = Some((*successor).to_owned());
         Ok(())
     }
 }

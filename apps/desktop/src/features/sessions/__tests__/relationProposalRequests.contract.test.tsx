@@ -24,13 +24,14 @@ import { ManualRelationDialog } from '../ManualRelationDialog';
 import { RelationProposalDetail } from '../RelationProposalDetail';
 import { useRelationProposals } from '../useGroupsStore';
 
-vi.mock('@/lib/uuidV7', () => {
+vi.mock('@/lib/uuidV7', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/uuidV7')>();
   const ids = [
     '01900000-0000-7000-8000-000000000031',
     '01900000-0000-7000-8000-000000000032',
   ];
   let next = 0;
-  return { uuidV7: () => ids[next++ % ids.length] };
+  return { ...original, uuidV7: () => ids[next++ % ids.length] };
 });
 
 afterEach(() => {

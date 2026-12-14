@@ -590,6 +590,100 @@ pub async fn insert_singleton_panel_group(
     Ok((group_row_id, revision_row_id))
 }
 
+/// A new panel group created by accepting a merge, with its first revision.
+pub struct InsertMergedPanelGroup<'a> {
+    pub group_public_id: &'a str,
+    pub revision_public_id: &'a str,
+    pub canonical_target_row_id: Option<i64>,
+    pub cross_target_association_row_id: Option<i64>,
+    /// Session members (row_id, ordinal).
+    pub members: &'a [(i64, i64)],
+    pub representative_session_row_id: i64,
+    pub proposal_row_id: i64,
+    pub evidence_row_id: Option<i64>,
+    pub config_revision_row_id: i64,
+    pub actor_row_id: i64,
+    pub reason_code: &'a str,
+    pub created_sequence: i64,
+    pub created_at: &'a str,
+}
+
+/// Create a panel group and its first revision for an accepted merge
+/// (FR-044: a merge creates a new logical identity). Returns
+/// `(group_row_id, revision_row_id)`.
+pub async fn insert_merged_panel_group(
+    conn: &mut SqliteConnection,
+    input: &InsertMergedPanelGroup<'_>,
+) -> DbResult<(i64, i64)> {
+    let group_row_id: i64 = sqlx::query_scalar(
+        "INSERT INTO panel_group
+             (public_id, canonical_target_row_id, cross_target_association_row_id,
+              status, head_revision_row_id, head_generation, created_sequence, created_at)
+         VALUES (?, ?, ?, 'active', NULL, 0, ?, ?) RETURNING row_id",
+    )
+    .bind(input.group_public_id)
+    .bind(input.canonical_target_row_id)
+    .bind(input.cross_target_association_row_id)
+    .bind(input.created_sequence)
+    .bind(input.created_at)
+    .fetch_one(&mut *conn)
+    .await?;
+    let revision_row_id: i64 = sqlx::query_scalar(
+        "INSERT INTO panel_group_revision
+             (public_id, panel_group_row_id, revision_number, parent_revision_row_id,
+              representative_session_row_id, representative_session_kind,
+              proposal_row_id, representative_evidence_row_id,
+              matching_settings_revision_row_id, config_revision_row_id, actor_row_id,
+              reason_code, created_sequence, created_at)
+         VALUES (?, ?, 1, NULL, ?, 'light', ?, ?,
+                 (SELECT head_revision_row_id FROM matching_settings_head WHERE singleton = 1),
+                 ?, ?, ?, ?, ?) RETURNING row_id",
+    )
+    .bind(input.revision_public_id)
+    .bind(group_row_id)
+    .bind(input.representative_session_row_id)
+    .bind(input.proposal_row_id)
+    .bind(input.evidence_row_id)
+    .bind(input.config_revision_row_id)
+    .bind(input.actor_row_id)
+    .bind(input.reason_code)
+    .bind(input.created_sequence)
+    .bind(input.created_at)
+    .fetch_one(&mut *conn)
+    .await?;
+    for (session_row_id, ordinal) in input.members {
+        sqlx::query(
+            "INSERT INTO panel_revision_session
+                 (panel_revision_row_id, session_row_id, session_kind, ordinal)
+             VALUES (?, ?, 'light', ?)",
+        )
+        .bind(revision_row_id)
+        .bind(session_row_id)
+        .bind(ordinal)
+        .execute(&mut *conn)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE panel_group SET head_revision_row_id = ?
+         WHERE row_id = ? AND head_revision_row_id IS NULL",
+    )
+    .bind(revision_row_id)
+    .bind(group_row_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO panel_group_head_history
+             (panel_group_row_id, generation, head_revision_row_id, accepted_sequence)
+         VALUES (?, 0, ?, ?)",
+    )
+    .bind(group_row_id)
+    .bind(revision_row_id)
+    .bind(input.created_sequence)
+    .execute(&mut *conn)
+    .await?;
+    Ok((group_row_id, revision_row_id))
+}
+
 /// Parameters for appending a successor revision to an existing panel group.
 ///
 /// Called from proposal acceptance (Phase 2). The caller must be inside

@@ -85,9 +85,6 @@ function AcceptConfirmModal({
       <h2 ref={headingRef} className="pv-modal__section-heading" tabIndex={-1}>
         {m.proposal_accept_confirm_title()}
       </h2>
-      <p>
-        {m.proposal_accept_confirm_desc({ subjects: proposal.subjectCount })}
-      </p>
       {proposal.evidence.missingEvidenceCodes.length > 0 && (
         <Banner variant="warn" aria-live="polite">
           {m.proposal_accept_missing_evidence_warning({
@@ -155,7 +152,6 @@ function RejectConfirmModal({
       <h2 ref={headingRef} className="pv-modal__section-heading" tabIndex={-1}>
         {m.proposal_reject_confirm_title()}
       </h2>
-      <p>{m.proposal_reject_desc()}</p>
       <label htmlFor="reject-reason" className="pv-field-label">
         {m.proposal_reject_reason_label()}
       </label>

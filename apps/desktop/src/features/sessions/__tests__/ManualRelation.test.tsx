@@ -69,6 +69,36 @@ function acknowledgeMissingEvidence() {
   }
 }
 
+const TARGET_A = '01900000-0000-7000-8000-000000000021';
+const TARGET_B = '01900000-0000-7000-8000-000000000022';
+
+function type(testIdOrId: string, value: string) {
+  const el =
+    screen.queryByTestId(testIdOrId) ?? document.getElementById(testIdOrId);
+  if (!el) throw new Error(`no field ${testIdOrId}`);
+  fireEvent.change(el, { target: { value } });
+}
+
+function chooseScope(kind: string) {
+  const radio = screen
+    .getAllByRole('radio')
+    .find((r) => (r as HTMLInputElement).value === kind);
+  if (!radio) throw new Error(`no scope ${kind}`);
+  fireEvent.click(radio);
+}
+
+/** A complete, valid form for the default same-target scope. */
+function fillValid() {
+  type('manual-relation-reason', 'These sessions cover the same panel.');
+  type('target-id', TARGET_A);
+  acknowledgeMissingEvidence();
+}
+
+async function stillDisabled() {
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getByTestId('manual-relation-submit')).toBeDisabled();
+}
+
 async function submitEnabled() {
   await vi.waitFor(() =>
     expect(screen.getByTestId('manual-relation-submit')).not.toBeDisabled(),
@@ -121,11 +151,20 @@ describe('ManualRelationDialog', () => {
 
   it('4. submit button enabled when reason has non-whitespace text', async () => {
     renderDialog();
-    const textarea = screen.getByTestId('manual-relation-reason');
-    fireEvent.change(textarea, {
-      target: { value: 'These sessions cover the same panel.' },
-    });
+    fillValid();
+    await submitEnabled();
+  });
+  it('4a. submit stays disabled while the scope ID is blank or not a UUIDv7', async () => {
+    renderDialog();
+    type('manual-relation-reason', 'A reason.');
     acknowledgeMissingEvidence();
+    await stillDisabled();
+    type('target-id', 'target-1');
+    await stillDisabled();
+    chooseScope('existing_cross_target');
+    type('target-id', '');
+    await stillDisabled();
+    type('target-id', TARGET_A);
     await submitEnabled();
   });
   it('4b. submit stays disabled without source revisions, subjects or every missing-evidence code', async () => {
@@ -175,21 +214,19 @@ describe('ManualRelationDialog', () => {
     expect(btn).toBeDisabled();
   });
 
-  it('6. submit enabled with ≥ 2 distinct cross-target IDs', async () => {
+  it('6. a new cross-target scope needs two UUIDv7 target IDs and a purpose', async () => {
     renderDialog();
-    const radios = screen.getAllByRole('radio');
-    const newCrossRadio = radios.find(
-      (r) => (r as HTMLInputElement).value === 'new_reviewed_cross_target',
-    ) as HTMLInputElement;
-    fireEvent.click(newCrossRadio);
-
-    const textarea = screen.getByTestId('manual-relation-reason');
-    fireEvent.change(textarea, { target: { value: 'Valid reason.' } });
-
-    const idsInput = screen.getByTestId('cross-target-ids-input');
-    fireEvent.change(idsInput, { target: { value: 'target-1\ntarget-2' } });
-
+    chooseScope('new_reviewed_cross_target');
+    type('manual-relation-reason', 'Valid reason.');
     acknowledgeMissingEvidence();
+    type('cross-target-ids-input', `${TARGET_A}\n${TARGET_B}`);
+    await stillDisabled();
+    type('cross-target-purpose', '   ');
+    await stillDisabled();
+    type('cross-target-ids-input', `${TARGET_A}\ntarget-2`);
+    type('cross-target-purpose', 'Pair');
+    await stillDisabled();
+    type('cross-target-ids-input', `${TARGET_A}\n${TARGET_B}`);
     await submitEnabled();
   });
 
@@ -209,12 +246,8 @@ describe('ManualRelationDialog', () => {
     const onClose = vi.fn();
     renderDialog({ onClose });
 
-    const textarea = screen.getByTestId('manual-relation-reason');
-    fireEvent.change(textarea, {
-      target: { value: 'Intentional cross-panel observation.' },
-    });
-
-    acknowledgeMissingEvidence();
+    fillValid();
+    type('manual-relation-reason', 'Intentional cross-panel observation.');
     await submitEnabled();
     const submitBtn = screen.getByTestId('manual-relation-submit');
     fireEvent.click(submitBtn);
@@ -227,5 +260,20 @@ describe('ManualRelationDialog', () => {
         }),
       );
     });
+  });
+
+  it('9. shows labels and values only: no helper text or placeholders', () => {
+    const { container } = renderDialog();
+    chooseScope('new_reviewed_cross_target');
+    const hints = [
+      ...container.ownerDocument.querySelectorAll('.pv-field-hint'),
+    ];
+    // The target count is a value, not guidance.
+    expect(hints.map((h) => h.textContent)).toEqual(['0 target IDs']);
+    for (const el of container.ownerDocument.querySelectorAll(
+      'input, textarea',
+    )) {
+      expect(el.getAttribute('placeholder')).toBeNull();
+    }
   });
 });

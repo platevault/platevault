@@ -174,3 +174,58 @@ async fn a_proposals_creator_is_write_once() {
         .await
         .expect_err("the creator never changes");
 }
+
+#[tokio::test]
+async fn a_merge_successor_is_append_only_and_may_repeat_across_proposals() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_database(&dir).await;
+    db.migrate().await.unwrap();
+    seed_v2(db.pool()).await;
+    let pool = db.pool();
+    let id = "00000000-0000-7000-8000-000000000009";
+    sqlx::query("INSERT INTO proposal_merge_successor VALUES (1, ?)")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE proposal_merge_successor SET successor_public_id = 'x'")
+        .execute(pool)
+        .await
+        .expect_err("the named identity never changes");
+    sqlx::query("DELETE FROM proposal_merge_successor")
+        .execute(pool)
+        .await
+        .expect_err("the named identity is never removed");
+    // A rejected proposal's name must not block a later one: acceptance, not
+    // storage, decides which proposal creates the identity.
+    sqlx::query(
+        "INSERT INTO relation_proposal (public_id, proposal_revision, kind, basis_digest,
+             evidence_digest, config_revision_row_id, state, created_sequence, created_at)
+         VALUES ('00000000-0000-7000-8000-000000000007', 1, 'manual_relation', 'b3', 'e3', 1,
+             'pending', 1, ?)",
+    )
+    .bind(TS)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO proposal_merge_successor VALUES (2, ?)")
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("a second proposal may name the same identity");
+}
+
+#[tokio::test]
+async fn a_mosaic_revision_edge_needs_both_endpoints_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_database(&dir).await;
+    db.migrate().await.unwrap();
+    let trigger: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'trigger' AND name = 'guard_i_mosaic_revision_edge_endpoints'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(trigger, 1);
+}
