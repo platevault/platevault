@@ -177,6 +177,7 @@ export function reasonText(m: Messages, code: ReasonCode): string {
     in_project_view: m.reason_in_project_view,
     put_back_failed: m.reason_put_back_failed,
     stopped: m.reason_stopped,
+    camera_mismatch: m.reason_camera_mismatch,
   }
   return words[code]()
 }

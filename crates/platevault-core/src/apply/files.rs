@@ -89,6 +89,7 @@ const fn diagnostic(code: ReasonCode) -> &'static str {
         ReasonCode::InProjectView => "an open Project's View holds it",
         ReasonCode::PutBackFailed => "another entry took its path and couldn't be put back",
         ReasonCode::Stopped => "an earlier item stopped the operation",
+        ReasonCode::CameraMismatch => "its calibration set is held for another camera",
     }
 }
 

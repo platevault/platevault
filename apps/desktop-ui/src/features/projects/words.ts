@@ -36,6 +36,7 @@ const REASON: Record<ReasonCode, (m: Messages) => string> = {
   in_project_view: (m) => m.reason_in_project_view(),
   put_back_failed: (m) => m.reason_put_back_failed(),
   stopped: (m) => m.reason_stopped(),
+  camera_mismatch: (m) => m.reason_camera_mismatch(),
 }
 
 /** Why one item stayed where it is, from its reason code. */

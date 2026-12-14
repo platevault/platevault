@@ -395,6 +395,19 @@ pub struct ArchiveDestination {
     pub is_default: bool,
 }
 
+/// What an archive does with each original once its copy verifies
+/// (D-W174). `Trash` is the default: the original goes to the OS Trash.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ArchiveOriginals {
+    /// Move each original to the OS Trash once its copy verifies.
+    #[default]
+    Trash,
+    /// Leave each original where it is; the catalog record moves to the copy.
+    Keep,
+}
+
 /// What the confirmed archive moves.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -403,6 +416,9 @@ pub struct ArchiveSelection {
     pub destination: Uuid,
     pub sessions: Vec<Uuid>,
     pub digest: String,
+    /// Keep or trash the originals; absent reads as `Trash`.
+    #[serde(default)]
+    pub originals: ArchiveOriginals,
 }
 
 /// Close project…: Archive's Proceed. With no session selected it closes with
@@ -416,11 +432,27 @@ pub struct CloseRequest {
     pub archive: Option<ArchiveSelection>,
 }
 
+/// What an archive refused a file at, so its reason names its real subject.
+/// Recorded beside the move, not on the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveRefused {
+    /// The file: its verified copy, its original or its archive name.
+    File,
+    /// Its archive copy while it was written, before it verified.
+    UnverifiedCopy,
+    /// One of its kept-View links.
+    ViewLink,
+    /// The archive folder: its registered root or a folder below it.
+    ArchiveFolder,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum ArchiveMoveOutcome {
-    /// Copied, verified, every link repointed and the source retired.
+    /// Copied, verified, every link repointed and the source retired, or
+    /// left in place when the archive keeps originals.
     Archived,
     /// The record and links moved to the verified copy, but the source stays:
     /// its retirement was refused or a link could not be repointed.

@@ -241,6 +241,21 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: ["rejected_frames"] })
   })
 
+  it("skips Move to Trash with nothing ticked and reports no move (PRJ-AC-31)", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    const unticked: TrashReview = { ...trashReview, groups: trashReview.groups.map((g) => ({ ...g, preselected: false })) }
+    const { sent } = host({ project_trash_review: () => unticked, project_wrap_up_trash: () => ({ moved: [], refused: [] }) })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "0" }))).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
+    expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: [] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText(m.wrapup_trash_done({ moved: 0, refused: 0 }))).toBeNull()
+  })
+
   it("opens Finish with the Default destination preselected and the originals' fate, and archives there", async () => {
     const user = userEvent.setup()
     atStep("archive")
@@ -383,5 +398,28 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(await screen.findByText("/A/r2.fit")).toBeInTheDocument()
     expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
+  })
+})
+
+describe("Reopen on a locked Project (J12 S1)", { timeout: TEST_MS }, () => {
+  it.each(["closed", "archived"] as const)("names why Reopen is refused on a %s Project, in state-neutral words", async (lifecycle) => {
+    const user = userEvent.setup()
+    const refused: WrapUpStatus["transitions"] = [
+      { from: lifecycle, to: "open", trigger: "reopen", refusal: { kind: "reopen_off" } },
+      { from: lifecycle, to: "archived", trigger: null, refusal: { kind: "forbidden" } },
+    ]
+    host({
+      project_list: () => [{ ...summary, lifecycle }],
+      project_wrap_up_status: () => ({ ...status, lifecycle, current: null, transitions: refused }),
+    })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.project_noun() }))
+    const item = await screen.findByRole("menuitem", { name: m.wrapup_reopen() })
+    expect(item).toHaveAttribute("aria-disabled", "true")
+    expect(item).toHaveAccessibleDescription(m.wrapup_reopen_off())
+    // The same words fit both states: neither names "closed".
+    expect(m.wrapup_reopen_off()).not.toMatch(/closed|fechado/i)
+    // A forbidden move is never offered.
+    expect(screen.queryByRole("menuitem", { name: m.wrapup_action() })).toBeNull()
   })
 })

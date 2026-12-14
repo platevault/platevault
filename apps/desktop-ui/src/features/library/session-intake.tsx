@@ -264,7 +264,10 @@ function evidenceText(m: Messages, evidence: EvidenceItem[]): string {
     switch (e.kind) {
       case "alias":
         return e.agrees ? m.session_evidence_alias_agrees({ alias: e.normalized }) : m.session_evidence_alias({ alias: e.normalized })
+      // The camera field holding the Target's centre is a label; only the
+      // pointing inside the Target's footprint associates (D-W124, J28 S13).
       case "coordinates":
+        return e.qualified ? m.session_evidence_centre_in_field() : m.session_evidence_centre_outside_field()
       case "footprint":
         return e.qualified ? m.session_evidence_pointing() : m.session_evidence_pointing_unqualified()
       case "header":

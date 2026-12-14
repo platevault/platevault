@@ -191,6 +191,11 @@ pub enum ReasonCode {
     /// An earlier item could not put an entry back, so the operation stopped
     /// before this one; nothing of it moved.
     Stopped,
+    /// Import only: the raw set this calibration frame joins reads another
+    /// camera than the one Start saved for it. Found before the transfer,
+    /// nothing moved; found after indexing, the frame is in the library but
+    /// its set does not read that camera.
+    CameraMismatch,
 }
 
 impl ReasonCode {

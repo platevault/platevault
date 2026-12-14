@@ -195,7 +195,7 @@ describe("Clean up library (STO-FR-18)", () => {
     expect(within(table).getAllByText("/Spare/C-2.fit")).toHaveLength(1)
     expect(within(within(table).getByText("/Spare/C-2.fit").closest("tr") as HTMLElement).getByText("Moved, not recorded")).toBeInTheDocument()
     expect(within(within(table).getByText("/Spare/U-1.fit").closest("tr") as HTMLElement).getByText(/^Other copies moved · /)).toBeInTheDocument()
-    expect(within(within(table).getByText("/Lights/U-3.fit").closest("tr") as HTMLElement).getByText("refused · In an open Project's View")).toBeInTheDocument()
+    expect(within(within(table).getByText("/Lights/U-3.fit").closest("tr") as HTMLElement).getByText("Refused · In an open Project's View")).toBeInTheDocument()
     expect(within(within(table).getByText("/Spare/C-1.fit").closest("tr") as HTMLElement).getByText(/^Location not proven · /)).toBeInTheDocument()
   })
 
@@ -226,7 +226,7 @@ describe("Clean up library (STO-FR-18)", () => {
     await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
     const table = await screen.findByRole("table", { name: "Clean-up stopped · 1 not put back · 0 moved to the Trash · 1 stayed" })
     expect(within(within(table).getByText("/Spare/C-1.fit").closest("tr") as HTMLElement).getByText("Not put back · now at /Spare/C-1.fit.platevault-returned-\uFFFD")).toBeInTheDocument()
-    expect(within(within(table).getByText("/Spare/C-2.fit").closest("tr") as HTMLElement).getByText("refused · Stopped before it moved")).toBeInTheDocument()
+    expect(within(within(table).getByText("/Spare/C-2.fit").closest("tr") as HTMLElement).getByText("Refused · Stopped before it moved")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Reveal location" }))
     await waitFor(() => expect(revealed).toEqual([stranded]))
   })
