@@ -8146,5 +8146,20 @@
   "projects_wrap_up_close_without_archive": "Close without archive",
   "projects_wrap_up_archive_and_close": "Archive and close",
   "projects_wrap_up_step_done": "{step} is done. Reopen step to run it again.",
-  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it."
+  "projects_wrap_up_step_skipped": "{step} was skipped. Reopen step to run it.",
+  "settings_tip_theme": "Applies at once and is remembered on this device.",
+  "settings_tip_language": "Applies at once to the whole app.",
+  "settings_tip_single_key": "Plain keys such as G or / act as shortcuts when no field has focus.",
+  "shell_theme_tip": "Light, dark or follow the system.",
+  "equipment_matching_centre_tip": "Largest distance between the frame centres for two frames to count as the same framing.",
+  "equipment_matching_rotation_tip": "Largest camera angle difference for two frames to count as the same framing.",
+  "equipment_matching_overlap_tip": "Smallest share of the field that two frames must have in common.",
+  "equipment_matching_panel_min_tip": "Lower bound of the overlap between neighbouring mosaic panels.",
+  "equipment_matching_panel_max_tip": "Upper bound of the overlap between neighbouring mosaic panels.",
+  "equipment_matching_flat_fine_tip": "Flats rotated within this angle of the lights are matched without a warning.",
+  "equipment_matching_flat_warn_tip": "Flats rotated beyond the fine limit but within this angle are offered with a warning.",
+  "equipment_matching_window_nights_tip": "Flats taken within this many nights of the lights can be matched.",
+  "equipment_matching_window_days_tip": "Darks and bias taken within this many days of the lights can be matched.",
+  "settings_keep_raws_tip": "Keeps the raw calibration frames after masters are built from them.",
+  "settings_old_master_after_tip": "Masters older than this are flagged as old."
 }

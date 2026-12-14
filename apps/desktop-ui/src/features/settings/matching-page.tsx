@@ -214,15 +214,16 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         ),
       }}
     >
-      <NumberField label={m.equipment_matching_centre()} unit={m.settings_unit_arcmin()} min={0} step={1} value={values.framing.maxCentreOffsetArcmin} onChange={(maxCentreOffsetArcmin) => framing({ maxCentreOffsetArcmin }, ["centre"])} error={shown(errors, "centre")} />
-      <NumberField label={m.equipment_matching_rotation()} unit={deg} min={0} max={180} step={1} value={values.framing.maxRotationDeg} onChange={(maxRotationDeg) => framing({ maxRotationDeg }, ["rotation"])} error={shown(errors, "rotation")} />
-      <NumberField label={m.equipment_matching_overlap()} unit={pct} min={0} max={100} step={1} value={values.framing.minOverlapPercent} onChange={(minOverlapPercent) => framing({ minOverlapPercent }, ["overlap"])} error={shown(errors, "overlap")} />
-      <NumberField label={m.equipment_matching_panel_min()} unit={pct} min={0} max={100} step={1} value={low} onChange={(next) => framing({ panelOverlapPercent: [next, high] }, ["panels"])} error={shown(errors, "panels")} />
-      <NumberField label={m.equipment_matching_panel_max()} unit={pct} min={0} max={100} step={1} value={high} onChange={(next) => framing({ panelOverlapPercent: [low, next] }, ["panels"])} />
-      <NumberField label={m.equipment_matching_flat_fine()} unit={deg} min={0} step={0.5} value={values.flats.fineWithinDeg} onChange={(fineWithinDeg) => flats({ fineWithinDeg }, ["flatFine"])} error={shown(errors, "flatFine")} />
-      <NumberField label={m.equipment_matching_flat_warn()} unit={deg} min={0} step={0.5} value={values.flats.offeredWithinDeg} onChange={(offeredWithinDeg) => flats({ offeredWithinDeg }, ["flatOffered"])} error={shown(errors, "flatOffered")} />
+      <NumberField label={m.equipment_matching_centre()} tip={m.equipment_matching_centre_tip()} unit={m.settings_unit_arcmin()} min={0} step={1} value={values.framing.maxCentreOffsetArcmin} onChange={(maxCentreOffsetArcmin) => framing({ maxCentreOffsetArcmin }, ["centre"])} error={shown(errors, "centre")} />
+      <NumberField label={m.equipment_matching_rotation()} tip={m.equipment_matching_rotation_tip()} unit={deg} min={0} max={180} step={1} value={values.framing.maxRotationDeg} onChange={(maxRotationDeg) => framing({ maxRotationDeg }, ["rotation"])} error={shown(errors, "rotation")} />
+      <NumberField label={m.equipment_matching_overlap()} tip={m.equipment_matching_overlap_tip()} unit={pct} min={0} max={100} step={1} value={values.framing.minOverlapPercent} onChange={(minOverlapPercent) => framing({ minOverlapPercent }, ["overlap"])} error={shown(errors, "overlap")} />
+      <NumberField label={m.equipment_matching_panel_min()} tip={m.equipment_matching_panel_min_tip()} unit={pct} min={0} max={100} step={1} value={low} onChange={(next) => framing({ panelOverlapPercent: [next, high] }, ["panels"])} error={shown(errors, "panels")} />
+      <NumberField label={m.equipment_matching_panel_max()} tip={m.equipment_matching_panel_max_tip()} unit={pct} min={0} max={100} step={1} value={high} onChange={(next) => framing({ panelOverlapPercent: [low, next] }, ["panels"])} />
+      <NumberField label={m.equipment_matching_flat_fine()} tip={m.equipment_matching_flat_fine_tip()} unit={deg} min={0} step={0.5} value={values.flats.fineWithinDeg} onChange={(fineWithinDeg) => flats({ fineWithinDeg }, ["flatFine"])} error={shown(errors, "flatFine")} />
+      <NumberField label={m.equipment_matching_flat_warn()} tip={m.equipment_matching_flat_warn_tip()} unit={deg} min={0} step={0.5} value={values.flats.offeredWithinDeg} onChange={(offeredWithinDeg) => flats({ offeredWithinDeg }, ["flatOffered"])} error={shown(errors, "flatOffered")} />
       <NumberField
         label={m.equipment_matching_window_nights()}
+        tip={m.equipment_matching_window_nights_tip()}
         unit={m.equipment_unit_nights()}
         min={0}
         step={1}
@@ -232,6 +233,7 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
       />
       <NumberField
         label={m.equipment_matching_window_days()}
+        tip={m.equipment_matching_window_days_tip()}
         unit={m.calibration_unit_days()}
         min={0}
         step={1}
@@ -239,9 +241,10 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         onChange={(windowDays) => set({ darkBias: { windowDays: windowDays ?? Number.NaN } }, ["windowDays"])}
         error={shown(errors, "windowDays")}
       />
-      <SwitchField label={m.settings_keep_raws()} checked={values.calibration.keepRawFrames} onChange={(keepRawFrames) => set({ calibration: { ...values.calibration, keepRawFrames } })} />
+      <SwitchField label={m.settings_keep_raws()} tip={m.settings_keep_raws_tip()} checked={values.calibration.keepRawFrames} onChange={(keepRawFrames) => set({ calibration: { ...values.calibration, keepRawFrames } })} />
       <NumberField
         label={m.settings_old_master_after()}
+        tip={m.settings_old_master_after_tip()}
         unit={m.calibration_unit_days()}
         min={1}
         step={1}

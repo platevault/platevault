@@ -49,6 +49,7 @@ export function LanguageField({ status = true }: { status?: boolean }) {
   return (
     <SelectField<Locale>
       label={m.shell_language()}
+      tip={m.settings_tip_language()}
       value={locale}
       options={LOCALES.map((id) => ({ value: id, label: localeName(id), icon: FLAGS[id] }))}
       onChange={setLocale}
