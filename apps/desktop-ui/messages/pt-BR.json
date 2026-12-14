@@ -854,6 +854,7 @@
   ],
   "home_column_needs": "Falta",
   "session_add_to_project": "Adicionar ao Projeto",
+  "session_target_changed": "O alvo desta sessão mudou. Confira o alvo e adicione de novo.",
   "session_label": "Sessão",
   "session_adds_subject": "Adiciona o objeto {name}, com as metas do Projeto",
   "session_adds_rig": "Adiciona o setup {name}",
@@ -1452,6 +1453,11 @@
   "project_col_field": "Campo",
   "project_camera_osc": "OSC",
   "project_camera_mono": "Mono",
+  "project_add_col_overlap": "Sobreposição",
+  "project_add_exposure_from": "Exposição a partir de",
+  "project_add_exposure_to": "Exposição até",
+  "project_add_start_from": "Início a partir de",
+  "project_add_start_to": "Início até",
   "project_add_suggested": [
     {
       "declarations": [
@@ -1620,7 +1626,7 @@
       }
     }
   ],
-  "wrapup_refused": "recusado",
+  "wrapup_refused": "Recusado",
   "wrapup_archive_title": "Arquivar",
   "wrapup_archive_confirm_title": "Arquivar {name}?",
   "wrapup_archive_change": [
@@ -1746,6 +1752,7 @@
   "target_no_open_project": "Nenhum Projeto aberto",
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
   "target_select_session": "Selecione uma sessão",
+  "target_session_moved": "Uma sessão escolhida não está mais neste alvo. Escolha de novo.",
   "target_sessions_partial": "Adicionadas: {added}. Não adicionadas: {remaining}.",
   "target_subject_added": "Adicionado a {project}",
   "target_add_sessions": [
@@ -3225,6 +3232,7 @@
   "review_empty_none": "Nenhum frame",
   "review_empty_usable": "Nenhum frame Utilizável",
   "review_empty_unreviewed": "Nenhum frame Não revisado",
+  "review_empty_changed_content": "Nenhum frame com Conteúdo alterado",
   "review_show_all": "Mostrar todos",
   "review_frame_position": "Frame {index} de {total}",
   "review_cfa": "CFA {cfa}",
@@ -4461,6 +4469,7 @@
   "domain_device_evidence_nina": "Pastas LIGHT do N.I.N.A.",
   "domain_template_osc_broadband": "OSC banda larga",
   "domain_template_osc_dualband": "OSC banda dupla",
+  "domain_template_osc_broadband_channel": "OSC (banda larga)",
   "op_measure_title": "Medição de frames",
   "op_apply_copied": "Copiado",
   "op_apply_failed": "Falha ao aplicar",
@@ -5618,6 +5627,23 @@
       }
     }
   ],
+  "flow_frames_changed_content": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} frames com conteúdo alterado",
+        "count=*, countPlural=one": "{count} frame com conteúdo alterado",
+        "count=*, countPlural=*": "{count} frames com conteúdo alterado"
+      }
+    }
+  ],
   "flow_reason_sessions_need_review": "Sessões correspondentes precisam de revisão",
   "flow_master_old": "Antigo · {n} d",
   "flow_match_new": "Novo",
@@ -6050,6 +6076,7 @@
   "goal_edit_title": "Editar meta de {channel}",
   "project_all_rigs_added": "Todos os rigs estão no Projeto",
   "project_closed": "Projeto fechado",
+  "project_closed_edit_reason": "{closed} · {duplicate} ▸",
   "project_closed_notice": "Fechado em {date} · números das metas congelados",
   "project_col_below_bar": "Abaixo da barra",
   "project_col_channel_ratio": "Proporção de canais",
@@ -6157,6 +6184,7 @@
   "project_group_framing_n": "{rig} · Enquadramento {n}",
   "project_group_kind_group": "Grupo",
   "project_group_mark_panel": "Marcar como painel",
+  "project_group_marked_panel": "{name} marcado como painel",
   "project_group_missing": "um grupo ausente do Projeto",
   "project_group_new": "Novo grupo",
   "project_group_remove": "Remover grupo",
@@ -6756,6 +6784,27 @@
   "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas alterações ficam nesta caixa de diálogo até você fechá-la.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
+  "equipment_error_date": "Uma data, AAAA-MM-DD",
+  "equipment_error_version_date": "Este setup já tem uma versão a partir desta data",
+  "equipment_error_filter_gone": "Excluído em outro lugar: {names}. Desmarque para salvar.",
+  "equipment_fov_value": "{width} × {height}",
+  "equipment_used_by_rigs": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} setups",
+        "count=*, countPlural=one": "{count} setup",
+        "count=*, countPlural=*": "{count} setups"
+      }
+    }
+  ],
   "equipment_pixel_size_short": "Tamanho do pixel",
   "equipment_optics": "Óptica",
   "equipment_add_reducer": "Adicionar redutor",
@@ -6787,6 +6836,10 @@
   "equipment_unit_nights": "noites",
   "equipment_version_from": "As alterações valem a partir de",
   "equipment_version_from_help": "Depois de {night}",
+  "equipment_version_saved_from": "Uma versão de {night} foi salva. A data dela não muda.",
+  "equipment_rig_saved_without_version": "O setup foi salvo, mas a versão dele não. Salve para adicionar a versão ou cancele para restaurar o setup.",
+  "equipment_rig_kept_other_edits": "Outra pessoa alterou {fields} depois que esta janela salvou, então fica como ela salvou. As outras alterações desta janela foram desfeitas.",
+  "equipment_rig_closed_without_version": "{name} foi salvo sem a nova versão. Edite o setup e salve para adicionar a versão.",
   "equipment_version_since": "Versão desde",
   "equipment_version_current": "{night} · atual",
   "equipment_versions_of": "Versões de {name}",
@@ -6796,6 +6849,14 @@
   "naming_folder_templates": "Modelos de pasta",
   "naming_left_out_tokens": "Omitidos: {tokens}",
   "naming_sample_no_folder": "Nenhuma pasta para esta amostra",
+  "naming_template_error_empty": "O modelo está vazio",
+  "naming_template_error_too_long": "O modelo é longo demais",
+  "naming_template_error_unknown_token": "O modelo usa um token que não existe",
+  "naming_template_error_path_traversal": "O modelo tem um caminho que sai da pasta (. ou ..)",
+  "naming_template_error_reserved_name": "O modelo tem um nome de pasta reservado pelo sistema",
+  "naming_template_error_path_too_long": "O modelo gera um caminho longo demais",
+  "naming_template_error_unsafe_value": "Um valor do modelo não é seguro em um nome de pasta",
+  "naming_template_error_names_no_folder": "O modelo não nomeia nenhuma pasta",
   "naming_no_changes": "Sem alterações",
   "naming_keyword_group": "Grupo",
   "store_label_naming_omit": "Tokens de nomeação omitidos",
@@ -7580,6 +7641,57 @@
   "project_add_other": "Outro alvo ou setup",
   "project_add_sessions_title": "Adicionar sessões a {name}",
   "project_add_sessions": "Adicionar sessões",
+  "project_add_col_footprint": "Área no céu",
+  "project_add_col_start": "Início",
+  "project_add_confirm": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Adicionar {n} sessão",
+        "countPlural=*": "Adicionar {n} sessões"
+      }
+    }
+  ],
+  "project_add_focal_length": "Distância focal efetiva",
+  "project_add_fov_equipment": "Campo pelo equipamento confirmado",
+  "project_add_fov_header": "Campo pelos cabeçalhos",
+  "project_add_image_size": "Tamanho da imagem",
+  "project_add_last_observed": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} frame observado por último",
+        "countPlural=*": "{n} frames observados por último"
+      }
+    }
+  ],
+  "project_add_locate": "Localizar uma cópia",
+  "project_add_more_filters": "Mais filtros",
+  "project_add_no_unresolved": "Nenhuma entrada não resolvida",
+  "project_add_pointing_only": "Só apontamento",
+  "project_add_reconnect": "Reconectar",
+  "project_add_select_matching": "Selecionar correspondentes",
+  "project_add_select_none": "Nenhuma sessão selecionada",
+  "project_add_selected_outside": "Selecionadas fora dos filtros atuais: {n}",
+  "project_add_selection": "Seleção",
+  "project_add_sky": "Cobertura do céu",
+  "project_add_total": "Total",
+  "project_add_unresolved": "Entradas não resolvidas",
+  "project_add_with_object": "Com OBJECT",
   "project_add_waiting_review": [
     {
       "declarations": [
@@ -7598,6 +7710,7 @@
     }
   ],
   "project_add_none": "Nenhuma sessão pronta para adicionar",
+  "project_add_pending": "Adicionando sessões",
   "project_add_no_match": "Nenhuma sessão corresponde aos filtros",
   "project_duplicate_part_count": "{part} ({count})",
   "project_sessions_need_calibration": [
@@ -7639,7 +7752,9 @@
   "action_failure_correction_format_unpatchable": "Correções só podem ser gravadas em arquivos FITS ou XISF.",
   "action_failure_session_not_ready": "Uma sessão deste Projeto não está Pronta, então a aplicação aguarda.",
   "action_failure_input_write_risk": "Não há prova de que as entradas são somente leitura, então Links simbólicos foi recusado. Use Cópias.",
+  "action_failure_unknown": "O PlateVault não conseguiu concluir. Tente de novo.",
   "action_failure_unreachable": "O PlateVault não conseguiu acessar a biblioteca. Tente de novo.",
+  "action_undo_unconfirmed": "O Desfazer não foi confirmado. A página agora mostra o estado atual.",
   "menu_about": "Sobre o PlateVault",
   "menu_edit": "Editar",
   "menu_undo": "Desfazer",
@@ -7858,6 +7973,8 @@
   "session_matching_pending": "A correspondência de calibração ainda precisa rodar para esta sessão.",
   "session_evidence_alias_agrees": "Nome {alias} confere",
   "session_evidence_alias": "Nome {alias}",
+  "session_evidence_centre_in_field": "Centro do Alvo no campo",
+  "session_evidence_centre_outside_field": "Centro do Alvo fora do campo",
   "session_evidence_pointing": "O apontamento cai no Alvo",
   "session_evidence_pointing_unqualified": "Apontamento não qualificado",
   "session_evidence_unknown": "{field} desconhecido",
@@ -7909,7 +8026,7 @@
   "import_sources_kept": "Origens mantidas",
   "import_missing": "Esta importação não está no catálogo",
   "home_import_ellipsis": "Importar…",
-  "home_no_criteria_yet": "Nenhum critério definido",
+  "home_criteria_unreadable": "Não foi possível ler os critérios salvos",
   "home_set_criteria": "Definir critérios",
   "home_edit_criteria": "Editar critérios",
   "home_save_criteria": "Salvar critérios",
@@ -7942,6 +8059,7 @@
   "reason_destination_changed": "O destino mudou",
   "reason_interrupted": "Interrompido: não é possível comprovar o que aconteceu",
   "reason_protected": "Protegido",
+  "reason_camera_mismatch": "O conjunto de calibração está reservado para outra câmera",
   "project_record_unavailable": "Os detalhes do Projeto ainda não podem ser lidos",
   "projects_read_failed": "Não foi possível ler os Projetos",
   "wrapup_step_trash": "Lixeira",
@@ -8299,6 +8417,12 @@
   "targets_recommend_broadband": "Banda larga OK",
   "targets_recommend_narrowband": "Apenas banda estreita",
   "targets_recommend_avoid": "Evitar esta noite",
+  "targets_explain_label": "Por quê: {recommendation}",
+  "targets_explain_moon": "Lua {illumination}% iluminada, {age} dias da cheia",
+  "targets_explain_row": "Este alvo está a {separation} da Lua",
+  "targets_explain_row_unknown": "Separação da Lua desconhecida",
+  "targets_explain_band": "{band} exige pelo menos {required}",
+  "targets_explain_band_unknown": "Separação de {band} desconhecida",
   "targets_curve_distance_range": "Insira um ângulo de 0° a 180°.",
   "targets_curve_width_range": "Insira uma largura de 0,5 a 30 dias.",
   "targets_rename_preset": "Renomear preset",
