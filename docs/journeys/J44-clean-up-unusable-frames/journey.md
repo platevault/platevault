@@ -34,7 +34,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - **Do:** In `NGC 7000 HOO`, open Wrap up… from the Project menu, select removal of the Project's Symlinks View in Clean up, review the file list, and proceed. On Move to Trash, read its rejected-frame offer and refusals.
 - **Expect:** Trash offers exactly 10 of this Project's library-Unusable frames: the two 18 Sep frames, four 30 Sep frames other than F-dup, F-ab and F-res, and MX-1 and MX-2. It lists three refusals: F-prep because open Project `NGC 7000 Ha deep` still has it in its View; F-dup because one copy is on `Scratch`, which has no OS Trash; and C-x because `Cold-1 captures` is Offline. F-res is eligible: PlateVault records no Result lineage, and an Output file is not a custody reason.
 - **Expect (negative):** No Usable or Unreviewed frame is offered. The offer includes only Unusable frames in this Project's sessions, not every Unusable frame in the library. No capture moves before confirmation, and no link or copy from another Project's View is moved.
-- **Trace:** PRJ-FR-14, PRJ-FR-15 · STO-FR-14, STO-FR-15 · D-W93, D-W97
+- **Trace:** PRJ-FR-14 (primary), PRJ-FR-15 · STO-FR-14, STO-FR-15 · D-W93, D-W97
 
 ### S2 — Confirm the reviewed Trash move {#S2}
 - **Do:** With Trash's review open, use the P5 helper to change F-drift in place. Confirm the selected rejected-frame move. Read progress, Activity and the summary, then restore F-drift's recorded bytes and mtime with the helper.
@@ -46,7 +46,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - **Do:** Read Sessions, Targets, the affected Project's totals and frame review for `4 Oct M 33`; rescan `Astro-T7/Captures` and `Backup/Captures`.
 - **Expect:** Sessions shows two fewer 18 Sep frames, two fewer 28 Sep frames, three fewer 30 Sep frames and 14 frames in `4 Oct M 33`. The nine moved frames count nowhere in totals, goals or review and are absent from Project suggestions. Rescans report none of them Missing.
 - **Expect (negative):** No session view or Project View includes a Trashed frame. A Result file does not retain input lineage or prevent a capture from being trashed.
-- **Trace:** LIB-FR-18, LIB-AC-19 · PRJ-FR-16 · D-W93, D-W97
+- **Trace:** LIB-FR-18 (primary), LIB-AC-19 · PRJ-FR-16 · D-W93, D-W97
 
 ### S4 — Find the records in the Trashed filter {#S4}
 - **Do:** In Sessions, choose the **Trashed** filter.
@@ -57,13 +57,13 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - **Do:** Put back MX-2 in the OS Trash and rescan `Astro-T7/Captures`. Read `4 Oct M 33`, M 33's Captured total and Sessions' Trashed filter. Reopen the Project's Trash step.
 - **Expect:** MX-2 returns as Unusable, leaves the Trashed filter and raises `4 Oct M 33` to 15 frames and M 33's Captured by 0h 05m. The filter lists eight frames. Trash offers MX-2 and F-drift, and still refuses F-prep, F-dup and C-x.
 - **Expect (negative):** PlateVault offers no restore of its own. Closing the reviewed Trash step moves no file.
-- **Trace:** LIB-FR-18, LIB-AC-19 · PRJ-FR-14 to PRJ-FR-16 · D-W43, D-W97
+- **Trace:** LIB-FR-18 (primary), LIB-AC-19 · PRJ-FR-14 to PRJ-FR-16 · D-W43, D-W97
 
 ### S6 — Apply the other Project's Library removal, then trash F-prep {#S6}
 - **Do:** Follow F-prep's refusal to `NGC 7000 Ha deep`. In Sessions, read its pending Library removal and choose Apply on View. Return to `NGC 7000 HOO`'s open Wrap up Trash step, review the refreshed offer and confirm it.
 - **Expect:** Apply rebuilds `NGC 7000 Ha deep`'s View without F-prep. Trash in `NGC 7000 HOO` now offers exactly MX-2, F-drift and F-prep, and refuses only F-dup and C-x. The three eligible captures move to the OS Trash after re-verification, and Sessions' Trashed filter lists 11 frames.
 - **Expect (negative):** Apply moves no original capture. The Trash operation removes no files from another Project's View and permanently deletes nothing.
-- **Trace:** VSEL-FR-12, VSEL-FR-15 · PRJ-FR-14, PRJ-FR-15 · STO-FR-14, STO-FR-15 · D-W97, D-W100
+- **Trace:** VSEL-FR-12 (primary), VSEL-FR-15 · PRJ-FR-14, PRJ-FR-15 · STO-FR-14, STO-FR-15 · D-W97, D-W100
 
 ## Success criteria
 

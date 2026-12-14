@@ -60,14 +60,14 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** Open the `6 Oct` session. Read its Target box, then choose IC 1396 (as its OBJECT says) and click **Confirm Target**. Confirm its rig as `RedCat`, mark its frames Usable with **Mark rest usable**, confirm the Unreviewed-frame count it names, and choose **Finish review**.
 - **Expect:** Before confirming, the Target picker preselects NGC 7000, the Target evidence lists the pointing, and OBJECT `IC 1396` appears only as a label of the session. Confirming IC 1396 is allowed: after confirming, the Target pill reads IC 1396 as confirmed, and the session's Target box shows a mismatch warning that the session's pointing disagrees with IC 1396. After **Finish review** the session is Ready with settled calibration (P3), and `IC 1396 Ha` lists it as a suggestion (1 session, 10 frames). Activity records `Target confirmed` with "IC 1396. Catalog only; source headers unchanged."
 - **Expect (negative):** OBJECT is never listed as Target evidence and never preselects IC 1396. The mismatch warning does not block or undo the confirmation. No FITS header changes and no file moves.
-- **Trace:** LIB-FR-05 · PRJ-FR-09 · PIX-FR-14 · D-W96, D-W118
+- **Trace:** LIB-FR-05 (primary) · PRJ-FR-09 · PIX-FR-14 · D-W96, D-W118
 
 ### S5 — Change the Target and watch suggestions follow {#S5}
 
 - **Do:** In the same Target box, choose NGC 7000 and click **Confirm Target**. Open `IC 1396 Ha` and `NGC 7000 HOO`.
 - **Expect:** The Target pill reads NGC 7000 as confirmed, and the mismatch warning is gone from the Target box. Activity records a second `Target confirmed` with "NGC 7000. Catalog only; source headers unchanged." `IC 1396 Ha` has no suggestions again. `NGC 7000 HOO` lists `6 Oct` among its suggestions.
 - **Expect (negative):** Changing a Target changes suggestions only; it does not add or remove a session held by either Project. No FITS header changes and no file moves, because `6 Oct` was indexed in place.
-- **Trace:** LIB-FR-05 · PRJ-FR-08, PRJ-FR-09 · D-W94, D-W96
+- **Trace:** LIB-FR-05 (primary) · PRJ-FR-08, PRJ-FR-09 · D-W94, D-W96
 
 ### S6 — Recover from a failed Apply {#S6}
 

@@ -57,7 +57,7 @@ first Apply builds the Project's View from the original sessions.
 - **Do:** Use Next to advance through every stop, then finish the walk at the last stop.
 - **Expect:** The walk has one stop per main navigation entry, in navigation order, except that Home's stop comes last. The stops are Projects, Targets, Sessions and Calibration from the source list, Import from the toolbar, then Activity and Settings, and Home last (provisional list, G7). Every stop brings its page into view, and Back returns to the prior stop and its page. The last stop points at Home's dashboard (S6) with Home in view. Finishing the last stop closes the walk.
 - **Expect (negative):** No stop mentions an Inbox, "File into library" or a sidebar Getting started trigger, and no stop points at a page that the v5 source list or toolbar does not offer. Provisional (G7): the walk is modal, so clicking outside its tooltip neither dismisses it nor acts on the underlying page, and only Next, Back, Skip and Escape control it.
-- **Trace:** product decision 2026-07-18 (spec 056 FR-002, FR-003) · LIB-FR-10, LIB-FR-27 · LIB-AC-35 · PRJ-FR-17, PRJ-FR-22 · D-W7, D-W11, D-W24, D-W89, D-W117 · HARNESS-V5-IA.md §Source list
+- **Trace:** product decision 2026-07-18 (spec 056 FR-002 (primary), FR-003) · LIB-FR-10, LIB-FR-27 · LIB-AC-35 · PRJ-FR-17, PRJ-FR-22 · D-W7, D-W11, D-W24, D-W89, D-W117 · HARNESS-V5-IA.md §Source list
 
 ### S3 — Skip the walk instead of finishing it {#S3}
 
@@ -106,7 +106,7 @@ first Apply builds the Project's View from the original sessions.
 - **Do:** On the `desktop-ui` lane, read Home's Status section. Open Settings › Applications and read the Windows Developer Mode row. Choose **Open Windows settings**, turn Developer Mode on, return to PlateVault and click **Check again**. On the `desktop-ui-macos` lane, read Home's Status section and Settings › Applications only.
 - **Expect:** With no operation running, Status reads **Nothing running.** On the `desktop-ui` lane, the Developer Mode row reads Off, with **Open Windows settings** and **Check again**, and after **Check again** it reads On. On the `desktop-ui-macos` lane, Settings › Applications shows no Developer Mode row.
 - **Expect (negative):** Home shows no Developer Mode item or progress count. **Open Windows settings** alone does not change the row, and the check creates, links or moves no file.
-- **Trace:** PRJ-FR-17, PRJ-FR-22 · PREP-FR-04, PREP-FR-15 · D-W81, D-W89, D-W98
+- **Trace:** PRJ-FR-17 (primary), PRJ-FR-22 · PREP-FR-04, PREP-FR-15 · D-W81, D-W89, D-W98
 
 ### S9 — Import real captures and finish their review {#S9}
 
@@ -114,7 +114,7 @@ first Apply builds the Project's View from the original sessions.
 - **Expect:** For `Untyped/`, the preview holds both frames, the start button is unavailable, and the sheet reads `Only held files`. No session is created.
 - **Expect:** The Card-1 preview shows the session's darks, flats and bias as not found, then as No darks, No flats and No bias after the choices. The import's summary reads `30 frames · <size> · 1 session`, and the session lands with its 30 frames Unreviewed. The finished import offers **Review sessions** (provisional copy), which opens that session's Review step, the first session in the Sessions "Needs review" filter. After **Mark rest usable** all 30 frames read Usable, and **Finish review** makes the session Ready. Sessions then lists one Ready session with confirmed Target NGC 7000 and settled calibration, and it is in neither the Needs review nor the Needs calibration filter.
 - **Expect (negative):** Neither the held-only `Untyped/` source nor closing the sheet creates a session or changes Home. No Inbox and no later filing step appears. The session is not Ready before **Finish review**. No demo or sample session is created: the only frames are the user's own 30 imported ones.
-- **Trace:** STO-IMP-FR-02, STO-IMP-FR-06, STO-IMP-AC-11 · LIB-FR-16, LIB-FR-20, LIB-FR-23, LIB-FR-24 · CAL-FR-05 · PIX-FR-18 · D-W11, D-W24, D-W78, D-W105 · PRJ-FR-17, PRJ-FR-22 · HARNESS-V5-FEEDBACK-R1.md Round 9 C10, C14
+- **Trace:** STO-IMP-FR-02 (primary), STO-IMP-FR-06, STO-IMP-AC-11 · LIB-FR-16, LIB-FR-20, LIB-FR-23, LIB-FR-24 · CAL-FR-05 · PIX-FR-18 · D-W11, D-W24, D-W78, D-W105 · PRJ-FR-17, PRJ-FR-22 · HARNESS-V5-FEEDBACK-R1.md Round 9 C10, C14
 
 ### S9a — Create a real Project {#S9a}
 
@@ -128,7 +128,7 @@ first Apply builds the Project's View from the original sessions.
 - **Do:** On the `First light` Project page, add the Card-1 session from Suggestions, inspect its group and calibration in Sessions and Calibrate, then open View and choose **Apply…**. Review the sheet and proceed. Open the Project's Output section.
 - **Expect:** The Card-1 session is suggested because it is Ready with settled calibration, and it is added only after the user selects it. On the `desktop-ui` lane the Developer Mode check reads On (S7a), so the Symlinks Apply is not refused; on the `desktop-ui-macos` lane no Developer Mode check runs. On both lanes Apply builds `View/` from the original session, swaps it in and reports the Project's first applied View. Output lists Results in `Output/`; it is empty until the user saves or copies a Result there.
 - **Expect (negative):** No file changes before Apply, no original is changed or moved, and no tool writes into `Output/`.
-- **Trace:** PRJ-FR-07, PRJ-FR-08 · VSEL-FR-03, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · PREP-FR-06, PREP-FR-07, PREP-FR-15 · RES-FR-01 · D-W81, D-W94, D-W96, D-W98, D-W100, D-W105
+- **Trace:** PRJ-FR-07 (primary), PRJ-FR-08 · VSEL-FR-03, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · PREP-FR-06, PREP-FR-07, PREP-FR-15 · RES-FR-01 · D-W81, D-W94, D-W96, D-W98, D-W100, D-W105
 
 ### S9c — Home keeps its sections across a relaunch {#S9c}
 
