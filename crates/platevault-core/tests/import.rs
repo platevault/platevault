@@ -3641,3 +3641,35 @@ async fn a_camera_an_imported_master_chose_is_not_deleted_before_adoption() {
     refused_for_import(&error, chosen.id);
     assert!(library.catalog().camera(a.id).await.is_ok());
 }
+
+/// p7qxg: an ordinary scan keeps the camera an import chose for a frame even
+/// after the file was rewritten with its size, mtime and file id restored; a
+/// content-verify scan reads the new bytes, so the answer no longer holds.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_content_verify_scan_drops_the_import_camera_of_a_stat_preserving_rewrite() {
+    let fixture = Fixture::new().await;
+    let library = &fixture.library;
+    let (a, _b) = two_cameras(library).await;
+    dark(&fixture.card.join("darks/dark_1.fits"), "2026-10-14T12:00:00");
+    let preview = fixture.preview().await;
+    let one = seqs(&preview, &["darks/dark_1.fits"]);
+    let chosen =
+        library.choose_import_camera(preview.id, preview.revision, &one, a.id).await.unwrap();
+    let done = fixture.run(&chosen, ImportMode::Copy, &fixture.trash()).await;
+    let landed = fixture.destination(item(&done, "darks/dark_1.fits"));
+    assert_eq!(raw_set_cameras(library).await, [a.id], "the import's answer holds");
+
+    let modified = fs::metadata(&landed).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&landed).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x5a;
+    fs::write(&landed, &bytes).unwrap();
+    fs::OpenOptions::new().write(true).open(&landed).unwrap().set_modified(modified).unwrap();
+    let calibration = fixture.calibration_id.unwrap();
+
+    scan_support::scan_to_end(library, calibration).await;
+    assert_eq!(raw_set_cameras(library).await, [a.id], "stats alone keep the stale answer");
+    scan_support::verify_to_end(library, calibration).await;
+    assert_eq!(raw_set_cameras(library).await, Vec::<Uuid>::new(), "the rewritten bytes lose it");
+}

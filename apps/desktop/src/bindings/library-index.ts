@@ -28,6 +28,15 @@ export const commands = {
 	 */
 	libraryStartScan: (locationId: string) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_start_scan", { locationId })),
 	/**
+	 *  Like [`library_start_scan`], and also read every frame that holds a bound
+	 *  digest, so a rewrite that kept its size, mtime and file id is found. It reads
+	 *  those files in full, so the user asks for it.
+	 * 
+	 *  # Errors
+	 *  As [`library_start_scan`].
+	 */
+	libraryStartContentVerifyScan: (locationId: string) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_start_content_verify_scan", { locationId })),
+	/**
 	 *  Durable counts, scopes, per-item issues and state of one scan.
 	 * 
 	 *  # Errors

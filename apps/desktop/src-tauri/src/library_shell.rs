@@ -128,6 +128,7 @@ macro_rules! library_commands {
             ipc::library_register_location,
             ipc::library_list_locations,
             ipc::library_start_scan,
+            ipc::library_start_content_verify_scan,
             ipc::library_scan_status,
             ipc::library_cancel_scan,
             ipc::library_list_sessions,

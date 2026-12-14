@@ -2121,6 +2121,7 @@
   "location_folder_unchanged": "Folder not changed",
   "location_remap_saved": "Remap saved",
   "location_rescan": "Rescan",
+  "location_verify_content": "Verify content",
   "location_choose_again": "Choose again",
   "settings_locate_named": "Locate {name}",
   "location_choose_folder_for": "Choose folder for {name}",

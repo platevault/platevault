@@ -162,6 +162,27 @@ describe("Settings › Locations scan recovery", () => {
   )
 
   it(
+    "Verify content starts a content-verify scan, not an ordinary one, and a location that cannot be read does not offer it",
+    async () => {
+      const captures = location("loc-cap", "Astro-T7 captures", "captures")
+      const denied = location("loc-cal", "Astro-T7 calibration", "calibration", { availability: "unreadable" })
+      const { sent } = serve({ locations: [captures, denied], scans: [] })
+      const { user } = await open()
+      const calibration = await rowOf("Astro-T7 calibration")
+      await user.click(within(calibration).getByRole("button", { name: m.actions_for({ name: "Astro-T7 calibration" }) }))
+      await screen.findByRole("menuitem", { name: m.verb_retry() })
+      expect(screen.queryByRole("menuitem", { name: m.location_verify_content() })).toBeNull()
+      await user.keyboard("{Escape}")
+      const row = await rowOf("Astro-T7 captures")
+      await user.click(within(row).getByRole("button", { name: m.actions_for({ name: "Astro-T7 captures" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.location_verify_content() }))
+      await waitFor(() => expect(sent("library_start_content_verify_scan")).toEqual([{ locationId: "loc-cap" }]))
+      expect(sent("library_start_scan")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "J19 S7: a scan that finishes before the first list read is still announced once",
     async () => {
       const denied = location("loc-cal", "Astro-T7 calibration", "calibration", { availability: "unreadable" })

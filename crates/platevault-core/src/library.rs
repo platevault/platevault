@@ -585,6 +585,7 @@ impl Library {
         margins: Option<FramingMargins>,
     ) {
         let canceled = Arc::new(AtomicBool::new(false));
+        self.catalog.watch_cancel(operation.id, Arc::clone(&canceled));
         self.scans.lock().await.insert(
             operation.id,
             ScanControl { canceled: Arc::clone(&canceled), pending_failure: None },

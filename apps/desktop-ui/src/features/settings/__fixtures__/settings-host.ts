@@ -298,7 +298,8 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         state.locations = state.locations.map((s) => (s === old ? { ...s, location: reselected, failure: null } : s))
         return reselected
       }
-      case "library_start_scan": {
+      case "library_start_scan":
+      case "library_start_content_verify_scan": {
         const started = scan(`scan-${next++}`, a.locationId as string, "running")
         state.scans = [started, ...state.scans]
         return started

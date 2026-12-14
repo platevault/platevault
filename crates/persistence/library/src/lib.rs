@@ -610,15 +610,24 @@ pub trait SourceProbe: Send + Sync + 'static {
     fn root_identity(&self, location: &Location) -> Result<FileIdentity>;
 }
 
+#[derive(Default)]
+struct ScanMarks {
+    /// The scan also verifies unreviewed frames holding a bound digest.
+    verify_content: bool,
+    /// Set by the scan's supervisor to stop content hashing between files.
+    canceled: Option<Arc<AtomicBool>>,
+}
+
 pub struct Catalog {
     writer: Mutex<SqliteConnection>,
     /// Durable options the writer was opened with; a replacement writer reuses them.
     writer_options: SqliteConnectOptions,
     readers: SqlitePool,
-    /// Running scans that rehash every asset holding a bound digest, not only the
-    /// decided ones (`begin_content_verify_scan`). Process memory, not schema: a scan
-    /// does not survive a restart, and a resumed one is an ordinary scan.
-    content_verify: std::sync::Mutex<HashSet<Uuid>>,
+    /// Per-operation process state (`begin_content_verify_scan`, `watch_cancel`):
+    /// not schema, since a scan does not survive a restart. A verification an
+    /// interruption left unfinished stays marked pending in the catalog, and the
+    /// next scan, whatever its kind, reads the remaining files.
+    content_verify: std::sync::Mutex<HashMap<Uuid, ScanMarks>>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -1078,9 +1087,12 @@ impl Catalog {
     /// mtime and file id leaves it bound to bytes that are gone. This scan hashes
     /// those frames too, and a digest that differs replaces the bound one through
     /// the usual refresh, which records the observation, links the copies that
-    /// shared the old bytes and invalidates inferences made on them. Hashing
-    /// ignores a rehash the location's unfinished run already kept. The mark lives
-    /// only for this operation.
+    /// shared the old bytes and invalidates inferences made on them. Its progress
+    /// counts every frame it reads. An interruption leaves the unread frames marked
+    /// pending, and the next scan resumes them: a frame already verified since the
+    /// run began is kept, one verified earlier is read again, and a verification
+    /// begun after a scan of the whole location ended the run reads every frame
+    /// afresh. The mark lives only for this operation.
     ///
     /// # Errors
     /// As [`Self::begin_scan`].
@@ -1090,17 +1102,32 @@ impl Catalog {
         scope: Option<NativePath>,
     ) -> Result<ScanOperation> {
         let operation = self.begin_scan(location_id, scope).await?;
-        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner).insert(operation.id);
+        self.marks().entry(operation.id).or_default().verify_content = true;
         Ok(operation)
     }
 
-    fn verifies_content(&self, operation_id: Uuid) -> bool {
-        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner).contains(&operation_id)
+    /// Let the operation's content hashing stop between files once `canceled` is
+    /// set, so a cancellation does not wait for the rest of a batch to be read.
+    /// The binding ends with the operation.
+    pub fn watch_cancel(&self, operation_id: Uuid, canceled: Arc<AtomicBool>) {
+        self.marks().entry(operation_id).or_default().canceled = Some(canceled);
     }
 
-    /// The operation reached a terminal state: its content-verify mark ends.
-    fn end_content_verify(&self, operation_id: Uuid) {
-        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner).remove(&operation_id);
+    fn marks(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, ScanMarks>> {
+        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn verifies_content(&self, operation_id: Uuid) -> bool {
+        self.marks().get(&operation_id).is_some_and(|marks| marks.verify_content)
+    }
+
+    fn cancel_flag(&self, operation_id: Uuid) -> Option<Arc<AtomicBool>> {
+        self.marks().get(&operation_id).and_then(|marks| marks.canceled.clone())
+    }
+
+    /// The operation reached a terminal state: its marks end.
+    fn end_scan_marks(&self, operation_id: Uuid) {
+        self.marks().remove(&operation_id);
     }
 
     /// Record a new scan of a failed subtree; uncertain scopes never imply Missing.
@@ -1150,7 +1177,7 @@ impl Catalog {
             drop(writer);
             return Err(scoped(error, location.path, Some(location.id)));
         }
-        arm_verification(&mut txn, &op).await?;
+        arm_verification(&mut txn, &op, self.verifies_content(op.id)).await?;
         let changed = observe_batch(&mut txn, &op, &location, &files, &issues, &digests).await?;
         let recorded = load_operation_row(&mut txn, op.id).await?.progress;
         record_progress(&mut txn, op.id, &walked_progress(&recorded, &batch.progress)).await?;
@@ -1208,8 +1235,13 @@ impl Catalog {
         });
         let outcome = match verified {
             Ok(proven) => {
-                let finish =
-                    FinishInput { observation, pending: &pending, digests: &digests, proven };
+                let finish = FinishInput {
+                    observation,
+                    pending: &pending,
+                    digests: &digests,
+                    verify_content: self.verifies_content(op.id),
+                    proven,
+                };
                 finish_verified(&mut txn, &op, &location, finish, &mut grouping).await?;
                 Ok(())
             }
@@ -1222,7 +1254,7 @@ impl Catalog {
         let status = load_operation(&mut txn, op.id).await?;
         txn.commit().await?;
         drop(writer);
-        self.end_content_verify(op.id);
+        self.end_scan_marks(op.id);
         outcome.map(|()| status)
     }
 
@@ -1261,7 +1293,7 @@ impl Catalog {
             finalize_operation(conn, op.id, state, &op.progress, &[], &incomplete).await?;
             load_operation(conn, op.id).await?
         });
-        self.end_content_verify(operation_id);
+        self.end_scan_marks(operation_id);
         Ok(operation)
     }
 
@@ -1312,14 +1344,18 @@ impl Catalog {
             let AssetMatch::Existing(asset) = &matched else {
                 continue;
             };
+            // Another volume is a recorded issue of the observation, not a read.
+            if !same_volume(&file.fingerprint.identity.volume, &location.identity.volume) {
+                continue;
+            }
             let trashed = asset.availability == Availability::Trashed;
             let rehash = !trashed
                 && (asset.quality != Quality::Unreviewed
+                    || asset.verification_pending
                     || (verify && asset.fingerprint.content_sha256.is_some())
                     || aliased_copy(&mut conn, asset).await?);
             if trashed
-                || (rehash
-                    && (verify || !(rehash_kept(asset, run) && unchanged_observation(asset, file))))
+                || (rehash && !(rehash_kept(asset, run) && unchanged_observation(asset, file)))
             {
                 let key = path_key(&file.relative_path);
                 work.push((key, file.relative_path.clone(), file.fingerprint.clone()));
@@ -1330,21 +1366,22 @@ impl Catalog {
             return Ok(HashMap::new());
         }
         let root = SourceRoot::new(location)?;
+        let canceled = self.cancel_flag(operation_id);
         blocking(move || {
-            Ok(work
-                .into_iter()
-                .map(|(key, relative, fingerprint)| {
-                    let digest = relative.relative_path().and_then(|relative| {
-                        hash_contained(
-                            &root,
-                            &relative,
-                            fingerprint.size_bytes,
-                            fingerprint.modified_ns,
-                        )
-                    });
-                    (key, digest)
-                })
-                .collect())
+            let mut digests = HashMap::with_capacity(work.len());
+            for (key, relative, fingerprint) in work {
+                // Between files: the rest of a batch on a slow share is not read for a
+                // scan that was canceled. A file left unread records no digest, as an
+                // unreadable one does.
+                if canceled.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                    break;
+                }
+                let digest = relative
+                    .relative_path()
+                    .and_then(|relative| hash_observed(&root, &relative, &fingerprint));
+                digests.insert(key, digest);
+            }
+            Ok(digests)
         })
         .await
     }
@@ -3736,7 +3773,16 @@ async fn location_provisional(conn: &mut SqliteConnection, id: Uuid) -> Result<b
 /// rehash leaves it. Offline scans never get here, so offline inputs keep their
 /// last-observed quality. A Trashed frame is in the OS Trash, so it awaits no
 /// rehash (LIB-FR-18).
-async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Result<()> {
+///
+/// A content-verify scan (`verify_content`) also counts and marks every unreviewed
+/// frame with a bound digest, so its progress and an interrupted run's resume
+/// cover the reads it makes. A frame still marked pending from an interrupted
+/// verification is part of any later scan's run, ordinary or not.
+async fn arm_verification(
+    conn: &mut SqliteConnection,
+    op: &OperationRow,
+    verify_content: bool,
+) -> Result<()> {
     let armed = sqlx::query(
         "UPDATE scan_operations SET verification_armed = 1 WHERE id = ?1 AND verification_armed = 0",
     )
@@ -3760,7 +3806,7 @@ async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Res
         "SELECT a.id, a.path_key, a.content_sha256, a.verification_pending, a.last_verified_at \
          FROM live_assets a WHERE a.location_id = ?1 \
          AND a.availability <> 'missing' AND substr(a.path_key, 1, ?2) = ?3 \
-         AND (a.quality <> 'unreviewed' OR (a.content_sha256 IS NOT NULL AND (EXISTS ( \
+         AND (a.quality <> 'unreviewed' OR a.verification_pending = 1 OR (a.content_sha256 IS NOT NULL AND (?4 = 1 OR EXISTS ( \
              SELECT 1 FROM live_assets d WHERE d.content_sha256 = a.content_sha256 \
              AND d.location_id <> a.location_id) \
              OR EXISTS (SELECT 1 FROM copy_links k JOIN live_assets r ON r.id = k.right_id \
@@ -3771,6 +3817,7 @@ async fn arm_verification(conn: &mut SqliteConnection, op: &OperationRow) -> Res
     .bind(op.location_id.to_string())
     .bind(i64::try_from(key.len()).map_err(|_| LibraryError::InvalidInput("path too long".into()))?)
     .bind(key)
+    .bind(i64::from(verify_content))
     .fetch_all(&mut *conn)
     .await?;
     let mut progress =
@@ -3917,7 +3964,8 @@ struct FinishInput<'a> {
     /// The observation's files and issues no batch of this operation applied.
     pending: &'a Pending<'a>,
     digests: &'a DigestMap,
-    /// Root folder identity proven by a remount-stable file id.
+    /// The operation also verifies the content of unreviewed frames with a bound digest.
+    verify_content: bool,
     proven: bool,
 }
 
@@ -3987,7 +4035,7 @@ where
     G: Grouping,
 {
     let observation = input.observation;
-    arm_verification(conn, op).await?;
+    arm_verification(conn, op, input.verify_content).await?;
     let changed = observe_batch(
         conn,
         op,
@@ -4122,7 +4170,7 @@ async fn observe_batch(
             Some(Err(error)) => {
                 let issue = ScanIssue {
                     relative_path: file.relative_path.clone(),
-                    reason: format!("reviewed frame could not be content-verified: {error}"),
+                    reason: format!("frame could not be content-verified: {error}"),
                     availability: Availability::Unreadable,
                 };
                 record_issue(conn, op, &issue).await?;
@@ -7845,6 +7893,29 @@ fn hash_contained(
     if !stat_matches(&file.metadata().map_err(io)?, size_bytes, modified_ns) {
         return Err(changed_source(root, relative));
     }
+    chain.verify_unchanged()?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// SHA-256 of the file a scan observed, read from one handle opened without
+/// following links: the handle must carry the observed volume, file id, size and
+/// nanosecond mtime before and after the read, and the folders above it must be
+/// unchanged. A file swapped in with the same stats between the walk and the open
+/// is refused as changed, so its digest is never taken for the observed file.
+fn hash_observed(
+    root: &SourceRoot,
+    relative: &Path,
+    observed: &ObservationFingerprint,
+) -> Result<String> {
+    let (mut file, chain) = open_contained(root, relative)?;
+    require_recorded_handle(root, relative, &file, observed)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(
+        &mut HashingReader { inner: &mut file, hasher: &mut hasher },
+        &mut std::io::sink(),
+    )
+    .map_err(|error| LibraryError::from_io(&root.path.join(relative), &error))?;
+    require_recorded_handle(root, relative, &file, observed)?;
     chain.verify_unchanged()?;
     Ok(hex::encode(hasher.finalize()))
 }

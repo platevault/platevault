@@ -12,8 +12,10 @@ use std::path::Path;
 
 use persistence_library::{Catalog, SourceProbe};
 use platevault_model::{
-    Asset, Location, Quality, ScanBatch, ScanObservation, ScanProgress, ScanState,
+    Asset, Location, Quality, ScanBatch, ScanObservation, ScanOperation, ScanProgress, ScanState,
 };
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use support::*;
 
 /// Replace a file's bytes in place with equal length and its original mtime.
@@ -35,7 +37,7 @@ async fn scan_whole(
     location: &Location,
     names: &[&str],
     verify_content: bool,
-) {
+) -> ScanOperation {
     let operation = if verify_content {
         catalog.begin_content_verify_scan(location.id, None).await.unwrap()
     } else {
@@ -65,6 +67,7 @@ async fn scan_whole(
         .await
         .unwrap();
     assert_eq!(finished.state, ScanState::Completed, "{finished:?}");
+    finished
 }
 
 async fn asset_named(catalog: &Catalog, location: &Location, name: &str) -> Asset {
@@ -150,4 +153,165 @@ async fn a_content_verify_scan_is_opt_in_per_operation() {
     scan_whole(&catalog, &fx, &location, &["Ha_001.fits"], false).await;
     let ordinary = asset_named(&catalog, &location, "Ha_001.fits").await;
     assert_eq!(digest(&ordinary), digest(&verified));
+}
+
+const NAMES: [&str; 3] = ["Ha_001.fits", "Ha_002.fits", "Ha_003.fits"];
+
+/// Three frames, each Unreviewed and holding a digest bound to its first bytes.
+async fn three_bound_frames(fx: &Fixture) -> (Catalog, Location) {
+    for (name, bytes) in
+        NAMES.iter().zip([b"original bytes A", b"original bytes B", b"original bytes C"])
+    {
+        fx.write(name, bytes);
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan_whole(&catalog, fx, &location, &NAMES, false).await;
+    for name in NAMES {
+        unreviewed_with_bound_digest(&catalog, &location, name).await;
+    }
+    (catalog, location)
+}
+
+/// Apply only these files of a verification and cancel it, as an interruption does.
+async fn interrupted_verify(
+    catalog: &Catalog,
+    fx: &Fixture,
+    location: &Location,
+    names: &[&str],
+) -> ScanOperation {
+    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
+    let files: Vec<_> = names.iter().map(|name| fx.scan_file(name)).collect();
+    let root = DiskProbe.root_identity(location).unwrap();
+    let batch = ScanBatch { files, ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    catalog.abort_scan(operation.id, ScanState::Canceled, "canceled").await.unwrap()
+}
+
+#[tokio::test]
+async fn a_content_verify_scan_counts_every_frame_it_reads() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    let finished = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    let progress = finished.progress;
+    assert_eq!((progress.rehash_total, progress.rehashed, progress.rehash_kept), (3, 3, 0));
+    for name in NAMES {
+        let asset = asset_named(&catalog, &location, name).await;
+        assert!(!asset.verification_pending, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_content_verify_resumes_the_unread_frames_and_a_later_one_starts_afresh() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    let rewrites: [(&str, &[u8; 16]); 3] = [
+        ("Ha_001.fits", b"rewritten bytesA"),
+        ("Ha_002.fits", b"rewritten bytesB"),
+        ("Ha_003.fits", b"rewritten bytesC"),
+    ];
+    for (name, bytes) in rewrites {
+        rewrite_same_stat(&fx.root.join(name), bytes);
+    }
+    let rewritten = |name: &str| sha_of(&fx.root.join(name));
+
+    let interrupted = interrupted_verify(&catalog, &fx, &location, &NAMES[..2]).await;
+    assert_eq!(
+        (interrupted.progress.rehash_total, interrupted.progress.rehashed),
+        (3, 2),
+        "the interrupted scan reports the frames it read"
+    );
+    let first = asset_named(&catalog, &location, "Ha_001.fits").await;
+    assert_eq!(digest(&first), Some(rewritten("Ha_001.fits").as_str()));
+    let unread = asset_named(&catalog, &location, "Ha_003.fits").await;
+    assert!(unread.verification_pending, "the unread frame stays owed");
+
+    // The first frame changes again after the interrupted scan read it. Resuming
+    // reads only the frame the run still owes and keeps the two it verified.
+    let first_read = rewritten("Ha_001.fits");
+    rewrite_same_stat(&fx.root.join("Ha_001.fits"), b"rewritten again!");
+    let resumed = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    assert_eq!(
+        (resumed.progress.rehash_total, resumed.progress.rehashed, resumed.progress.rehash_kept),
+        (1, 1, 2)
+    );
+    let kept = asset_named(&catalog, &location, "Ha_001.fits").await;
+    assert_eq!(digest(&kept), Some(first_read.as_str()), "a kept frame is not read");
+}
+
+#[tokio::test]
+async fn a_content_verify_after_a_finished_one_reads_every_frame_afresh() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    rewrite_same_stat(&fx.root.join("Ha_001.fits"), b"rewritten bytesA");
+    let fresh = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    assert_eq!(
+        (fresh.progress.rehash_total, fresh.progress.rehashed, fresh.progress.rehash_kept),
+        (3, 3, 0)
+    );
+    let first = asset_named(&catalog, &location, "Ha_001.fits").await;
+    assert_eq!(digest(&first), Some(sha_of(&fx.root.join("Ha_001.fits")).as_str()));
+}
+
+#[tokio::test]
+async fn an_ordinary_scan_reads_the_frames_an_interrupted_verify_left_owed() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    rewrite_same_stat(&fx.root.join("Ha_003.fits"), b"rewritten bytesC");
+    interrupted_verify(&catalog, &fx, &location, &NAMES[..2]).await;
+    let stale = asset_named(&catalog, &location, "Ha_003.fits").await;
+    assert!(stale.verification_pending);
+
+    let ordinary = scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_eq!((ordinary.progress.rehash_total, ordinary.progress.rehashed), (1, 1));
+    let settled = asset_named(&catalog, &location, "Ha_003.fits").await;
+    assert_eq!(digest(&settled), Some(sha_of(&fx.root.join("Ha_003.fits")).as_str()));
+    assert!(!settled.verification_pending);
+}
+
+#[tokio::test]
+async fn a_canceled_content_verify_reads_no_further_file() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    rewrite_same_stat(&fx.root.join("Ha_001.fits"), b"rewritten bytesA");
+    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
+    catalog.watch_cancel(operation.id, Arc::new(AtomicBool::new(true)));
+    let files: Vec<_> = NAMES.iter().map(|name| fx.scan_file(name)).collect();
+    let root = DiskProbe.root_identity(&location).unwrap();
+    let batch = ScanBatch { files, ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    let first = asset_named(&catalog, &location, "Ha_001.fits").await;
+    assert_ne!(digest(&first), Some(sha_of(&fx.root.join("Ha_001.fits")).as_str()), "unread");
+}
+
+#[tokio::test]
+async fn a_file_swapped_in_with_the_same_stats_after_the_walk_is_not_verified() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    let before = asset_named(&catalog, &location, "Ha_001.fits").await;
+    let observed = fx.scan_file("Ha_001.fits");
+    // Another inode with the walker's size and mtime takes the path after the walk.
+    let path = fx.root.join("Ha_001.fits");
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let replacement = fx.root.join("swap.tmp");
+    std::fs::write(&replacement, b"swapped in bytes").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+
+    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
+    let root = DiskProbe.root_identity(&location).unwrap();
+    let batch = ScanBatch { files: vec![observed], ..ScanBatch::default() };
+    let status = catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    let after = asset_named(&catalog, &location, "Ha_001.fits").await;
+    assert_eq!(digest(&after), digest(&before), "the swapped file's digest is never taken");
+    assert!(
+        status.issues.iter().any(|issue| issue.reason.contains("could not be content-verified")),
+        "{status:?}"
+    );
 }

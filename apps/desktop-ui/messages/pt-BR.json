@@ -2271,6 +2271,7 @@
   "location_folder_unchanged": "Pasta não alterada",
   "location_remap_saved": "Remapeamento salvo",
   "location_rescan": "Reescanear",
+  "location_verify_content": "Verificar conteúdo",
   "location_choose_again": "Escolher de novo",
   "settings_locate_named": "Localizar {name}",
   "location_choose_folder_for": "Escolher pasta para {name}",
