@@ -271,6 +271,7 @@
   "status_bar_working": "Trabalhando",
   "status_bar_idle": "Ocioso",
   "status_bar_notifications": "Notificações",
+  "status_bar_no_notifications": "Nenhuma notificação",
   "step_review": "Revisão",
   "status_online": "Online",
   "status_offline": "Offline",

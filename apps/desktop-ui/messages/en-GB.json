@@ -253,6 +253,7 @@
   "status_bar_working": "Working",
   "status_bar_idle": "Idle",
   "status_bar_notifications": "Notifications",
+  "status_bar_no_notifications": "No notifications",
   "step_review": "Review",
   "status_online": "Online",
   "status_offline": "Offline",
