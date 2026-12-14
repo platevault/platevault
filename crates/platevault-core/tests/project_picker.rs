@@ -109,7 +109,7 @@ async fn suggestions_come_first_and_a_session_without_pointing_has_no_distance()
     assert!(other.joins.framing_unknown);
 
     let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
-    let add = [SessionToAdd { session_id: ha.id, expected: Some(suggested.basis) }];
+    let add = [SessionToAdd { session_id: ha.id, expected: Some(suggested.basis), target_id: suggested.target_id }];
     world.library.add_project_sessions(world.project, revision, &add, None).await.unwrap();
     let after = world.library.project_session_picker(world.project).await.unwrap();
     let listed: Vec<Uuid> = after.rows.iter().map(|row| row.session_id).collect();
@@ -189,4 +189,34 @@ async fn pointing_only_precedes_unknown_when_the_subject_has_no_coordinates() {
         let listed: Vec<Uuid> = picker.rows.iter().map(|row| row.session_id).collect();
         assert_eq!(listed, vec![footprint.id, pointing.id, unknown.id]);
     }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_session_is_offered_only_when_its_pointing_is_in_one_footprint() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    world
+        .sql(
+            "UPDATE targets SET frame = 'icrs', size_major_arcmin = 60.0, \
+             size_minor_arcmin = 60.0, size_pa_deg = 0.0",
+            &[],
+        )
+        .await;
+    let inside = world.admissible(HA[0]).await;
+    let outside = world.admissible(OIII[0]).await;
+    let gain = world.admissible(HA_GAIN_0).await;
+    world.sql("DELETE FROM associations WHERE kind = 'target'", &[]).await;
+    for (session, ra) in [(&inside, "314.75"), (&outside, "330.0")] {
+        world
+            .sql(
+                "UPDATE assets SET effective = json_set(effective, '$.raDeg', CAST(?2 AS REAL), \
+                 '$.decDeg', 44.33) WHERE session_id = ?1",
+                &[&session.id.to_string(), ra],
+            )
+            .await;
+    }
+
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+
+    let listed: Vec<Uuid> = picker.rows.iter().map(|row| row.session_id).collect();
+    assert_eq!(listed, vec![inside.id], "{} and {} hold no Target", outside.id, gain.id);
 }

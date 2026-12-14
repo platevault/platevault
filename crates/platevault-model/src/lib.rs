@@ -198,6 +198,14 @@ pub enum LibraryError {
         .key.target_id()
     )]
     WindowConflict { key: WindowKey, site: String, current: Revision },
+    /// Create Project from a session row was submitted for subjects that no
+    /// longer hold the session's Target: a Target edit moved the session's
+    /// current association (a user confirmation or the one current Target
+    /// holding its lights) since the prefill, to `current` or to none. Nothing
+    /// is written. The wire code is `conflict`; the response's identity names
+    /// the session.
+    #[error("session {session_id} no longer resolves to a submitted Target; current {current:?}")]
+    StalePrefill { session_id: Uuid, current: Option<Uuid> },
     #[error("filesystem identity conflict: {0}")]
     IdentityConflict(String),
     /// An `identity_conflict` refusing Open: View entries the application
@@ -517,6 +525,7 @@ impl LibraryError {
             error @ (Self::Context { .. }
             | Self::Conflict { .. }
             | Self::WindowConflict { .. }
+            | Self::StalePrefill { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
             error => {
                 Self::Context { error: Box::new(error), scope: None, identity: Some(identity) }
@@ -531,7 +540,9 @@ impl LibraryError {
         match self {
             Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
             Self::NotFound(_) => LibraryErrorCode::NotFound,
-            Self::Conflict { .. } | Self::WindowConflict { .. } => LibraryErrorCode::Conflict,
+            Self::Conflict { .. } | Self::WindowConflict { .. } | Self::StalePrefill { .. } => {
+                LibraryErrorCode::Conflict
+            }
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
@@ -580,6 +591,7 @@ impl LibraryError {
                 response.current_revision = Some(*current);
                 response.successors.clone_from(successors);
             }
+            Self::StalePrefill { session_id, .. } => response.identity = Some(*session_id),
             Self::WindowConflict { key, current, .. } => {
                 response.identity = Some(key.target_id());
                 response.current_revision = Some(*current);
@@ -1414,35 +1426,6 @@ pub enum EvidenceItem {
     Header { field: String, value: String },
     Unknown { field: String },
     Conflict { field: String, values: Vec<String> },
-}
-
-/// Whether an association in `state` with `evidence` counts as confirmed for
-/// Needs a Target, Not in any Project, Ready and coverage (LIB-FR-05,
-/// LIB-FR-17, LIB-FR-20, D-W124): confirmed by the user, or associated by
-/// agreeing evidence, a Suggested row with an agreeing `OBJECT` alias and
-/// qualified pointing geometry and no conflict. The admission trigger
-/// `project_sessions_admit_ready` restates this rule in SQL.
-#[must_use]
-pub fn counts_as_confirmed(state: &AssociationState, evidence: &[EvidenceItem]) -> bool {
-    match state {
-        AssociationState::Confirmed => true,
-        AssociationState::Suggested => {
-            let alias = evidence
-                .iter()
-                .any(|item| matches!(item, EvidenceItem::Alias { agrees: true, .. }));
-            let geometry = evidence.iter().any(|item| {
-                matches!(
-                    item,
-                    EvidenceItem::Coordinates { qualified: true, .. }
-                        | EvidenceItem::Footprint { qualified: true, .. }
-                )
-            });
-            let conflicting =
-                evidence.iter().any(|item| matches!(item, EvidenceItem::Conflict { .. }));
-            alias && geometry && !conflicting
-        }
-        AssociationState::Unresolved | AssociationState::NeedsReview => false,
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

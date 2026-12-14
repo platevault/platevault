@@ -26,7 +26,7 @@ export interface BoxProps {
   /** Heading level of the title; 3 inside a page section. */
   level?: 2 | 3 | 4
   actions?: ReactNode
-  /** Drop the body padding for a table or list that fills the box. */
+  /** Drop the body padding for a table or list that fills the box. A padded body spaces its children, so a list and the table after it never touch. */
   flush?: boolean
   id?: string
   className?: string
@@ -52,7 +52,7 @@ export function Box({ title, count, level = 3, actions, flush = false, id, class
           {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
         </div>
       ) : null}
-      <div data-box-body="" className={cn("flex-1 [&>[data-fill]:only-child]:h-full [&>[data-slot=empty]:only-child]:h-full", !flush && "p-3")}>
+      <div data-box-body="" className={cn("flex-1 [&>[data-fill]:only-child]:h-full [&>[data-slot=empty]:only-child]:h-full", !flush && "space-y-3 p-3")}>
         {children}
       </div>
     </section>
