@@ -760,6 +760,7 @@ modifies image files.
 | `actor_id` | UUID | Nullable until decision |
 | `reason_code` | TEXT | Required for rejection or correction |
 | `superseded_by_proposal_id` | UUID FK | Required only for `superseded` |
+| `created_by_actor_id` | UUID FK | Migration 3 (`0003_relation_proposal_commands.sql`); nullable `REFERENCES actor`, write-once; projected as `RelationProposal.createdBy`. Null only for a proposal stored before migration 3, which reports the local principal. |
 
 `UNIQUE(kind, basis_digest, evidence_digest, config_version_id)` makes proposal
 generation idempotent. Specific input and proposed-output tables preserve

@@ -22,7 +22,10 @@ import { useState, useRef, type FormEvent } from 'react';
 import { Modal } from '@/components';
 import { Btn, Banner } from '@/ui';
 import { m } from '@/lib/i18n';
-import { useRelationProposalManualCreate } from './useGroupsStore';
+import {
+  useMatchingSettings,
+  useRelationProposalManualCreate,
+} from './useGroupsStore';
 import type { ProposalKind, ManualRelationReview } from './groupsTypes';
 
 // Missing evidence codes as defined in the spec contracts. The frontend
@@ -71,6 +74,9 @@ export function ManualRelationDialog({
   defaultSubjectIds,
 }: ManualRelationDialogProps) {
   const create = useRelationProposalManualCreate();
+  // The evidence is measured under the accepted settings revision; the backend
+  // refuses the proposal as stale when that revision has moved.
+  const settings = useMatchingSettings();
 
   const [relationKind, setRelationKind] =
     useState<Exclude<ProposalKind, 'manual_relation'>>('panel_add');
@@ -154,6 +160,7 @@ export function ManualRelationDialog({
           thresholdSnapshot: [],
         },
         reviewReason: trimmedReason,
+        expectedMatchingSettingsRevision: settings.data?.revision ?? 0,
         mutationContext: { commandId: crypto.randomUUID() },
       });
       onClose();

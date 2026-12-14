@@ -8,3 +8,4 @@ pub mod mosaics;
 pub mod panels;
 pub mod project_membership;
 pub mod proposals;
+pub mod relation_proposal_commands;

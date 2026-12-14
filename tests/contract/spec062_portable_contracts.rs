@@ -965,6 +965,7 @@ fn manual_relation_request_discloses_missing_evidence_and_required_collections()
             missing_evidence_codes: BoundedList::try_new(vec![safe("equipment.unknown")]).unwrap(),
             threshold_snapshot: BoundedList::default(),
         },
+        expected_matching_settings_revision: 4,
         review_reason: non_blank("Reviewed by operator"),
         mutation_context: MutationContext {
             command_id: uuid(OTHER_ID),

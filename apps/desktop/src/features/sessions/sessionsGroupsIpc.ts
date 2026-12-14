@@ -211,6 +211,7 @@ export async function relationProposalManualCreate(args: {
     entityType: string;
     entityId: string;
     revisionId: string;
+    revisionNumber: number;
   }>;
   subjectRefs: Array<{ entityType: string; entityId: string }>;
   proposedMembershipRefs?: Array<{ entityType: string; entityId: string }>;
@@ -221,6 +222,8 @@ export async function relationProposalManualCreate(args: {
   }>;
   targetScope: ManualRelationReview['targetScope'];
   evidence: RelationEvidence;
+  /** The accepted `MatchingSettings.revision` the evidence was measured under. */
+  expectedMatchingSettingsRevision: number;
   reviewReason: string;
   mutationContext: { commandId: string };
 }): Promise<{ proposal: RelationProposal; auditId: string }> {
@@ -240,6 +243,13 @@ export async function relationProposalAccept(args: {
 }): Promise<{
   proposal: RelationProposal;
   decisionSnapshotId: string;
+  resultCounts: {
+    acceptedRevisionCount: number;
+    retiredGroupCount: number;
+    sessionSupersessionCount: number;
+    panelLineageCount: number;
+    mosaicLineageCount: number;
+  };
   crossTargetAssociationId?: string;
   auditId: string;
 }> {

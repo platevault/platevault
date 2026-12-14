@@ -993,6 +993,20 @@ const mockHandlers = {
   mosaic_edge_list: async () => ({ items: [], watermark: '0' }),
   mosaic_panel_list: async () => ({ items: [], watermark: '0' }),
   mosaic_object_evidence_list: async () => ({ items: [], watermark: '0' }),
+  // Spec 062 US2 relation proposals: mock mode has no proposals, so the list is
+  // empty and every proposal ID is unknown.
+  relation_proposal_list: async () => ({ items: [], watermark: '0' }),
+  relation_proposal_query: async () =>
+    mockContractError('relation_proposal.not_found', 'proposal not found'),
+  relation_proposal_manual_create: async () =>
+    mockContractError(
+      'matching_settings.revision_not_found',
+      'no settings revision is stored',
+    ),
+  relation_proposal_accept: async () =>
+    mockContractError('relation_proposal.not_found', 'proposal not found'),
+  relation_proposal_reject: async () =>
+    mockContractError('relation_proposal.not_found', 'proposal not found'),
   calibration_masters_list: async () => {
     const { masters } = await import('@/data/fixtures/calibration');
     return masters;

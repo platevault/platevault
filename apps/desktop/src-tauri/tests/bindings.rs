@@ -142,6 +142,11 @@ fn exports_typescript_bindings() {
         "matching_settings_get",
         "matching_settings_validate",
         "matching_settings_update",
+        "relation_proposal_list",
+        "relation_proposal_query",
+        "relation_proposal_manual_create",
+        "relation_proposal_accept",
+        "relation_proposal_reject",
         // calibration
         "calibration_masters_list",
         "calibration_masters_get",

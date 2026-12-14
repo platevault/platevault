@@ -528,6 +528,35 @@ pub enum ErrorCode {
     /// (062 contracts/sessions-groups-proposals.md `mosaic.revision_not_found`).
     #[serde(rename = "mosaic.revision_not_found")]
     MosaicRevisionNotFound,
+    /// A relation proposal ID is unknown
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.not_found`).
+    #[serde(rename = "relation_proposal.not_found")]
+    RelationProposalNotFound,
+    /// A decision already exists for the proposal
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.not_pending`).
+    #[serde(rename = "relation_proposal.not_pending")]
+    RelationProposalNotPending,
+    /// A source head or subject revision changed since the proposal
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.stale`).
+    #[serde(rename = "relation_proposal.stale")]
+    RelationProposalStale,
+    /// Membership violates target, uniqueness or supersession rules
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.invalid_membership`).
+    #[serde(rename = "relation_proposal.invalid_membership")]
+    RelationProposalInvalidMembership,
+    /// Proposed lineage would contain a cycle
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.lineage_cycle`).
+    #[serde(rename = "relation_proposal.lineage_cycle")]
+    RelationProposalLineageCycle,
+    /// A bridge would join accepted mosaic components
+    /// (062 contracts/sessions-groups-proposals.md `relation_proposal.merge_required`).
+    #[serde(rename = "relation_proposal.merge_required")]
+    RelationProposalMergeRequired,
+    /// A manual proposal omits a required missing-evidence code
+    /// (062 contracts/sessions-groups-proposals.md
+    /// `relation_proposal.manual_evidence_disclosure_incomplete`).
+    #[serde(rename = "relation_proposal.manual_evidence_disclosure_incomplete")]
+    RelationProposalManualEvidenceDisclosureIncomplete,
     /// A requested matching-settings revision does not exist
     /// (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
     #[serde(rename = "matching_settings.revision_not_found")]
@@ -592,6 +621,24 @@ mod tests {
         let s = wire(v);
         let back: ErrorCode = serde_json::from_str(&s).expect("deserialize");
         assert_eq!(back, v, "round-trip failed for {s}");
+    }
+
+    #[test]
+    fn exact_wire_strings_for_relation_proposals() {
+        for (code, wire_name) in [
+            (ErrorCode::RelationProposalNotFound, "relation_proposal.not_found"),
+            (ErrorCode::RelationProposalNotPending, "relation_proposal.not_pending"),
+            (ErrorCode::RelationProposalStale, "relation_proposal.stale"),
+            (ErrorCode::RelationProposalInvalidMembership, "relation_proposal.invalid_membership"),
+            (ErrorCode::RelationProposalMergeRequired, "relation_proposal.merge_required"),
+            (
+                ErrorCode::RelationProposalManualEvidenceDisclosureIncomplete,
+                "relation_proposal.manual_evidence_disclosure_incomplete",
+            ),
+        ] {
+            assert_eq!(wire(code), format!("\"{wire_name}\""));
+            round_trip(code);
+        }
     }
 
     #[test]

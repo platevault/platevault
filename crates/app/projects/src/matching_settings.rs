@@ -81,7 +81,7 @@ fn revision_not_found(revision: Option<u64>) -> ContractError {
         .with_details(json!({ "revision": revision }))
 }
 
-fn decimal(value: f64, field: &str) -> Result<FiniteDecimal, ContractError> {
+pub(crate) fn decimal(value: f64, field: &str) -> Result<FiniteDecimal, ContractError> {
     FiniteDecimal::try_new(value).map_err(|_| bad_value(field))
 }
 
@@ -387,7 +387,7 @@ fn changed_paths(old: &MatchingSettings, new: &MatchingSettings) -> Vec<&'static
 
 /// An RFC 9562 `UUIDv7`: 48-bit Unix milliseconds, then random bits (the
 /// workspace `uuid` has no `v7` feature).
-fn uuid_v7() -> String {
+pub(crate) fn uuid_v7() -> String {
     let millis = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
     let millis = u64::try_from(millis).unwrap_or(0).to_be_bytes();
     let mut b = *uuid::Uuid::new_v4().as_bytes();
@@ -397,22 +397,22 @@ fn uuid_v7() -> String {
     uuid::Uuid::from_bytes(b).hyphenated().to_string()
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
 }
 
 /// A spec `Digest`: `sha256:` and 64 lowercase hex characters (71 bytes).
-fn digest(value: &serde_json::Value) -> String {
+pub(crate) fn digest(value: &serde_json::Value) -> String {
     format!("sha256:{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
-fn safe(value: &str) -> Result<SafeText, ContractError> {
+pub(crate) fn safe(value: &str) -> Result<SafeText, ContractError> {
     SafeText::try_new(value).map_err(|e| ContractError::internal(e.reason_code))
 }
 
-fn details(value: &SafeErrorDetails) -> Result<serde_json::Value, ContractError> {
+pub(crate) fn details(value: &SafeErrorDetails) -> Result<serde_json::Value, ContractError> {
     serde_json::to_value(value).map_err(|e| ContractError::internal(e.to_string()))
 }
 
@@ -435,7 +435,7 @@ fn refused(error: ContractError, codes: Vec<String>) -> Failure {
 }
 
 /// The wire name of an error code, such as `concurrency.stale_revision`.
-fn code_name(code: ErrorCode) -> String {
+pub(crate) fn code_name(code: ErrorCode) -> String {
     serde_json::to_value(code).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
