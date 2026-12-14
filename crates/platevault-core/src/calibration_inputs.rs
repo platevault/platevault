@@ -14,13 +14,26 @@ use persistence_library::{
 use uuid::Uuid;
 
 use crate::calibration::Rules;
+use crate::custody::observe_source;
 use crate::custody::trash::{retire, OsTrash, Retirement};
 use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    BetterMatch, CandidateRef, CleanUpOutcome, CustodyFact, EntryEvidence, InputKind, InputRef,
+    BetterMatch, CandidateRef, CustodyFact, EntryEvidence, InputKind, InputRef, ItemReason,
     LibraryError, Revision, SessionCalibration,
 };
+
+/// How a reviewed Move to Trash of a leftover copy ended (STO-FR-12).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LeftoverTrash {
+    /// The copy left its path through the OS Trash.
+    Trashed,
+    /// Nothing moved: the copy and the retained source are as they were.
+    Kept { reason: ItemReason },
+    /// The outcome cannot be proven from the path: the copy may be gone or
+    /// another entry may sit there. Review the destination again before retrying.
+    Uncertain { reason: ItemReason },
+}
 
 impl Library {
     /// Raw sets, adopted masters and detected candidates in group order.
@@ -70,12 +83,13 @@ impl Library {
     }
 
     /// `PlateVault`'s own unregistered copy at a destination, with the evidence
-    /// a reviewed Move to Trash re-verifies (STO-FR-12). `None` when the
+    /// a reviewed Move to Trash re-verifies (STO-FR-12). The evidence is read
+    /// from the registered root, never following a link. `None` when the
     /// destination holds no recorded copy of ours.
     ///
     /// # Errors
-    /// See [`persistence_library::Catalog::adoption_leftover`] and
-    /// [`Self::review_storage_entry`].
+    /// See [`persistence_library::Catalog::adoption_leftover`]; access and
+    /// identity errors from reading the entry.
     pub async fn calibration_review_leftover(
         &self,
         destination: &AdoptionDestination,
@@ -85,14 +99,17 @@ impl Library {
         else {
             return Ok(None);
         };
-        let evidence = self.review_storage_entry(leftover.path.clone()).await?;
+        let (root, path) = (leftover.root.to_path_buf()?, leftover.path.to_path_buf()?);
+        let evidence = blocking(move || observe_source(&root, &path)).await?;
         Ok(leftover.is_reviewed(&evidence).then_some((leftover, evidence)))
     }
 
     /// Move the reviewed leftover to the OS Trash. It moves only while the
-    /// destination still holds the recorded copy the user reviewed and the
-    /// evidence still matches the entry (D19); adoption then retries with a
-    /// new review. Returns `Trashed` or `Kept`, never `Deleted`.
+    /// destination still holds the recorded copy the user reviewed, no master
+    /// is registered there, the retained source still holds the reviewed bytes
+    /// and the evidence still matches the entry (D19). Confirmation and
+    /// registration are held off meanwhile. Adoption then retries with a new
+    /// review.
     ///
     /// # Errors
     /// `IdentityConflict` when `reviewed` is not the recorded leftover now at
@@ -102,24 +119,27 @@ impl Library {
         destination: &AdoptionDestination,
         reviewed: &EntryEvidence,
         trash: &Arc<dyn OsTrash>,
-    ) -> Result<CleanUpOutcome, LibraryError> {
-        let current =
-            self.catalog().adoption_leftover(destination, InventoryProbe::default()).await?;
-        if !current.is_some_and(|leftover| leftover.is_reviewed(reviewed)) {
-            return Err(LibraryError::IdentityConflict(
-                "the reviewed entry is not PlateVault's recorded copy at the destination".into(),
-            ));
-        }
-        let (trash, reviewed) = (Arc::clone(trash), reviewed.clone());
-        blocking(move || {
-            Ok(match retire(trash.as_ref(), &reviewed, &[], || Ok(())) {
-                Retirement::Moved => CleanUpOutcome::Trashed,
-                Retirement::Unsupported(reason)
-                | Retirement::Blocked(reason)
-                | Retirement::Uncertain(reason) => CleanUpOutcome::Kept { reason },
-            })
-        })
-        .await
+    ) -> Result<LeftoverTrash, LibraryError> {
+        let (trash, evidence) = (Arc::clone(trash), reviewed.clone());
+        self.catalog()
+            .retire_adoption_leftover(
+                destination,
+                reviewed,
+                InventoryProbe::default(),
+                move |leftover| match retire(
+                    trash.as_ref(),
+                    &evidence,
+                    &[leftover.source.clone()],
+                    || Ok(()),
+                ) {
+                    Retirement::Moved => LeftoverTrash::Trashed,
+                    Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
+                        LeftoverTrash::Kept { reason }
+                    }
+                    Retirement::Uncertain(reason) => LeftoverTrash::Uncertain { reason },
+                },
+            )
+            .await
     }
 
     /// Durable adoption operations, including interrupted ones after restart.

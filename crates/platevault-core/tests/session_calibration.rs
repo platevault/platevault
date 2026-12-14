@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use persistence_library::{InputQuery, SessionQuery, SourceProbe};
+use platevault_core::calibration_inputs::LeftoverTrash;
 use platevault_core::grouping::Intake;
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::*;
@@ -1484,4 +1485,224 @@ async fn a_detected_master_that_is_not_adopted_is_never_pinned_or_suggested() {
         Some((world.raw_set(FLATS[0]).await, PinOrigin::Automatic)),
         "the raw flats, never the candidate"
     );
+}
+
+// STO-FR-12 (astro_plan-g881x): PlateVault's own leftover copy at an adoption
+// destination, through the reviewed Move to Trash and a fresh adoption.
+
+/// Fails the source location's root check once the destination holds the
+/// installed copy, so a confirmation settles Failed after it installed.
+#[cfg(unix)]
+struct SourceGoesOffline {
+    source_root: PathBuf,
+    destination: PathBuf,
+}
+
+#[cfg(unix)]
+impl SourceProbe for SourceGoesOffline {
+    fn fingerprint(&self, path: &Path) -> Result<ObservationFingerprint, LibraryError> {
+        InventoryProbe::default().fingerprint(path)
+    }
+
+    fn root_identity(&self, location: &Location) -> Result<FileIdentity, LibraryError> {
+        if location.path.to_path_buf()? == self.source_root && self.destination.exists() {
+            return Err(LibraryError::SourceUnavailable("source went offline".into()));
+        }
+        InventoryProbe::default().root_identity(location)
+    }
+}
+
+/// A Trash that really removes the entry and counts the moves.
+#[cfg(unix)]
+struct CountingTrash {
+    moves: std::sync::atomic::AtomicUsize,
+    /// Report a refusal after the entry is gone.
+    refuse_after_move: bool,
+}
+
+#[cfg(unix)]
+impl CountingTrash {
+    fn new(refuse_after_move: bool) -> Arc<Self> {
+        Arc::new(Self { moves: std::sync::atomic::AtomicUsize::new(0), refuse_after_move })
+    }
+
+    fn moves(&self) -> usize {
+        self.moves.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(unix)]
+impl platevault_core::custody::trash::OsTrash for CountingTrash {
+    fn support(&self, _: &Path, _: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+        self.moves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::fs::remove_file(entry).map_err(|error| error.to_string())?;
+        if self.refuse_after_move {
+            return Err("refused after the move".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+struct Leftover {
+    source: AdoptionSource,
+    source_path: PathBuf,
+    destination: AdoptionDestination,
+    copy: PathBuf,
+    first: AdoptionReview,
+}
+
+/// A stacked master in a Results location, and a confirmation that installed
+/// its copy at the destination and then failed.
+#[cfg(unix)]
+async fn failed_after_install(world: &World) -> Leftover {
+    let mut master_meta = meta("FLAT", Some("Ha"), 2.0, "2026-10-02");
+    master_meta.stack_count = Some(30);
+    let stacks = world.captures.1.parent().unwrap().join("Stacks");
+    std::fs::create_dir_all(stacks.join("stacks")).unwrap();
+    let stacks = std::fs::canonicalize(stacks).unwrap();
+    let results = world
+        .library
+        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Results)
+        .await
+        .unwrap();
+    let source_path = stacks.join(MASTER_SOURCE);
+    std::fs::write(&source_path, format!("{MASTER_SOURCE}{}", " ".repeat(64))).unwrap();
+    index(
+        &world.library,
+        &results,
+        &stacks,
+        &[(MASTER_SOURCE.to_owned(), master_meta)],
+        group_by_night,
+    )
+    .await;
+    let asset = world
+        .catalog()
+        .location_assets(results.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.relative_path.display() == MASTER_SOURCE)
+        .unwrap();
+    std::fs::create_dir_all(world.calibration.1.join("masters")).unwrap();
+    let source = AdoptionSource::Asset {
+        asset_id: asset.id,
+        expected: ExpectedAsset {
+            asset_id: asset.id,
+            decision_revision: asset.decision_revision,
+            fingerprint: asset.fingerprint.clone(),
+        },
+    };
+    let destination = AdoptionDestination {
+        location_id: world.calibration.0.id,
+        relative_path: NativePath::from_path(Path::new(MASTER_DESTINATION)),
+    };
+    let copy = world.calibration.1.join(MASTER_DESTINATION);
+    let first = world.library.calibration_review_adoption(&source, &destination).await.unwrap();
+    let probe = SourceGoesOffline { source_root: stacks, destination: copy.clone() };
+    let failed = world.catalog().adopt_master(first.id, first.revision, probe).await.unwrap();
+    assert_eq!(failed.state, AdoptionState::Failed, "{failed:?}");
+    assert!(failed.installed.is_some() && copy.exists());
+    Leftover { source, source_path, destination, copy, first }
+}
+
+#[cfg(unix)]
+async fn masters_registered(world: &World) -> usize {
+    let done = world.library.calibration_list_adoptions(Some(AdoptionState::Completed), 0, 0).await;
+    done.unwrap().iter().filter(|operation| operation.master_id.is_some()).count()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leftover_copy_is_reviewed_trashed_once_and_adoption_retries() {
+    let world = world(false).await;
+    let left = failed_after_install(&world).await;
+    let refused = world.library.calibration_review_adoption(&left.source, &left.destination).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+    assert!(refused.to_string().contains("own unregistered copy"), "{refused}");
+
+    let (_, evidence) =
+        world.library.calibration_review_leftover(&left.destination).await.unwrap().unwrap();
+    assert_eq!(evidence.root, Some(NativePath::from_path(&world.calibration.1)), "rooted");
+    let trash = CountingTrash::new(false);
+    let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
+    let moved = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
+    assert_eq!(moved.unwrap(), LeftoverTrash::Trashed);
+    assert!(!left.copy.exists());
+    let replay = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
+    assert_eq!(replay.unwrap_err().code(), LibraryErrorCode::IdentityConflict);
+    assert_eq!(trash.moves(), 1, "one move, replay or not");
+
+    let review =
+        world.library.calibration_review_adoption(&left.source, &left.destination).await.unwrap();
+    let adopted = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    assert_eq!(adopted.state, AdoptionState::Completed, "{adopted:?}");
+    assert_eq!(masters_registered(&world).await, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leftover_whose_retained_source_is_gone_is_not_trashed() {
+    let world = world(false).await;
+    let left = failed_after_install(&world).await;
+    let (_, evidence) =
+        world.library.calibration_review_leftover(&left.destination).await.unwrap().unwrap();
+    std::fs::remove_file(&left.source_path).unwrap();
+    let trash = CountingTrash::new(false);
+    let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
+    let kept = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
+    assert!(matches!(kept.unwrap(), LeftoverTrash::Kept { .. }));
+    assert_eq!(trash.moves(), 0, "the last intact copy stays");
+    assert!(left.copy.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leftover_registered_after_its_review_is_not_trashed() {
+    let world = world(false).await;
+    let left = failed_after_install(&world).await;
+    let (_, evidence) =
+        world.library.calibration_review_leftover(&left.destination).await.unwrap().unwrap();
+    let resumed =
+        world.library.calibration_adopt(left.first.id, left.first.revision).await.unwrap();
+    assert_eq!(resumed.state, AdoptionState::Completed, "{resumed:?}");
+    let trash = CountingTrash::new(false);
+    let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
+    let refused = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
+    assert_eq!(refused.unwrap_err().code(), LibraryErrorCode::IdentityConflict);
+    assert_eq!(trash.moves(), 0);
+    assert!(left.copy.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn evidence_without_the_registered_root_is_not_trashed() {
+    let world = world(false).await;
+    let left = failed_after_install(&world).await;
+    let (_, evidence) =
+        world.library.calibration_review_leftover(&left.destination).await.unwrap().unwrap();
+    let unrooted = EntryEvidence { root: None, ..evidence };
+    let trash = CountingTrash::new(false);
+    let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
+    let refused = world.library.calibration_trash_leftover(&left.destination, &unrooted, &os).await;
+    assert_eq!(refused.unwrap_err().code(), LibraryErrorCode::IdentityConflict);
+    assert_eq!(trash.moves(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_move_the_os_cannot_prove_is_uncertain_not_kept() {
+    let world = world(false).await;
+    let left = failed_after_install(&world).await;
+    let (_, evidence) =
+        world.library.calibration_review_leftover(&left.destination).await.unwrap().unwrap();
+    let trash = CountingTrash::new(true);
+    let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
+    let outcome = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
+    assert!(matches!(outcome.unwrap(), LeftoverTrash::Uncertain { .. }));
 }

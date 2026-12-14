@@ -14,8 +14,9 @@ use std::sync::Arc;
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
     AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, Classification,
-    CreatedFile, EntryEvidence, EntryKind, LibraryError, LibraryErrorCode, Location, LocationRole,
-    MasterProvenance, NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
+    CreatedFile, EntryEvidence, EntryKind, FileIdentity, KeptCopy, LibraryError, LibraryErrorCode,
+    Location, LocationRole, MasterProvenance, NativePath, ObservationFingerprint, ReviewState,
+    ReviewedSource, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -29,6 +30,12 @@ use crate::{
     require_unchanged_contained, revision, scoped, to_json, to_text, Catalog, Result, SourceProbe,
     SourceRoot, MAX_PAGE,
 };
+
+/// Serializes confirmation (copy, resume and registration) with the move of a
+/// leftover to the Trash. One gate for every destination.
+/// shortcut: a long copy blocks a Trash move elsewhere; key it by destination
+/// when adoptions run in parallel.
+static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 impl Catalog {
     /// Durably review adopting one detected master into a Calibration location.
@@ -74,7 +81,7 @@ impl Catalog {
             let listed = inventory::list_inputs(&mut snapshot, rules).await?;
             let source_location = load_location(&mut snapshot, asset.location_id).await?;
             let target = load_location(&mut snapshot, destination.location_id).await?;
-            let leftover = recorded_leftover(&mut snapshot, destination).await?;
+            let leftover = Box::pin(recorded_leftover(&mut snapshot, destination)).await?;
             snapshot.rollback().await?;
             (asset, listed, source_location, target, leftover)
         };
@@ -171,6 +178,7 @@ impl Catalog {
         probe: P,
     ) -> Result<AdoptionOperation> {
         contained_write::require_supported()?;
+        let _gate = GATE.lock().await;
         let (review, operations, source_location, target) = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
@@ -229,6 +237,38 @@ impl Catalog {
         let relative = destination.validate()?;
         let root = SourceRoot::new(target)?;
         blocking(move || Ok(recognise(&root, &relative, recorded, &probe))).await
+    }
+
+    /// Run `retire`, a move of the leftover to the OS Trash, while this is
+    /// still `PlateVault`'s recorded copy at the destination and `reviewed` is
+    /// its evidence. Confirmation and registration hold the same gate, so the
+    /// file cannot be registered between the check and the move. The copy, its
+    /// registered root and the destination's master rows are read again under
+    /// the gate.
+    ///
+    /// # Errors
+    /// `IdentityConflict` when the destination holds no recorded copy of ours,
+    /// a master is registered there, or `reviewed` is not that copy reached
+    /// from its root; see [`Self::adoption_leftover`].
+    pub async fn retire_adoption_leftover<P, T>(
+        &self,
+        destination: &AdoptionDestination,
+        reviewed: &EntryEvidence,
+        probe: P,
+        retire: impl FnOnce(&AdoptionLeftover) -> T + Send + 'static,
+    ) -> Result<T>
+    where
+        P: SourceProbe,
+        T: Send + 'static,
+    {
+        let _gate = GATE.lock().await;
+        let leftover = self.adoption_leftover(destination, probe).await?;
+        let Some(leftover) = leftover.filter(|leftover| leftover.is_reviewed(reviewed)) else {
+            return Err(LibraryError::IdentityConflict(
+                "the reviewed entry is not PlateVault's recorded copy at the destination".into(),
+            ));
+        };
+        blocking(move || Ok(retire(&leftover))).await
     }
 
     /// Durable adoption operations in start order, Interrupted ones included.
@@ -740,16 +780,24 @@ pub struct AdoptionLeftover {
     pub review_id: Uuid,
     /// Absolute path of the copy.
     pub path: NativePath,
+    /// The registered Calibration location root the copy lies below.
+    pub root: NativePath,
     pub installed: CreatedFile,
     pub sha256: String,
+    /// The retained source the copy was made from, as its review recorded it.
+    /// The copy may be the last intact one: it moves only while this source
+    /// still holds the reviewed bytes.
+    pub source: KeptCopy,
 }
 
 impl AdoptionLeftover {
-    /// Whether `evidence`, reviewed for a Move to Trash, is this copy.
+    /// Whether `evidence`, reviewed for a Move to Trash, is this copy, reached
+    /// from its registered root.
     #[must_use]
     pub fn is_reviewed(&self, evidence: &EntryEvidence) -> bool {
         evidence.kind == EntryKind::File
             && evidence.path == self.path
+            && evidence.root.as_ref() == Some(&self.root)
             && evidence.sha256.as_deref() == Some(self.sha256.as_str())
             && evidence.fingerprint.identity.is_recorded(&self.installed.identity)
     }
@@ -762,12 +810,24 @@ struct Recorded {
     review_id: Uuid,
     installed: CreatedFile,
     sha256: String,
+    source: KeptCopy,
 }
 
+/// A registered master at the destination owns the file: no leftover.
 async fn recorded_leftover(
     conn: &mut SqliteConnection,
     destination: &AdoptionDestination,
 ) -> Result<Option<Recorded>> {
+    let registered: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM adopted_masters WHERE location_id = ?1 AND path_key = ?2",
+    )
+    .bind(destination.location_id.to_string())
+    .bind(path_key(&destination.relative_path))
+    .fetch_optional(&mut *conn)
+    .await?;
+    if registered.is_some() {
+        return Ok(None);
+    }
     let row = sqlx::query(
         "SELECT o.id, o.review_id, o.state, o.installed, r.source FROM adoption_operations o \
          JOIN adoption_reviews r ON r.id = o.review_id \
@@ -784,12 +844,33 @@ async fn recorded_leftover(
         return Ok(None);
     }
     let source: ReviewedSource = from_json(&row.try_get::<String, _>("source")?)?;
+    let location = load_location(conn, source.location_id).await?;
+    let path = location.path.to_path_buf()?.join(source.relative_path.relative_path()?);
     Ok(Some(Recorded {
         operation_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
         review_id: parse_uuid(&row.try_get::<String, _>("review_id")?)?,
         installed: from_json(&row.try_get::<String, _>("installed")?)?,
+        source: KeptCopy {
+            path: NativePath::from_path(&path),
+            root: Some(location.path),
+            fingerprint: source.fingerprint,
+            sha256: source.sha256.clone(),
+        },
         sha256: source.sha256,
     }))
+}
+
+/// Whether a file ID tells one file generation from another. A Linux inode
+/// number alone is reused once its file is deleted; only an ID that carries the
+/// kernel file handle proves the entry is the one that was installed.
+/// shortcut: a Linux volume that gives no handles never offers a leftover;
+/// upgrade when the probe can record a generation counter there.
+fn distinguishes_generations(identity: &FileIdentity) -> bool {
+    identity.volume.file_ids_stable
+        && identity
+            .file_id
+            .as_deref()
+            .is_some_and(|id| !cfg!(target_os = "linux") || id.contains(':'))
 }
 
 /// The recorded copy, when the destination still holds that very file with the
@@ -802,7 +883,7 @@ fn recognise<P: SourceProbe>(
     probe: &P,
 ) -> Option<AdoptionLeftover> {
     let installed = &recorded.installed;
-    if !installed.identity.volume.file_ids_stable || installed.identity.file_id.is_none() {
+    if !distinguishes_generations(&installed.identity) {
         return None;
     }
     let target = root.path.join(relative);
@@ -813,8 +894,10 @@ fn recognise<P: SourceProbe>(
         operation_id: recorded.operation_id,
         review_id: recorded.review_id,
         path: NativePath::from_path(&target),
+        root: root.location.path.clone(),
         installed: recorded.installed,
         sha256,
+        source: recorded.source,
     })
 }
 
@@ -1602,17 +1685,43 @@ mod tests {
         assert_eq!(leftover.sha256, sha_of(&copy));
         let evidence = EntryEvidence {
             path: leftover.path.clone(),
-            root: None,
+            root: Some(leftover.root.clone()),
             kind: EntryKind::File,
             fingerprint: Probe.fingerprint(&copy).unwrap(),
             sha256: Some(leftover.sha256.clone()),
         };
         assert!(leftover.is_reviewed(&evidence));
-        let other = EntryEvidence { sha256: Some("0".repeat(64)), ..evidence };
+        let unrooted = EntryEvidence { root: None, ..evidence.clone() };
+        assert!(!leftover.is_reviewed(&unrooted), "evidence keeps the registered root");
+        let other = EntryEvidence { sha256: Some("0".repeat(64)), ..evidence.clone() };
         assert!(!leftover.is_reviewed(&other), "other bytes are not the reviewed copy");
+        assert_eq!(leftover.source.sha256, leftover.sha256, "the retained source is named");
 
-        // The reviewed Move to Trash is core's; a removal stands in for it here.
-        std::fs::remove_file(&copy).unwrap();
+        let refused = lib
+            .catalog
+            .retire_adoption_leftover(&destination, &unrooted, Probe, |_| unreachable!())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+        assert!(copy.exists(), "unrooted evidence moves nothing");
+
+        // The Trash is core's; a removal stands in for it here.
+        let moves = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&moves);
+        lib.catalog
+            .retire_adoption_leftover(&destination, &evidence, Probe, move |leftover| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::fs::remove_file(leftover.path.to_path_buf().unwrap()).unwrap();
+            })
+            .await
+            .unwrap();
+        let replay = lib
+            .catalog
+            .retire_adoption_leftover(&destination, &evidence, Probe, |_| unreachable!())
+            .await
+            .unwrap_err();
+        assert_eq!(replay.code(), LibraryErrorCode::IdentityConflict, "{replay}");
+        assert_eq!(moves.load(std::sync::atomic::Ordering::SeqCst), 1, "one move, replay or not");
         let review = lib
             .catalog
             .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
@@ -1653,5 +1762,106 @@ mod tests {
         assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
         assert!(!refused.to_string().contains("own unregistered copy"), "{refused}");
         assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+    }
+
+    /// Reviewed evidence of the leftover, read from its registered root.
+    fn reviewed(leftover: &super::AdoptionLeftover) -> EntryEvidence {
+        EntryEvidence {
+            path: leftover.path.clone(),
+            root: Some(leftover.root.clone()),
+            kind: EntryKind::File,
+            fingerprint: Probe.fingerprint(&leftover.path.to_path_buf().unwrap()).unwrap(),
+            sha256: Some(leftover.sha256.clone()),
+        }
+    }
+
+    /// The same review resumes and registers the copy a Trash confirmation
+    /// reviewed: the copy is then a registered master and never retired.
+    #[tokio::test]
+    async fn a_copy_registered_after_review_is_never_retired() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let first = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::InterruptAfterInstalled);
+        lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap_err();
+        let lib = reopen(lib).await;
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        let leftover = lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().unwrap();
+        let evidence = reviewed(&leftover);
+
+        let registered = lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap();
+        assert_eq!(registered.state, AdoptionState::Completed);
+        assert!(lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().is_none());
+        let refused = lib
+            .catalog
+            .retire_adoption_leftover(&destination, &evidence, Probe, |_| unreachable!())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+        assert!(copy.exists());
+        assert_eq!(masters(&lib.catalog).await, 1);
+    }
+
+    /// Registration of the very file under a Trash move waits for the move,
+    /// then copies again instead of registering a file that is leaving.
+    #[tokio::test]
+    async fn retiring_a_leftover_holds_off_its_registration() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let first = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::InterruptAfterInstalled);
+        lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap_err();
+        let lib = reopen(lib).await;
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        let leftover = lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().unwrap();
+        let evidence = reviewed(&leftover);
+        let old_identity = leftover.installed.identity.clone();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let retire =
+            lib.catalog.retire_adoption_leftover(&destination, &evidence, Probe, move |leftover| {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+                std::fs::remove_file(leftover.path.to_path_buf().unwrap()).unwrap();
+            });
+        let adopt = async {
+            tokio::task::spawn_blocking(move || started_rx.recv()).await.unwrap().unwrap();
+            let adopting = lib.catalog.adopt_master(first.id, first.revision, Probe);
+            tokio::pin!(adopting);
+            let early = tokio::time::timeout(std::time::Duration::from_millis(400), &mut adopting);
+            assert!(early.await.is_err(), "registration waits for the move");
+            release_tx.send(()).unwrap();
+            adopting.await
+        };
+        let (retired, adopted) = tokio::join!(retire, adopt);
+        retired.unwrap();
+        let operation = adopted.unwrap();
+        assert_eq!(operation.state, AdoptionState::Completed, "{operation:?}");
+        let master = operation.master.unwrap();
+        assert_ne!(master.fingerprint.identity, old_identity, "a fresh copy was registered");
+        assert_eq!(sha_of(&copy), leftover.sha256);
+        assert_eq!(masters(&lib.catalog).await, 1);
+    }
+
+    /// A Linux inode number alone is reused once its file is deleted, so it
+    /// never proves a file is the one that was installed.
+    #[test]
+    fn an_inode_without_a_kernel_handle_proves_no_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = identity(dir.path()).unwrap();
+        let with = |id: &str| FileIdentity { file_id: Some(id.into()), ..base.clone() };
+        assert!(super::distinguishes_generations(&with("12:ab")));
+        assert!(!super::distinguishes_generations(&FileIdentity { file_id: None, ..base.clone() }));
+        #[cfg(target_os = "linux")]
+        assert!(!super::distinguishes_generations(&with("12")));
     }
 }
