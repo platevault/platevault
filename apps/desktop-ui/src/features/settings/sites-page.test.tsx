@@ -153,12 +153,14 @@ describe("Settings › Observing sites", () => {
   it(
     "offers the planning policy tips on the summary rows before Edit opens",
     async () => {
-      const criteria = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon", minSeparationDeg: null }, minDurationMinutes: 60 }, revision: 1 }
+      const criteria = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none", minSeparationDeg: null }, minDurationMinutes: 60 }, revision: 1 }
       mockIPC(settingsHost(catalog({ sites: [site("a", "Test Alpha")], defaultSiteId: "a", criteria } as never)).handler)
       renderAt("/settings/sites")
-      for (const tip of [m.plan_reminder_lead_tip(), m.criteria_min_altitude_tip(), m.criteria_darkness_tip(), m.criteria_moon_tip(), m.criteria_min_duration_tip()]) {
+      for (const tip of [m.plan_reminder_lead_tip(), m.criteria_min_altitude_tip(), m.criteria_darkness_tip(), m.criteria_moon_home_tip(), m.criteria_min_duration_tip()]) {
         await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.getAttribute("aria-label")?.includes(tip))).toBe(true))
       }
+      const names = screen.getAllByRole("note").map((note) => note.getAttribute("aria-label") ?? "")
+      expect(names.some((name) => name.includes(m.criteria_moon_tip()))).toBe(false)
     },
     TEST_MS,
   )

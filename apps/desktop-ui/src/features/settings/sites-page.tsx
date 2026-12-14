@@ -102,7 +102,7 @@ function criteriaItems(m: Messages, criteria: PlanCriteria) {
   return [
     { label: m.criteria_min_altitude(), value: <TipText text={criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) })} label={m.criteria_min_altitude()} tip={m.criteria_min_altitude_tip()} /> },
     { label: m.criteria_darkness(), value: <TipText text={darkness} label={m.criteria_darkness()} tip={m.criteria_darkness_tip()} /> },
-    { label: m.criteria_moon(), value: <TipText text={moon} label={m.criteria_moon()} tip={m.criteria_moon_tip()} /> },
+    { label: m.criteria_moon(), value: <TipText text={moon} label={m.criteria_moon()} tip={m.criteria_moon_home_tip()} /> },
     { label: m.criteria_min_duration(), value: <TipText text={m.settings_value_minutes({ value: numberText(criteria.minDurationMinutes) })} label={m.criteria_min_duration()} tip={m.criteria_min_duration_tip()} /> },
   ]
 }

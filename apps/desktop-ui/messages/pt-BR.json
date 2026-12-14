@@ -8728,6 +8728,7 @@
   "criteria_min_altitude_tip": "Menor altitude em que um alvo conta como observável em Esta noite e no calendário da Home.",
   "criteria_darkness_tip": "Quão abaixo do horizonte o Sol precisa estar para uma janela contar em Esta noite e no calendário da Home.",
   "criteria_moon_tip": "Como a Home trata a Lua: sem limite, Lua abaixo do horizonte ou separação mínima do alvo.",
+  "criteria_moon_home_tip": "A Home não tem regra de Lua fixa: ela avalia as metas pelos limites de Lua de cada banda de filtro.",
   "criteria_min_separation_tip": "Menor ângulo entre a Lua e o alvo.",
   "criteria_min_duration_tip": "Janelas mais curtas que isto não aparecem na Home.",
   "moon_limits_tip": "Menor separação da Lua para esta banda de filtro: a separação na Lua cheia, diminuindo conforme a Lua enfraquece ao longo da largura em dias.",

@@ -8174,6 +8174,7 @@
   "criteria_min_altitude_tip": "Lowest altitude at which a Target counts as observable in Home's Tonight and calendar.",
   "criteria_darkness_tip": "How far the Sun must be below the horizon for a window to count in Home's Tonight and calendar.",
   "criteria_moon_tip": "How Home treats the Moon: no limit, Moon below the horizon, or a minimum separation from the Target.",
+  "criteria_moon_home_tip": "Home has no flat Moon rule: it grades goals against the Moon limits of each filter band.",
   "criteria_min_separation_tip": "Smallest angle between the Moon and the Target.",
   "criteria_min_duration_tip": "Windows shorter than this are not listed in Home.",
   "moon_limits_tip": "Least separation from the Moon for this filter band: the full-Moon separation, shrinking as the Moon dims over the width in days.",
