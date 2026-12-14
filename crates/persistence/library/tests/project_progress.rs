@@ -26,13 +26,13 @@ use persistence_library::{
 };
 use platevault_model::EvidenceItem;
 use platevault_model::{
-    reasons, Asset, AssociationState, CaptureMetadata, DecodedBasis, Equipment, FrameChoice,
-    GoalInput, GoalProgress, GoalSpec, GoalTally, ImageFormat, InputBasis, Location, LocationRole,
-    MaskCounts, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricValue,
-    Microseconds, NativePath, PlaneBasis, Project, ProjectInput, ProjectLifecycle, Provenance,
-    Quality, QualityCriterion, RunState, SampleFormat, SaturationBasis, SaturationSource, Scaling,
-    ScanFile, ScanObservation, ScanProgress, ScanState, Session, SubjectInput, TargetRecord, Units,
-    VolumeKind,
+    reasons, Asset, AssociationState, CaptureMetadata, ColorKind, DecodedBasis, Equipment,
+    FrameChoice, GoalInput, GoalProgress, GoalSpec, GoalTally, ImageFormat, InputBasis, Location,
+    LocationRole, MaskCounts, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId,
+    MetricValue, Microseconds, NativePath, PlaneBasis, Project, ProjectInput, ProjectLifecycle,
+    Provenance, Quality, QualityCriterion, RunState, SampleFormat, SaturationBasis,
+    SaturationSource, Scaling, ScanFile, ScanObservation, ScanProgress, ScanState, Session,
+    SubjectInput, TargetRecord, Units, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -801,6 +801,84 @@ async fn content_identical_frame_counts_once() {
     assert_eq!(goal(&progress, "Ha").in_project, frames(4));
     assert_eq!(goal(&progress, "Ha").captured, frames(4));
     world.catalog.close().await.unwrap();
+}
+
+/// One unfiltered 300 s light, its session confirmed on a rig of `kind` and
+/// header camera `header`; `other` also selects a second rig of that kind on
+/// the same camera name. Returns the filterless goal's captured and in-project
+/// tallies.
+async fn unfiltered_light(
+    kind: Option<ColorKind>,
+    header: Option<&str>,
+    other: Option<ColorKind>,
+) -> (GoalTally, GoalTally) {
+    let fx = Fixture::new();
+    fx.write("Light_001.fits", b"unfiltered light");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = register_folder(&catalog, &fx.root, "Captures").await;
+    let metadata = CaptureMetadata {
+        image_type: Some("LIGHT".into()),
+        exposure_seconds: Some(300.0),
+        camera: header.map(Into::into),
+        date_local: Some("2026-09-12T23:00:00".into()),
+        ..CaptureMetadata::default()
+    };
+    scan_folder(&catalog, &location, &fx.root, &[("Light_001.fits", metadata)]).await;
+    let target = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let confirmed =
+        Equipment { color_kind: kind, ..equipment("Confirmed", "CommonCam", 250.0, 3.76) };
+    let confirmed = catalog.save_equipment(&confirmed, None).await.unwrap();
+    let mut rig_ids = vec![confirmed.id];
+    if let Some(other) = other {
+        let second =
+            Equipment { color_kind: Some(other), ..equipment("Other", "CommonCam", 250.0, 3.76) };
+        rig_ids.push(catalog.save_equipment(&second, None).await.unwrap().id);
+    }
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let session = session_holding(&catalog, by_name(&assets, "Light_001.fits").id).await;
+    catalog.associate_target(&[expected_session(&session)], target.candidate.id).await.unwrap();
+    let session = session_holding(&catalog, by_name(&assets, "Light_001.fits").id).await;
+    catalog.confirm_equipment(&[expected_session(&session)], confirmed.id).await.unwrap();
+    let goal = GoalInput {
+        target_id: target.candidate.id,
+        group_id: None,
+        goal: GoalSpec::Integration { channel: None, goal_seconds: 3600, quality_bars: Vec::new() },
+    };
+    let input = ProjectInput {
+        name: "OSC".into(),
+        notes: None,
+        subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+        rig_ids,
+        goals: vec![goal],
+    };
+    let project = catalog.create_project(&input).await.unwrap();
+    hold(&catalog, project.id, session.id, confirmed.id).await;
+    let basis = catalog.project_progress_basis(project.id, &method()).await.unwrap();
+    catalog.close().await.unwrap();
+    (basis.goals[0].captured, basis.goals[0].in_project)
+}
+
+/// Camera-aware matching reads the rig confirmed on the frame's own session:
+/// a mono rig drops a filterless light whatever the header says, an OSC rig
+/// keeps it even when another project rig shares its camera name, and a session
+/// with no resolvable rig kind keeps counting.
+#[tokio::test]
+async fn a_filterless_light_counts_by_its_sessions_confirmed_rig_kind() {
+    let none = GoalTally::default();
+    let mono = Some(ColorKind::Mono);
+    let osc = Some(ColorKind::Osc);
+    let cases = [
+        ("mono rig, header camera", mono, Some("CommonCam"), None, none),
+        ("mono rig, no header camera", mono, None, None, none),
+        ("osc rig", osc, Some("CommonCam"), None, frames(1)),
+        ("osc rig, mono rig with the same camera name", osc, Some("CommonCam"), mono, frames(1)),
+        ("mono rig, osc rig with the same camera name", mono, Some("CommonCam"), osc, none),
+        ("rig without a kind", None, Some("CommonCam"), None, frames(1)),
+    ];
+    for (name, kind, header, other, expected) in cases {
+        let (captured, in_project) = unfiltered_light(kind, header, other).await;
+        assert_eq!((captured, in_project), (expected, expected), "{name}");
+    }
 }
 
 /// R16, D19: a held frame whose bytes changed since the Project chose it

@@ -1117,9 +1117,10 @@ struct Holding {
 struct Frame {
     light: Option<bool>,
     channel: Option<String>,
-    /// Captured with a camera a project rig records as mono: with no FILTER it
-    /// is no OSC broadband light.
-    mono: bool,
+    /// The colour kind of the rig confirmed on each session that holds or
+    /// suggests the frame; `None` for no confirmed rig, a rig without a kind,
+    /// or confirmed rigs that disagree.
+    session_kinds: Vec<Option<ColorKind>>,
     exposure: Option<Microseconds>,
     quality: ApplicableQuality,
     /// The median FWHM in arcseconds; `None` without a valid measured value
@@ -1128,6 +1129,16 @@ struct Frame {
     /// The subjects whose suggestions hold it.
     candidate_of: BTreeSet<Uuid>,
     holdings: Vec<Holding>,
+}
+
+impl Frame {
+    /// Every session that holds or suggests the frame is confirmed on a mono
+    /// rig. An unresolved or mixed kind is not mono: the frame keeps counting
+    /// as it did before camera-aware matching.
+    fn is_mono(&self) -> bool {
+        !self.session_kinds.is_empty()
+            && self.session_kinds.iter().all(|kind| *kind == Some(ColorKind::Mono))
+    }
 }
 
 /// Trashed copies and copies of retired locations count toward no total.
@@ -1152,15 +1163,9 @@ pub async fn progress_basis(
     let (of_asset, copies) = content_frames(&captures, &assets);
     let copy_ids: BTreeSet<Uuid> = copies.iter().flatten().map(|copy| copy.id).collect();
     let mut records = measurements::latest_records(conn, &copy_ids, &method.name).await?;
-    let mut mono_cameras = BTreeSet::new();
-    for rig in &project.rig_ids {
-        let rig = load_equipment(conn, *rig).await?;
-        if let (Some(camera), Some(ColorKind::Mono)) = (rig.camera.as_deref(), rig.color_kind) {
-            mono_cameras.insert(camera_key(camera));
-        }
-    }
+    let mut kinds: HashMap<Uuid, Option<ColorKind>> = HashMap::new();
     let mut frames: Vec<Frame> =
-        copies.iter().map(|copies| frame_of(copies, &mut records, method, &mono_cameras)).collect();
+        copies.iter().map(|copies| frame_of(copies, &mut records, method)).collect();
     for held in held {
         let capture = &held.capture;
         let live_copies: Vec<&Asset> =
@@ -1173,6 +1178,8 @@ pub async fn progress_basis(
             continue;
         };
         let counts = capture.inclusion.admits(project_inputs::live_quality(&live_copies));
+        let kind = session_kind(conn, &mut kinds, capture.session_id).await?;
+        frames[index].session_kinds.push(kind);
         frames[index].holdings.push(Holding {
             subject_id: held.subject_id,
             group_id: held.group_id,
@@ -1180,9 +1187,11 @@ pub async fn progress_basis(
         });
     }
     for (candidate, _) in &suggested {
+        let kind = session_kind(conn, &mut kinds, candidate.session_id).await?;
         for asset in &candidate.asset_ids {
             let Some(&index) = of_asset.get(asset) else { continue };
             frames[index].candidate_of.insert(candidate.subject_id);
+            frames[index].session_kinds.push(kind);
         }
     }
     let goals = project.goals.iter().map(|goal| goal_progress(goal, &frames)).collect();
@@ -1260,7 +1269,6 @@ fn frame_of(
     copies: &[Asset],
     records: &mut HashMap<Uuid, MeasurementRecord>,
     method: &MeasurementMethod,
-    mono_cameras: &BTreeSet<String>,
 ) -> Frame {
     let primary = copies
         .iter()
@@ -1284,7 +1292,7 @@ fn frame_of(
     });
     Frame {
         light: effective.is_light(),
-        mono: effective.camera.as_deref().is_some_and(|c| mono_cameras.contains(&camera_key(c))),
+        session_kinds: Vec::new(),
         channel: effective
             .filter
             .as_deref()
@@ -1299,9 +1307,31 @@ fn frame_of(
     }
 }
 
-/// A camera name as rigs and headers compare it: trimmed, case-folded.
-fn camera_key(camera: &str) -> String {
-    camera.trim().to_lowercase()
+/// The colour kind of the rig confirmed on `session`: `None` for no confirmed
+/// rig, a rig without a kind, or confirmed rigs that disagree.
+async fn session_kind(
+    conn: &mut SqliteConnection,
+    kinds: &mut HashMap<Uuid, Option<ColorKind>>,
+    session: Uuid,
+) -> Result<Option<ColorKind>> {
+    if let Some(kind) = kinds.get(&session) {
+        return Ok(*kind);
+    }
+    let rigs: Vec<String> = sqlx::query_scalar(
+        "SELECT equipment_id FROM associations \
+         WHERE session_id = ?1 AND kind = 'equipment' AND state = 'confirmed'",
+    )
+    .bind(session.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut found = Vec::new();
+    for rig in rigs {
+        found.push(load_equipment(conn, parse_uuid(&rig)?).await?.color_kind);
+    }
+    let kind =
+        found.first().copied().flatten().filter(|first| found.iter().all(|k| *k == Some(*first)));
+    kinds.insert(session, kind);
+    Ok(kind)
 }
 
 /// A median FWHM in arcseconds: an arcsecond value as recorded, a pixel value
@@ -1357,7 +1387,7 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     for frame in frames {
         if frame.light == Some(false)
             || frame.channel.as_deref() != channel
-            || (channel.is_none() && frame.mono)
+            || (channel.is_none() && frame.is_mono())
         {
             continue;
         }
@@ -1831,7 +1861,7 @@ mod tests {
         let frame = |mono: bool| super::Frame {
             light: Some(true),
             channel: None,
-            mono,
+            session_kinds: vec![mono.then_some(platevault_model::ColorKind::Mono)],
             exposure: Microseconds::from_seconds(300.0),
             quality: ApplicableQuality::Usable,
             fwhm_arcsec: None,
