@@ -6715,7 +6715,9 @@ export type LibraryCleanupReport = {
 	partial: TrashRefusal[],
 	/**
 	 *  Items whose recorded state cannot prove where the file is: it may be
-	 *  in place or already in the OS Trash.
+	 *  in place or already in the OS Trash, or it could not be put back, and
+	 *  the reason's detail names where it was last known. The clean-up
+	 *  stopped at the first put-back that failed.
 	 */
 	uncertain: TrashRefusal[],
 	/**
@@ -6723,12 +6725,6 @@ export type LibraryCleanupReport = {
 	 *  catalog refused to mark Trashed, with its reason; a rescan settles them.
 	 */
 	unrecorded: TrashRefusal[],
-	/**
-	 *  Items where another entry took the path before the move and could not
-	 *  be put back; the reason's detail names where that entry now is. The
-	 *  clean-up stopped at the first one.
-	 */
-	failed: TrashRefusal[],
 };
 
 /**  The items the user ticked in a review. */

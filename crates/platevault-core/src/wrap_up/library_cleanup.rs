@@ -385,7 +385,6 @@ fn empty_report() -> LibraryCleanupReport {
         partial: Vec::new(),
         uncertain: Vec::new(),
         unrecorded: Vec::new(),
-        failed: Vec::new(),
     }
 }
 
@@ -428,8 +427,9 @@ fn consent_digest(
 
 /// Each item's outcome: moved, refused (nothing of it moved), a copy that
 /// stayed while other copies of its frame moved, a move the record cannot
-/// prove, a moved copy whose record the catalog refused, or an entry that
-/// took the copy's path and could not be put back.
+/// prove (including an entry that could not be put back, whose reason names
+/// where it was last known), or a moved copy whose record the catalog
+/// refused.
 fn report(items: &[LibraryCleanupItem], operation: &StorageOperation) -> LibraryCleanupReport {
     let mut report = empty_report();
     let moved_frames: BTreeSet<Uuid> = items
@@ -445,12 +445,7 @@ fn report(items: &[LibraryCleanupItem], operation: &StorageOperation) -> Library
             path: step.source.path.clone(),
             reason: reason.cloned().unwrap_or_else(|| ItemReason::new(fallback.0, fallback.1)),
         };
-        let not_put_back =
-            step.reason.as_ref().is_some_and(|reason| reason.code == ReasonCode::PutBackFailed);
         match step.outcome {
-            _ if not_put_back => {
-                report.failed.push(row(step.reason.as_ref(), (ReasonCode::PutBackFailed, "")));
-            }
             Some(ItemOutcome::Trashed) => {
                 report.moved.push(step.source.path.clone());
                 if let Some(reason) = &item.unrecorded {

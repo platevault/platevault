@@ -271,8 +271,7 @@ fn retirement(retired: Retirement) -> CleanUpOutcome {
         Retirement::Moved => CleanUpOutcome::Trashed,
         Retirement::Unsupported(reason)
         | Retirement::Blocked(reason)
-        | Retirement::Uncertain(reason)
-        | Retirement::NotPutBack(reason) => CleanUpOutcome::Kept { reason },
+        | Retirement::Uncertain(reason) => CleanUpOutcome::Kept { reason },
     }
 }
 

@@ -301,10 +301,9 @@ async fn retire(
             settled(&item, ItemOutcome::Blocked, Some(reason))
         }
         // A failed put-back cannot prove where the reviewed entry is, and the
-        // entry that took its path is out of place: the operation stops here.
-        (_, Retirement::Uncertain(reason) | Retirement::NotPutBack(reason)) => {
-            settled(&item, ItemOutcome::Uncertain, Some(reason))
-        }
+        // entry that took its path is out of place: the item is uncertain with
+        // `PutBackFailed`, which stops the operation after this item.
+        (_, Retirement::Uncertain(reason)) => settled(&item, ItemOutcome::Uncertain, Some(reason)),
     };
     Ok((next, item))
 }

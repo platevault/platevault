@@ -483,8 +483,7 @@ impl Library {
                         Retirement::Moved => {}
                         Retirement::Unsupported(reason)
                         | Retirement::Blocked(reason)
-                        | Retirement::Uncertain(reason)
-                        | Retirement::NotPutBack(reason) => {
+                        | Retirement::Uncertain(reason) => {
                             return Err(LibraryError::IdentityConflict(reason.detail));
                         }
                     }

@@ -8722,6 +8722,5 @@
   "reason_in_project_view": "Na View de um Projeto aberto",
   "reason_put_back_failed": "Não devolvido",
   "reason_stopped": "Parado antes de mover",
-  "library_cleanup_not_put_back": "Não devolvido · agora em {at}",
-  "library_cleanup_stopped": "Limpeza parada · {failed} não devolvidos · {moved} movidos para a Lixeira · {refused} ficaram"
+  "library_cleanup_not_put_back": "Não devolvido · agora em {at}"
 }

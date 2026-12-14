@@ -465,17 +465,22 @@ impl OsTrash for StrandingTrash {
         std::fs::write(&self.stranded, b"stranger").unwrap();
         Err(MoveRefused::NotPutBack {
             at: self.stranded.clone(),
-            detail: format!("another entry took {} and could not be put back", entry.display()),
+            detail: format!(
+                "another entry took {} and could not be put back; last known at {}",
+                entry.display(),
+                self.stranded.display()
+            ),
         })
     }
 }
 
 /// STO-FR-18: an entry that took a copy's path and could not be put back is
-/// reported failed with where it is, never as stayed, and the clean-up
-/// stops: no later copy is asked to move.
+/// reported uncertain with where it was last known, never as stayed or as a
+/// place it is verified to be, and the clean-up stops: no later copy is
+/// asked to move.
 #[cfg(unix)] // The stranded name is not UTF-8, which only Unix paths can hold.
 #[tokio::test]
-async fn a_failed_put_back_is_reported_failed_and_stops_the_clean_up() {
+async fn a_failed_put_back_is_reported_uncertain_and_stops_the_clean_up() {
     use std::os::unix::ffi::OsStrExt as _;
     let world = copies().await;
     // A name that is not UTF-8: its display text alone could name another file.
@@ -495,15 +500,93 @@ async fn a_failed_put_back_is_reported_failed_and_stops_the_clean_up() {
         world.library.library_cleanup(&request(&review, picks), trash.clone()).await.unwrap();
 
     assert_eq!(trash.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{report:#?}");
-    assert!(report.moved.is_empty() && report.uncertain.is_empty(), "{report:#?}");
-    let [failed] = report.failed.as_slice() else { panic!("{report:#?}") };
-    assert_eq!(failed.reason.code, ReasonCode::PutBackFailed);
-    assert_eq!(failed.reason.detail, stranded.display().to_string());
-    assert_eq!(failed.reason.now_at, Some(NativePath::from_path(&stranded)), "native bytes");
+    assert!(report.moved.is_empty(), "{report:#?}");
+    let [uncertain] = report.uncertain.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(uncertain.reason.code, ReasonCode::PutBackFailed);
+    assert!(uncertain.reason.detail.ends_with(&stranded.display().to_string()));
+    assert_eq!(uncertain.reason.now_at, None, "no current location is claimed");
     let [stopped] = report.refused.as_slice() else { panic!("{report:#?}") };
     assert_eq!(stopped.reason.code, ReasonCode::Stopped, "{}", stopped.reason.detail);
-    assert_ne!(stopped.path, failed.path);
+    assert_ne!(stopped.path, uncertain.path);
     assert!(world.paths.iter().all(|path| path.exists()));
+    assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
+}
+
+/// The Linux adapter, with a copy swapped for another entry as the move
+/// starts and the copy's own name taken again when the swapped entry is
+/// found out: the no-replace put-back fails.
+#[cfg(target_os = "linux")]
+struct OccupyingTrash {
+    inner: platevault_core::custody::trash::SystemTrash,
+    stranger: PathBuf,
+    aside: PathBuf,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(target_os = "linux")]
+impl OsTrash for OccupyingTrash {
+    fn support(&self, entry: &Path, size_bytes: u64) -> TrashSupport {
+        self.inner.support(entry, size_bytes)
+    }
+
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fs::rename(entry, &self.aside).unwrap();
+        fs::rename(&self.stranger, entry).unwrap();
+        let occupying = |at: &Path| {
+            let holds = reviewed(at);
+            if !holds {
+                fs::write(entry, b"third").unwrap();
+            }
+            holds
+        };
+        self.inner.move_to_trash(entry, &occupying)
+    }
+}
+
+/// STO-FR-18 through the real adapter: when the entry that took a copy's
+/// path cannot be put back, the user-facing outcome is uncertain, with the
+/// staging path as last known and no current location, and the clean-up
+/// stops. The entry that did not move stays recoverable under the staging
+/// path the reason names.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_put_back_that_fails_in_the_adapter_is_uncertain_not_failed() {
+    let world = copies().await;
+    let root = fs::canonicalize(world.temp.path()).unwrap();
+    let stranger = root.join("stranger.fits");
+    fs::write(&stranger, b"stranger").unwrap();
+    let trash = Arc::new(OccupyingTrash {
+        inner: platevault_core::custody::trash::SystemTrash::with_data_home(root.join("share")),
+        stranger,
+        aside: root.join("aside.fits"),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let review = world.library.library_cleanup_review(trash.clone()).await.unwrap();
+    let picks = vec![
+        pick(TrashGroup::DuplicateCopies, world.assets[1]),
+        pick(TrashGroup::DuplicateCopies, world.assets[2]),
+    ];
+
+    let report =
+        world.library.library_cleanup(&request(&review, picks), trash.clone()).await.unwrap();
+
+    assert_eq!(trash.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{report:#?}");
+    assert!(report.moved.is_empty(), "{report:#?}");
+    let [uncertain] = report.uncertain.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(uncertain.reason.code, ReasonCode::PutBackFailed, "{report:#?}");
+    assert_eq!(uncertain.reason.now_at, None, "{report:#?}");
+    let detail = &uncertain.reason.detail;
+    let (_, staged) = detail.rsplit_once("last known at ").expect(detail);
+    assert_eq!(fs::read(staged).unwrap(), b"stranger", "{detail}");
+    let [stopped] = report.refused.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(stopped.reason.code, ReasonCode::Stopped, "{}", stopped.reason.detail);
+    let in_trash = fs::read_dir(root.join("share/Trash/files")).map_or(0, Iterator::count);
+    assert_eq!(in_trash, 0, "nothing reached the Trash");
     assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
 }
 

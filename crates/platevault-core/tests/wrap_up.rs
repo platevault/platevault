@@ -483,16 +483,21 @@ impl platevault_core::custody::trash::OsTrash for StrandingTrash {
         std::fs::write(&self.stranded, b"stranger").unwrap();
         Err(platevault_core::custody::trash::MoveRefused::NotPutBack {
             at: self.stranded.clone(),
-            detail: format!("another entry took {} and could not be put back", entry.display()),
+            detail: format!(
+                "another entry took {} and could not be put back; last known at {}",
+                entry.display(),
+                self.stranded.display()
+            ),
         })
     }
 }
 
 /// STO-FR-18: a Project Clean up whose first entry could not put back an
-/// entry that took its path names that entry's real place, in native bytes,
-/// and stops: no later entry is asked to move.
+/// entry that took its path keeps that entry uncertain: the reason names the
+/// last known path and claims no current place, and no later entry is asked
+/// to move.
 #[tokio::test]
-async fn clean_up_names_where_an_entry_not_put_back_is_and_stops() {
+async fn clean_up_keeps_an_entry_not_put_back_uncertain_and_stops() {
     let world = world(ViewMode::Copies).await;
     world.apply().await;
     let stranded = world.view().join("light_001.fits.platevault-returned-1");
@@ -519,7 +524,8 @@ async fn clean_up_names_where_an_entry_not_put_back_is_and_stops() {
         .collect();
     let [failed, rest @ ..] = reasons.as_slice() else { panic!("{report:#?}") };
     assert_eq!(failed.code, ReasonCode::PutBackFailed, "{report:#?}");
-    assert_eq!(failed.now_at, Some(NativePath::from_path(&stranded)), "{report:#?}");
+    assert_eq!(failed.now_at, None, "{report:#?}");
+    assert!(failed.detail.ends_with(&stranded.display().to_string()), "{report:#?}");
     assert!(!rest.is_empty() && rest.iter().all(|reason| reason.code == ReasonCode::Stopped));
 }
 

@@ -183,36 +183,34 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
   // A move whose record the catalog refused is still a move: one row, worded unrecorded.
   // Matched by native bytes: display text is lossy, so two files can display alike.
   const unrecorded = new Set(report.unrecorded.map((r) => pathKey(r.path)))
+  // An entry that could not be put back keeps its reason's detail: it names the path the entry was last known at.
+  const uncertain = (r: TrashRefusal) => ({
+    key: pathKey(r.path),
+    path: r.path.display,
+    outcome: `${m.library_cleanup_uncertain()} · ${reasonText(m, r.reason.code)}${r.reason.code === "put_back_failed" ? ` · ${r.reason.detail}` : ""}`,
+  })
   const rows = [
     ...report.moved.map((p) => ({ key: pathKey(p), path: p.display, outcome: unrecorded.has(pathKey(p)) ? m.library_cleanup_unrecorded() : m.wrapup_cleanup_outcome_trashed() })),
     ...report.refused.map(row(m.wrapup_refused())),
     ...report.partial.map(row(m.library_cleanup_partial())),
-    ...report.uncertain.map(row(m.library_cleanup_uncertain())),
-    // The entry that took the path is out of place: its row names where it is now, by its native path.
-    ...report.failed.map((r) => ({ key: pathKey(r.path), path: r.path.display, outcome: m.library_cleanup_not_put_back({ at: r.reason.nowAt?.display ?? r.reason.detail }) })),
+    ...report.uncertain.map(uncertain),
   ]
   const stayed = report.refused.length + report.partial.length
   const unproven = report.uncertain.length
-  const failed = report.failed.length
-  // Display text can name two files alike: Reveal opens the entry by its native bytes.
-  const stranded = report.failed.find((r) => r.reason.nowAt)?.reason.nowAt ?? null
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
     { id: "outcome", header: m.dialog_col_status(), cell: (r) => r.outcome, sortValue: (r) => r.outcome, truncate: true },
   ]
   const title =
-    failed > 0
-      ? m.library_cleanup_stopped({ failed, moved: report.moved.length, refused: stayed })
-      : unproven > 0
-        ? m.library_cleanup_done_unproven({ moved: report.moved.length, refused: stayed, unproven })
-        : m.wrapup_trash_done({ moved: report.moved.length, refused: stayed })
+    unproven > 0
+      ? m.library_cleanup_done_unproven({ moved: report.moved.length, refused: stayed, unproven })
+      : m.wrapup_trash_done({ moved: report.moved.length, refused: stayed })
   return {
-    tone: failed + stayed + unproven + unrecorded.size > 0 ? "warning" : "info",
+    tone: stayed + unproven + unrecorded.size > 0 ? "warning" : "info",
     title,
     detail: <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => `${r.key}:${r.outcome}`} />,
     actions: (
       <>
-        {stranded ? <ActionButton action={{ id: "reveal-not-put-back", label: m.ds_reveal_location(), run: () => library.libraryReveal(stranded) }} /> : null}
         <ActionButton action={{ id: "dismiss-cleanup-report", label: m.verb_close(), run: onDismiss }} />
       </>
     ),

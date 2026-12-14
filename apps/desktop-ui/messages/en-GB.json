@@ -8168,6 +8168,5 @@
   "reason_in_project_view": "In an open Project's View",
   "reason_put_back_failed": "Not put back",
   "reason_stopped": "Stopped before it moved",
-  "library_cleanup_not_put_back": "Not put back · now at {at}",
-  "library_cleanup_stopped": "Clean-up stopped · {failed} not put back · {moved} moved to the Trash · {refused} stayed"
+  "library_cleanup_not_put_back": "Not put back · now at {at}"
 }
