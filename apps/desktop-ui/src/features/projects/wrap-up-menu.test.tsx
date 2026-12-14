@@ -7,7 +7,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ArchiveReview, CleanUpReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, TrashReview, WrapUpStatus } from "@/api/ipc"
@@ -185,9 +185,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(focused).toHaveAttribute("role", "menuitem")
     release(INPUTS)
     await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
-    await act(async () => {
-      await held
-    })
+    await screen.findByText(m.project_groups())
     expect(menu.isConnected).toBe(true)
     expect(screen.getByRole("menu")).toBe(menu)
     expect(document.activeElement).toBe(focused)
@@ -247,15 +245,19 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     const user = userEvent.setup()
     atStep("trash")
     const unticked: TrashReview = { ...trashReview, groups: trashReview.groups.map((g) => ({ ...g, preselected: false })) }
-    const { sent } = host({ project_trash_review: () => unticked, project_wrap_up_trash: () => ({ moved: [], refused: [] }) })
+    let releaseWrite: () => void = () => {}
+    const heldWrite = new Promise<void>((resolve) => (releaseWrite = resolve))
+    const { sent } = host({ project_trash_review: () => unticked, project_wrap_up_trash: () => heldWrite.then(() => ({ moved: [], refused: [] })) })
     renderAt(`/projects/${P}`)
     const dialog = await openItem(user)
     expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "0" }))).toBeInTheDocument()
-    const reads = sent("project_wrap_up_status").length
-    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const proceed = within(dialog).getByRole("button", { name: m.stepflow_proceed() })
+    await user.click(proceed)
     await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
     expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: [] })
-    await waitFor(() => expect(sent("project_wrap_up_status").length).toBeGreaterThan(reads))
+    await waitFor(() => expect(proceed).toHaveAttribute("aria-busy", "true"))
+    releaseWrite()
+    await waitFor(() => expect(proceed).not.toHaveAttribute("aria-busy"))
     expect(screen.queryByText(m.wrapup_trash_done({ moved: 0, refused: 0 }))).toBeNull()
   })
 
