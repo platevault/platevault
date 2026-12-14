@@ -18,7 +18,11 @@
 //! - Linux: the freedesktop.org Trash, by a no-replace rename on the entry's
 //!   own device only. The entry is renamed into a fresh owner-only folder
 //!   beside it, checked there, and only then renamed into the Trash; nothing
-//!   ever leaves the Trash again. A cross-device or unsupported rename is
+//!   ever leaves the Trash again. No rename is bound to a file, so a program
+//!   of the same user can still swap the staged entry between the check and
+//!   the rename; the device and inode of the entry in the Trash are compared
+//!   with the checked one afterwards, and a mismatch is an error. A
+//!   cross-device or unsupported rename is
 //!   refused; nothing is copied and deleted. A missing home Trash is created
 //!   owner-only, with its data home, as the Trash and base directory
 //!   specifications ask.
@@ -57,7 +61,9 @@ pub trait OsTrash: Send + Sync {
 #[derive(Debug)]
 pub enum MoveRefused {
     /// Nothing is out of place: the entry, or an entry that took its path
-    /// and was put back, is at the path.
+    /// and was put back, is at the path. The exception is a swap found after
+    /// the move: an entry other than the checked one is in the Trash, and the
+    /// path is empty, which `retire` reports as uncertain.
     Refused(String),
     /// The volume has no rename that never replaces an entry, so nothing
     /// was moved: the entry is at the path.
@@ -477,25 +483,49 @@ mod platform {
         #[cfg(not(test))]
         let make_dir = make_stage_dir;
         let staged = stage(&rename, &make_dir, &source)?;
+        // The identity of the entry about to be checked: the file the Trash
+        // receives must be this one. Read before the check, so a swap between
+        // the two cannot go unseen.
+        let Some(checked) = identity(&staged) else {
+            let why = format!("{} could not be read before it moved", staged.display());
+            let back = unstage(&rename, &staged, &source, &why, format!("{why}; it was put back"));
+            let _ = sync_folder(folder_of(&source));
+            return Err(back);
+        };
         if !reviewed(&staged) {
             let why = format!("another entry took {} before it moved", source.display());
             let back = unstage(&rename, &staged, &source, &why, format!("{why}; it was put back"));
             let _ = sync_folder(folder_of(&source));
             return Err(back);
         }
-        // shortcut: a program of this user that renames into the private
-        // staging folder between the check and this rename is not caught;
-        // that takes a deliberate act on a folder nothing else knows.
+        // shortcut: no rename is bound to a file, so a program of this user
+        // that swaps the private staging folder's entry between the check and
+        // this rename is not prevented. It is detected after the rename and
+        // reported as an error; the entry is not taken back out of the Trash.
         let outcome = match into_trash(&rename, &staged, &files, &info, &name, &encoded, &date) {
-            Ok(_) => {
+            Ok((destination, _)) => {
                 let _ = fs::remove_dir(folder_of(&staged));
-                Ok(())
+                if identity(&destination) == Some(checked) {
+                    Ok(())
+                } else {
+                    Err(super::MoveRefused::Refused(format!(
+                        "{} entered the Trash but is not the entry that was checked",
+                        destination.display()
+                    )))
+                }
             }
             Err(refusal) => Err(unstage(&rename, &staged, &source, &refusal, refusal.clone())),
         };
         let _ = sync_folder(&files);
         let _ = sync_folder(folder_of(&source));
         outcome
+    }
+
+    /// The device and inode of the entry itself at `path`, never a link's
+    /// target; `None` when it cannot be read.
+    fn identity(path: &Path) -> Option<(u64, u64)> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        Some((meta.dev(), meta.ino()))
     }
 
     fn folder_of(path: &Path) -> &Path {
@@ -1814,6 +1844,62 @@ mod tests {
             (meta.dev(), meta.ino())
         };
         assert_eq!(identity(&in_trash), identity_before);
+    }
+
+    /// A refused move after staging puts the entry back at its original
+    /// path: it is there with its bytes, no staging folder is left beside it
+    /// and nothing is in the Trash.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_refused_move_restores_the_original_path() {
+        let (temp, entry, _stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = faulty(&root, |from: &Path, to: &Path| {
+            (step_of(from, to) == Step::IntoTrash).then_some(rustix::io::Errno::IO)
+        });
+        let reviewed = |at: &Path| super::super::reviewed_at(&source, at);
+
+        let outcome = trash.move_to_trash(&entry, &reviewed);
+
+        assert!(matches!(outcome, Err(MoveRefused::Refused(_))), "{outcome:?}");
+        assert_eq!(std::fs::read(&entry).unwrap(), b"frame", "the original path holds the entry");
+        assert_eq!(beside(&entry), ["light_001.fits", "stranger.fits"], "no staging folder");
+        assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
+    }
+
+    /// An entry swapped into the staging folder between the check and the
+    /// rename is not prevented but is reported: the device and inode in the
+    /// Trash differ from the checked entry's, so the move is an error, and
+    /// `retire` reports the item uncertain.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_swap_after_the_check_is_reported_as_an_error() {
+        let swap_in_stranger = |from: &Path, to: &Path| -> Option<rustix::io::Errno> {
+            if step_of(from, to) == Step::IntoTrash {
+                std::fs::remove_file(from).unwrap();
+                std::fs::write(from, b"other").unwrap();
+            }
+            None
+        };
+        let (temp, entry, _stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = faulty(&root, swap_in_stranger);
+        let reviewed = |at: &Path| super::super::reviewed_at(&source, at);
+
+        let outcome = trash.move_to_trash(&entry, &reviewed);
+
+        let Err(MoveRefused::Refused(detail)) = outcome else {
+            panic!("a swapped entry must not read as moved: {outcome:?}");
+        };
+        assert!(detail.contains("not the entry that was checked"), "{detail}");
+
+        let (temp, _entry, _stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = faulty(&root, swap_in_stranger);
+        let Retirement::Uncertain(reason) = retire(&trash, &source, &[], || Ok(())) else {
+            panic!("a swapped entry must not read as moved");
+        };
+        assert_eq!(reason.code, ReasonCode::TrashFailed, "{}", reason.detail);
     }
 
     /// An I/O error moving the checked entry into the Trash, then another
