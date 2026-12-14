@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils"
 import type { Action } from "./contracts"
 import { failureMessage, failureRoute, isPromise, type RunOutcome, type Settled, settled, settlePending } from "./run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "./status"
+import { recordNotification } from "./notification-history"
 
 let liveRegion: HTMLElement | null = null
 let pendingAnnouncement = 0
@@ -77,18 +78,18 @@ export interface EmptyStateProps {
   titleAs?: "h1" | "h2" | "h3"
 }
 
-/** One line plus one action, in a dashed frame; inside a table cell the table is the frame, so it draws none of its own. */
+/** One line plus one action, in a dashed frame; inside a table cell the table is the frame, so it draws none of its own and lays out on one line, which a short table still shows. */
 export function EmptyState({ icon: Icon, title, description, action, className, titleAs: Title = "h3" }: EmptyStateProps) {
   return (
-    <Empty className={cn("border border-dashed border-border py-8 [td_&]:border-0", className)}>
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
+    <Empty className={cn("border border-dashed border-border py-8 [td_&]:flex-row [td_&]:gap-3 [td_&]:border-0 [td_&]:p-0", className)}>
+      <EmptyHeader className="[td_&]:flex-row">
+        <EmptyMedia variant="icon" className="[td_&]:mb-0 [td_&]:size-6">
           <Icon aria-hidden="true" />
         </EmptyMedia>
         <Title className="text-sm font-medium text-balance">{title}</Title>
         {description ? <EmptyDescription className="text-pretty">{description}</EmptyDescription> : null}
       </EmptyHeader>
-      <EmptyContent>{action}</EmptyContent>
+      <EmptyContent className="[td_&]:w-auto">{action}</EmptyContent>
     </Empty>
   )
 }
@@ -156,7 +157,8 @@ export function NoticeSlot({ notice }: { notice?: PageNotice | null }) {
  * archive, rescan, import), bottom trailing, announced politely. `action` is
  * the one follow-up (Undo, Show); the history lives in Activity.
  */
-export function toast({ message, action }: { message: string; action?: Action }): void {
+export function toast({ message, action, href }: { message: string; action?: Action; href?: string }): void {
+  recordNotification(message, new Date(), href)
   showToast({ title: message, action: action ? { label: action.label, onClick: () => void action.run() } : undefined })
 }
 

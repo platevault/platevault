@@ -42,9 +42,10 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type ProjectPlanning_Serialize, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
+import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
 import { ActionError, EmptyState, type PageNotice, TableSkeleton } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
@@ -56,7 +57,7 @@ import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-
 import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
 import { DetailPage } from "@/components/templates/detail-page"
-import { formatCount, formatDegrees, formatList } from "@/lib/format"
+import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
 import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
@@ -78,6 +79,7 @@ import {
   presetDefinition,
   presetFilters,
   presetSearch,
+  recommendationText,
   readState,
   type SearchParams,
   sortColumn,
@@ -183,7 +185,7 @@ export function TargetsPage() {
   const rowActions = (v: RowView): MenuItem[] => {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
-    const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
+    const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite, row.target.designation) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
     // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
     const plan: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
     return [...open, fav, plan]
@@ -264,7 +266,6 @@ export function TargetsPage() {
     page: data,
     simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
-    onSetCriteria: () => void navigate({ to: "/" }),
   }) ?? planNotice
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
@@ -533,7 +534,6 @@ function pageNotice(
     page: TargetsPage_Serialize | undefined
     simbadSkipped: boolean
     onAddSite: () => void
-    onSetCriteria: () => void
   },
 ): PageNotice | null {
   const { result } = input
@@ -561,8 +561,6 @@ function pageNotice(
     }
   if (input.page?.planningUnavailable === "no_site")
     return { tone: "info", title: m.home_no_site_yet(), actions: <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
-  if (input.page?.planningUnavailable === "no_criteria")
-    return { tone: "info", title: m.targets_needs_criteria(), actions: <ActionButton action={{ id: "set-criteria", label: m.shell_not_found_home(), run: input.onSetCriteria }} /> }
   if (input.simbadSkipped) return { tone: "offline", title: m.targets_lookup_not_searched() }
   return null
 }
@@ -625,7 +623,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
-    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(v.row) },
+    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(v.row, data) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({
@@ -660,14 +658,38 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, 
   return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
 }
 
-/** Each band graded for the night, then the library's recommendation; unknown with the row's reason. */
-function filtersCell(row: TargetRow_Serialize) {
+/** Each band graded for the night, then the library's recommendation, which opens its explanation; unknown with the row's reason. */
+function filtersCell(row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined) {
   if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
   return (
     <>
       <GradeBadges grades={bandGrades(row.bands)} />
-      {row.recommendation ? <> <RecommendationBadge recommendation={row.recommendation} /></> : null}
+      {row.recommendation ? <> <RecommendationExplained row={row} recommendation={row.recommendation} data={data} /></> : null}
     </>
+  )
+}
+
+/** The recommendation badge as a button that opens, in place, the Moon and the separations the library compared (FR-012). */
+function RecommendationExplained({ row, recommendation, data }: { row: TargetRow_Serialize; recommendation: Recommendation; data: TargetsPage_Serialize | undefined }) {
+  const m = useMessages()
+  const [open, setOpen] = useState(false)
+  const moon = data?.moon ?? null
+  const separation = row.lunarSeparationDeg
+  const label = m.targets_explain_label({ recommendation: recommendationText(m, recommendation) })
+  return (
+    <ListPopover open={open} onOpenChange={setOpen} trigger={{ label, content: <RecommendationBadge recommendation={recommendation} />, size: "sm" }} side="bottom" align="start" width="sm">
+      <ListRows dense>
+        {moon && moon.illumination !== null && moon.ageDays !== null ? (
+          <ListOperationRow><span>{m.targets_explain_moon({ illumination: formatDecimal(moon.illumination * 100, 0), age: formatDecimal(moon.ageDays, 1) })}</span></ListOperationRow>
+        ) : null}
+        <ListOperationRow><span>{separation === null ? m.targets_explain_row_unknown() : m.targets_explain_row({ separation: formatDegrees(separation, 0) })}</span></ListOperationRow>
+        {(data?.bandSeparations ?? []).map((b) => (
+          <ListOperationRow key={b.band}><span>
+            {b.requiredSeparationDeg === null ? m.targets_explain_band_unknown({ band: b.band }) : m.targets_explain_band({ band: b.band, required: formatDegrees(b.requiredSeparationDeg, 0) })}
+          </span></ListOperationRow>
+        ))}
+      </ListRows>
+    </ListPopover>
   )
 }
 

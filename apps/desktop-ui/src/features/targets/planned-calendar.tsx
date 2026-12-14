@@ -36,10 +36,6 @@ export interface PlannedLine {
   colour: number
   /** How many of the scoping Project's goals for the Target are unmet; null without a Project. */
   gaps: number | null
-  /**
-   * Each filter's own windows and minutes that night under its Moon-avoidance
-   * curve (J29 S2, PLAN-FR-02): on the Target's first line of the night only.
-   */
   bands: BandNight_Serialize[]
 }
 

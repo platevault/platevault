@@ -335,6 +335,12 @@ async fn unreadable_decided_frame_does_not_freeze_rehash_run() {
     let (catalog, location, reviewed) = reviewed_on_network(&fx).await;
     let locked = fx.root.join(FRAMES[0]);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root (e.g. a container) reads a mode-000 file, so the frame is never unreadable.
+    if std::fs::File::open(&locked).is_ok() {
+        eprintln!("skipped: mode 000 does not block reads for this user (root)");
+        catalog.close().await.unwrap();
+        return;
+    }
 
     // A whole-location scan reaches its end with one decided frame unhashed.
     let partial = scan(&catalog, &fx, &location, &FRAMES).await;
