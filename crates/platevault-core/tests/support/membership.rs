@@ -52,6 +52,10 @@ pub async fn admit(library: &Library, session: Uuid) {
 pub async fn hold(library: &Library, project: Uuid, session: Uuid) -> ProjectDesired {
     admit(library, session).await;
     let revision = library.catalog().project_desired(project).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: session, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: session,
+        expected: None,
+        target_id: library.catalog().session_current_target(session).await.unwrap().unwrap(),
+    }];
     library.add_project_sessions(project, revision, &adds, None).await.unwrap()
 }

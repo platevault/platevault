@@ -330,6 +330,11 @@ struct Night {
     notes: Vec<String>,
 }
 
+/// The capture key a frame of `meta` groups under, as indexing derives it.
+pub(crate) fn capture_key(meta: &CaptureMetadata) -> CaptureKey {
+    derive(meta).key
+}
+
 /// The observing night sessions are keyed by, for naming templates' `{date}`.
 pub(crate) fn observing_night(meta: &CaptureMetadata) -> Option<Date> {
     night(meta).value.map(|(date, _)| date)

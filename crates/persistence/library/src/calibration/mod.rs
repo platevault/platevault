@@ -39,7 +39,7 @@ pub use adoption::{recover_adoptions, OfferRead};
 pub use process::StoredMaster;
 pub use sessions::{
     calibration_arrived, calibration_queue, master_adopted, read_health, rig_recorded,
-    session_ingested, session_needs, HeldLight, ProjectDarkBasis,
+    session_ingested, session_needs, sessions_needs, HeldLight, ProjectDarkBasis,
 };
 
 // ---------------------------------------------------------------------------
