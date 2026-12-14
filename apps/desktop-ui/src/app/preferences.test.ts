@@ -13,6 +13,8 @@ const stored: AppearancePreferences = {
   systemThemes: { dark: "dracula", light: "solarized-light" },
   language: "pt-BR",
   singleKeyShortcuts: false,
+  automaticUpdateChecks: false,
+  releaseCandidates: true,
 }
 
 /** A fresh preferences module, as a page load reads it. */
