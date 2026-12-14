@@ -67,6 +67,7 @@ impl Shell {
                 desktop_shell::commands::library::library_session,
                 desktop_shell::commands::library::library_set_quality,
                 desktop_shell::commands::library::library_save_target,
+                desktop_shell::commands::library::library_search_targets,
                 desktop_shell::commands::library::library_associate_target,
                 desktop_shell::commands::library::library_save_equipment,
                 desktop_shell::commands::library::library_confirm_equipment,
