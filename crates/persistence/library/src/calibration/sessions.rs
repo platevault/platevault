@@ -1646,7 +1646,8 @@ pub async fn pin_observation(
             }
         }
     };
-    locations.extend(observed.iter().filter_map(|(asset, _)| asset.as_ref()).map(|a| a.location_id));
+    locations
+        .extend(observed.iter().filter_map(|(asset, _)| asset.as_ref()).map(|a| a.location_id));
     let (health, mut offline) = judge_pin(observed);
     for location_id in locations {
         if offline {
@@ -1700,6 +1701,23 @@ pub async fn sessions_needs(
     conn: &mut SqliteConnection,
     session_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<CalibrationNeed>>> {
+    Ok(sessions_observations(conn, session_ids)
+        .await?
+        .into_iter()
+        .map(|(id, (needs, _))| (id, needs))
+        .collect())
+}
+
+/// [`sessions_needs`] with the pinned kinds that have a file on an offline
+/// drive, as [`read_observations`] reads them: each pin's health and offline
+/// come from one observation, the drives read once for all sessions.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn sessions_observations(
+    conn: &mut SqliteConnection,
+    session_ids: &[Uuid],
+) -> Result<HashMap<Uuid, (Vec<CalibrationNeed>, Vec<InputKind>)>> {
     let calibrations = crate::admission::read_calibrations(conn, session_ids).await?;
     let pins = || {
         calibrations.values().flat_map(|calibration| {
@@ -1727,40 +1745,68 @@ pub async fn sessions_needs(
     for master_id in masters {
         copies.insert(master_id, master_copy(conn, master_id).await?);
     }
-    let health_of = |target: &PinTarget| match target.input {
-        InputRef::RawSet { .. } => judge_pin(
-            target
-                .files
-                .iter()
-                .map(|file| (file.asset_id.and_then(|id| assets.get(&id).cloned()), file))
-                .collect(),
-        )
-        .0,
-        InputRef::Master { master_id, .. } => {
-            match (copies.get(&master_id), target.files.first()) {
-                (None | Some(None), _) | (_, None) => PinHealth::Missing,
-                (Some(Some((_, Some(asset)))), Some(file)) => {
-                    judge_pin(vec![(Some(asset.clone()), file)]).0
-                }
-                (Some(Some((_, None))), Some(_)) => PinHealth::Intact,
+    let mut drives: BTreeSet<Uuid> = assets.values().map(|asset| asset.location_id).collect();
+    drives.extend(copies.values().flatten().map(|(location_id, _)| *location_id));
+    let mut drive_offline = HashMap::with_capacity(drives.len());
+    for location_id in drives {
+        let offline = load_location(conn, location_id).await?.availability == Availability::Offline;
+        drive_offline.insert(location_id, offline);
+    }
+    let observe = |target: &PinTarget| -> (PinHealth, bool) {
+        let (health, observed_offline, locations) = match target.input {
+            InputRef::RawSet { .. } => {
+                let observed: Vec<(Option<Asset>, &PinnedFile)> = target
+                    .files
+                    .iter()
+                    .map(|file| (file.asset_id.and_then(|id| assets.get(&id).cloned()), file))
+                    .collect();
+                let locations: Vec<Uuid> = observed
+                    .iter()
+                    .filter_map(|(asset, _)| asset.as_ref())
+                    .map(|a| a.location_id)
+                    .collect();
+                let (health, offline) = judge_pin(observed);
+                (health, offline, locations)
             }
-        }
+            InputRef::Master { master_id, .. } => match copies.get(&master_id) {
+                None | Some(None) => return (PinHealth::Missing, false),
+                Some(Some((location_id, copy))) => {
+                    let Some(file) = target.files.first() else {
+                        return (PinHealth::Missing, false);
+                    };
+                    let (health, offline) = match copy {
+                        Some(asset) => judge_pin(vec![(Some(asset.clone()), file)]),
+                        None => (PinHealth::Intact, false),
+                    };
+                    (health, offline, vec![*location_id])
+                }
+            },
+        };
+        let offline = observed_offline
+            || locations
+                .iter()
+                .any(|location| drive_offline.get(location).copied().unwrap_or(false));
+        (health, offline)
     };
-    let mut needs = HashMap::with_capacity(calibrations.len());
+    let mut out = HashMap::with_capacity(calibrations.len());
     for (id, calibration) in &calibrations {
         let mut health = CalibrationHealth::INTACT;
+        let mut offline = Vec::new();
         for kind in KINDS {
             let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
-            let observed = health_of(target);
+            let (observed, is_offline) = observe(target);
             match kind {
                 InputKind::Bias => health.bias = observed,
                 InputKind::Dark => health.dark = observed,
                 InputKind::Flat => health.flat = observed,
             }
+            if is_offline {
+                offline.push(kind);
+            }
         }
-        needs.insert(*id, calibration.needs(|kind| health.kind(kind)));
+        out.insert(*id, (calibration.needs(|kind| health.kind(kind)), offline));
     }
-    Ok(needs)
+    Ok(out)
 }
 
 /// A pinned master's location and its library copy as a scan last observed

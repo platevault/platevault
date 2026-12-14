@@ -492,6 +492,27 @@ async fn a_pinned_flat_on_an_offline_drive_is_named_offline() {
     assert_eq!(admission.offline, vec![InputKind::Flat]);
 }
 
+/// The batch read behind the Sessions list reads the same pin the same way:
+/// an offline drive leaves the need unchanged and names the kind offline,
+/// as admission does.
+#[tokio::test]
+async fn the_batch_read_names_an_offline_pin_as_admission_does() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let mut conn = raw(&f4.world.fx.db).await;
+    let online = persistence_library::sessions_observations(&mut conn, &[session]).await.unwrap();
+    assert!(online[&session].1.is_empty(), "an online pin is not offline");
+    catalog.mark_location_unavailable(flats.id, Availability::Offline, "unplugged").await.unwrap();
+    let batch = persistence_library::sessions_observations(&mut conn, &[session]).await.unwrap();
+    let admission = catalog.session_admission(session).await.unwrap();
+    assert_eq!(batch[&session].1, vec![InputKind::Flat]);
+    assert_eq!(batch[&session].1, admission.offline);
+    assert_eq!(batch[&session].0, online[&session].0, "offline makes no claim on the need");
+}
+
 /// Health and offline come from one observation of each pin: while a scan
 /// flips the pinned flat between offline and missing, admission reads either
 /// Offline or Missing, never an intact pin that is not offline (Pinned).
