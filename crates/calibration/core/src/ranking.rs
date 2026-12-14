@@ -1,10 +1,10 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Confidence scoring, ranking utilities, and `MatchingRuleConfig`.
 #![allow(clippy::must_use_candidate)]
 //!
-//! Default tolerances per data-model.md:
+//! Default tolerances:
 //! - Dark: gain (hard), offset (hard), exposure ±5% (soft, max_penalty 0.3),
 //!   temperature ±2°C (soft, max_penalty 0.4).
 //! - Flat: filter (hard), binning (hard), optic_train (hard), gain (hard),
@@ -78,9 +78,7 @@ impl SoftDimConfig {
 
 /// User-configurable tolerances consumed by the matcher.
 ///
-/// Loaded from the settings keys `calibrationDarkTempTolerance`,
-/// `calibrationDarkOverridePenalty`, `calibrationFlatOverridePenalty`,
-/// `calibrationBiasOverridePenalty`, `calibrationPrefillSuggestion`.
+/// The caller builds it from its own configuration; every field has a default.
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)] // Distinct orthogonal per-field match-required flags
 pub struct MatchingRuleConfig {
@@ -333,7 +331,7 @@ pub fn flat_selection_reason(
 ///
 /// Accepts ISO-8601 date strings (YYYY-MM-DD). Returns `None` on parse failure.
 ///
-/// Tokenization + day arithmetic (T201) use `time::Date`: `Date::parse` against
+/// Tokenization + day arithmetic use `time::Date`: `Date::parse` against
 /// the `[year]-[month]-[day]` description and `Date::to_julian_day`, which
 /// yields the same proleptic-Gregorian Julian Day Number as the prior
 /// hand-rolled algorithm, so the night distance is unchanged.
