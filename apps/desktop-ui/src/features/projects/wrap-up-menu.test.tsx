@@ -241,6 +241,21 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: ["rejected_frames"] })
   })
 
+  it("skips Move to Trash with nothing ticked and reports no move (PRJ-AC-31)", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    const unticked: TrashReview = { ...trashReview, groups: trashReview.groups.map((g) => ({ ...g, preselected: false })) }
+    const { sent } = host({ project_trash_review: () => unticked, project_wrap_up_trash: () => ({ moved: [], refused: [] }) })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "0" }))).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
+    expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: [] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText(m.wrapup_trash_done({ moved: 0, refused: 0 }))).toBeNull()
+  })
+
   it("opens Finish with the Default destination preselected and the originals' fate, and archives there", async () => {
     const user = userEvent.setup()
     atStep("archive")
