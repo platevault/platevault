@@ -233,6 +233,27 @@ pub async fn import_choose_target(
         .map_err(fail(Some(id)))
 }
 
+/// Choose which of several cameras of one model the darks or bias `seqs`
+/// were taken with; once indexed, their sessions match by that camera.
+///
+/// # Errors
+/// `InvalidInput` for an item that asks no camera question or a camera it
+/// does not offer; `Conflict` for a stale revision.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_choose_camera(
+    library: State<'_, Arc<Library>>,
+    id: Uuid,
+    expected_revision: u64,
+    seqs: Vec<u32>,
+    camera_id: Uuid,
+) -> Reply<ImportOperation> {
+    library
+        .choose_import_camera(id, expected_revision, &seqs, camera_id)
+        .await
+        .map_err(fail(Some(id)))
+}
+
 /// Approve the shown preview revision with Copy or Move and run it in the
 /// background; poll [`import_status`] for progress and outcomes.
 ///

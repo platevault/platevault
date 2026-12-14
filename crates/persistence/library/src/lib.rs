@@ -20,17 +20,16 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use platevault_model::{
-    counts_as_confirmed, file_ids_match, logical_quality, ApplicableQuality, Asset, AssetReference,
-    Association, AssociationKind, AssociationState, Availability, CaptureKey, CaptureMetadata,
-    CorrectionInput, CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset,
-    ExpectedSession, FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location,
-    LocationLifecycle, LocationRole, NativePath, ObservationFingerprint, PathSensitivity,
-    Provenance, Quality, RecordedAssociation, ReferenceKind, RemapBlock, RemapBlockReason,
-    RemapItem, RemapReview, RetireAsset, RetireBlock, RetirePinProject, RetireReview,
-    RetireSession, Revision, ScanBatch, ScanFile, ScanIssue, ScanIssueKind, ScanObservation,
-    ScanOperation, ScanProgress, ScanState, Session, SessionCandidate, SessionFraming,
-    SessionLineage, StandingSession, TargetCandidate, TargetCone, TargetCoverage, TargetRecord,
-    VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    file_ids_match, logical_quality, ApplicableQuality, Asset, AssetReference, Association,
+    AssociationKind, AssociationState, Availability, CaptureKey, CaptureMetadata, CorrectionInput,
+    CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset, ExpectedSession,
+    FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location, LocationLifecycle,
+    LocationRole, NativePath, ObservationFingerprint, PathSensitivity, Provenance, Quality,
+    RecordedAssociation, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
+    RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
+    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
+    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
+    TargetCone, TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -136,13 +135,20 @@ const SCHEMA: &str = schema_modules![
 /// D-W151) and drops the per-Target `target_plans` mark, which names no
 /// night: a version 31 catalog is upgraded to it
 /// (`planning::upgrade_from_31`), its marks not carried into any night's
-/// plan. Every schema change takes the next version, and an older
+/// plan. Version 33 replaces the `project_sessions_admit_ready` trigger: a
+/// Suggested Target counts as confirmed on qualified pointing alone, where
+/// version 32 also required an agreeing `OBJECT` alias (D-W124); a version 32
+/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Version 34
+/// adds `associations.recorded`, the association the library had recorded
+/// before a user's confirmation replaced it; a version 33 catalog is upgraded
+/// to it. Every schema
+/// change takes the next version, and an older
 /// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -279,11 +285,17 @@ mod activity_feed;
 pub use activity_feed::RUNNING_IDS_SQL;
 mod import;
 mod session_filters;
+mod sessions_browse;
+pub use sessions_browse::{
+    GroupTotal, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets, SessionGroup,
+    SessionRig, SessionSort, SessionSortColumn, StatusCounts,
+};
 mod storage;
 mod storage_overview;
 pub use storage_overview::{ArchiveOwner, DuplicateCopy, VerifiedTransfer};
 mod location_inventory;
 pub use location_inventory::LocationFootprint;
+pub mod footprint;
 mod targets_list;
 // Handoff profiles: the application a Project's View opens in.
 mod home;
@@ -329,6 +341,9 @@ pub use project_inputs::{NewGroup, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
+// Settings edits, refused and failed saves, recorded for Activity.
+mod settings_activity;
+pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETTINGS_SUBJECT};
 mod plan_criteria;
 pub use plan_criteria::{LIBRARY_CRITERIA_ID, UPGRADE_FROM};
 mod workflow_settings;
@@ -487,6 +502,9 @@ pub struct SessionSummary {
     pub provisional: bool,
     /// Successor sessions when this record was superseded by a regroup.
     pub successors: Vec<Uuid>,
+    /// The confirmed rig as named now; `None` is No rig (EQB-FR-05).
+    #[serde(default)]
+    pub rig: Option<SessionRig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -564,6 +582,11 @@ pub struct SuggestedAssociation {
     pub expected_decisions: BTreeMap<Uuid, Revision>,
     /// Asset id → `observation_revision` (recorded header evidence sequence).
     pub expected_observation_revisions: BTreeMap<Uuid, Revision>,
+    /// The `target_generation` of the saved Targets the evidence was assessed
+    /// against. A Target suggestion assessed at an older generation is recorded
+    /// as `NeedsReview`: its footprint may have changed since. `None` skips
+    /// the check.
+    pub expected_target_generation: Option<u64>,
 }
 
 /// Read-only source probing supplied by the inventory owner.
@@ -2156,7 +2179,9 @@ impl Catalog {
 impl Catalog {
     /// Target coverage from recorded observations and library decisions.
     ///
-    /// Counts Confirmed and evidence-qualified Suggested associations. Values are the
+    /// Counts the current sessions whose Target is this one: a user
+    /// confirmation or the one current Target holding every light's pointing
+    /// ([`admission::current_target_association`]). Values are the
     /// last recorded evidence; offline contributions keep their last observation.
     /// Usable exposure counts each decision as of its last completed verification
     /// and is labelled with the oldest one it relies on (D19). Reading coverage
@@ -2186,21 +2211,19 @@ where
 {
     let mut tx = conn.begin().await?;
     load_target(&mut tx, target_id).await?;
+    let targets = admission::CurrentTargets::read(&mut tx).await?;
+    let resolved = admission::current_session_targets(&mut tx, &targets).await?;
     let rows = sqlx::query(
-        "SELECT s.id, s.date_basis, a.state, a.evidence FROM associations a \
-         JOIN sessions s ON s.id = a.session_id WHERE a.kind = 'target' \
-         AND a.target_id = ?1 AND s.superseded_by IS NULL ORDER BY s.date_basis, s.id",
+        "SELECT s.id, s.date_basis FROM sessions s WHERE s.superseded_by IS NULL \
+         ORDER BY s.date_basis, s.id",
     )
-    .bind(target_id.to_string())
     .fetch_all(&mut *tx)
     .await?;
     between().await;
     let mut counted = Vec::new();
     let mut sessions = Vec::new();
     for row in &rows {
-        let state: AssociationState = from_text(&row.try_get::<String, _>("state")?)?;
-        let evidence: Vec<EvidenceItem> = from_json(&row.try_get::<String, _>("evidence")?)?;
-        if !counts_as_confirmed(&state, &evidence) {
+        if resolved.get(&parse_uuid(&row.try_get::<String, _>("id")?)?) != Some(&target_id) {
             continue;
         }
         let session_id = parse_uuid(&row.try_get::<String, _>("id")?)?;
@@ -2850,6 +2873,7 @@ async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
             Some(_) => {}
         }
     }
+    settings_activity::activity_records_upgrade(&mut txn).await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
     if fresh {
         plan_criteria::seed_library(&mut txn, None).await?;
@@ -2874,7 +2898,8 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
     match from {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
-        32 => {
+        32 => project_inputs::upgrade_from_32(conn).await?,
+        33 => {
             sqlx::query("ALTER TABLE associations ADD COLUMN recorded TEXT")
                 .execute(&mut *conn)
                 .await?;
@@ -4823,8 +4848,10 @@ where
     let associations = load_associations(&mut tx, id).await?;
     let lineage = session_lineage(&mut tx, id).await?;
     let successors = successors_of(&mut tx, &row).await?;
+    let rig = sessions_browse::session_rig(&mut tx, id).await?;
     tx.commit().await?;
-    let summary = view.summary(row, &assets, successors, Members::Live);
+    let mut summary = view.summary(row, &assets, successors, Members::Live);
+    summary.rig = rig;
     Ok(SessionDetail { summary, assets, members, associations, lineage })
 }
 
@@ -5604,7 +5631,9 @@ async fn summarize_rows(
     let mut summaries = Vec::with_capacity(rows.len());
     for (row, span) in rows.into_iter().zip(spans) {
         let successors = successors_of(conn, &row).await?;
-        summaries.push(view.summary(row, &all[span], successors, members));
+        let mut summary = view.summary(row, &all[span], successors, members);
+        summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
+        summaries.push(summary);
     }
     Ok(summaries)
 }
@@ -6208,6 +6237,15 @@ fn validate_target(candidate: &TargetCandidate) -> Result<()> {
         }
     }
     let mut keys = BTreeSet::new();
+    if let Some(size) = &candidate.angular_size {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        if !positive(size.major_arcmin)
+            || !size.minor_arcmin.is_none_or(positive)
+            || !size.pa_deg.is_none_or(f64::is_finite)
+        {
+            return Err(LibraryError::invalid_field("angularSize", "invalid target angular size"));
+        }
+    }
     for (index, alias) in candidate.aliases.iter().enumerate() {
         if alias.normalized.is_empty() || !keys.insert(alias.normalized.as_str()) {
             return Err(LibraryError::invalid_field(
@@ -6225,15 +6263,19 @@ async fn upsert_target(
     decision_revision: Revision,
 ) -> Result<()> {
     let coordinates = candidate.coordinates.as_ref();
+    let size = candidate.angular_size.as_ref();
     sqlx::query(
         "INSERT INTO targets (id, designation, common_name, object_type, ra_deg, dec_deg, frame, \
-         provenance, provider_id, decision_revision, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (id) DO UPDATE SET \
+         provenance, provider_id, decision_revision, updated_at, size_major_arcmin, \
+         size_minor_arcmin, size_pa_deg) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
+         ON CONFLICT (id) DO UPDATE SET \
          designation = excluded.designation, common_name = excluded.common_name, \
          object_type = excluded.object_type, ra_deg = excluded.ra_deg, dec_deg = excluded.dec_deg, \
          frame = excluded.frame, provenance = excluded.provenance, \
          provider_id = excluded.provider_id, decision_revision = excluded.decision_revision, \
-         updated_at = excluded.updated_at",
+         updated_at = excluded.updated_at, size_major_arcmin = excluded.size_major_arcmin, \
+         size_minor_arcmin = excluded.size_minor_arcmin, size_pa_deg = excluded.size_pa_deg",
     )
     .bind(candidate.id.to_string())
     .bind(candidate.designation.trim())
@@ -6246,6 +6288,9 @@ async fn upsert_target(
     .bind(candidate.provider_id.as_deref())
     .bind(db_revision(decision_revision)?)
     .bind(now()?)
+    .bind(size.map(|value| value.major_arcmin))
+    .bind(size.and_then(|value| value.minor_arcmin))
+    .bind(size.and_then(|value| value.pa_deg))
     .execute(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM target_aliases WHERE target_id = ?1")
@@ -6301,6 +6346,13 @@ async fn load_target(conn: &mut SqliteConnection, id: Uuid) -> Result<TargetReco
         }
         _ => None,
     };
+    let angular_size = row.try_get::<Option<f64>, _>("size_major_arcmin")?.map(|major_arcmin| {
+        Ok::<_, LibraryError>(platevault_model::AngularSize {
+            major_arcmin,
+            minor_arcmin: row.try_get("size_minor_arcmin")?,
+            pa_deg: row.try_get("size_pa_deg")?,
+        })
+    });
     Ok(TargetRecord {
         candidate: TargetCandidate {
             id,
@@ -6311,7 +6363,7 @@ async fn load_target(conn: &mut SqliteConnection, id: Uuid) -> Result<TargetReco
             coordinates,
             provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
             provider_id: row.try_get("provider_id")?,
-            angular_size: None,
+            angular_size: angular_size.transpose()?,
             catalogues: Vec::new(),
         },
         decision_revision: revision(row.try_get("decision_revision")?)?,
@@ -6610,11 +6662,24 @@ async fn record_suggestion(
             return Ok(existing);
         }
     }
+    let mut state = item.state.clone();
+    if item.kind == AssociationKind::Target && state == AssociationState::Suggested {
+        if let Some(expected) = item.expected_target_generation {
+            let generation: i64 = sqlx::query_scalar(
+                "SELECT value FROM catalog_meta WHERE key = 'target_generation'",
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            if revision(generation)? != expected {
+                state = AssociationState::NeedsReview;
+            }
+        }
+    }
     let association = Association {
         session_id: item.session_id,
         kind: item.kind,
         subject_id: item.subject_id,
-        state: item.state.clone(),
+        state,
         evidence: item.evidence.clone(),
         provenance: item.provenance.clone(),
         observation_basis: basis,
@@ -6791,6 +6856,7 @@ impl<T: CaptureCopy> CaptureView<T> {
             successors,
             location_ids: location_ids.into_iter().collect(),
             session: row.session,
+            rig: None,
         }
     }
 }
@@ -8646,7 +8712,7 @@ mod tests {
     }
 
     /// Two locations on their own volumes with `sessions` single-frame sessions each.
-    async fn indexed_catalog(dir: &Path, sessions: usize) -> Catalog {
+    pub async fn indexed_catalog(dir: &Path, sessions: usize) -> Catalog {
         let catalog = Catalog::open(&dir.join("catalog.sqlite")).await.unwrap();
         for index in 0..2 {
             let root = dir.join(format!("root{index}"));
@@ -8808,23 +8874,23 @@ mod tests {
         catalog.close().await.unwrap();
     }
 
+    /// No pin drifted, so no source is read.
+    struct UnusedProbe;
+    impl SourceProbe for UnusedProbe {
+        fn fingerprint(&self, _: &Path) -> Result<ObservationFingerprint> {
+            unreachable!("no pinned source is read")
+        }
+        fn root_identity(&self, _: &Location) -> Result<FileIdentity> {
+            unreachable!("no pinned source is read")
+        }
+    }
+
     /// A filtered Sessions id page judges each listed session on the commit
     /// its listing read: a Target confirmed, or calibration declined, after the
     /// listing must not drop the session from its "Needs a Target" or "Needs
     /// calibration" page.
     #[tokio::test]
     async fn filtered_session_ids_take_one_snapshot_across_a_concurrent_commit() {
-        /// No pin drifted, so no source is read.
-        struct UnusedProbe;
-        impl SourceProbe for UnusedProbe {
-            fn fingerprint(&self, _: &Path) -> Result<ObservationFingerprint> {
-                unreachable!("no pinned source is read")
-            }
-            fn root_identity(&self, _: &Location) -> Result<FileIdentity> {
-                unreachable!("no pinned source is read")
-            }
-        }
-
         let dir = tempfile::tempdir().unwrap();
         let catalog = indexed_catalog(dir.path(), 1).await;
         let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
@@ -8875,6 +8941,51 @@ mod tests {
         drop(conn);
         assert_eq!(ids, vec![session.id], "the filter read calibration declined after the listing");
         assert_eq!(catalog.list_session_ids(&needs_calibration).await.unwrap(), Vec::<Uuid>::new());
+        catalog.close().await.unwrap();
+    }
+
+    /// Admission read across a Target confirmation and a calibration change
+    /// reports the session as it stood when the read began: the intake and the
+    /// calibration come from one snapshot, never a mix of two commits.
+    #[tokio::test]
+    async fn session_admission_reads_one_snapshot_across_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = indexed_catalog(dir.path(), 1).await;
+        let target = catalog.save_target(&snapshot_target("NGC 7000"), None).await.unwrap();
+        let session =
+            catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+        let before = catalog.session_admission(session.id).await.unwrap();
+        assert!(!before.intake.target_confirmed, "no Target yet");
+        let as_json = |admission: &platevault_model::SessionAdmission| {
+            serde_json::to_value(admission).unwrap()
+        };
+
+        let mut conn = catalog.reader().await.unwrap();
+        let during = admission::admission_snapshot(&mut conn, session.id, || async {
+            let expected = ExpectedSession {
+                session_id: session.id,
+                grouping_revision: session.grouping_revision,
+                decision_revision: session.decision_revision,
+            };
+            catalog.associate_target(&[expected], target.candidate.id).await.unwrap();
+            let generation = catalog
+                .session_calibration(session.id, UnusedProbe)
+                .await
+                .unwrap()
+                .calibration
+                .generation;
+            catalog
+                .decline_calibration(&[(session.id, generation)], platevault_model::InputKind::Dark)
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+        assert_eq!(as_json(&during), as_json(&before), "admission mixed commits");
+        let after = catalog.session_admission(session.id).await.unwrap();
+        assert!(after.intake.target_confirmed, "the writer confirmed the Target");
+        assert_ne!(as_json(&after)["calibration"], as_json(&before)["calibration"]);
         catalog.close().await.unwrap();
     }
 

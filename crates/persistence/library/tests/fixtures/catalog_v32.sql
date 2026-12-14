@@ -1,6 +1,6 @@
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A version 32 catalog, as main created it at cbba811ab: the schema modules of
+-- A version 32 catalog, as main created it at 45ef61943: the schema modules of
 -- crates/persistence/library/src/lib.rs at that commit, joined in SCHEMA order.
 -- Generated, never edited: tests/support upgrades from it.
 
