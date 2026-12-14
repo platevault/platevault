@@ -330,20 +330,6 @@ impl World {
         (queue, counts.needs_calibration)
     }
 
-    /// The flat pin state of `session`.
-    async fn flat_of(&self, session: Uuid) -> PinState {
-        let status = self.catalog().session_calibration(session, InventoryProbe::default());
-        status.await.unwrap().calibration.flat
-    }
-
-    /// The light sessions waiting in Needs calibration, and their filter count.
-    async fn waiting(&self) -> (Vec<SessionNeeds>, u64) {
-        let catalog = self.catalog();
-        let queue = catalog.needs_calibration(InventoryProbe::default()).await.unwrap();
-        let counts = catalog.session_filter_counts(InventoryProbe::default()).await.unwrap();
-        (queue, counts.needs_calibration)
-    }
-
     async fn confirm_rig(&self) {
         let session = self.light().await;
         self.catalog().confirm_equipment(&[expected_session(&session)], self.rig.id).await.unwrap();
