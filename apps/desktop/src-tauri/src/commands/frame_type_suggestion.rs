@@ -32,6 +32,5 @@ pub async fn suggest_frame_type(
     library: State<'_, Arc<Library>>,
     session_id: Uuid,
 ) -> Reply<SessionFrameSuggestions> {
-    let _ = suggest_for_session;
-    Ok(SessionFrameSuggestions { session_id, frames: Vec::new() })
+    suggest_for_session(&library, session_id).await.map_err(fail(Some(session_id)))
 }

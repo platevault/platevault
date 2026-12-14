@@ -181,7 +181,7 @@ fn suggesting_a_sessions_frame_types_flags_a_mislabelled_flat_and_writes_nothing
 
         // An unreadable frame is reported, not typed.
         let broken = row_of(&world, &reply, BROKEN).await;
-        assert_eq!(broken["suggestion"]["kind"], "couldNotMeasure", "{broken}");
+        assert_eq!(broken["suggestion"]["kind"], "could_not_measure", "{broken}");
         assert!(
             broken["suggestion"]["reason"].as_str().is_some_and(|reason| !reason.is_empty()),
             "{broken}"

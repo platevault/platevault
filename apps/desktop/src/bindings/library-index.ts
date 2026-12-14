@@ -1428,6 +1428,16 @@ export const commands = {
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
 	/**
+	 *  Suggest a type for each frame of `session_id` from a sampled read of its
+	 *  pixels and its exposure, with the frame's recorded `IMAGETYP` and a flag
+	 *  when a strong measurement contradicts it. Never re-types a frame.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `PersistenceFailure` for an unreadable
+	 *  catalog. A frame that cannot be measured is a row, not an error.
+	 */
+	suggestFrameType: (sessionId: string) => typedError<SessionFrameSuggestions, ErrorResponse>(__TAURI_INVOKE("suggest_frame_type", { sessionId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -4331,6 +4341,9 @@ export type ColorKind = "mono" |
 /**  How an import column is treated. */
 export type ColumnClass = "mapped" | "unavailable" | "identity" | "excluded";
 
+/**  How sure the suggestion is (Constitution §II). */
+export type Confidence = "low" | "medium" | "high";
+
 /**
  *  A committed metadata correction plus the outcome of re-deriving the target
  *  suggestions of the resulting sessions (those holding a corrected asset and every
@@ -5352,6 +5365,31 @@ export type FrameState_Serialize = {
 	basis: FrameBasis_Serialize | null,
 	values: MetricValue[],
 	imported: ImportedValue[],
+};
+
+/**  What the pass made of one frame, for the review surface. */
+export type FrameSuggestion = { kind: "suggested"; 
+/**  The proposed types; empty for a master or processed frame. */
+candidates: SuggestedFrameType[]; masterOrProcessed: boolean; confidence: Confidence; 
+/**  The value persisted if the user accepts (FR-010), in [0, 1]. */
+confidenceScore: number | null; reason: string; 
+/**  Median as a fraction of full scale; `None` for normalized data. */
+medianFraction: number | null; 
+/**  Eligible for batch acceptance (FR-009). */
+preselect: boolean; 
+/**  The recorded `IMAGETYP` contradicts a strong measurement (FR-008). */
+disagreesWithImagetyp: boolean } | 
+/**
+ *  Unreadable, unsupported, missing, too small or canceled: never a
+ *  fabricated type.
+ */
+{ kind: "could_not_measure"; reason: string };
+
+/**  One frame of a session with its recorded `IMAGETYP` and its suggestion. */
+export type FrameSuggestionRow = {
+	assetId: string,
+	imagetyp: RecordedImageType,
+	suggestion: FrameSuggestion,
 };
 
 /**
@@ -9070,6 +9108,16 @@ export type ReasonCode =
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
 
+/**
+ *  The `IMAGETYP` a frame records, as the shared normalization table reads
+ *  it: what the user would call unknown, unmapped or labeled (FR-001).
+ */
+export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
+/**  A normalized type: `light`, `dark`, `bias`, `flat` or `dark_flat`. */
+{ kind: "known"; frameType: string } | 
+/**  Text that names no recognised type. */
+{ kind: "unrecognised"; text: string };
+
 /**  What a blocked subscription offers. */
 export type RecoveryAction = 
 /**  Open the platform notification settings. */
@@ -10140,6 +10188,12 @@ export type SessionFilterCounts = {
 	needsCalibration: number,
 };
 
+/**  A session's deep-classify result, in the session's asset order. */
+export type SessionFrameSuggestions = {
+	sessionId: string,
+	frames: FrameSuggestionRow[],
+};
+
 /**  The framing a session was split by at intake. */
 export type SessionFraming = {
 	/**
@@ -10658,6 +10712,9 @@ export type SubscriptionState =
 "needs_reconfirmation" | 
 /**  Explicitly disabled. */
 "disabled";
+
+/**  A type the heuristic may suggest. No `dark_flat` (FR-013). */
+export type SuggestedFrameType = "light" | "dark" | "flat" | "bias";
 
 /**
  *  Whether a folder can hold the symlinks of a Symlinks View (PREP-FR-15),
