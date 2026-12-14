@@ -12,8 +12,7 @@
  * durable status.
  */
 import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
-import type { ActionResult, ImportListState, LibraryCommand, TrashedAsset_Serialize } from "@/api/ipc"
-import { data, library } from "@/api/ipc"
+import { type ActionResult, data, type ImportListState, type LibraryCommand, library, type TrashedAsset_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
@@ -44,6 +43,21 @@ export const trashedAssetsQuery = () =>
       }
     },
   })
+/** Every session of `filter`, read page by page until a short page: Pending work counts all of them, so its list must hold all of them. */
+export const allSessionsQuery = (filter: SessionFilter | null) =>
+  queryOptions({
+    // A limit of MAX_SAFE_INTEGER keys "every page" apart from the first-page read.
+    queryKey: libraryKey("libraryListSessions", null, false, filter, 0, Number.MAX_SAFE_INTEGER),
+    queryFn: async () => {
+      const all: Awaited<ReturnType<typeof listPage>> = []
+      for (;;) {
+        const page = await listPage(filter, all.length)
+        all.push(...page)
+        if (page.length < SESSION_PAGE) return all
+      }
+    },
+  })
+const listPage = (filter: SessionFilter | null, offset: number) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
