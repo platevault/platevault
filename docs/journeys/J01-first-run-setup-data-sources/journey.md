@@ -2,13 +2,16 @@
 id: J01
 title: Register data source folders and keep them current
 version: 10
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [setup, data-sources]
 interfaces: [desktop-ui, desktop-ui-macos]
 trace: [docs/product/journeys/J01-first-run-setup-data-sources/journey.md, docs/product/journeys/J01-first-run-setup-data-sources/deltas/2026-07-14-jval-docdrift.md, docs/product/journeys/J01-first-run-setup-data-sources/deltas/2026-07-14-q15-t123.md, docs/product/journeys/J01-first-run-setup-data-sources/deltas/2026-07-14-q15-t125.md, docs/development/journey-run-2026-07-14.md, PR-440, PR-686, PR-404, PR-405, PR-826, issue-647, spec-030 FR-130-FR-134, PR #872, PR #893, PR #894, PR #908, PR #907, PR #903, PR #901, PR #904, PR #911, PR #925, PR #1176, PR #1185, spec-061 FR-004, spec-061 FR-005, PR #1719, PR #1733, PR #1737 (an unparsable FITS/XISF header is an error, not a crash)]
 ---
+
+> **Deprecated.** J19 (index captures in place, `docs/journeys/J19-index-captures-in-place`) replaces this journey. Do not validate J01 or file new beads against it.
+> Owner ruling 2026-12-12: S11 and S13 are dropped. There is no Disable/Enable and no per-location protection override.
 
 ## Goal
 An astrophotographer takes a fresh PlateVault install from an empty database
@@ -162,6 +165,7 @@ produces both a visible answer-back and a durable audit record.
   (`compute_remap_verification`) instead of trusting the caller's claim.
 
 ### S11 — Check a location's row actions {#S11}
+- **Dropped** by owner ruling 2026-12-12: no Disable/Enable and no per-location protection override. Kept for history only.
 - **Do:** Open Settings → Locations and open the row actions of an available, registered location.
 - **Expect:** The menu offers Rescan (or Index now), Rename, Remap, Make default when the location can be the default, and Retire after a separator (`apps/desktop-ui/src/features/settings/locations.tsx:357-410`). No Disable or Enable item appears. A retired location shows no row actions (`locations.tsx:359`).
 - **Expect (negative):** No Disable or Enable control appears on any location.
@@ -182,6 +186,7 @@ produces both a visible answer-back and a durable audit record.
   entirely from an online card, forcing a disable-first detour).
 
 ### S13 — Set / remove a per-source protection override {#S13}
+- **Dropped** by owner ruling 2026-12-12: no per-location protection override exists. Kept for history only.
 - **Do:** Set a protection override on a source, confirm it is listed, then
   remove it.
 - **Expect:** The change is visible in the pane and confirmed by a backend

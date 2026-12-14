@@ -903,8 +903,8 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
 }
 
 /// astro_plan-9vpwc: the page's required separations and its band grades take
-/// the saved library Moon curves, as Tonight does: a library save moves them
-/// and leaves the workflow settings as they were.
+/// the saved library Moon curves, as Tonight does, not the workflow settings'
+/// copy: a library-only save moves them.
 #[tokio::test]
 async fn page_takes_the_saved_library_moon_curves() {
     let temp = tempfile::tempdir().unwrap();
