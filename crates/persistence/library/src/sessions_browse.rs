@@ -354,6 +354,9 @@ async fn status_members(
         Some(SessionFilter::NeedsReview) => {
             Ok(members.into_iter().filter(|id| facts.needs_review.contains(id)).collect())
         }
+        Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => {
+            Ok(members.into_iter().filter(|id| facts.standing.holds(filter, *id)).collect())
+        }
         other => session_filters::retain(conn, other, members).await,
     }
 }
@@ -413,6 +416,9 @@ struct Facts {
     /// Live sessions in the review queue ([`session_filters::review_set`]),
     /// read once for the Status count and the selected rows.
     needs_review: HashSet<Uuid>,
+    /// Which live sessions have a Target or are in a Project, read once for
+    /// every Status count and the selected rows.
+    standing: session_filters::Standing,
     /// Sessions with a session issue that is not dismissed.
     issued: HashSet<Uuid>,
 }
@@ -466,7 +472,8 @@ impl Facts {
         let needs_of = calibration::sessions_needs(conn, &scoped).await?;
         let needs_calibration: HashSet<Uuid> =
             live.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
-        let needs_review = session_filters::review_set(conn, live).await?;
+        let standing = session_filters::Standing::read(conn, live).await?;
+        let needs_review = session_filters::review_set(conn, &standing, live).await?;
         let changed_of = admission::changed_frames(conn, issue_scope).await?;
         let mut issued = HashSet::new();
         for &id in issue_scope {
@@ -485,7 +492,7 @@ impl Facts {
                 issued.insert(id);
             }
         }
-        Ok(Self { rigs, rig_of, key_of, text, needs_calibration, needs_review, issued })
+        Ok(Self { rigs, rig_of, key_of, text, needs_calibration, needs_review, standing, issued })
     }
 
     fn rig(&self, id: Uuid) -> Option<&SessionRig> {
@@ -836,6 +843,7 @@ mod tests {
             text: HashMap::new(),
             needs_calibration: HashSet::new(),
             needs_review: HashSet::new(),
+            standing: session_filters::Standing::default(),
             issued: HashSet::new(),
         }
     }

@@ -252,7 +252,10 @@ pub async fn retain(
             }
             return Ok(queue);
         }
-        Some(SessionFilter::NeedsReview) => return review_queue(conn, listed).await,
+        Some(SessionFilter::NeedsReview) => {
+            let standing = Standing::read(conn, &listed).await?;
+            return review_queue(conn, &standing, listed).await;
+        }
         Some(filter @ (SessionFilter::NeedsTarget | SessionFilter::NotInAnyProject)) => filter,
         Some(SessionFilter::Trashed) | None => return Ok(listed),
     };
@@ -270,7 +273,7 @@ pub async fn filter_counts(
 ) -> Result<SessionFilterCounts> {
     let standing = Standing::read(conn, listed).await?;
     let count = |filter| listed.iter().filter(|id| standing.holds(filter, **id)).count() as u64;
-    let needs_review = review_queue(conn, listed.to_vec()).await?.len();
+    let needs_review = review_queue(conn, &standing, listed.to_vec()).await?.len();
     Ok(SessionFilterCounts {
         needs_target: count(SessionFilter::NeedsTarget),
         needs_review: u64::try_from(needs_review).unwrap_or(u64::MAX),
@@ -279,25 +282,30 @@ pub async fn filter_counts(
     })
 }
 
-/// Which of the listed sessions have a Target and which are in a Project.
-struct Standing {
+/// Which of the listed sessions have a Target and which are in a Project:
+/// read once per request, then shared by every filter and count.
+#[derive(Default)]
+pub struct Standing {
     confirmed: HashSet<Uuid>,
     in_project: HashSet<Uuid>,
 }
 
 impl Standing {
-    async fn read(conn: &mut SqliteConnection, listed: &[Uuid]) -> Result<Self> {
+    /// The facts for `listed`, with every session's Target resolved in one
+    /// batch ([`admission::session_targets`]).
+    pub async fn read(conn: &mut SqliteConnection, listed: &[Uuid]) -> Result<Self> {
         let targets = CurrentTargets::read(conn).await?;
-        let mut confirmed = HashSet::new();
-        for &id in listed {
-            if admission::session_target(conn, id, &targets).await?.target().is_some() {
-                confirmed.insert(id);
-            }
-        }
+        let confirmed = admission::session_targets(conn, listed, &targets)
+            .await?
+            .into_iter()
+            .filter_map(|(id, found)| found.target().map(|_| id))
+            .collect();
         Ok(Self { confirmed, in_project: session_ids(conn, IN_A_PROJECT).await? })
     }
 
-    fn holds(&self, filter: SessionFilter, id: Uuid) -> bool {
+    /// Whether `filter` lists `id`; the Needs calibration and Needs review
+    /// queues are read apart.
+    pub fn holds(&self, filter: SessionFilter, id: Uuid) -> bool {
         match filter {
             SessionFilter::NeedsTarget => !self.confirmed.contains(&id),
             SessionFilter::NotInAnyProject => {
@@ -313,8 +321,12 @@ impl Standing {
 /// The review queue over `listed`, in order: the sessions whose readiness
 /// reads Needs review (LIB-FR-17, LIB-FR-20). The one predicate for the list
 /// and its counts; [`review_set`] reads it.
-async fn review_queue(conn: &mut SqliteConnection, mut listed: Vec<Uuid>) -> Result<Vec<Uuid>> {
-    let queue = review_set(conn, &listed).await?;
+async fn review_queue(
+    conn: &mut SqliteConnection,
+    standing: &Standing,
+    mut listed: Vec<Uuid>,
+) -> Result<Vec<Uuid>> {
+    let queue = review_set(conn, standing, &listed).await?;
     listed.retain(|id| queue.contains(id));
     Ok(listed)
 }
@@ -322,15 +334,14 @@ async fn review_queue(conn: &mut SqliteConnection, mut listed: Vec<Uuid>) -> Res
 /// The sessions of `listed` whose readiness reads Needs review, from the
 /// intake facts [`super::admission::read_intake`] reads, for every session at
 /// once: a fixed number of queries, and one capture view for the sessions
-/// whose review was finished, since only they need their frames counted.
-pub async fn review_set(conn: &mut SqliteConnection, listed: &[Uuid]) -> Result<HashSet<Uuid>> {
-    let targets = CurrentTargets::read(conn).await?;
-    let mut confirmed = HashSet::new();
-    for &id in listed {
-        if admission::session_target(conn, id, &targets).await?.target().is_some() {
-            confirmed.insert(id);
-        }
-    }
+/// whose review was finished, since only they need their frames counted. The
+/// Targets are the ones `standing` resolved for `listed`.
+pub async fn review_set(
+    conn: &mut SqliteConnection,
+    standing: &Standing,
+    listed: &[Uuid],
+) -> Result<HashSet<Uuid>> {
+    let confirmed = &standing.confirmed;
     let rigs = confirmed_rigs(conn).await?;
     let wanted: HashSet<Uuid> = listed
         .iter()
