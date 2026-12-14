@@ -58,8 +58,20 @@ pub const NEXT_GOOD_NIGHT_SEARCH: u32 = 35;
 pub enum HomePlanningUnavailable {
     /// "Add an observing site in Settings".
     NoSite,
-    /// Home's criteria are not set yet; Home asks for them.
-    NoCriteria,
+    /// The library's recorded planning criteria are not valid; Home offers
+    /// the criteria dialog, whose save replaces them. Never the seed.
+    CriteriaUnreadable,
+}
+
+/// The library criteria Home plans under, as a read returned them. The
+/// seeded row always holds them, so none is a broken catalog: a typed error,
+/// never a reason to plan under the seed.
+pub(crate) fn stored_criteria(
+    criteria: Option<PlanCriteria>,
+) -> Result<PlanCriteria, LibraryError> {
+    criteria.ok_or_else(|| {
+        LibraryError::PersistenceFailure("the library planning criteria are missing".into())
+    })
 }
 
 /// Why a goal has no grade.
@@ -445,4 +457,51 @@ fn order(first: &GoalGrade, second: &GoalGrade) -> std::cmp::Ordering {
         .then_with(|| first.designation.cmp(&second.designation))
         .then_with(|| first.channel.cmp(&second.channel))
         .then_with(|| first.goal_id.cmp(&second.goal_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::captured_bands;
+    use crate::{
+        builtin_goal_templates, AssociationState, Band, ColorKind, Equipment, Provenance, Rig,
+        RigFilters,
+    };
+
+    /// Home grades the applied OSC broadband goal under R, G and B on a
+    /// one-shot-colour rig that has no filters (PLAN-EQ-FR-02).
+    #[test]
+    fn the_osc_broadband_goal_grades_rgb_on_a_filterless_osc_rig() {
+        let template = builtin_goal_templates()
+            .into_iter()
+            .find(|template| template.name == "OSC broadband")
+            .expect("the OSC broadband built-in");
+        let id = Uuid::new_v4();
+        let rig = Rig {
+            equipment: Equipment {
+                id,
+                name: "OSC".into(),
+                camera: None,
+                telescope: None,
+                focal_length_mm: None,
+                pixel_size_um: None,
+                sensor_width_px: None,
+                sensor_height_px: None,
+                color_kind: Some(ColorKind::Osc),
+                decision_revision: 0,
+                state: AssociationState::Confirmed,
+                provenance: Provenance::User,
+            },
+            filters: RigFilters {
+                equipment_id: id,
+                revision: Default::default(),
+                filters: Vec::new(),
+            },
+            bands: vec![Band::R, Band::G, Band::B],
+            field_of_view: None,
+        };
+        let channel = template.goals[0].channel();
+        assert_eq!(captured_bands(channel, &[&rig]), vec![Band::R, Band::G, Band::B]);
+    }
 }

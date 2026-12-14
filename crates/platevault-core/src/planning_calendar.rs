@@ -15,8 +15,8 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::goal_grades::{
-    grade_night, open_project_goals, unfinished_goals, GoalGrade, HomePlanningUnavailable,
-    NightGrade,
+    grade_night, open_project_goals, stored_criteria, unfinished_goals, GoalGrade,
+    HomePlanningUnavailable, NightGrade,
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
@@ -63,9 +63,9 @@ pub struct CalendarNight {
     pub planned_targets: Vec<Uuid>,
 }
 
-/// Home's calendar at the default site under Home's criteria. Without
-/// either nothing is computed: `nights` is empty and `unavailableReason`
-/// names what is missing, the site first.
+/// Home's calendar at the default site under the library criteria. Without
+/// a default site nothing is computed: `nights` is empty and
+/// `unavailableReason` says so.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -126,24 +126,25 @@ impl Library {
         // meanwhile cannot pair one commit's rows with another's.
         let mut snapshot = self.catalog().read_snapshot().await?;
         let inputs = snapshot.calendar_inputs(first_night, last_night).await?;
-        let (site, criteria, planning) =
-            match (inputs.site, inputs.criteria.criteria, inputs.planning) {
-                (Some(site), Some(criteria), Some(planning)) => (site, criteria, planning),
-                (None, criteria, _) => {
-                    snapshot.release().await?;
-                    return Ok(unavailable(HomePlanningUnavailable::NoSite, criteria));
-                }
-                // Plans are read exactly when both are set, so this is the
-                // missing criteria.
-                (Some(site), _, _) => {
-                    snapshot.release().await?;
-                    return Ok(PlanningCalendar {
-                        site: Some(site.basis()),
-                        time_zone: Some(site.time_zone),
-                        ..unavailable(HomePlanningUnavailable::NoCriteria, None)
-                    });
-                }
-            };
+        let criteria = stored_criteria(inputs.criteria.criteria);
+        let (site, criteria, planning) = match (inputs.site, criteria, inputs.planning) {
+            (Some(site), Ok(criteria), Some(planning)) => (site, criteria, planning),
+            (None, Ok(criteria), _) => {
+                snapshot.release().await?;
+                return Ok(unavailable(HomePlanningUnavailable::NoSite, Some(criteria)));
+            }
+            (_, Err(error), _) => {
+                snapshot.release().await?;
+                return Err(error);
+            }
+            // Plans are read exactly when the site and criteria are set.
+            (Some(_), Ok(_), None) => {
+                snapshot.release().await?;
+                return Err(LibraryError::PersistenceFailure(
+                    "the calendar's plans were not read".into(),
+                ));
+            }
+        };
         between().await;
         let projects = open_project_goals(&mut snapshot).await?;
         let projects: Vec<(&Project, &[GoalProgress])> =

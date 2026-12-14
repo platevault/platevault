@@ -189,6 +189,77 @@ describe("Projects list", { timeout: TEST_MS }, () => {
   })
 })
 
+describe("Sessions groups", { timeout: TEST_MS }, () => {
+  it("marks a group as a panel at once, without a confirm, and Undo unmarks it at the new revision with its original name (063 FR-029)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_set_group_panel: (args) => ({ ...INPUTS.desired, revision: (args.expectedRevision as number) + 1 }) })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_group_mark_panel() }))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(await screen.findByText(m.project_group_marked_panel({ name: "Rig · Framing 1" }))).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+    // The library renames a group it marks; the unmark restores the original name in the same revision-checked write.
+    await waitFor(() =>
+      expect(sent("project_set_group_panel").map((c) => [c.args.expectedRevision, c.args.panel, c.args.name])).toEqual([
+        [4, true, null],
+        [5, false, "Rig · Framing 1"],
+      ]),
+    )
+  })
+
+  /**
+   * Marks the group, then clicks Undo, whose unmark `inverse` answers; returns how often the inputs were read before the Undo.
+   * The library is stateful: `project_inputs` reads what the writes stored, and `inverse` gets `applyUndo` to commit the unmark before it answers.
+   */
+  async function markThenUndo(inverse: (applyUndo: () => void) => unknown) {
+    const user = userEvent.setup()
+    let stored = INPUTS.desired
+    const setPanel = (panel: boolean) => {
+      const [group, ...rest] = stored.groups
+      stored = { ...stored, revision: stored.revision + 1, groups: [{ ...group!, panel, name: panel ? "Panel 1" : "Rig · Framing 1" }, ...rest] }
+    }
+    const lib = host({
+      project_inputs: () => ({ ...INPUTS, desired: stored }),
+      project_set_group_panel: (args) => {
+        if (args.panel === false) return inverse(() => setPanel(false))
+        setPanel(true)
+        return stored
+      },
+    })
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_group_mark_panel() }))
+    await screen.findByText(m.project_group_marked_panel({ name: "Rig · Framing 1" }))
+    const before = lib.sent("project_inputs").length
+    await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+    return { lib, before }
+  }
+
+  it("says why a refused Undo failed and re-reads the Project", async () => {
+    const { lib, before } = await markThenUndo(() => {
+      throw { code: "invalid_input", retry: "none", successors: [] }
+    })
+    expect(await screen.findByText(m.action_failure_invalid_input())).toBeInTheDocument()
+    expect(lib.sent("project_inputs").length).toBeGreaterThan(before)
+  })
+
+  it("re-reads the Project when the Undo's reply is lost, and offers no Retry", async () => {
+    // The unmark commits in the library; only its reply never comes back.
+    const { lib, before } = await markThenUndo((applyUndo) => {
+      applyUndo()
+      throw "connection lost"
+    })
+    expect(await screen.findByText(m.action_undo_unconfirmed())).toBeInTheDocument()
+    expect(lib.sent("project_inputs").length).toBeGreaterThan(before)
+    // The re-read shows the unmarked group again, not the panel the page held before the Undo.
+    expect((await screen.findAllByText("Rig · Framing 1")).length).toBeGreaterThan(0)
+    expect(screen.queryByText("Panel 1")).toBeNull()
+    expect(screen.queryByRole("button", { name: m.verb_retry() })).toBeNull()
+    expect(screen.queryByText(m.action_failure_unreachable())).toBeNull()
+  })
+})
+
 describe("Apply", { timeout: TEST_MS }, () => {
   it("sends exactly the reviewed revision, digest and ticked foreign files, then reports Applied", async () => {
     const user = userEvent.setup()
@@ -1055,7 +1126,7 @@ describe("Held frames of a frozen Project (LIB-FR-18)", { timeout: TEST_MS }, ()
 })
 
 describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: TEST_MS }, () => {
-  const suggestion = { sessionId: S1, subjectId: "s1", rigId: "rig-redcat", basis: {}, blockers: [] }
+  const suggestion = { sessionId: S1, subjectId: "s1", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 3, calibrationGeneration: 2 }, blockers: [] }
   const withInputs = () => ({ project_inputs: () => ({ ...INPUTS, suggestions: [suggestion] }) })
   const cases: [string, ProjectSummary, string][] = [
     ["no subject", { ...summary(), subjects: [] }, m.project_subject_required()],
@@ -1106,5 +1177,17 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
     await waitFor(() => expect(screen.getByRole("button", { name: `${m.project_apply()}…` })).not.toHaveAttribute("aria-disabled", "true"))
     expect(await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("review-7 probe 1: Add suggested names each suggestion's Target and basis, so the library refuses one that moved", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ ...withInputs(), project_add_sessions: () => ({ ...INPUTS.desired }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    const addAll = await screen.findByRole("button", { name: m.project_add_suggested({ count: 1 }) })
+    await waitFor(() => expect(addAll).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(addAll)
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect(sent("project_add_sessions")[0]!.args.sessions).toEqual([{ sessionId: S1, expected: suggestion.basis, targetId: "t-ngc7000" }])
   })
 })

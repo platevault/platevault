@@ -76,7 +76,20 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   input_write_risk: (m) => m.action_failure_input_write_risk(),
 }
 
-/** The failure in the reader's language. An IPC failure's or a rejection's `detail` is a log diagnostic, never shown. */
+const recorded = new WeakSet<object>()
+
+/** Logs a library failure's code once per failure object, however often a view words it. A transport failure's detail is not logged here. */
+export function recordFailure(failure: RunFailure): void {
+  if (failure.source !== "library" || recorded.has(failure)) return
+  recorded.add(failure)
+  console.error(`PlateVault: error code: ${String(failure.error.code)}`)
+}
+
+/** The failure in the reader's language. An IPC failure's or a rejection's `detail` is a log diagnostic, never shown. A code outside the table is worded generically; the failure is logged once, never thrown on. */
 export function failureMessage(m: Messages, failure: RunFailure): string {
-  return failure.source === "library" ? LIBRARY_FAILURE[failure.error.code](m) : m.action_failure_unreachable()
+  if (failure.source !== "library") return m.action_failure_unreachable()
+  recordFailure(failure)
+  const code = String(failure.error.code)
+  const resolve = Object.hasOwn(LIBRARY_FAILURE, code) ? LIBRARY_FAILURE[code as LibraryErrorCode] : undefined
+  return resolve ? resolve(m) : m.action_failure_unknown()
 }

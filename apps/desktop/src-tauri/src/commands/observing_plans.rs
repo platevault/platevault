@@ -478,8 +478,8 @@ pub async fn planning_export_plan_calendar(
 /// Moon-avoidance curve, best first, with when they are next suited; the
 /// best window tonight of each Target in My targets that has one; the Moon
 /// and the darkness window, each naming the site and time zone. Without a
-/// default site or Home's criteria it computes nothing and names the reason
-/// (`no_site`, `no_criteria`). Read-only.
+/// default site it computes nothing and names the reason (`no_site`);
+/// unreadable library criteria fail the read. Read-only.
 ///
 /// # Errors
 /// `InvalidInput` for a night outside the supported calendar;
