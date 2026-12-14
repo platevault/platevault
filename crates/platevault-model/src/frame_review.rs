@@ -1442,7 +1442,8 @@ pub struct ReviewMark {
     pub quality: Quality,
 }
 
-/// ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14).
+/// ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14), and `ChangedContent`:
+/// only the frames whose bytes drifted from their review (LIB-FR-09).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -1452,18 +1453,27 @@ pub enum ReviewFilter {
     Picked,
     Rejected,
     Unreviewed,
+    /// Frames whose applicable quality is `ChangedContent`; each keeps its
+    /// historical decision in `quality.previous` and its Unreviewed label,
+    /// and the `Unreviewed` filter leaves it out.
+    ChangedContent,
 }
 
 impl ReviewFilter {
     #[must_use]
-    pub const fn admits(self, label: QualityLabel) -> bool {
-        matches!(
-            (self, label),
-            (Self::All, _)
-                | (Self::Picked, QualityLabel::Picked)
-                | (Self::Rejected, QualityLabel::Rejected)
-                | (Self::Unreviewed, QualityLabel::Unreviewed)
-        )
+    pub const fn admits(self, quality: &ApplicableQuality) -> bool {
+        let changed = matches!(quality, ApplicableQuality::ChangedContent { .. });
+        match self {
+            Self::All => true,
+            Self::ChangedContent => changed,
+            // A drifted frame sits outside the applicable Unreviewed bucket
+            // until reconfirmed or its reviewed bytes return (LIB-FR-09).
+            Self::Unreviewed => {
+                !changed && matches!(QualityLabel::of(quality), QualityLabel::Unreviewed)
+            }
+            Self::Picked => matches!(QualityLabel::of(quality), QualityLabel::Picked),
+            Self::Rejected => matches!(QualityLabel::of(quality), QualityLabel::Rejected),
+        }
     }
 }
 
@@ -1567,12 +1577,19 @@ pub struct ReviewCounts {
     pub picked: u64,
     pub rejected: u64,
     pub unreviewed: u64,
+    /// Frames the `ChangedContent` filter admits. They count in no other
+    /// bucket but `all`, though their label reads Unreviewed (LIB-FR-09).
+    pub changed_content: u64,
 }
 
 impl ReviewCounts {
-    pub const fn count(&mut self, label: QualityLabel) {
+    pub const fn count(&mut self, quality: &ApplicableQuality) {
         self.all += 1;
-        match label {
+        if matches!(quality, ApplicableQuality::ChangedContent { .. }) {
+            self.changed_content += 1;
+            return;
+        }
+        match QualityLabel::of(quality) {
             QualityLabel::Unreviewed => self.unreviewed += 1,
             QualityLabel::Picked => self.picked += 1,
             QualityLabel::Rejected => self.rejected += 1,

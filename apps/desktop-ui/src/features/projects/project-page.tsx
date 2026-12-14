@@ -178,7 +178,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     icon: Pencil,
     opensDialog: true,
     unavailable: locked
-      ? { action: m.actions_blocked({ action: editLabel }), reason: m.project_closed(), blockers: [{ label: m.project_duplicate(), link: duplicateLink }] }
+      ? { action: m.actions_blocked({ action: editLabel }), reason: m.project_closed_edit_reason({ closed: m.project_closed(), duplicate: m.project_duplicate() }), blockers: [{ label: m.project_duplicate(), link: duplicateLink }] }
       : record.state === "unavailable"
         ? { action: m.actions_blocked({ action: editLabel }), reason: m.project_record_unavailable(), blockers: [] }
         : record.state === "failed"
