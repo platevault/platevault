@@ -301,10 +301,9 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(sent("project_view_reveal")).toHaveLength(0)
   })
 
-  it("names where an entry that took a path and couldn't be put back is now, by its native bytes, and reveals it there", async () => {
+  it("counts an entry whose place was not proven apart, names where it was last known, and offers no Reveal for it", async () => {
     const user = userEvent.setup()
-    // Not UTF-8: its display text is lossy, so Reveal opens it by its bytes.
-    const stranded: NativePathWire = { encoding: "unix-bytes", payload: [...new TextEncoder().encode("/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-returned-"), 255], display: "/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-returned-\uFFFD" }
+    const lastKnown = "/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-trash-7-0/Light_002.fits"
     let current: WrapUpStatus = status
     const { sent } = host({
       project_wrap_up_status: () => current,
@@ -317,7 +316,10 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
           record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
           viewRemoved: false,
           results: [
-            { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "kept", reason: { code: "put_back_failed", detail: "lossy", nowAt: stranded } } },
+            {
+              path: path("View/Ha/Light_002.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "put_back_failed", detail: `it could not be returned; last known at ${lastKnown}`, nowAt: null } },
+            },
             { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "stopped", detail: "", nowAt: null } } },
           ],
         }
@@ -327,11 +329,13 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     const dialog = await openWrapUp(user)
     await screen.findByText("View/Ha/Light_002.fits")
     await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
-    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done({ deleted: 0, trashed: 0, kept: 2 }) })
-    expect(within(result).getByText("View/Ha/Light_002.fits").closest("tr")!.textContent).toContain(m.library_cleanup_not_put_back({ at: stranded.display }))
-    await user.click(await within(dialog).findByRole("button", { name: m.ds_reveal_location() }))
-    await waitFor(() => expect(sent("library_reveal")).toHaveLength(1))
-    expect(sent("library_reveal")[0]!.args.path).toEqual(stranded)
+    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done_unproven({ deleted: 0, trashed: 0, kept: 1, unproven: 1 }) })
+    const row = within(result).getByText("View/Ha/Light_002.fits").closest("tr")!.textContent
+    expect(row).toContain(m.library_cleanup_uncertain())
+    expect(row).toContain(m.reason_put_back_failed())
+    expect(row).toContain(`last known at ${lastKnown}`)
+    expect(within(dialog).queryByRole("button", { name: m.ds_reveal_location() })).toBeNull()
+    expect(sent("library_reveal")).toHaveLength(0)
   })
 
   it("never offers a link with no original on record: it stays, with why, and is not sent", async () => {

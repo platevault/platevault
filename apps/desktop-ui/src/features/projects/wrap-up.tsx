@@ -238,8 +238,10 @@ function entryLabel(m: Messages, entry: CleanUpEntry): string {
 }
 
 function cleanUpSummary(m: Messages, report: CleanUpReport): string {
-  const count = (outcome: "deleted" | "trashed" | "kept") => report.results.filter((r) => r.outcome.outcome === outcome).length
-  return m.wrapup_cleanup_done({ deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") })
+  const count = (outcome: CleanUpReport["results"][number]["outcome"]["outcome"]) => report.results.filter((r) => r.outcome.outcome === outcome).length
+  const done = { deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") }
+  const unproven = count("uncertain")
+  return unproven > 0 ? m.wrapup_cleanup_done_unproven({ ...done, unproven }) : m.wrapup_cleanup_done(done)
 }
 
 /** Where an entry sits: the installed View, or `View (previous)/`; the selection groups by it. */
@@ -289,10 +291,8 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   const noTrash = report?.results.find((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
   const folder = useQuery({ ...applyPreviewQuery(projectId), enabled: noTrash !== undefined }).data?.projectFolder ?? null
   if (!report || report.results.length === 0) return null
-  // An entry that took a path and could not be put back: Reveal opens it where it is now, by its native bytes.
-  const stranded = report?.results.flatMap((r) => (r.outcome.outcome === "kept" && r.outcome.reason.nowAt ? [r.outcome.reason.nowAt] : []))[0] ?? null
-  const kept = stranded ?? (noTrash && folder ? keptFolder(folder, noTrash.path) : null)
-  const reveal: Action | null = kept ? { id: stranded ? "reveal-not-put-back" : "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(kept) } : null
+  const reveal: Action | null = noTrash && folder ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(keptFolder(folder, noTrash.path)) } : null
+  // An entry whose place was not proven names where it was last known, in its reason's detail; nothing is revealed for it.
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
     outcome:
@@ -300,8 +300,8 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
         ? m.wrapup_cleanup_outcome_deleted()
         : r.outcome.outcome === "trashed"
           ? m.wrapup_cleanup_outcome_trashed()
-          : r.outcome.reason.nowAt
-            ? m.library_cleanup_not_put_back({ at: r.outcome.reason.nowAt.display })
+          : r.outcome.outcome === "uncertain"
+            ? `${m.library_cleanup_uncertain()} · ${reasonText(m, r.outcome.reason.code)} · ${r.outcome.reason.detail}`
             : reasonText(m, r.outcome.reason.code),
   }))
   const columns: Column<(typeof rows)[number]>[] = [
@@ -310,7 +310,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   ]
   const title = cleanUpSummary(m, report)
   return (
-    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
+    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept" || r.outcome.outcome === "uncertain") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
       <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )

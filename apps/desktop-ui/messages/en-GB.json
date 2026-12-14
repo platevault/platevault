@@ -7785,6 +7785,7 @@
     }
   ],
   "wrapup_cleanup_done": "Cleaned up: {deleted} links deleted, {trashed} files moved to the Trash, {kept} kept",
+  "wrapup_cleanup_done_unproven": "Cleaned up: {deleted} links deleted, {trashed} files moved to the Trash, {kept} kept, {unproven} not proven",
   "wrapup_trash_done": "Moved {moved} files to the Trash · {refused} stayed",
   "wrapup_protected_masters": [
     {
@@ -8167,6 +8168,5 @@
   "reason_pinned_by_calibration": "Pinned by a session's calibration",
   "reason_in_project_view": "In an open Project's View",
   "reason_put_back_failed": "Not put back",
-  "reason_stopped": "Stopped before it moved",
-  "library_cleanup_not_put_back": "Not put back · now at {at}"
+  "reason_stopped": "Stopped before it moved"
 }

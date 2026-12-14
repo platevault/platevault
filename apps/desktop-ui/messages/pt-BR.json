@@ -8319,6 +8319,7 @@
     }
   ],
   "wrapup_cleanup_done": "Limpeza feita: {deleted} links apagados, {trashed} arquivos movidos para a Lixeira, {kept} mantidos",
+  "wrapup_cleanup_done_unproven": "Limpeza feita: {deleted} links apagados, {trashed} arquivos movidos para a Lixeira, {kept} mantidos, {unproven} não comprovados",
   "wrapup_trash_done": "{moved} arquivos movidos para a Lixeira · {refused} ficaram",
   "wrapup_protected_masters": [
     {
@@ -8721,6 +8722,5 @@
   "reason_pinned_by_calibration": "Fixado pela calibração de uma sessão",
   "reason_in_project_view": "Na View de um Projeto aberto",
   "reason_put_back_failed": "Não devolvido",
-  "reason_stopped": "Parado antes de mover",
-  "library_cleanup_not_put_back": "Não devolvido · agora em {at}"
+  "reason_stopped": "Parado antes de mover"
 }

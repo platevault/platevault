@@ -477,7 +477,7 @@ impl platevault_core::custody::trash::OsTrash for StrandingTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&Path) -> bool,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         std::fs::write(&self.stranded, b"stranger").unwrap();
@@ -514,19 +514,21 @@ async fn clean_up_keeps_an_entry_not_put_back_uncertain_and_stops() {
     let report = world.library.clean_up(&request, trash.clone()).await.unwrap();
 
     assert_eq!(trash.calls.load(Ordering::SeqCst), 1, "{report:#?}");
-    let reasons: Vec<&ItemReason> = report
-        .results
+    let [first, rest @ ..] = report.results.as_slice() else { panic!("{report:#?}") };
+    let CleanUpOutcome::Uncertain { reason: failed } = &first.outcome else {
+        panic!("an entry not put back is uncertain, never kept: {report:#?}");
+    };
+    let reasons: Vec<&ItemReason> = rest
         .iter()
         .map(|result| match &result.outcome {
             CleanUpOutcome::Kept { reason } => reason,
             other => panic!("{other:?}: {report:#?}"),
         })
         .collect();
-    let [failed, rest @ ..] = reasons.as_slice() else { panic!("{report:#?}") };
     assert_eq!(failed.code, ReasonCode::PutBackFailed, "{report:#?}");
     assert_eq!(failed.now_at, None, "{report:#?}");
     assert!(failed.detail.ends_with(&stranded.display().to_string()), "{report:#?}");
-    assert!(!rest.is_empty() && rest.iter().all(|reason| reason.code == ReasonCode::Stopped));
+    assert!(!reasons.is_empty() && reasons.iter().all(|reason| reason.code == ReasonCode::Stopped));
 }
 
 /// STO-FR-04 with PREP-FR-03: Clean up moves an isolated patched copy to the

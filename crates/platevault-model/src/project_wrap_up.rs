@@ -166,6 +166,9 @@ pub enum CleanUpOutcome {
     Trashed,
     /// Left in place, naming why.
     Kept { reason: ItemReason },
+    /// Where the entry is was not proven: the reason names where it was last
+    /// known and claims no current place.
+    Uncertain { reason: ItemReason },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -4202,7 +4202,12 @@ export type CleanUpOutcome =
 /**  A copy or leftover that went to the OS Trash. */
 { outcome: "trashed" } | 
 /**  Left in place, naming why. */
-{ outcome: "kept"; reason: ItemReason };
+{ outcome: "kept"; reason: ItemReason } | 
+/**
+ *  Where the entry is was not proven: the reason names where it was last
+ *  known and claims no current place.
+ */
+{ outcome: "uncertain"; reason: ItemReason };
 
 /**
  *  Another open Project that still references an entry's original: it

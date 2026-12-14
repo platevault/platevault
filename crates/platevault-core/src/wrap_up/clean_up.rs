@@ -248,7 +248,7 @@ fn refusal(
     absolute: &Path,
 ) -> Option<CleanUpOutcome> {
     let stopped = results.iter().any(|done| {
-        matches!(&done.outcome, CleanUpOutcome::Kept { reason }
+        matches!(&done.outcome, CleanUpOutcome::Uncertain { reason }
             if reason.code == ReasonCode::PutBackFailed)
     });
     if stopped {
@@ -269,9 +269,10 @@ fn kept(code: ReasonCode, detail: String) -> CleanUpOutcome {
 fn retirement(retired: Retirement) -> CleanUpOutcome {
     match retired {
         Retirement::Moved => CleanUpOutcome::Trashed,
-        Retirement::Unsupported(reason)
-        | Retirement::Blocked(reason)
-        | Retirement::Uncertain(reason) => CleanUpOutcome::Kept { reason },
+        Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
+            CleanUpOutcome::Kept { reason }
+        }
+        Retirement::Uncertain(reason) => CleanUpOutcome::Uncertain { reason },
     }
 }
 
