@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use platevault_model::{
     builtin_goal_templates, validate_goals, validate_project_name, validate_rigs,
     validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
-    CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity, GoalInput,
-    GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
+    CaptureMetadata, ColorKind, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity,
+    GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
     LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
     MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal,
     ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
@@ -1117,6 +1117,9 @@ struct Holding {
 struct Frame {
     light: Option<bool>,
     channel: Option<String>,
+    /// Captured with a camera a project rig records as mono: with no FILTER it
+    /// is no OSC broadband light.
+    mono: bool,
     exposure: Option<Microseconds>,
     quality: ApplicableQuality,
     /// The median FWHM in arcseconds; `None` without a valid measured value
@@ -1149,8 +1152,15 @@ pub async fn progress_basis(
     let (of_asset, copies) = content_frames(&captures, &assets);
     let copy_ids: BTreeSet<Uuid> = copies.iter().flatten().map(|copy| copy.id).collect();
     let mut records = measurements::latest_records(conn, &copy_ids, &method.name).await?;
+    let mut mono_cameras = BTreeSet::new();
+    for rig in &project.rig_ids {
+        let rig = load_equipment(conn, *rig).await?;
+        if let (Some(camera), Some(ColorKind::Mono)) = (rig.camera.as_deref(), rig.color_kind) {
+            mono_cameras.insert(camera_key(camera));
+        }
+    }
     let mut frames: Vec<Frame> =
-        copies.iter().map(|copies| frame_of(copies, &mut records, method)).collect();
+        copies.iter().map(|copies| frame_of(copies, &mut records, method, &mono_cameras)).collect();
     for held in held {
         let capture = &held.capture;
         let live_copies: Vec<&Asset> =
@@ -1250,6 +1260,7 @@ fn frame_of(
     copies: &[Asset],
     records: &mut HashMap<Uuid, MeasurementRecord>,
     method: &MeasurementMethod,
+    mono_cameras: &BTreeSet<String>,
 ) -> Frame {
     let primary = copies
         .iter()
@@ -1273,6 +1284,7 @@ fn frame_of(
     });
     Frame {
         light: effective.is_light(),
+        mono: effective.camera.as_deref().is_some_and(|c| mono_cameras.contains(&camera_key(c))),
         channel: effective
             .filter
             .as_deref()
@@ -1285,6 +1297,11 @@ fn frame_of(
         candidate_of: BTreeSet::new(),
         holdings: Vec::new(),
     }
+}
+
+/// A camera name as rigs and headers compare it: trimmed, case-folded.
+fn camera_key(camera: &str) -> String {
+    camera.trim().to_lowercase()
 }
 
 /// A median FWHM in arcseconds: an arcsecond value as recorded, a pixel value
@@ -1338,7 +1355,10 @@ fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
     };
     let channel = goal.goal.channel();
     for frame in frames {
-        if frame.light == Some(false) || frame.channel.as_deref() != channel {
+        if frame.light == Some(false)
+            || frame.channel.as_deref() != channel
+            || (channel.is_none() && frame.mono)
+        {
             continue;
         }
         let mut held = frame.holdings.iter().filter(|holding| {
@@ -1808,9 +1828,10 @@ mod tests {
 
         let subject = Uuid::new_v4();
         let group = Uuid::new_v4();
-        let frames = [super::Frame {
+        let frame = |mono: bool| super::Frame {
             light: Some(true),
             channel: None,
+            mono,
             exposure: Microseconds::from_seconds(300.0),
             quality: ApplicableQuality::Usable,
             fwhm_arcsec: None,
@@ -1820,7 +1841,8 @@ mod tests {
                 group_id: group,
                 counts: true,
             }],
-        }];
+        };
+        let frames = [frame(false)];
         let progress = |goal: GoalSpec| {
             let goal =
                 ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
@@ -1835,6 +1857,9 @@ mod tests {
         };
         let osc = progress(builtin("OSC broadband"));
         assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
+        let mono = [frame(true)];
+        let none = super::goal_progress(&osc.goal, &mono);
+        assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "mono");
         let ha = GoalSpec::Integration {
             channel: Some("Ha".into()),
             goal_seconds: 3600,
