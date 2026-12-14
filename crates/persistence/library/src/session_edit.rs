@@ -11,14 +11,14 @@
 
 use std::collections::BTreeSet;
 
-use platevault_model::{LibraryError, Revision, Session};
+use platevault_model::{Asset, LibraryError, Revision, Session};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 use uuid::Uuid;
 
 use super::{
-    current_member_assets, lineage_successors, load_session_row, require_revision, Catalog,
-    GroupContext, Result,
+    current_member_assets, lineage_successors, load_session_row, require_revision, scoped_members,
+    Catalog, GroupContext, Members, Result,
 };
 
 /// Longest name, in characters.
@@ -94,7 +94,11 @@ impl Catalog {
                 .bind(id.to_string())
                 .execute(&mut *conn)
                 .await?;
-            load_session_row(conn, id).await?.session
+            let mut row = load_session_row(conn, id).await?;
+            // The same live scoping as a session read (LIB-FR-18): a Trashed
+            // member's id stays out of the response.
+            scoped_members::<Asset>(conn, &mut row, Members::Live).await?;
+            row.session
         });
         Ok(session)
     }

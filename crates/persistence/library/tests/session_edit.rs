@@ -105,6 +105,27 @@ async fn an_edit_refuses_a_stale_revision_an_overlong_text_and_a_trashed_session
     assert!(matches!(error, LibraryError::InvalidInput(ref text) if text.contains("Trashed")));
 }
 
+#[tokio::test]
+async fn an_edit_returns_the_same_live_members_as_a_session_read_with_a_trashed_frame() {
+    let (fx, catalog, session) = scanned().await;
+    let trashed = session.asset_ids[0];
+    let mut conn = raw(&fx.db).await;
+    sqlx::query("UPDATE assets SET availability = 'trashed' WHERE id = ?1")
+        .bind(trashed.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let edited = catalog
+        .edit_session(session.id, session.decision_revision, Some("M 31 · Ha"), None)
+        .await
+        .unwrap();
+    let read = catalog.session(session.id).await.unwrap().summary.session;
+    assert_eq!(read.asset_ids.len(), 2, "the read holds the two live frames");
+    assert!(!read.asset_ids.contains(&trashed));
+    assert_eq!(edited.asset_ids, read.asset_ids, "the edit answers with the read's live members");
+}
+
 /// Name the three-frame session, correct `moved` out of it, and return the
 /// session that holds the first frame (the lowest asset id: no frame has a
 /// start time) and the successors that do not.

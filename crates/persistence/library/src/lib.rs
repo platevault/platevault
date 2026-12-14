@@ -145,7 +145,8 @@ const SCHEMA: &str = schema_modules![
 /// Version 35 adds the editable session name and notes (`sessions.name`,
 /// `sessions.notes`, LIB-FR-28): a version 34 catalog is upgraded to it
 /// (`session_edit::upgrade_from_34`), every name and note unset. Every schema
-/// change takes the next version, and an older/// catalog is upgraded one version at a time ([`upgrade_step`]); a version
+/// change takes the next version, and an older catalog is upgraded one
+/// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
