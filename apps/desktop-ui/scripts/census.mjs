@@ -236,7 +236,7 @@ function installMockHost() {
   const w = window
   w.isTauri = true
   w.__PLATEVAULT_PREFERENCES__ = {
-    preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
+    preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
     fallbacks: [],
   }
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }

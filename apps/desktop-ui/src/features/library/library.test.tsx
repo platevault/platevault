@@ -85,6 +85,21 @@ function librarySession(): LibrarySession_Serialize {
   } as unknown as LibrarySession_Serialize
 }
 
+/** The session with `targetId` confirmed at decision revision `decision`. */
+function confirmedSession(targetId: string, designation: string, decision: number): LibrarySession_Serialize {
+  const base = librarySession()
+  const candidate = { ...base.targetAssessments[0]!.candidate, id: targetId, designation }
+  return {
+    ...base,
+    detail: {
+      ...base.detail,
+      summary: { ...base.detail.summary, session: { ...base.detail.summary.session, decisionRevision: decision } },
+      associations: [{ kind: "target", state: "confirmed", subjectId: targetId }],
+    },
+    targetAssessments: [{ ...base.targetAssessments[0]!, candidate, state: "confirmed" }],
+  } as unknown as LibrarySession_Serialize
+}
+
 function admission(over: Partial<SessionAdmission_Serialize["intake"]> = {}): SessionAdmission_Serialize {
   const unresolved = { state: "unresolved" } as const
   return {
@@ -663,6 +678,21 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.session_no_target_chosen())).toBeNull()
   })
 
+  it("words the Target's centre in the field apart from the pointing inside the Target (D-W124)", async () => {
+    const read = librarySession()
+    const [assessment] = read.targetAssessments
+    const fieldOnly = { ...read, targetAssessments: [{ ...assessment, state: "needs_review", evidence: [{ kind: "coordinates", ra_deg: 314.7, dec_deg: 44.3, qualified: true }, { kind: "footprint", overlap: 0, qualified: false }] }] } as unknown as LibrarySession_Serialize
+    mockIPC((command) => {
+      if (command === "library_session") return fieldOnly
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const evidence = `${m.session_evidence_centre_in_field()} · ${m.session_evidence_pointing_unqualified()}`
+    expect(await screen.findByText(evidence)).toBeInTheDocument()
+    expect(screen.queryByText(m.session_evidence_pointing(), { exact: false })).toBeNull()
+  })
+
   it("confirms a saved rig the headers don't name, at the session's revisions as read", async () => {
     const confirmed: unknown[] = []
     mockIPC((command, args) => {
@@ -765,7 +795,7 @@ describe("Session intake", () => {
     mockIPC((command, args) => {
       if (command === "project_list") return [{ id: "p1", name: "Cygnus HOO", lifecycle: "open", revision, subjects: [], rigCount: 1, goalCount: 0 }]
       if (command === "project_preview_session_addition")
-        return { projectId: "p1", projectRevision: revision, session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: revision + 3 }, targetId: "t-ngc7000", addsSubject: true, addedRig: null, note: null }
+        return { projectId: "p1", projectRevision: revision, session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }, targetId: "t-ngc7000", addsSubject: true, addedRig: null, note: null }
       if (command === "project_add_session") {
         added.push(args)
         if (added.length === 1) {
@@ -778,7 +808,7 @@ describe("Session intake", () => {
     })
     render(
       <QueryClientProvider client={createQueryClient()}>
-        <AddToProjectDialog session={{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }} sessionName="12 Sep · Ha" open onOpenChange={() => undefined} />
+        <AddToProjectDialog session={{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }} target={{ id: "t-ngc7000", designation: "NGC 7000" }} sessionName="12 Sep · Ha" open onOpenChange={() => undefined} />
       </QueryClientProvider>,
     )
     const user = userEvent.setup()
@@ -788,7 +818,89 @@ describe("Session intake", () => {
     expect(await screen.findByText(m.action_failure_conflict())).toBeInTheDocument()
     await user.click(add())
     await waitFor(() => expect(added).toHaveLength(2))
-    expect(added[1]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, projectId: "p1", expectedRevision: 5 })
+    expect(added[1]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }, projectId: "p1", expectedRevision: 5, targetId: "t-ngc7000", addsSubject: true })
+  })
+
+  /** The detail page rendered NGC 7000 at decision 7; the session has since moved to M 81 at decision 8. */
+  const movedPreview = { projectId: "p1", projectRevision: 4, session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, targetId: "t-m81", addsSubject: true, addedRig: null, note: null }
+  const PROJECTS = [{ id: "p1", name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: [], rigCount: 1, goalCount: 0 }]
+
+  async function openAddFromDetail() {
+    const { user } = renderAt(`/sessions/${SESSION_ID}`)
+    await user.click(await screen.findByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_add_to_project()}`) }))
+    return { user, dialog: await screen.findByRole("dialog", { name: m.session_add_to_project() }) }
+  }
+
+  it("review-8 probe: a Target change since the detail read blocks Add and sends no write", async () => {
+    const added: unknown[] = []
+    mockIPC((command, args) => {
+      // Every detail read still shows NGC 7000 at decision 7: the preview alone has moved.
+      if (command === "library_session") return confirmedSession("t-ngc7000", "NGC 7000", 7)
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      if (command === "project_list") return PROJECTS
+      if (command === "project_preview_session_addition") return movedPreview
+      if (command === "project_add_session") added.push(args)
+      return null
+    })
+    const { user, dialog } = await openAddFromDetail()
+    const add = () => within(dialog).getByRole("button", { name: m.session_add_session() })
+    await waitFor(() => expect(add()).toHaveAccessibleDescription(expect.stringContaining(m.session_target_changed())))
+    expect(within(dialog).getByText("NGC 7000")).toBeInTheDocument()
+    expect(add()).toHaveAttribute("aria-disabled", "true")
+    await user.click(add())
+    expect(added).toEqual([])
+  })
+
+  it("review-8 probe: after the refresh the dialog names the new Target, and Add sends the rendered Target and revision", async () => {
+    const added: unknown[] = []
+    let reads = 0
+    mockIPC((command, args) => {
+      if (command === "library_session") {
+        reads += 1
+        return reads === 1 ? confirmedSession("t-ngc7000", "NGC 7000", 7) : confirmedSession("t-m81", "M 81", 8)
+      }
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      if (command === "project_list") return PROJECTS
+      if (command === "project_preview_session_addition") return movedPreview
+      if (command === "project_add_session") {
+        added.push(args)
+        return { project: {}, addition: {} }
+      }
+      return null
+    })
+    const { user, dialog } = await openAddFromDetail()
+    expect(await within(dialog).findByText("M 81")).toBeInTheDocument()
+    const add = () => within(dialog).getByRole("button", { name: m.session_add_session() })
+    await waitFor(() => expect(add()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add())
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect(added[0]).toEqual({ session: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }, projectId: "p1", expectedRevision: 4, targetId: "t-m81", addsSubject: true })
+  })
+
+  it("names the preview's Target where the caller showed none, and sends the caller's revision", async () => {
+    const added: unknown[] = []
+    mockIPC((command, args) => {
+      if (command === "library_session") return confirmedSession("t-m81", "M 81", 8)
+      if (command === "project_list") return PROJECTS
+      if (command === "project_preview_session_addition") return movedPreview
+      if (command === "project_add_session") {
+        added.push(args)
+        return { project: {}, addition: {} }
+      }
+      return null
+    })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <AddToProjectDialog session={{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }} target={null} sessionName="12 Sep · Ha" open onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText("M 81")).toBeInTheDocument()
+    const add = () => screen.getByRole("button", { name: m.session_add_session() })
+    await waitFor(() => expect(add()).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.setup().click(add())
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect(added[0]).toMatchObject({ session: { decisionRevision: 8 }, targetId: "t-m81" })
   })
 })
 
@@ -859,14 +971,14 @@ describe("Home", () => {
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") {
         asked.push(args)
-        return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "no_criteria" })
+        return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
       }
       if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
       return emptyHome(command)
     })
     const { user } = renderAt("/")
     // Tonight and the calendar both name the gap; only Tonight offers to set the criteria, and the calendar is not read.
-    expect(await screen.findAllByText(m.home_no_criteria_yet())).toHaveLength(2)
+    expect(await screen.findAllByText(m.home_criteria_unreadable())).toHaveLength(2)
     expect(host.calls).not.toContain("planning_calendar")
     expect(asked).toEqual([{ tonight: {} }])
     expect(host.calls).toContain("planning_home_criteria")
@@ -913,7 +1025,7 @@ describe("Home", () => {
   it("repairs criteria the dialog read reports unusable, saving at the stored row's revision", async () => {
     const saved: { criteria: unknown; expectedRevision: unknown }[] = []
     eventHost((command, args) => {
-      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "no_criteria" })
+      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: null, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
       // A corrupt stored row: no usable criteria, but its own revision.
       if (command === "planning_home_criteria") return { criteria: null, revision: 3 }
       if (command === "planning_save_home_criteria") {
@@ -1004,7 +1116,7 @@ describe("Home", () => {
     renderAt("/")
     expect(await screen.findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
     expect(screen.getByText(m.home_tonight_at({ site: "Backyard" }))).toBeInTheDocument()
-    expect(screen.queryByText(m.home_no_criteria_yet())).toBeNull()
+    expect(screen.queryByText(m.home_criteria_unreadable())).toBeNull()
     for (const what of [m.home_pending_work(), m.home_open_work(), m.home_tonight(), m.home_jobs()]) {
       expect(screen.queryByText(m.home_unavailable({ what }))).toBeNull()
     }
@@ -1516,5 +1628,50 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     renderAt("/sessions?filter=needs-review")
     expect(await screen.findByRole("alert")).toBeInTheDocument()
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
+  })
+})
+
+describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
+  const trashedFrame = (id: string, operation: string) => ({
+    asset: { id, relativePath: { encoding: "unix-bytes", payload: [], display: `Lights/${id}.fits` }, observed: { filter: "Ha", exposureSeconds: 300 }, lastObservedAt: "2026-09-12T22:00:00Z" },
+    sessionId: null,
+    episode: { assetId: id, storageOperationId: operation, sha256: "ab", trashedAt: "2026-10-01T10:00:00Z", putBackAt: null },
+  })
+
+  it("lists the trashed frames with their last-observed metadata and the operation that trashed them", async () => {
+    mockIPC((command) => {
+      if (command === "library_trashed_assets") return [trashedFrame("f1", "op-clean-1"), trashedFrame("f2", "op-clean-2")]
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return []
+    })
+    renderAt("/sessions?filter=trashed")
+    const table = await screen.findByRole("table")
+    expect(await within(table).findByText("Lights/f1.fits")).toBeInTheDocument()
+    expect(within(table).getByText("Lights/f2.fits")).toBeInTheDocument()
+    expect(within(table).getByText("op-clean-1")).toBeInTheDocument()
+    expect(within(table).getByRole("columnheader", { name: new RegExp(m.sessions_trashed_observed()) })).toBeInTheDocument()
+    expect(within(table).getAllByText("Ha")).toHaveLength(2)
+  })
+
+  it("pages past the first 500 frames, so frame 501 is counted and searchable", async () => {
+    const all = Array.from({ length: 501 }, (_, i) => trashedFrame(`f${i + 1}`, `op-${i + 1}`))
+    mockIPC((command, payload) => {
+      if (command === "library_trashed_assets") {
+        const { offset, limit } = payload as { offset: number; limit: number }
+        return all.slice(offset, offset + limit)
+      }
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return []
+    })
+    const { user } = renderAt("/sessions?filter=trashed")
+    expect(await screen.findByText(m.sessions_trashed_count({ count: 501 }))).toBeInTheDocument()
+    await user.type(await screen.findByLabelText(m.sessions_trashed_search()), "f501.fits")
+    expect(await screen.findByText("Lights/f501.fits")).toBeInTheDocument()
+  })
+
+  it("names only the searched field in the search hint", async () => {
+    mockIPC((command) => (command === "library_session_filter_counts" ? { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 } : []))
+    renderAt("/sessions?filter=trashed")
+    expect(await screen.findByPlaceholderText(m.sessions_trashed_search_placeholder())).toBeInTheDocument()
   })
 })
