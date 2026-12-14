@@ -100,6 +100,8 @@ mod session_framing;
 pub use session_framing::*;
 mod project_inputs;
 pub use project_inputs::*;
+mod project_picker;
+pub use project_picker::*;
 mod project_view;
 pub use project_view::*;
 mod project_lifecycle;
