@@ -68,6 +68,8 @@ function makeProposal(
     },
     matchingSettingsRevision: 1,
     basisFingerprint: 'fp-1',
+    sourceRevisionSetDigest:
+      'sha256:0000000000000000000000000000000000000000000000000000000000000000',
     createdAt: '2026-07-01T00:00:00Z',
     createdBy: 'system',
     ...overrides,

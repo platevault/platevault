@@ -20,8 +20,8 @@ use sqlx::SqliteConnection;
 use crate::group_queries::blocking;
 use crate::matching_settings::digest;
 use crate::relation_proposals::{
-    in_scope, invalid, kind_is_mosaic_lineage, kind_is_panel, lineage_kind, refuse, stored,
-    violation_error, Cmd, Failure, Scope,
+    in_scope, invalid, kind_is_mosaic_lineage, kind_is_panel, lineage_kind, panel_in_scope, refuse,
+    stored, violation_error, Cmd, Failure, Scope,
 };
 
 /// The rows a request names, ready to store with its proposal.
@@ -84,6 +84,12 @@ pub async fn resolve_parts(
     for lineage in request.proposed_lineage.iter().flatten() {
         r.lineage(lineage).await?;
     }
+    // Mosaic sources carry no panel config: anchor to the newest one.
+    if r.max_config == 0 {
+        r.max_config = repo::latest_config_revision(r.conn)
+            .await?
+            .ok_or_else(|| contracts_core::ContractError::internal("no configuration revision"))?;
+    }
     r.violations.sort_unstable();
     r.violations.dedup();
     if !r.violations.is_empty() {
@@ -102,8 +108,7 @@ pub async fn resolve_parts(
 impl Resolver<'_> {
     /// Whether a session row belongs to the scope by its canonical target.
     fn session_in_scope(&self, target: Option<i64>) -> bool {
-        self.scope.kind == "existing_cross_target"
-            || target.is_some_and(|t| self.scope.target_rows.contains(&t))
+        target.is_some_and(|t| self.scope.target_rows.contains(&t))
     }
 
     async fn source(&mut self, r: &RevisionRef) -> Result<(), Failure> {
@@ -126,7 +131,12 @@ impl Resolver<'_> {
                 if u64::try_from(found.revision_number).ok() != Some(r.revision_number) {
                     return Err(invalid("sourceRevisionRefs.revisionNumber", "mismatch").into());
                 }
-                if !in_scope(self.scope, found.target_row_id, found.association_row_id) {
+                let inside = if kind_is_panel(self.kind) {
+                    panel_in_scope(self.scope, found.target_row_id, found.association_row_id)
+                } else {
+                    in_scope(self.scope, found.target_row_id, found.association_row_id)
+                };
+                if !inside {
                     self.violations.push("source_outside_scope");
                 }
                 self.max_config = self.max_config.max(found.config_revision_row_id);
@@ -316,19 +326,29 @@ impl Resolver<'_> {
     async fn lineage(&mut self, l: &ProposedLineage) -> Result<(), Failure> {
         let kind = lineage_kind(self.kind);
         let (pred, succ) = if kind_is_panel(self.kind) {
-            let pred = repo::panel_group_row(self.conn, l.predecessor_group_id.as_str()).await?;
-            let succ = repo::panel_group_row(self.conn, l.successor_group_id.as_str()).await?;
-            match (pred, succ) {
-                (Some(p), Some(s)) => (p, s),
-                _ => return Err(not_found(ErrorCode::PanelGroupNotFound)),
+            let pred = repo::panel_head_ref(self.conn, l.predecessor_group_id.as_str()).await?;
+            let succ = repo::panel_head_ref(self.conn, l.successor_group_id.as_str()).await?;
+            let (Some(p), Some(s)) = (pred, succ) else {
+                return Err(not_found(ErrorCode::PanelGroupNotFound));
+            };
+            for end in [&p, &s] {
+                if !panel_in_scope(self.scope, end.target_row_id, end.association_row_id) {
+                    self.violations.push("lineage_outside_scope");
+                }
             }
+            (p.group_row_id, s.group_row_id)
         } else {
-            let pred = repo::mosaic_row(self.conn, l.predecessor_group_id.as_str()).await?;
-            let succ = repo::mosaic_row(self.conn, l.successor_group_id.as_str()).await?;
-            match (pred, succ) {
-                (Some(p), Some(s)) => (p, s),
-                _ => return Err(not_found(ErrorCode::MosaicNotFound)),
+            let pred = repo::mosaic_scope(self.conn, l.predecessor_group_id.as_str()).await?;
+            let succ = repo::mosaic_scope(self.conn, l.successor_group_id.as_str()).await?;
+            let (Some(p), Some(s)) = (pred, succ) else {
+                return Err(not_found(ErrorCode::MosaicNotFound));
+            };
+            for end in [&p, &s] {
+                if !in_scope(self.scope, end.1, end.2) {
+                    self.violations.push("lineage_outside_scope");
+                }
             }
+            (p.0, s.0)
         };
         if pred == succ {
             return Err(invalid("proposedLineage", "endpoints_equal").into());

@@ -649,6 +649,8 @@ macro_rules! proposal_select {
            (SELECT COUNT(*) FROM proposal_session_input i
              WHERE i.proposal_row_id = p.row_id AND i.role = 'subject')
            + (SELECT COUNT(*) FROM proposal_panel_revision_input i
+             WHERE i.proposal_row_id = p.row_id AND i.role = 'subject')
+           + (SELECT COUNT(*) FROM proposal_mosaic_revision_input i
              WHERE i.proposal_row_id = p.row_id AND i.role = 'subject') AS subject_count,
            (SELECT COUNT(*) FROM proposal_panel_membership m WHERE m.proposal_row_id = p.row_id)
            + (SELECT COUNT(*) FROM proposal_mosaic_membership m WHERE m.proposal_row_id = p.row_id) AS proposed_membership_count,
@@ -656,7 +658,8 @@ macro_rules! proposal_select {
                AS proposed_edge_count,
            (SELECT COUNT(*) FROM proposal_panel_lineage l WHERE l.proposal_row_id = p.row_id)
            + (SELECT COUNT(*) FROM proposal_mosaic_lineage l WHERE l.proposal_row_id = p.row_id) AS proposed_lineage_count,
-           sup.public_id AS superseded_by_public_id
+           CASE WHEN ?1 IS NULL OR COALESCE(h.state, 'pending') = 'superseded'
+                THEN sup.public_id END AS superseded_by_public_id
     FROM relation_proposal p
     LEFT JOIN relation_proposal_visibility_history h
            ON h.proposal_row_id = p.row_id AND ?1 IS NOT NULL
@@ -832,18 +835,18 @@ pub async fn list_proposal_views(
                 WHERE s.proposal_row_id = p.row_id AND t.public_id = ?4))
            AND (?5 IS NULL OR EXISTS (
                 SELECT 1 FROM proposal_session_input i
-                WHERE i.proposal_row_id = p.row_id AND i.session_row_id = ?5)
-                OR EXISTS (
-                SELECT 1 FROM proposal_panel_membership m
-                WHERE m.proposal_row_id = p.row_id AND m.session_row_id = ?5))
+                WHERE i.proposal_row_id = p.row_id AND i.session_row_id = ?5
+                  AND i.role = 'subject'))
            AND (?6 IS NULL OR EXISTS (
                 SELECT 1 FROM proposal_panel_revision_input i
                 JOIN panel_group_revision r ON r.row_id = i.panel_revision_row_id
-                WHERE i.proposal_row_id = p.row_id AND r.panel_group_row_id = ?6))
+                WHERE i.proposal_row_id = p.row_id AND r.panel_group_row_id = ?6
+                  AND i.role = 'subject'))
            AND (?7 IS NULL OR EXISTS (
                 SELECT 1 FROM proposal_mosaic_revision_input i
                 JOIN mosaic_revision r ON r.row_id = i.mosaic_revision_row_id
-                WHERE i.proposal_row_id = p.row_id AND r.mosaic_row_id = ?7))
+                WHERE i.proposal_row_id = p.row_id AND r.mosaic_row_id = ?7
+                  AND i.role = 'subject'))
            AND (?8 IS NULL OR p.created_at < ?8 OR (p.created_at = ?8 AND p.public_id > ?9))
          ORDER BY p.created_at DESC, p.public_id ASC
          LIMIT ?10"
@@ -917,6 +920,7 @@ pub struct DecisionResults {
     pub panel_revisions: Vec<i64>,
     pub mosaic_revisions: Vec<i64>,
     pub retired_panel_groups: Vec<i64>,
+    pub retired_mosaics: Vec<i64>,
     pub panel_lineage: Vec<(i64, i64)>,
     pub mosaic_lineage: Vec<(i64, i64)>,
 }
@@ -953,6 +957,17 @@ pub async fn insert_decision_results(
         sqlx::query(
             "INSERT INTO relation_decision_retired_panel_group
                  (decision_snapshot_row_id, panel_group_row_id, ordinal) VALUES (?, ?, ?)",
+        )
+        .bind(snapshot_row_id)
+        .bind(row)
+        .bind(ordinal)
+        .execute(&mut *conn)
+        .await?;
+    }
+    for (ordinal, row) in (0_i64..).zip(&r.retired_mosaics) {
+        sqlx::query(
+            "INSERT INTO relation_decision_retired_mosaic
+                 (decision_snapshot_row_id, mosaic_row_id, ordinal) VALUES (?, ?, ?)",
         )
         .bind(snapshot_row_id)
         .bind(row)
@@ -1417,6 +1432,139 @@ pub async fn source_revision_ids(
     ids.extend(mosaics);
     ids.sort();
     Ok(ids)
+}
+
+/// A mosaic revision by row ID.
+pub async fn mosaic_revision_ref_by_row(
+    conn: &mut SqliteConnection,
+    revision_row_id: i64,
+) -> DbResult<Option<MosaicRevisionRef>> {
+    let ids: Option<(String, String)> = sqlx::query_as(
+        "SELECT m.public_id, r.public_id FROM mosaic_revision r
+         JOIN mosaic m ON m.row_id = r.mosaic_row_id WHERE r.row_id = ?",
+    )
+    .bind(revision_row_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match ids {
+        Some((mosaic, revision)) => mosaic_revision_ref(conn, &mosaic, &revision).await,
+        None => Ok(None),
+    }
+}
+
+/// The newest config revision row.
+pub async fn latest_config_revision(conn: &mut SqliteConnection) -> DbResult<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT row_id FROM spec062_config_revision ORDER BY revision_number DESC LIMIT 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// The canonical target rows of a cross-target association, in order.
+pub async fn association_target_rows(
+    conn: &mut SqliteConnection,
+    association_row_id: i64,
+) -> DbResult<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT canonical_target_row_id FROM cross_target_association_target
+         WHERE association_row_id = ? ORDER BY ordinal",
+    )
+    .bind(association_row_id)
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
+/// The canonical target row of a session.
+pub async fn session_target_row(
+    conn: &mut SqliteConnection,
+    session_row_id: i64,
+) -> DbResult<Option<i64>> {
+    Ok(sqlx::query_scalar("SELECT canonical_target_row_id FROM session WHERE row_id = ?")
+        .bind(session_row_id)
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// A mosaic's row, target and association by public ID.
+pub async fn mosaic_scope(
+    conn: &mut SqliteConnection,
+    public_id: &str,
+) -> DbResult<Option<(i64, Option<i64>, Option<i64>)>> {
+    Ok(sqlx::query_as(
+        "SELECT row_id, canonical_target_row_id, cross_target_association_row_id
+         FROM mosaic WHERE public_id = ?",
+    )
+    .bind(public_id)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// The accepted head of a mosaic by row ID.
+pub async fn mosaic_head_ref_by_row(
+    conn: &mut SqliteConnection,
+    mosaic_row_id: i64,
+) -> DbResult<Option<MosaicRevisionRef>> {
+    Ok(sqlx::query_as(
+        "SELECT r.row_id AS revision_row_id, r.public_id AS revision_public_id,
+                r.revision_number, m.row_id AS mosaic_row_id, m.public_id AS mosaic_public_id,
+                m.status AS mosaic_status, m.head_generation, 1 AS is_head,
+                m.canonical_target_row_id AS target_row_id,
+                m.cross_target_association_row_id AS association_row_id
+         FROM mosaic m JOIN mosaic_revision r ON r.row_id = m.head_revision_row_id
+         WHERE m.row_id = ?",
+    )
+    .bind(mosaic_row_id)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// Whether any of these sessions was superseded by a reclassification after
+/// `since_sequence`, so the evidence a proposal used has changed.
+pub async fn sessions_superseded_since(
+    conn: &mut SqliteConnection,
+    sessions: &[i64],
+    since_sequence: i64,
+) -> DbResult<bool> {
+    for session in sessions {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_supersession
+             WHERE predecessor_session_row_id = ?1 AND created_sequence > ?2",
+        )
+        .bind(session)
+        .bind(since_sequence)
+        .fetch_one(&mut *conn)
+        .await?;
+        if n > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the set holds a superseded session together with its replacement,
+/// or a session in `added` that a reclassification already replaced. A revision
+/// never holds both sides of a supersession.
+pub async fn supersession_conflict(
+    conn: &mut SqliteConnection,
+    sessions: &[i64],
+    added: &[i64],
+) -> DbResult<bool> {
+    for session in sessions {
+        let replacements: Vec<i64> = sqlx::query_scalar(
+            "SELECT replacement_session_row_id FROM session_supersession
+             WHERE predecessor_session_row_id = ?",
+        )
+        .bind(session)
+        .fetch_all(&mut *conn)
+        .await?;
+        if replacements.iter().any(|r| sessions.contains(r))
+            || (!replacements.is_empty() && added.contains(session))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Pin an existing mosaic edge's endpoints: `(left, right)` panel revision rows.

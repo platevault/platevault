@@ -223,7 +223,7 @@ export function RelationProposalDetail({
       await acceptMutation.mutateAsync({
         proposalId: proposal.proposalId,
         expectedProposalRevision: proposal.proposalRevision,
-        expectedSourceRevisionSetDigest: proposal.evidence.evidenceId,
+        expectedSourceRevisionSetDigest: proposal.sourceRevisionSetDigest,
         mutationContext: { commandId: crypto.randomUUID() },
       });
       setShowAcceptConfirm(false);

@@ -1,0 +1,80 @@
+{
+  "list": {
+    "default": {
+      "state": null,
+      "kind": null,
+      "targetId": null,
+      "subjectRef": null,
+      "page": { "cursor": null, "limit": 100 }
+    },
+    "filtered": {
+      "state": "pending",
+      "kind": "manual_relation",
+      "targetId": "01900000-0000-7000-8000-000000000021",
+      "subjectRef": null,
+      "page": { "cursor": null, "limit": 100 }
+    }
+  },
+  "manualCreate": {
+    "relationKind": "panel_add",
+    "sourceRevisionRefs": [
+      {
+        "entityType": "panel_group",
+        "entityId": "01900000-0000-7000-8000-000000000011",
+        "revisionId": "01900000-0000-7000-8000-000000000012",
+        "revisionNumber": 1
+      }
+    ],
+    "subjectRefs": [
+      {
+        "entityType": "session",
+        "entityId": "01900000-0000-7000-8000-000000000013"
+      }
+    ],
+    "proposedMembershipRefs": [
+      {
+        "entityType": "session",
+        "entityId": "01900000-0000-7000-8000-000000000013"
+      }
+    ],
+    "proposedEdges": null,
+    "proposedLineage": null,
+    "targetScope": {
+      "kind": "same_target",
+      "canonicalTargetId": "01900000-0000-7000-8000-000000000021"
+    },
+    "evidence": {
+      "evidenceId": "01900000-0000-7000-8000-000000000031",
+      "targetCompatibility": "same_target",
+      "footprintCoveragePercent": null,
+      "centerSeparationPercent": null,
+      "residualSkyRotationDeg": null,
+      "allowedResidualRotationRangesDeg": [],
+      "parity": "unknown",
+      "acquisitionGeometry": "unknown",
+      "equipment": "unknown",
+      "missingEvidenceCodes": [
+        "footprint.unavailable",
+        "orientation.unavailable",
+        "parity.unknown",
+        "geometry.unresolved"
+      ],
+      "thresholdSnapshot": []
+    },
+    "expectedMatchingSettingsRevision": 1,
+    "reviewReason": "Same panel.",
+    "mutationContext": { "commandId": "01900000-0000-7000-8000-000000000032" }
+  },
+  "accept": {
+    "proposalId": "01900000-0000-7000-8000-000000000041",
+    "expectedProposalRevision": 1,
+    "expectedSourceRevisionSetDigest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "mutationContext": { "commandId": "01900000-0000-7000-8000-000000000042" }
+  },
+  "reject": {
+    "proposalId": "01900000-0000-7000-8000-000000000041",
+    "expectedProposalRevision": 1,
+    "rejectionReason": "Different targets.",
+    "mutationContext": { "commandId": "01900000-0000-7000-8000-000000000043" }
+  }
+}

@@ -22,11 +22,16 @@ import { useState, useRef, type FormEvent } from 'react';
 import { Modal } from '@/components';
 import { Btn, Banner } from '@/ui';
 import { m } from '@/lib/i18n';
+import { uuidV7 } from '@/lib/uuidV7';
 import {
   useMatchingSettings,
   useRelationProposalManualCreate,
 } from './useGroupsStore';
-import type { ProposalKind, ManualRelationReview } from './groupsTypes';
+import type {
+  ProposalKind,
+  ManualRelationReview,
+  SourceRevisionRef,
+} from './groupsTypes';
 
 // Missing evidence codes as defined in the spec contracts. The frontend
 // presents these as labelled checkboxes so users explicitly acknowledge each
@@ -47,18 +52,15 @@ const KNOWN_MISSING_EVIDENCE_CODES: Array<{
   { code: 'geometry.unresolved', label: () => m.missing_evidence_geometry() },
 ];
 
+// The dialog collects sessions and a source panel revision only, so it offers
+// the relations those describe. Merges, mosaics and splits also need lineage
+// or edges, which it cannot collect.
 const RELATION_KINDS: Array<{
   value: Exclude<ProposalKind, 'manual_relation'>;
   label: () => string;
 }> = [
   { value: 'panel_add', label: () => m.proposal_kind_panel_add() },
   { value: 'panel_replace', label: () => m.proposal_kind_panel_replace() },
-  { value: 'panel_split', label: () => m.proposal_kind_panel_split() },
-  { value: 'panel_merge', label: () => m.proposal_kind_panel_merge() },
-  { value: 'mosaic_create', label: () => m.proposal_kind_mosaic_create() },
-  { value: 'mosaic_edge', label: () => m.proposal_kind_mosaic_edge() },
-  { value: 'mosaic_split', label: () => m.proposal_kind_mosaic_split() },
-  { value: 'mosaic_merge', label: () => m.proposal_kind_mosaic_merge() },
 ];
 
 export interface ManualRelationDialogProps {
@@ -66,12 +68,15 @@ export interface ManualRelationDialogProps {
   onClose: () => void;
   /** Panel group or session IDs to use as subjects. */
   defaultSubjectIds?: string[];
+  /** The panel revisions the relation starts from (ID, revision, number). */
+  sourceRevisionRefs?: SourceRevisionRef[];
 }
 
 export function ManualRelationDialog({
   open,
   onClose,
   defaultSubjectIds,
+  sourceRevisionRefs = [],
 }: ManualRelationDialogProps) {
   const create = useRelationProposalManualCreate();
   // The evidence is measured under the accepted settings revision; the backend
@@ -92,6 +97,12 @@ export function ManualRelationDialog({
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const reasonRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const subjectIds = defaultSubjectIds ?? [];
+  // The dialog sends no measurements, so each one is missing and must be
+  // acknowledged before the backend accepts the proposal.
+  const allMissingAcknowledged = KNOWN_MISSING_EVIDENCE_CODES.every(
+    ({ code }) => missingCodes.has(code),
+  );
   const trimmedReason = reviewReason.trim();
 
   // Cross-target validation: ≥2 distinct IDs required
@@ -105,7 +116,13 @@ export function ManualRelationDialog({
     targetScopeKind !== 'new_reviewed_cross_target' ||
     uniqueCrossTargetIds.length >= 2;
 
-  const canSubmit = trimmedReason.length > 0 && crossTargetValid;
+  const canSubmit =
+    trimmedReason.length > 0 &&
+    crossTargetValid &&
+    sourceRevisionRefs.length > 0 &&
+    subjectIds.length > 0 &&
+    allMissingAcknowledged &&
+    settings.data != null;
 
   function buildTargetScope(): ManualRelationReview['targetScope'] {
     if (targetScopeKind === 'same_target') {
@@ -132,7 +149,7 @@ export function ManualRelationDialog({
     if (!canSubmit) return;
     setSubmitError(null);
 
-    const subjectRefs = (defaultSubjectIds ?? []).map((id) => ({
+    const subjectRefs = subjectIds.map((id) => ({
       entityType: 'session',
       entityId: id,
     }));
@@ -140,12 +157,12 @@ export function ManualRelationDialog({
     try {
       await create.mutateAsync({
         relationKind,
-        sourceRevisionRefs: [],
+        sourceRevisionRefs,
         subjectRefs,
         proposedMembershipRefs: subjectRefs,
         targetScope: buildTargetScope(),
         evidence: {
-          evidenceId: crypto.randomUUID(),
+          evidenceId: uuidV7(),
           targetCompatibility:
             targetScopeKind === 'same_target'
               ? 'same_target'
@@ -161,7 +178,7 @@ export function ManualRelationDialog({
         },
         reviewReason: trimmedReason,
         expectedMatchingSettingsRevision: settings.data?.revision ?? 0,
-        mutationContext: { commandId: crypto.randomUUID() },
+        mutationContext: { commandId: uuidV7() },
       });
       onClose();
       // Reset form

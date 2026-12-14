@@ -438,6 +438,10 @@ pub struct RelationProposal {
     pub evidence: RelationEvidence,
     pub matching_settings_revision: u64,
     pub basis_fingerprint: Digest,
+    /// The digest `relation_proposal.accept` expects as
+    /// `expectedSourceRevisionSetDigest`: SHA-256 of the sorted
+    /// `[entityType, revisionId]` pairs of the proposal's source revisions.
+    pub source_revision_set_digest: Digest,
     pub created_at: Rfc3339Timestamp,
     pub created_by: CanonicalId,
     #[serde(skip_serializing_if = "Option::is_none")]

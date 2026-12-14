@@ -22,8 +22,9 @@
  * 8. Calls create mutation on submit with correct reviewReason.
  */
 
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { setInvokeOverride } from '@/api/ipc';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ManualRelationDialog } from '../ManualRelationDialog';
 
@@ -47,6 +48,33 @@ vi.mock('../useGroupsStore', async (importOriginal) => {
 
 vi.stubEnv('VITE_USE_MOCKS', 'true');
 
+const SOURCE = {
+  entityType: 'panel_group',
+  entityId: '01900000-0000-7000-8000-000000000011',
+  revisionId: '01900000-0000-7000-8000-000000000012',
+  revisionNumber: 1,
+};
+const SUBJECT = '01900000-0000-7000-8000-000000000013';
+const MISSING = [
+  'footprint.unavailable',
+  'orientation.unavailable',
+  'parity.unknown',
+  'geometry.unresolved',
+];
+
+/** Acknowledge every missing measurement the dialog cannot supply. */
+function acknowledgeMissingEvidence() {
+  for (const code of MISSING) {
+    fireEvent.click(screen.getByTestId(`missing-evidence-${code}`));
+  }
+}
+
+async function submitEnabled() {
+  await vi.waitFor(() =>
+    expect(screen.getByTestId('manual-relation-submit')).not.toBeDisabled(),
+  );
+}
+
 function renderDialog(
   props: Partial<React.ComponentProps<typeof ManualRelationDialog>> = {},
 ) {
@@ -55,12 +83,24 @@ function renderDialog(
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ManualRelationDialog open={true} onClose={vi.fn()} {...props} />
+      <ManualRelationDialog
+        open={true}
+        onClose={vi.fn()}
+        sourceRevisionRefs={[SOURCE]}
+        defaultSubjectIds={[SUBJECT]}
+        {...props}
+      />
     </QueryClientProvider>,
   );
 }
 
 describe('ManualRelationDialog', () => {
+  // The dialog reads the accepted settings revision before it can submit.
+  beforeEach(() => {
+    setInvokeOverride(() => Promise.resolve({ revision: 1 }));
+  });
+  afterEach(() => setInvokeOverride(null));
+
   it('1. renders when open=true', () => {
     renderDialog();
     expect(screen.getByTestId('manual-relation-dialog')).toBeInTheDocument();
@@ -79,14 +119,39 @@ describe('ManualRelationDialog', () => {
     expect(btn).toBeDisabled();
   });
 
-  it('4. submit button enabled when reason has non-whitespace text', () => {
+  it('4. submit button enabled when reason has non-whitespace text', async () => {
     renderDialog();
     const textarea = screen.getByTestId('manual-relation-reason');
     fireEvent.change(textarea, {
       target: { value: 'These sessions cover the same panel.' },
     });
-    const btn = screen.getByTestId('manual-relation-submit');
-    expect(btn).not.toBeDisabled();
+    acknowledgeMissingEvidence();
+    await submitEnabled();
+  });
+  it('4b. submit stays disabled without source revisions, subjects or every missing-evidence code', async () => {
+    const { unmount } = renderDialog({ sourceRevisionRefs: [] });
+    fireEvent.change(screen.getByTestId('manual-relation-reason'), {
+      target: { value: 'A reason.' },
+    });
+    acknowledgeMissingEvidence();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId('manual-relation-submit')).toBeDisabled();
+    unmount();
+    renderDialog({ defaultSubjectIds: [] });
+    fireEvent.change(screen.getByTestId('manual-relation-reason'), {
+      target: { value: 'A reason.' },
+    });
+    acknowledgeMissingEvidence();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId('manual-relation-submit')).toBeDisabled();
+    cleanup();
+    renderDialog();
+    fireEvent.change(screen.getByTestId('manual-relation-reason'), {
+      target: { value: 'A reason.' },
+    });
+    fireEvent.click(screen.getByTestId('missing-evidence-parity.unknown'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId('manual-relation-submit')).toBeDisabled();
   });
 
   it('5. submit disabled with fewer than 2 distinct cross-target IDs', () => {
@@ -110,7 +175,7 @@ describe('ManualRelationDialog', () => {
     expect(btn).toBeDisabled();
   });
 
-  it('6. submit enabled with ≥ 2 distinct cross-target IDs', () => {
+  it('6. submit enabled with ≥ 2 distinct cross-target IDs', async () => {
     renderDialog();
     const radios = screen.getAllByRole('radio');
     const newCrossRadio = radios.find(
@@ -124,8 +189,8 @@ describe('ManualRelationDialog', () => {
     const idsInput = screen.getByTestId('cross-target-ids-input');
     fireEvent.change(idsInput, { target: { value: 'target-1\ntarget-2' } });
 
-    const btn = screen.getByTestId('manual-relation-submit');
-    expect(btn).not.toBeDisabled();
+    acknowledgeMissingEvidence();
+    await submitEnabled();
   });
 
   it('7. missing-evidence checkbox toggles correctly', () => {
@@ -149,7 +214,8 @@ describe('ManualRelationDialog', () => {
       target: { value: 'Intentional cross-panel observation.' },
     });
 
-    // Submit via the submit button
+    acknowledgeMissingEvidence();
+    await submitEnabled();
     const submitBtn = screen.getByTestId('manual-relation-submit');
     fireEvent.click(submitBtn);
 

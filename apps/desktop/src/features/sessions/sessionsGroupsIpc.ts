@@ -4,11 +4,12 @@
 /**
  * Feature-local IPC adapter for the spec-062 sessions/groups/proposals surface.
  *
- * The seven panel-group and mosaic reads call the generated `commands.*`
- * bindings and return the generated types; `unwrap()` turns each `Result`
- * into the throw-on-error contract the hooks rely on. The proposal and
- * matching-settings commands are not registered yet, so they still go through
- * `invoke` with hand-written types until their bindings exist.
+ * The panel-group, mosaic and proposal commands call the generated
+ * `commands.*` bindings; `unwrap()` turns each `Result` into the
+ * throw-on-error contract the hooks rely on. Panel-group and mosaic reads return
+ * the generated types; the proposal commands return the hand-written
+ * `groupsTypes`. The matching-settings commands still go through `invoke` with
+ * hand-written types.
  *
  * Every public function is the seam: callers in the rest of this feature
  * import from here, never from `@/api/ipc` directly.
@@ -37,6 +38,7 @@ import type {
   Page,
   ManualRelationReview,
   RelationEvidence,
+  SourceRevisionRef,
 } from './groupsTypes';
 
 /** A page request as callers pass it: both fields optional. */
@@ -177,6 +179,14 @@ export async function mosaicObjectEvidenceList(args: {
 // ── Relation proposal queries ──────────────────────────────────────────────────
 
 /**
+ * The hand-written proposal types describe the generated wire types, so a
+ * generated result reads as the hand-written one without a copy.
+ */
+function wire<T>(value: unknown): T {
+  return value as T;
+}
+
+/**
  * `relation_proposal.list` — paginated ordered list of proposals, optionally
  * filtered by state, kind, target, or subject reference.
  */
@@ -184,9 +194,20 @@ export async function relationProposalList(args: {
   state?: ProposalState;
   kind?: ProposalKind;
   targetId?: string;
-  page?: { cursor?: string; limit?: number };
+  subjectRef?: { entityType: string; entityId: string };
+  page?: PageArgs;
 }): Promise<Page<RelationProposal>> {
-  return invoke('relation_proposal_list', { request: args });
+  return wire(
+    unwrap(
+      await commands.relationProposalList({
+        state: args.state ?? null,
+        kind: args.kind ?? null,
+        targetId: args.targetId ?? null,
+        subjectRef: args.subjectRef ?? null,
+        page: pageOf(args.page),
+      }),
+    ),
+  );
 }
 
 /**
@@ -195,7 +216,11 @@ export async function relationProposalList(args: {
 export async function relationProposalQuery(args: {
   proposalId: string;
 }): Promise<RelationProposal> {
-  return invoke('relation_proposal_query', { request: args });
+  return wire(
+    unwrap(
+      await commands.relationProposalQuery({ proposalId: args.proposalId }),
+    ),
+  );
 }
 
 // ── Relation proposal commands ─────────────────────────────────────────────────
@@ -207,12 +232,7 @@ export async function relationProposalQuery(args: {
  */
 export async function relationProposalManualCreate(args: {
   relationKind: Exclude<RelationProposal['kind'], 'manual_relation'>;
-  sourceRevisionRefs: Array<{
-    entityType: string;
-    entityId: string;
-    revisionId: string;
-    revisionNumber: number;
-  }>;
+  sourceRevisionRefs: SourceRevisionRef[];
   subjectRefs: Array<{ entityType: string; entityId: string }>;
   proposedMembershipRefs?: Array<{ entityType: string; entityId: string }>;
   proposedEdges?: MosaicEdge[];
@@ -227,12 +247,35 @@ export async function relationProposalManualCreate(args: {
   reviewReason: string;
   mutationContext: { commandId: string };
 }): Promise<{ proposal: RelationProposal; auditId: string }> {
-  return invoke('relation_proposal_manual_create', { request: args });
+  return wire(
+    unwrap(
+      await commands.relationProposalManualCreate({
+        relationKind: args.relationKind,
+        sourceRevisionRefs: args.sourceRevisionRefs,
+        subjectRefs: args.subjectRefs,
+        proposedMembershipRefs: args.proposedMembershipRefs ?? null,
+        proposedEdges: wire(args.proposedEdges ?? null),
+        proposedLineage: args.proposedLineage ?? null,
+        targetScope: wire(args.targetScope),
+        evidence: wire({
+          ...args.evidence,
+          footprintCoveragePercent:
+            args.evidence.footprintCoveragePercent ?? null,
+          centerSeparationPercent:
+            args.evidence.centerSeparationPercent ?? null,
+          residualSkyRotationDeg: args.evidence.residualSkyRotationDeg ?? null,
+        }),
+        expectedMatchingSettingsRevision: args.expectedMatchingSettingsRevision,
+        reviewReason: args.reviewReason,
+        mutationContext: args.mutationContext,
+      }),
+    ),
+  );
 }
 
 /**
  * `relation_proposal.accept` — accept a pending proposal. Supply the
- * current proposal revision and source-revision-set digest to guard against
+ * proposal's revision and `sourceRevisionSetDigest` as read, to guard against
  * concurrent changes.
  */
 export async function relationProposalAccept(args: {
@@ -253,7 +296,7 @@ export async function relationProposalAccept(args: {
   crossTargetAssociationId?: string;
   auditId: string;
 }> {
-  return invoke('relation_proposal_accept', { request: args });
+  return wire(unwrap(await commands.relationProposalAccept(args)));
 }
 
 /**
@@ -272,7 +315,7 @@ export async function relationProposalReject(args: {
   suppressionFingerprint: string;
   auditId: string;
 }> {
-  return invoke('relation_proposal_reject', { request: args });
+  return wire(unwrap(await commands.relationProposalReject(args)));
 }
 
 // ── Matching settings ──────────────────────────────────────────────────────────

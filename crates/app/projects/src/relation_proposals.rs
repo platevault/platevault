@@ -413,6 +413,16 @@ fn manual_dto(
     })
 }
 
+/// The digest a client sends as `expectedSourceRevisionSetDigest`, and that a
+/// proposal carries as `sourceRevisionSetDigest`: SHA-256 over the JSON array
+/// of `[entityType, revisionId]` pairs of its source revisions, sorted.
+#[must_use]
+pub fn source_revision_set_digest(sources: &[(String, String)]) -> String {
+    let mut sorted = sources.to_vec();
+    sorted.sort();
+    digest(&json!(sorted))
+}
+
 /// The `RelationProposal` of a stored proposal.
 pub(crate) async fn proposal_dto(
     conn: &mut SqliteConnection,
@@ -437,6 +447,7 @@ pub(crate) async fn proposal_dto(
         })
         .transpose()?;
     let count = |n: i64, f: &str| u64::try_from(n).map_err(|_| crate::group_queries::bad_value(f));
+    let source_set = repo::source_revision_ids(conn, v.row_id).await.map_err(storage)?;
     Ok(RelationProposal {
         proposal_id: id(v.public_id, "proposalId")?,
         proposal_revision: count(v.proposal_revision, "proposalRevision")?,
@@ -454,6 +465,8 @@ pub(crate) async fn proposal_dto(
         )?,
         basis_fingerprint: Digest::try_new(v.basis_digest)
             .map_err(|_| crate::group_queries::bad_value("basisFingerprint"))?,
+        source_revision_set_digest: Digest::try_new(source_revision_set_digest(&source_set))
+            .map_err(|_| crate::group_queries::bad_value("sourceRevisionSetDigest"))?,
         created_at: Rfc3339Timestamp::try_new(v.created_at)
             .map_err(|_| crate::group_queries::bad_value("createdAt"))?,
         created_by: id(
@@ -986,7 +999,7 @@ async fn resolve_scope(
                 .ok_or_else(|| invalid("targetScope.crossTargetAssociationId", "not_found"))?;
             Scope {
                 kind: "existing_cross_target",
-                target_rows: Vec::new(),
+                target_rows: repo::association_target_rows(conn, row).await?,
                 association_row: Some(row),
                 purpose: None,
             }
@@ -1009,12 +1022,26 @@ async fn resolve_scope(
     })
 }
 
-/// Whether a group (by target and association) belongs to the scope.
+/// Whether a group (by target and association) belongs to the scope. An
+/// existing association holds its own groups and every group of its targets.
 pub(crate) fn in_scope(scope: &Scope, target: Option<i64>, association: Option<i64>) -> bool {
     match scope.kind {
-        "existing_cross_target" => association == scope.association_row,
+        "existing_cross_target" => {
+            association == scope.association_row
+                || target.is_some_and(|t| scope.target_rows.contains(&t))
+        }
         _ => target.is_some_and(|t| scope.target_rows.contains(&t)),
     }
+}
+
+/// [`in_scope`] for a panel group that a panel relation changes: under an
+/// existing association only its own groups qualify, because a group's target
+/// columns are fixed when it is created.
+pub(crate) fn panel_in_scope(scope: &Scope, target: Option<i64>, association: Option<i64>) -> bool {
+    if scope.kind == "existing_cross_target" {
+        return association == scope.association_row;
+    }
+    in_scope(scope, target, association)
 }
 
 pub(crate) fn kind_is_panel(kind: ManualRelationKind) -> bool {
@@ -1045,6 +1072,14 @@ async fn create_body(
     cmd: &Cmd,
     request: &ManualRelationCreateRequest,
 ) -> Result<ManualRelationCreateResponse, Failure> {
+    // A split needs a per-successor mapping of the proposed members that the
+    // request cannot carry, so a split could never be accepted: refuse it here.
+    if matches!(
+        request.relation_kind,
+        ManualRelationKind::PanelSplit | ManualRelationKind::MosaicSplit
+    ) {
+        return Err(refuse(invalid("relationKind", "split_unsupported"), None));
+    }
     // The envelope was measured under the accepted settings revision.
     let Some((settings_row, settings_number)) = repo::settings_head(conn).await? else {
         return Err(refuse(
@@ -1101,6 +1136,10 @@ async fn create_body(
     };
     let basis_digest = digest(&json!({
         "kind": "manual_relation",
+        // A manual proposal is a deliberate review: its own ID keeps an earlier,
+        // rejected one with the same content from blocking a fresh review
+        // under UNIQUE(kind, basis_digest, evidence_digest, config revision).
+        "proposalId": proposal_public_id,
         "relationKind": request.relation_kind,
         "sources": sources,
         "subjects": request.subject_refs.iter().map(|s| (s.entity_type.as_str(), s.entity_id.as_str())).collect::<Vec<_>>(),

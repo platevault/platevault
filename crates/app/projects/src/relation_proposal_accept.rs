@@ -42,7 +42,7 @@ use contracts_core::ContractError;
 use persistence_topology::repositories::cross_target::{
     insert_cross_target_association, InsertCrossTargetAssociation,
 };
-use persistence_topology::repositories::mosaics::{self, InsertMosaicRevision};
+use persistence_topology::repositories::mosaics::{self, InsertMosaicRevision, RetireMosaic};
 use persistence_topology::repositories::panels::{self, AppendPanelRevision, RetirePanelGroup};
 use persistence_topology::repositories::proposals::{self, AcceptProposal};
 use persistence_topology::repositories::relation_proposal_commands::{
@@ -52,21 +52,13 @@ use serde_json::json;
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::group_queries::{blocking, id};
-use crate::matching_settings::{details, digest, safe, uuid_v7};
+use crate::matching_settings::{details, safe, uuid_v7};
 use crate::relation_proposals::{
-    audit_applied, emit, in_scope, not_pending, proposal_dto, refuse, run_command,
+    audit_applied, emit, in_scope, not_pending, panel_in_scope, proposal_dto, refuse, run_command,
     stale_proposal_revision, violation_error, Cmd, Failure, Scope, OP_ACCEPT,
 };
 
-/// The digest a client sends as `expectedSourceRevisionSetDigest`: SHA-256 over
-/// the JSON array of `[entityType, revisionId]` pairs of the proposal's source
-/// revisions, sorted.
-#[must_use]
-pub fn source_revision_set_digest(sources: &[(String, String)]) -> String {
-    let mut sorted = sources.to_vec();
-    sorted.sort();
-    digest(&json!(sorted))
-}
+pub use crate::relation_proposals::source_revision_set_digest;
 
 /// `relation_proposal.accept`, made by the trusted `actor`.
 ///
@@ -183,7 +175,7 @@ fn stale_error(
     })?))
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 async fn accept_body(
     conn: &mut SqliteConnection,
     cmd: &Cmd,
@@ -222,6 +214,17 @@ async fn accept_body(
         ));
     }
     let parts = repo::fetch_parts(conn, view.row_id).await?;
+    // The evidence the proposal used is gone when a referenced session was
+    // replaced by a reclassification after the proposal was made.
+    let referenced: Vec<i64> = parts
+        .session_inputs
+        .iter()
+        .map(|(s, _)| *s)
+        .chain(parts.panel_memberships.iter().map(|(_, s)| *s))
+        .collect();
+    if repo::sessions_superseded_since(conn, &referenced, view.created_sequence).await? {
+        return Err(refuse(stale_error(&view, &[])?, Some(view.row_id)));
+    }
     let scope = stored_scope(conn, &view, &parts).await?;
     let kind = view.manual.as_ref().map_or_else(|| view.kind.clone(), |m| m.relation_kind.clone());
     let config = repo::proposal_config_revision(conn, view.row_id).await?;
@@ -232,6 +235,9 @@ async fn accept_body(
         "panel_merge" => {
             apply_panel_merge(conn, cmd, &view, &parts, scope.as_ref(), config).await?
         }
+        "mosaic_merge" => {
+            apply_mosaic_merge(conn, cmd, &view, &parts, scope.as_ref(), config).await?
+        }
         "mosaic_create" | "mosaic_edge" => {
             apply_mosaic(conn, cmd, &view, &parts, scope.as_ref(), config, &kind).await?
         }
@@ -241,7 +247,7 @@ async fn accept_body(
     let r = &applied.results;
     let counts = RelationDecisionCounts {
         accepted_revision_count: (r.panel_revisions.len() + r.mosaic_revisions.len()) as u64,
-        retired_group_count: r.retired_panel_groups.len() as u64,
+        retired_group_count: (r.retired_panel_groups.len() + r.retired_mosaics.len()) as u64,
         session_supersession_count: 0,
         panel_lineage_count: r.panel_lineage.len() as u64,
         mosaic_lineage_count: r.mosaic_lineage.len() as u64,
@@ -349,7 +355,9 @@ async fn output_evidence(
 async fn membership_violations(
     conn: &mut SqliteConnection,
     sessions: &[i64],
+    added: &[i64],
     allowed_groups: &[i64],
+    scope: Option<&Scope>,
 ) -> Result<Vec<&'static str>, Failure> {
     let mut found = Vec::new();
     for s in sessions {
@@ -357,6 +365,21 @@ async fn membership_violations(
             found.push("session_in_other_group");
             break;
         }
+    }
+    // Every member's target belongs to the declared scope.
+    if let Some(scope) = scope {
+        for s in sessions {
+            let target = repo::session_target_row(conn, *s).await?;
+            if !target.is_some_and(|t| scope.target_rows.contains(&t)) {
+                found.push("member_outside_scope");
+                break;
+            }
+        }
+    }
+    // A revision never holds both sides of a supersession, nor a session a
+    // reclassification already replaced.
+    if repo::supersession_conflict(conn, sessions, added).await? {
+        found.push("supersession_conflict");
     }
     Ok(found)
 }
@@ -393,7 +416,7 @@ async fn apply_panel_revision(
     }
     let current = repo::panel_revision_session_rows(conn, source.revision_row_id).await?;
     let mut codes: Vec<&'static str> = Vec::new();
-    if scope.is_some_and(|s| !in_scope(s, source.target_row_id, source.association_row_id)) {
+    if scope.is_some_and(|s| !panel_in_scope(s, source.target_row_id, source.association_row_id)) {
         codes.push("source_outside_scope");
     }
     if scope.is_some_and(|s| s.kind == "new_reviewed_cross_target") {
@@ -413,7 +436,10 @@ async fn apply_panel_revision(
     if seen.len() != final_members.len() {
         codes.push("duplicate_member");
     }
-    codes.extend(membership_violations(conn, &final_members, &[source.group_row_id]).await?);
+    let added: Vec<i64> = final_members.iter().filter(|s| !current.contains(s)).copied().collect();
+    codes.extend(
+        membership_violations(conn, &final_members, &added, &[source.group_row_id], scope).await?,
+    );
     if !codes.is_empty() {
         codes.sort_unstable();
         codes.dedup();
@@ -509,7 +535,7 @@ async fn apply_panel_merge(
         return Err(violation(view, &["successor_retired"])?);
     }
     if scope.is_some_and(|s| {
-        !in_scope(s, successor.target_row_id, successor.association_row_id)
+        !panel_in_scope(s, successor.target_row_id, successor.association_row_id)
             || s.kind == "new_reviewed_cross_target"
     }) {
         return Err(violation(view, &["successor_outside_scope"])?);
@@ -538,7 +564,8 @@ async fn apply_panel_merge(
     }
     let mut allowed = source_groups.clone();
     allowed.push(*successor_row);
-    codes.extend(membership_violations(conn, &proposed, &allowed).await?);
+    let added: Vec<i64> = proposed.iter().filter(|s| !required.contains(s)).copied().collect();
+    codes.extend(membership_violations(conn, &proposed, &added, &allowed, scope).await?);
     if !codes.is_empty() {
         codes.sort_unstable();
         codes.dedup();
@@ -797,6 +824,204 @@ async fn apply_mosaic(
     applied.results.mosaic_revisions.push(new_row);
     let previous = existing.first().map_or_else(String::new, |m| m.revision_public_id.clone());
     applied.head_changes.push(("mosaic", mosaic_public, previous, new_public_id));
+    Ok(applied)
+}
+
+/// `mosaic_merge`: the successor mosaic gets one revision holding every
+/// panel and edge of the merged mosaics, and each predecessor retires.
+///
+/// The successor is the one existing mosaic every lineage edge names; it may be
+/// one of the source mosaics. The proposed memberships are the successor's
+/// complete panel set and the proposed edges join the mosaics.
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+async fn apply_mosaic_merge(
+    conn: &mut SqliteConnection,
+    cmd: &Cmd,
+    view: &ProposalView,
+    parts: &ProposalParts,
+    scope: Option<&Scope>,
+    config: i64,
+) -> Result<Applied, Failure> {
+    let mut sources = Vec::new();
+    for (row, role) in &parts.mosaic_revision_inputs {
+        if *role == "source" {
+            sources.push(
+                repo::mosaic_revision_ref_by_row(conn, *row)
+                    .await?
+                    .ok_or_else(|| ContractError::internal("source revision vanished"))?,
+            );
+        }
+    }
+    let mut successors: Vec<i64> = parts.mosaic_lineage.iter().map(|(_, s, _)| *s).collect();
+    successors.sort_unstable();
+    successors.dedup();
+    let [successor_row] = successors.as_slice() else {
+        return Err(violation(view, &["one_successor_required"])?);
+    };
+    let mut preds: Vec<i64> = parts.mosaic_lineage.iter().map(|(p, _, _)| *p).collect();
+    preds.sort_unstable();
+    let mut expected: Vec<i64> =
+        sources.iter().map(|s| s.mosaic_row_id).filter(|m| m != successor_row).collect();
+    expected.sort_unstable();
+    if preds.is_empty() || preds != expected {
+        return Err(violation(view, &["lineage_sources_mismatch"])?);
+    }
+    let successor = repo::mosaic_head_ref_by_row(conn, *successor_row)
+        .await?
+        .ok_or_else(|| ContractError::internal("successor vanished"))?;
+    let mut codes: Vec<&'static str> = Vec::new();
+    if successor.mosaic_status != "active" {
+        codes.push("successor_retired");
+    }
+    if scope.is_some_and(|s| {
+        s.kind == "new_reviewed_cross_target"
+            || !in_scope(s, successor.target_row_id, successor.association_row_id)
+    }) {
+        codes.push("successor_outside_scope");
+    }
+    if !codes.is_empty() {
+        return Err(violation(view, &codes)?);
+    }
+    for pred in &preds {
+        if mosaics::mosaic_lineage_cycle_exists(conn, *pred, *successor_row).await? {
+            return Err(refuse(
+                blocking(ErrorCode::RelationProposalLineageCycle, "lineage would contain a cycle"),
+                Some(view.row_id),
+            ));
+        }
+    }
+
+    // The panel set: complete, current, and held by no other mosaic.
+    let mut pred_heads = Vec::new();
+    for pred in &preds {
+        pred_heads.push(
+            repo::mosaic_head_ref_by_row(conn, *pred)
+                .await?
+                .ok_or_else(|| ContractError::internal("predecessor vanished"))?,
+        );
+    }
+    let mut required_groups: Vec<i64> = Vec::new();
+    let mut edge_rows: Vec<i64> = Vec::new();
+    for head in pred_heads.iter().chain(std::iter::once(&successor)) {
+        for (_, group) in repo::mosaic_revision_pins(conn, head.revision_row_id).await? {
+            required_groups.push(group);
+        }
+        for edge in repo::mosaic_revision_edge_rows(conn, head.revision_row_id).await? {
+            if !edge_rows.contains(&edge) {
+                edge_rows.push(edge);
+            }
+        }
+    }
+    for edge in &parts.edges {
+        if !edge_rows.contains(edge) {
+            edge_rows.push(*edge);
+        }
+    }
+    let mut pins: Vec<(i64, i64)> = Vec::new();
+    for (_, revision) in &parts.mosaic_memberships {
+        let panel = repo::panel_revision_ref_by_row(conn, *revision)
+            .await?
+            .ok_or_else(|| ContractError::internal("member revision vanished"))?;
+        if !panel.is_head || panel.group_status != "active" {
+            codes.push("member_not_head");
+        }
+        if pins.iter().any(|(_, g)| *g == panel.group_row_id) {
+            codes.push("duplicate_member");
+        }
+        pins.push((panel.revision_row_id, panel.group_row_id));
+    }
+    let groups: Vec<i64> = pins.iter().map(|(_, g)| *g).collect();
+    if required_groups.iter().any(|g| !groups.contains(g)) {
+        codes.push("member_dropped");
+    }
+    let mut allowed: Vec<i64> = preds.clone();
+    allowed.push(*successor_row);
+    for m in repo::active_mosaics_with_panel_groups(conn, &groups).await? {
+        if !allowed.contains(&m.mosaic_row_id) {
+            codes.push("panel_in_other_mosaic");
+        }
+    }
+    // The merged edges connect every panel into one component.
+    let mut component: Vec<usize> = (0..groups.len()).collect();
+    for edge in &edge_rows {
+        let (left, right) = repo::edge_endpoints(conn, *edge).await?;
+        let mut ends = Vec::new();
+        for revision in [left, right] {
+            let panel = repo::panel_revision_ref_by_row(conn, revision).await?;
+            ends.push(panel.and_then(|p| groups.iter().position(|g| *g == p.group_row_id)));
+        }
+        if let [Some(a), Some(b)] = ends[..] {
+            let (from, to) = (component[a], component[b]);
+            for c in &mut component {
+                if *c == from {
+                    *c = to;
+                }
+            }
+        }
+    }
+    if component.iter().any(|c| *c != component[0]) {
+        codes.push("edges_not_connected");
+    }
+    if !codes.is_empty() {
+        codes.sort_unstable();
+        codes.dedup();
+        return Err(violation(view, &codes)?);
+    }
+
+    let evidence_row = output_evidence(conn, cmd, view).await?;
+    let new_public_id = uuid_v7();
+    let panel_pins: Vec<(i64, i64, i64)> =
+        (0_i64..).zip(&pins).map(|(o, (rev, group))| (*rev, *group, o)).collect();
+    let edge_pins: Vec<(i64, i64)> = edge_rows.iter().copied().zip(0_i64..).collect();
+    let (_, new_row) = mosaics::upsert_mosaic_revision(
+        conn,
+        &InsertMosaicRevision {
+            mosaic_public_id: &successor.mosaic_public_id,
+            revision_public_id: &new_public_id,
+            canonical_target_row_id: successor.target_row_id,
+            cross_target_association_row_id: successor.association_row_id,
+            proposal_row_id: view.row_id,
+            evidence_row_id: evidence_row,
+            config_revision_row_id: config,
+            actor_row_id: cmd.actor_row,
+            reason_code: "accepted",
+            panels: &panel_pins,
+            edge_evidence_row_ids: &edge_pins,
+            created_sequence: cmd.sequence,
+            created_at: &cmd.at,
+        },
+        Some(successor.mosaic_row_id),
+        Some(successor.head_generation),
+        Some(successor.revision_number),
+        Some(successor.revision_row_id),
+    )
+    .await?;
+    let mut applied = Applied::default();
+    applied.results.mosaic_revisions.push(new_row);
+    applied.head_changes.push((
+        "mosaic",
+        successor.mosaic_public_id.clone(),
+        successor.revision_public_id.clone(),
+        new_public_id,
+    ));
+    for (ordinal, pred) in (0_i64..).zip(&pred_heads) {
+        mosaics::retire_mosaic(
+            conn,
+            &RetireMosaic {
+                mosaic_row_id: pred.mosaic_row_id,
+                successor_mosaic_row_id: successor.mosaic_row_id,
+                lineage_kind: "merge",
+                proposal_row_id: view.row_id,
+                lineage_ordinal: ordinal,
+                created_sequence: cmd.sequence,
+                created_at: &cmd.at,
+                expected_head_generation: pred.head_generation,
+            },
+        )
+        .await?;
+        applied.results.retired_mosaics.push(pred.mosaic_row_id);
+        applied.results.mosaic_lineage.push((pred.mosaic_row_id, successor.mosaic_row_id));
+    }
     Ok(applied)
 }
 

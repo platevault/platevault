@@ -10466,6 +10466,12 @@ export type RelationProposal_Deserialize = {
 	evidence: RelationEvidence_Deserialize,
 	matchingSettingsRevision: number,
 	basisFingerprint: Digest,
+	/**
+	 *  The digest `relation_proposal.accept` expects as
+	 *  `expectedSourceRevisionSetDigest`: SHA-256 of the sorted
+	 *  `[entityType, revisionId]` pairs of the proposal's source revisions.
+	 */
+	sourceRevisionSetDigest: Digest,
 	createdAt: Rfc3339Timestamp,
 	createdBy: CanonicalId,
 	manualRelation: ManualRelationReview | null,
@@ -10486,6 +10492,12 @@ export type RelationProposal_Serialize = {
 	evidence: RelationEvidence_Serialize,
 	matchingSettingsRevision: number,
 	basisFingerprint: Digest,
+	/**
+	 *  The digest `relation_proposal.accept` expects as
+	 *  `expectedSourceRevisionSetDigest`: SHA-256 of the sorted
+	 *  `[entityType, revisionId]` pairs of the proposal's source revisions.
+	 */
+	sourceRevisionSetDigest: Digest,
 	createdAt: Rfc3339Timestamp,
 	createdBy: CanonicalId,
 	manualRelation?: ManualRelationReview | null,

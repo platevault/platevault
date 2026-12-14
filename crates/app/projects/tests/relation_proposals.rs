@@ -784,13 +784,13 @@ async fn accept_panel_merge_retires_the_predecessors_into_the_successor() {
 }
 
 #[tokio::test]
-async fn accept_refuses_a_kind_it_cannot_apply() {
+async fn manual_create_refuses_the_split_kinds_that_could_never_be_accepted() {
     let db = db_with_settings().await;
     let target = new_target(&db).await;
     let a = panel_in(&db, &target).await;
     let b = panel_in(&db, &target).await;
     let c = panel_in(&db, &target).await;
-    let split = request(
+    let panel_split = request(
         "panel_split",
         same_target(&a),
         json!({
@@ -803,10 +803,24 @@ async fn accept_refuses_a_kind_it_cannot_apply() {
             ],
         }),
     );
-    let proposal = create(&db, &split).await.proposal;
-    let err = accept(&db, &proposal).await.unwrap_err();
-    assert_eq!(err.code, ErrorCode::RelationProposalInvalidMembership);
-    assert_eq!(err.details.0["violations"][0]["code"], "relation_kind_unsupported");
+    let mosaic_split = request(
+        "mosaic_split",
+        same_target(&a),
+        json!({
+            "sourceRevisionRefs": [{ "entityType": "mosaic", "entityId": uid7(),
+                "revisionId": uid7(), "revisionNumber": 1 }],
+            "subjectRefs": [group_ref(&a)],
+            "proposedMembershipRefs": [group_ref(&a)],
+            "proposedEdges": [edge(&uid7(), &uid7())],
+            "proposedLineage": [{ "predecessorGroupId": uid7(), "successorGroupId": uid7() }],
+        }),
+    );
+    for req in [panel_split, mosaic_split] {
+        let err = relation_proposal_manual_create(db.pool(), &actor(), &req).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationRequestInvalid);
+        assert_eq!(err.details.0["fields"][0]["field"], "relationKind");
+    }
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM relation_proposal").await, 0);
 }
 
 // ── mosaics ─────────────────────────────────────────────────────────────────
@@ -1024,6 +1038,438 @@ async fn a_refused_acceptance_creates_no_association() {
     assert_eq!(err.details.0["violations"][0]["code"], "edges_not_connected");
     assert_eq!(count(&db, "SELECT COUNT(*) FROM cross_target_association").await, 0);
     assert_eq!(count(&db, "SELECT COUNT(*) FROM mosaic").await, 0);
+}
+
+// ── review round 1 ───────────────────────────────────────────────────────────
+
+fn violation_codes(err: &contracts_core::ContractError) -> Vec<String> {
+    err.details.0["violations"]
+        .as_array()
+        .map(|v| v.iter().map(|x| x["code"].as_str().unwrap_or_default().to_owned()).collect())
+        .unwrap_or_default()
+}
+
+fn mosaic_ref(mosaic: &str, revision: &str, number: u64) -> Value {
+    json!({ "entityType": "mosaic", "entityId": mosaic,
+            "revisionId": revision, "revisionNumber": number })
+}
+
+async fn mosaic_head(db: &Database, mosaic: &str) -> (String, u64) {
+    let head =
+        mosaic_query(db.pool(), &MosaicQueryRequest { mosaic_id: cid(mosaic), revision_id: None })
+            .await
+            .unwrap()
+            .accepted_head;
+    (head.revision_id.as_str().to_owned(), head.revision_number)
+}
+
+/// A panel pair joined into one accepted mosaic; returns the mosaic ID.
+async fn mosaic_of(db: &Database, target: &(i64, String), a: &Panel, b: &Panel) -> String {
+    let (ra, rb) = (revision_public(db, &a.group_id).await, revision_public(db, &b.group_id).await);
+    let proposal = create(
+        db,
+        &mosaic_request(
+            "mosaic_create",
+            json!({ "kind": "same_target",
+            "canonicalTargetId": target.1 }),
+            &[a, b],
+            vec![edge(&ra, &rb)],
+        ),
+    )
+    .await
+    .proposal;
+    accept(db, &proposal).await.unwrap();
+    sqlx::query_scalar(
+        "SELECT m.public_id FROM mosaic m JOIN mosaic_revision_panel p ON p.mosaic_revision_row_id = m.head_revision_row_id JOIN panel_group g ON g.row_id = p.panel_group_row_id WHERE g.public_id = ?",
+    )
+    .bind(&a.group_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_proposal_carries_the_digest_accept_expects() {
+    let db = db_with_settings().await;
+    let target = new_target(&db).await;
+    let panel = panel_in(&db, &target).await;
+    let (_, free) = free_session(&db, target.0).await;
+    let proposal = create(&db, &panel_add(&panel, &free)).await.proposal;
+    let expected =
+        source_revision_set_digest(&[("panel_group".to_owned(), panel.revision_id.clone())]);
+    assert_eq!(proposal.source_revision_set_digest.as_str(), expected);
+    let req = ProposalAcceptRequest {
+        proposal_id: proposal.proposal_id.clone(),
+        expected_proposal_revision: proposal.proposal_revision,
+        expected_source_revision_set_digest: proposal.source_revision_set_digest.clone(),
+        mutation_context: mutation(),
+    };
+    relation_proposal_accept(db.pool(), &actor(), &req).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_existing_cross_target_scope_holds_only_its_own_targets() {
+    let db = db_with_settings().await;
+    let (t1, t2, t3) = (new_target(&db).await, new_target(&db).await, new_target(&db).await);
+    let (a, b) = (panel_in(&db, &t1).await, panel_in(&db, &t2).await);
+    let (ra, rb) =
+        (revision_public(&db, &a.group_id).await, revision_public(&db, &b.group_id).await);
+    let new_scope = json!({ "kind": "new_reviewed_cross_target",
+        "canonicalTargetIds": [t1.1, t2.1], "purpose": "Pair" });
+    let association = accept(
+        &db,
+        &create(&db, &mosaic_request("mosaic_create", new_scope, &[&a, &b], vec![edge(&ra, &rb)]))
+            .await
+            .proposal,
+    )
+    .await
+    .unwrap()
+    .cross_target_association_id
+    .unwrap();
+    let scope = json!({ "kind": "existing_cross_target",
+        "crossTargetAssociationId": association.as_str() });
+
+    let (c, d, outside) =
+        (panel_in(&db, &t1).await, panel_in(&db, &t2).await, panel_in(&db, &t3).await);
+    let (rc, rd, ro) = (
+        revision_public(&db, &c.group_id).await,
+        revision_public(&db, &d.group_id).await,
+        revision_public(&db, &outside.group_id).await,
+    );
+    // A subject session of another target is outside the association.
+    let mut foreign_subject =
+        mosaic_request("mosaic_create", scope.clone(), &[&c, &d], vec![edge(&rc, &rd)]);
+    foreign_subject.subject_refs = BoundedList::try_new(vec![EntityRef {
+        entity_type: SafeText::try_new("session").unwrap(),
+        entity_id: cid(&outside.session_id),
+    }])
+    .unwrap();
+    let err =
+        relation_proposal_manual_create(db.pool(), &actor(), &foreign_subject).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::RelationProposalInvalidMembership);
+    assert!(violation_codes(&err).contains(&"subject_outside_scope".to_owned()));
+
+    // So is a source panel group of another target.
+    let foreign_source =
+        mosaic_request("mosaic_create", scope.clone(), &[&c, &outside], vec![edge(&rc, &ro)]);
+    let err =
+        relation_proposal_manual_create(db.pool(), &actor(), &foreign_source).await.unwrap_err();
+    assert!(violation_codes(&err).contains(&"source_outside_scope".to_owned()));
+
+    // Its own targets' panels are inside.
+    let inside = mosaic_request("mosaic_create", scope, &[&c, &d], vec![edge(&rc, &rd)]);
+    create(&db, &inside).await;
+}
+
+#[tokio::test]
+async fn manual_lineage_must_stay_inside_the_declared_scope() {
+    let db = db_with_settings().await;
+    let (t1, t2) = (new_target(&db).await, new_target(&db).await);
+    let (a, b) = (panel_in(&db, &t1).await, panel_in(&db, &t1).await);
+    let outside = panel_in(&db, &t2).await;
+    let req = request(
+        "panel_merge",
+        same_target(&a),
+        json!({
+            "sourceRevisionRefs": [panel_ref(&a), panel_ref(&b)],
+            "subjectRefs": [session_ref(&a.session_id)],
+            "proposedMembershipRefs": [session_ref(&a.session_id), session_ref(&b.session_id)],
+            "proposedLineage": [
+                { "predecessorGroupId": a.group_id, "successorGroupId": outside.group_id },
+                { "predecessorGroupId": b.group_id, "successorGroupId": outside.group_id },
+            ],
+        }),
+    );
+    let err = relation_proposal_manual_create(db.pool(), &actor(), &req).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::RelationProposalInvalidMembership);
+    assert_eq!(violation_codes(&err), vec!["lineage_outside_scope".to_owned()]);
+}
+
+#[tokio::test]
+async fn accept_mosaic_merge_joins_two_mosaics_through_a_bridge_edge() {
+    let db = db_with_settings().await;
+    let target = new_target(&db).await;
+    let (a, b, c, d) = (
+        panel_in(&db, &target).await,
+        panel_in(&db, &target).await,
+        panel_in(&db, &target).await,
+        panel_in(&db, &target).await,
+    );
+    let m1 = mosaic_of(&db, &target, &a, &b).await;
+    let m2 = mosaic_of(&db, &target, &c, &d).await;
+    let ((rev1, n1), (rev2, n2)) = (mosaic_head(&db, &m1).await, mosaic_head(&db, &m2).await);
+    let (rb, rc) =
+        (revision_public(&db, &b.group_id).await, revision_public(&db, &c.group_id).await);
+    let merge = |members: Vec<Value>, edges: Vec<Value>| {
+        request(
+            "mosaic_merge",
+            same_target(&a),
+            json!({
+                "sourceRevisionRefs": [mosaic_ref(&m1, &rev1, n1), mosaic_ref(&m2, &rev2, n2)],
+                "subjectRefs": [group_ref(&a)],
+                "proposedMembershipRefs": members,
+                "proposedEdges": edges,
+                "proposedLineage": [{ "predecessorGroupId": m2, "successorGroupId": m1 }],
+            }),
+        )
+    };
+    let all: Vec<Value> = [&a, &b, &c, &d].iter().map(|p| group_ref(p)).collect();
+
+    // The bridge is a stored edge between the mosaics' panels: with one that
+    // joins nothing new the merged panels stay disconnected.
+    let ra = revision_public(&db, &a.group_id).await;
+    let disconnected = create(&db, &merge(all.clone(), vec![edge(&ra, &rb)])).await.proposal;
+    let err = accept(&db, &disconnected).await.unwrap_err();
+    assert_eq!(violation_codes(&err), vec!["edges_not_connected".to_owned()]);
+    // A merge that drops a panel is refused too.
+    let dropped = create(&db, &merge(all[..3].to_vec(), vec![edge(&rb, &rc)])).await.proposal;
+    let err = accept(&db, &dropped).await.unwrap_err();
+    assert_eq!(violation_codes(&err), vec!["member_dropped".to_owned()]);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM relation_decision_snapshot").await, 2);
+
+    let proposal = create(&db, &merge(all, vec![edge(&rb, &rc)])).await.proposal;
+    let accepted = accept(&db, &proposal).await.unwrap();
+    let counts = &accepted.result_counts;
+    assert_eq!(
+        (counts.accepted_revision_count, counts.retired_group_count, counts.mosaic_lineage_count),
+        (1, 1, 1)
+    );
+    let head =
+        mosaic_query(db.pool(), &MosaicQueryRequest { mosaic_id: cid(&m1), revision_id: None })
+            .await
+            .unwrap()
+            .accepted_head;
+    assert_eq!((head.revision_number, head.panel_count, head.edge_count), (2, 4, 3));
+    let status: String = sqlx::query_scalar("SELECT status FROM mosaic WHERE public_id = ?")
+        .bind(&m2)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "retired");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM mosaic_lineage WHERE kind = 'merge'").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM relation_decision_retired_mosaic").await, 1);
+}
+
+async fn supersede(db: &Database, predecessor: i64, replacement: i64) {
+    let pool = db.pool();
+    let seq = support::insert_sequence(pool).await;
+    let actor_row = support::insert_actor(pool, &uid7()).await;
+    let cfg = config_row(db).await;
+    let cmd = support::insert_command(pool, &uid7(), actor_row).await;
+    let (plan, _) = support::insert_applied_reclassification_plan_revision(
+        pool,
+        predecessor,
+        actor_row,
+        cfg,
+        cmd,
+        seq,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO session_supersession (predecessor_session_row_id, replacement_session_row_id,
+             kind, applied_plan_revision_row_id, ordinal, created_sequence, created_at)
+         VALUES (?, ?, 'light', ?, 0, ?, ?)",
+    )
+    .bind(predecessor)
+    .bind(replacement)
+    .bind(plan)
+    .bind(seq)
+    .bind(TS)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn accept_refuses_a_session_and_its_replacement_in_one_revision() {
+    let db = db_with_settings().await;
+    let target = new_target(&db).await;
+    let panel = panel_in(&db, &target).await;
+    let ((old_row, old), (new_row, new)) =
+        (free_session(&db, target.0).await, free_session(&db, target.0).await);
+    supersede(&db, old_row, new_row).await;
+    // Adding the replaced session is refused; so is holding both sides.
+    let adds_replaced = create(&db, &panel_add(&panel, &old)).await.proposal;
+    let err = accept(&db, &adds_replaced).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::RelationProposalInvalidMembership);
+    assert_eq!(violation_codes(&err), vec!["supersession_conflict".to_owned()]);
+    let both = request(
+        "panel_add",
+        same_target(&panel),
+        json!({
+            "sourceRevisionRefs": [panel_ref(&panel)],
+            "subjectRefs": [session_ref(&new)],
+            "proposedMembershipRefs": [session_ref(&new), session_ref(&old)],
+        }),
+    );
+    let err = accept(&db, &create(&db, &both).await.proposal).await.unwrap_err();
+    assert_eq!(violation_codes(&err), vec!["supersession_conflict".to_owned()]);
+    // The replacement alone is fine.
+    accept(&db, &create(&db, &panel_add(&panel, &new)).await.proposal).await.unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM panel_group_revision").await, 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM relation_decision_snapshot").await, 1);
+}
+
+#[tokio::test]
+async fn accept_is_stale_when_a_session_was_replaced_after_the_proposal() {
+    let db = db_with_settings().await;
+    let target = new_target(&db).await;
+    let panel = panel_in(&db, &target).await;
+    let ((free_row, free), (other_row, _)) =
+        (free_session(&db, target.0).await, free_session(&db, target.0).await);
+    let proposal = create(&db, &panel_add(&panel, &free)).await.proposal;
+    supersede(&db, free_row, other_row).await;
+    let err = accept(&db, &proposal).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::RelationProposalStale);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM panel_group_revision").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM relation_decision_snapshot").await, 0);
+    let still = relation_proposal_query(
+        db.pool(),
+        &ProposalQueryRequest { proposal_id: proposal.proposal_id.clone() },
+    )
+    .await
+    .unwrap();
+    assert_eq!(still.state, RelationProposalState::Pending);
+}
+
+#[tokio::test]
+async fn a_rejected_manual_proposal_does_not_block_a_fresh_equivalent_review() {
+    let db = db_with_settings().await;
+    let target = new_target(&db).await;
+    let panel = panel_in(&db, &target).await;
+    let (_, free) = free_session(&db, target.0).await;
+    let first = create(&db, &panel_add(&panel, &free)).await.proposal;
+    relation_proposal_reject(db.pool(), &actor(), &reject_request(&first, "Not yet"))
+        .await
+        .unwrap();
+    let again = create(&db, &panel_add(&panel, &free)).await.proposal;
+    assert_eq!(again.state, RelationProposalState::Pending);
+    assert_ne!(again.proposal_id, first.proposal_id);
+    accept(&db, &again).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_list_page_hides_a_successor_that_did_not_exist_at_its_watermark() {
+    let db = db_with_settings().await;
+    let target = new_target(&db).await;
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        let panel = panel_in(&db, &target).await;
+        let (_, free) = free_session(&db, target.0).await;
+        made.push(create(&db, &panel_add(&panel, &free)).await.proposal);
+    }
+    let first = relation_proposal_list(db.pool(), &list_all(page(1, None))).await.unwrap();
+    let cursor = first.next_cursor.clone().expect("a second page");
+    let second_id = {
+        let page2 = relation_proposal_list(db.pool(), &list_all(page(1, Some(cursor.clone()))))
+            .await
+            .unwrap();
+        page2.items[0].proposal_id.clone()
+    };
+    // Supersede that proposal by the one on the first page, after the watermark.
+    let pool = db.pool();
+    let seq = support::insert_sequence(pool).await;
+    let actor_row: i64 = sqlx::query_scalar("SELECT row_id FROM spec062_actor LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let replacement: i64 =
+        sqlx::query_scalar("SELECT row_id FROM relation_proposal WHERE public_id = ?")
+            .bind(first.items[0].proposal_id.as_str())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let row: i64 = sqlx::query_scalar("SELECT row_id FROM relation_proposal WHERE public_id = ?")
+        .bind(second_id.as_str())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE relation_proposal SET state = 'superseded', proposal_revision = 2,
+             superseded_by_proposal_row_id = ?, actor_row_id = ?, reason_code = 'corrected',
+             decided_sequence = ?, decided_at = ? WHERE row_id = ?",
+    )
+    .bind(replacement)
+    .bind(actor_row)
+    .bind(seq)
+    .bind(TS)
+    .bind(row)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE relation_proposal_visibility_history SET hidden_sequence = ?
+         WHERE proposal_row_id = ? AND hidden_sequence IS NULL",
+    )
+    .bind(seq)
+    .bind(row)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO relation_proposal_visibility_history
+             (proposal_row_id, proposal_revision, state, visible_sequence)
+         VALUES (?, 2, 'superseded', ?)",
+    )
+    .bind(row)
+    .bind(seq)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let second = relation_proposal_list(db.pool(), &list_all(page(1, Some(cursor)))).await.unwrap();
+    let shown = &second.items[0];
+    assert_eq!(shown.proposal_id, second_id);
+    assert_eq!(shown.state, RelationProposalState::Pending, "as of the watermark");
+    assert_eq!(shown.proposal_revision, 1);
+    assert!(shown.superseded_by_proposal_id.is_none(), "the successor did not exist yet");
+    let now = relation_proposal_query(db.pool(), &ProposalQueryRequest { proposal_id: second_id })
+        .await
+        .unwrap();
+    assert_eq!(now.state, RelationProposalState::Superseded);
+    assert_eq!(now.superseded_by_proposal_id.as_ref(), Some(&first.items[0].proposal_id));
+}
+
+#[tokio::test]
+async fn the_subject_filter_and_count_use_the_subject_role_only() {
+    let db = db_with_settings().await;
+    let target = new_target(&db).await;
+    let panel = panel_in(&db, &target).await;
+    let ((_, member), (_, subject)) =
+        (free_session(&db, target.0).await, free_session(&db, target.0).await);
+    let req = request(
+        "panel_add",
+        same_target(&panel),
+        json!({
+            "sourceRevisionRefs": [panel_ref(&panel)],
+            "subjectRefs": [session_ref(&subject)],
+            "proposedMembershipRefs": [session_ref(&member)],
+        }),
+    );
+    let created = create(&db, &req).await.proposal;
+    assert_eq!(created.subject_count, 1);
+    let by = |id: &str| {
+        let mut list = list_all(page(10, None));
+        list.subject_ref = Some(EntityRef {
+            entity_type: SafeText::try_new("session").unwrap(),
+            entity_id: cid(id),
+        });
+        list
+    };
+    assert_eq!(relation_proposal_list(db.pool(), &by(&subject)).await.unwrap().items.len(), 1);
+    assert!(relation_proposal_list(db.pool(), &by(&member)).await.unwrap().items.is_empty());
+    let by_group = {
+        let mut list = list_all(page(10, None));
+        list.subject_ref = Some(EntityRef {
+            entity_type: SafeText::try_new("panel_group").unwrap(),
+            entity_id: cid(&panel.group_id),
+        });
+        list
+    };
+    assert!(
+        relation_proposal_list(db.pool(), &by_group).await.unwrap().items.is_empty(),
+        "a source panel group is not a subject"
+    );
 }
 
 // ── reject ──────────────────────────────────────────────────────────────────

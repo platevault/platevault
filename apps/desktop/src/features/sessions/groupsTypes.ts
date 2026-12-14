@@ -234,6 +234,14 @@ export interface ManualRelationReview {
   missingEvidenceCodes: string[];
 }
 
+/** A source revision as `sourceRevisionRefs` carries it. */
+export interface SourceRevisionRef {
+  entityType: string;
+  entityId: string;
+  revisionId: string;
+  revisionNumber: number;
+}
+
 export interface RelationProposal {
   proposalId: string;
   proposalRevision: number;
@@ -247,6 +255,8 @@ export interface RelationProposal {
   evidence: RelationEvidence;
   matchingSettingsRevision: number;
   basisFingerprint: string;
+  /** The digest `relation_proposal.accept` expects for this proposal's sources. */
+  sourceRevisionSetDigest: string;
   createdAt: string;
   createdBy: string;
   manualRelation?: ManualRelationReview;
