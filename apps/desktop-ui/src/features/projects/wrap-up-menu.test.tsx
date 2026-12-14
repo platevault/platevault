@@ -7,7 +7,7 @@
  */
 import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { ArchiveReview, CleanUpReview, NativePathWire, ProjectInputs_Serialize, ProjectSummary, TrashReview, WrapUpStatus } from "@/api/ipc"
@@ -185,7 +185,9 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(focused).toHaveAttribute("role", "menuitem")
     release(INPUTS)
     await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await act(async () => {
+      await held
+    })
     expect(menu.isConnected).toBe(true)
     expect(screen.getByRole("menu")).toBe(menu)
     expect(document.activeElement).toBe(focused)
@@ -249,10 +251,11 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     const dialog = await openItem(user)
     expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "0" }))).toBeInTheDocument()
+    const reads = sent("project_wrap_up_status").length
     await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
     expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: [] })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await waitFor(() => expect(sent("project_wrap_up_status").length).toBeGreaterThan(reads))
     expect(screen.queryByText(m.wrapup_trash_done({ moved: 0, refused: 0 }))).toBeNull()
   })
 
