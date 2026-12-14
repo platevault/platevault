@@ -35,7 +35,16 @@ use crate::{
 /// leftover to the Trash. One gate for every destination.
 /// shortcut: a long copy blocks a Trash move elsewhere; key it by destination
 /// when adoptions run in parallel.
-static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+///
+/// Design (cancellation): a started blocking move cannot be aborted, so the
+/// Trash path takes an owned guard and moves it into the blocking task that
+/// performs the move. Dropping the awaiting future then leaves the gate held
+/// until that task ends; registration waits for the move, never for the
+/// future. A cancelled confirmation releases the gate only while its file
+/// work cannot touch the destination: an operation left Running is never a
+/// recognised leftover.
+static GATE: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
 impl Catalog {
     /// Durably review adopting one detected master into a Calibration location.
@@ -261,14 +270,19 @@ impl Catalog {
         P: SourceProbe,
         T: Send + 'static,
     {
-        let _gate = GATE.lock().await;
+        let gate = Arc::clone(&GATE).lock_owned().await;
         let leftover = self.adoption_leftover(destination, probe).await?;
         let Some(leftover) = leftover.filter(|leftover| leftover.is_reviewed(reviewed)) else {
             return Err(LibraryError::IdentityConflict(
                 "the reviewed entry is not PlateVault's recorded copy at the destination".into(),
             ));
         };
-        blocking(move || Ok(retire(&leftover))).await
+        blocking(move || {
+            let moved = retire(&leftover);
+            drop(gate);
+            Ok(moved)
+        })
+        .await
     }
 
     /// Durable adoption operations in start order, Interrupted ones included.
@@ -782,6 +796,10 @@ pub struct AdoptionLeftover {
     pub path: NativePath,
     /// The registered Calibration location root the copy lies below.
     pub root: NativePath,
+    /// The identity the root was registered with. The move checks the folder
+    /// it opens at `root` against it, so another folder later put at that
+    /// path is never acted in.
+    pub root_identity: FileIdentity,
     pub installed: CreatedFile,
     pub sha256: String,
     /// The retained source the copy was made from, as its review recorded it.
@@ -860,17 +878,22 @@ async fn recorded_leftover(
     }))
 }
 
-/// Whether a file ID tells one file generation from another. A Linux inode
-/// number alone is reused once its file is deleted; only an ID that carries the
-/// kernel file handle proves the entry is the one that was installed.
-/// shortcut: a Linux volume that gives no handles never offers a leftover;
-/// upgrade when the probe can record a generation counter there.
+/// Whether a file ID tells one file generation from another, so that a file
+/// with the same ID is the very file that was installed.
+///
+/// Design (generation): only Linux qualifies, and only an ID that carries the
+/// kernel file handle, whose encoding includes the inode generation. A bare
+/// Linux inode number is reused once its file is deleted. Every other platform
+/// fails closed: its probe records a bare object or inode number (macOS, an
+/// NFS or SMB server's file ID), and nothing here proves the filesystem never
+/// reuses it, so no leftover is offered there and the destination is refused
+/// as an ordinary occupied path.
+/// shortcut: macOS never offers a leftover; upgrade per filesystem (APFS) once
+/// its no-reuse guarantee is tested.
 fn distinguishes_generations(identity: &FileIdentity) -> bool {
-    identity.volume.file_ids_stable
-        && identity
-            .file_id
-            .as_deref()
-            .is_some_and(|id| !cfg!(target_os = "linux") || id.contains(':'))
+    cfg!(target_os = "linux")
+        && identity.volume.file_ids_stable
+        && identity.file_id.as_deref().is_some_and(|id| id.contains(':'))
 }
 
 /// The recorded copy, when the destination still holds that very file with the
@@ -895,6 +918,7 @@ fn recognise<P: SourceProbe>(
         review_id: recorded.review_id,
         path: NativePath::from_path(&target),
         root: root.location.path.clone(),
+        root_identity: root.location.identity.clone(),
         installed: recorded.installed,
         sha256,
         source: recorded.source,
@@ -1852,6 +1876,54 @@ mod tests {
         assert_eq!(masters(&lib.catalog).await, 1);
     }
 
+    /// A Trash confirmation whose caller gives up while the move runs still
+    /// holds registration off until the move is done: cancelling the future
+    /// never lets registration claim a file that is leaving.
+    #[tokio::test]
+    async fn a_cancelled_retirement_holds_registration_until_its_move_ends() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let first = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::InterruptAfterInstalled);
+        lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap_err();
+        let lib = reopen(lib).await;
+        let leftover = lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().unwrap();
+        let evidence = reviewed(&leftover);
+        let old_identity = leftover.installed.identity.clone();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (moved_tx, moved_rx) = std::sync::mpsc::channel::<()>();
+        let retire =
+            lib.catalog.retire_adoption_leftover(&destination, &evidence, Probe, move |leftover| {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+                std::fs::remove_file(leftover.path.to_path_buf().unwrap()).unwrap();
+                moved_tx.send(()).unwrap();
+            });
+        let started = tokio::task::spawn_blocking(move || started_rx.recv());
+        tokio::select! {
+            _ = retire => panic!("the move is held until released"),
+            started = started => started.unwrap().unwrap(),
+        }
+        // The confirmation future is gone; its move is still running.
+        let adopting = lib.catalog.adopt_master(first.id, first.revision, Probe);
+        tokio::pin!(adopting);
+        let early = tokio::time::timeout(std::time::Duration::from_millis(400), &mut adopting);
+        assert!(early.await.is_err(), "registration waits for the cancelled move");
+        release_tx.send(()).unwrap();
+        let operation = adopting.await.unwrap();
+        moved_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(operation.state, AdoptionState::Completed, "{operation:?}");
+        let master = operation.master.unwrap();
+        assert_ne!(master.fingerprint.identity, old_identity, "a fresh copy was registered");
+        assert_eq!(masters(&lib.catalog).await, 1);
+    }
+
     /// A Linux inode number alone is reused once its file is deleted, so it
     /// never proves a file is the one that was installed.
     #[test]
@@ -1859,9 +1931,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = identity(dir.path()).unwrap();
         let with = |id: &str| FileIdentity { file_id: Some(id.into()), ..base.clone() };
-        assert!(super::distinguishes_generations(&with("12:ab")));
         assert!(!super::distinguishes_generations(&FileIdentity { file_id: None, ..base.clone() }));
         #[cfg(target_os = "linux")]
+        assert!(super::distinguishes_generations(&with("12:ab")));
+        #[cfg(target_os = "linux")]
         assert!(!super::distinguishes_generations(&with("12")));
+        #[cfg(not(target_os = "linux"))]
+        assert!(!super::distinguishes_generations(&with("12:ab")), "no generation proof here");
     }
 }

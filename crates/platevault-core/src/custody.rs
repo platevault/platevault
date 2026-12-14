@@ -413,9 +413,20 @@ pub(crate) fn open_source(source: &EntryEvidence) -> Result<File, ItemReason> {
 fn read_unchanged(
     path: &Path,
     expect: &Expect<'_>,
+    sink: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> Result<String, Check> {
+    let mut opened = open_unchanged(path, expect)?;
+    digest_opened(&mut opened, path, sink)
+}
+
+/// The SHA-256 of an [`Opened`] file, read through its handle, proving it
+/// did not change while it was read. The handles stay open.
+fn digest_opened(
+    opened: &mut Opened,
+    path: &Path,
     mut sink: impl FnMut(&[u8]) -> std::io::Result<()>,
 ) -> Result<String, Check> {
-    let Opened { mut file, before, below } = open_unchanged(path, expect)?;
+    let Opened { file, before, below } = opened;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; HASH_BUFFER];
     loop {
@@ -430,16 +441,70 @@ fn read_unchanged(
     }
     let read_stats = file.metadata().map_err(|error| unavailable(path, &error))?;
     let after = fs::symlink_metadata(path).map_err(|error| unavailable(path, &error))?;
-    if !same_stats(&before, &read_stats)
-        || !same_entry(&before, &after)
-        || !same_stats(&before, &after)
+    if !same_stats(before, &read_stats)
+        || !same_entry(before, &after)
+        || !same_stats(before, &after)
     {
         return Err(Check::Changed(format!("{} changed while it was read", path.display())));
     }
-    if below.is_some_and(|below| !below.holds_path()) {
+    if below.as_ref().is_some_and(|below| !below.holds_path()) {
         return Err(folder_changed(path));
     }
     Ok(hex::encode(hasher.finalize()))
+}
+
+/// A reviewed file held open for its move (STO-FR-12): its folder entered
+/// from the registered root, whose open handle is that root, and the entry
+/// itself, whose bytes were read through this handle and hash to the
+/// reviewed SHA-256. While the handle is open its inode cannot be freed, so
+/// the same device and inode number elsewhere is this very file.
+pub(crate) struct Held {
+    pub(crate) entry: File,
+    below: rooted::Below,
+    pub(crate) path: PathBuf,
+}
+
+impl Held {
+    pub(crate) fn folder(&self) -> &File {
+        self.below.folder()
+    }
+}
+
+/// Open and hold the reviewed file below its registered root (D19, STO-FR-07).
+///
+/// # Errors
+/// `SourceDrift` for unrooted evidence, a root folder that is not the one
+/// registered as `registered_root`, or an entry that is not the reviewed one
+/// or no longer holds its reviewed bytes; `SourceUnavailable` when it cannot
+/// be read.
+pub(crate) fn hold(
+    source: &EntryEvidence,
+    registered_root: &FileIdentity,
+) -> Result<Held, ItemReason> {
+    let drift = |detail: String| ItemReason::new(ReasonCode::SourceDrift, detail);
+    let path = path_of(&source.path)?;
+    if source.root.is_none() || source.kind != EntryKind::File {
+        return Err(drift(format!("{} is not a file reviewed below its root", path.display())));
+    }
+    let reason = |check: Check| match check {
+        Check::Unavailable(detail) => ItemReason::new(ReasonCode::SourceUnavailable, detail),
+        Check::Changed(detail) => drift(detail),
+    };
+    let mut opened = open_unchanged(&path, &Expect::source(source)).map_err(reason)?;
+    let digest = digest_opened(&mut opened, &path, |_| Ok(())).map_err(reason)?;
+    if Some(digest.as_str()) != source.sha256.as_deref() {
+        return Err(drift(format!("{} no longer holds its reviewed bytes", path.display())));
+    }
+    let Opened { file, below: Some(below), .. } = opened else {
+        return Err(drift(format!("{} was not reached from its root", path.display())));
+    };
+    if !below.root_is(registered_root) {
+        return Err(drift(format!(
+            "the folder at the root of {} is not the registered location root",
+            path.display()
+        )));
+    }
+    Ok(Held { entry: file, below, path })
 }
 
 fn same_stats(left: &Metadata, right: &Metadata) -> bool {

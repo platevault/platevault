@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::calibration::Rules;
 use crate::custody::observe_source;
-use crate::custody::trash::{retire, OsTrash, Retirement};
+use crate::custody::trash::{retire_held, OsTrash, Retirement};
 use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
@@ -28,7 +28,7 @@ use crate::{
 pub enum LeftoverTrash {
     /// The copy left its path through the OS Trash.
     Trashed,
-    /// Nothing moved: the copy and the retained source are as they were.
+    /// This operation moved nothing; `reason` says why.
     Kept { reason: ItemReason },
     /// The outcome cannot be proven from the path: the copy may be gone or
     /// another entry may sit there. Review the destination again before retrying.
@@ -126,11 +126,11 @@ impl Library {
                 destination,
                 reviewed,
                 InventoryProbe::default(),
-                move |leftover| match retire(
+                move |leftover| match retire_held(
                     trash.as_ref(),
                     &evidence,
+                    &leftover.root_identity,
                     std::slice::from_ref(&leftover.source),
-                    || Ok(()),
                 ) {
                     Retirement::Moved => LeftoverTrash::Trashed,
                     Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {

@@ -36,6 +36,10 @@ use super::{is_link, same_entry, unavailable, Check};
 pub(super) struct Below {
     /// The entry's folder.
     folder: File,
+    /// Unix: the root folder opened at the walk's start, so its identity can
+    /// be checked against the registered one ([`Self::root_is`]).
+    #[cfg(unix)]
+    root: File,
     /// Windows: every folder from the root down to the entry's, held so that
     /// none of them can be renamed or replaced while the entry is used.
     #[cfg(windows)]
@@ -56,6 +60,8 @@ impl Below {
         let (_, folders) = names.split_last().ok_or_else(|| outside(root, path))?;
         let mut at = root.to_path_buf();
         let mut folder = open_folder(None, &at, None)?;
+        #[cfg(unix)]
+        let root = folder.try_clone().map_err(|error| unavailable(&at, &error))?;
         #[cfg(windows)]
         let mut held = Vec::with_capacity(folders.len());
         for name in folders {
@@ -67,10 +73,37 @@ impl Below {
         }
         Ok(Self {
             folder,
+            #[cfg(unix)]
+            root,
             #[cfg(windows)]
             _held: held,
             path: path.to_path_buf(),
         })
+    }
+
+    /// Whether the root folder this walk began at is the folder registered
+    /// as `registered`: the same file ID, read from the open handle, on a
+    /// volume whose IDs are stable. Another folder put at the root's path, even
+    /// one holding the same file, is not.
+    #[cfg(unix)]
+    pub(super) fn root_is(&self, registered: &crate::FileIdentity) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(metadata) = self.root.metadata() else { return false };
+        let Ok(handle) = fs_file_handle_linux::of_file(&self.root) else { return false };
+        let observed = crate::FileIdentity::unix_file_id(metadata.ino(), handle.as_deref());
+        registered.volume.file_ids_stable
+            && crate::file_ids_match(Some(&observed), registered.file_id.as_deref())
+    }
+
+    /// No root identity is read here: no root is ever proven.
+    #[cfg(not(unix))]
+    pub(super) fn root_is(&self, _registered: &crate::FileIdentity) -> bool {
+        false
+    }
+
+    /// The entry's folder, for acting on the entry by its name in it.
+    pub(super) fn folder(&self) -> &File {
+        &self.folder
     }
 
     /// Open the entry itself for reading, never following a link.

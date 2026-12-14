@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use persistence_library::{InputQuery, SessionQuery, SourceProbe};
 use platevault_core::calibration_inputs::LeftoverTrash;
+use platevault_core::custody::trash::HeldMove;
 use platevault_core::grouping::Intake;
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::*;
@@ -1545,6 +1546,38 @@ impl platevault_core::custody::trash::OsTrash for CountingTrash {
         }
         Ok(())
     }
+
+    fn move_held(&self, held: &platevault_core::custody::trash::HeldEntry<'_>) -> HeldMove {
+        self.moves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Err(error) = std::fs::remove_file(held.path) {
+            return HeldMove::Refused(error.to_string());
+        }
+        if self.refuse_after_move {
+            return HeldMove::Stranded("moved something it cannot account for".into());
+        }
+        HeldMove::Moved
+    }
+}
+
+/// The host's own Trash, with its home Trash in the test folder.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_leftover_goes_to_the_real_trash_as_the_held_file() {
+    use std::os::unix::fs::MetadataExt;
+    let world = world(false).await;
+    let left = Box::pin(failed_after_install(&world)).await;
+    let inode = std::fs::metadata(&left.copy).unwrap().ino();
+    let (_, evidence) =
+        world.library.calibration_review_leftover(&left.destination).await.unwrap().unwrap();
+    let data_home = world.calibration.1.parent().unwrap().join("data");
+    let os: Arc<dyn platevault_core::custody::trash::OsTrash> =
+        Arc::new(platevault_core::custody::trash::SystemTrash::with_data_home(data_home.clone()));
+    let moved = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
+    assert_eq!(moved.unwrap(), LeftoverTrash::Trashed);
+    assert!(!left.copy.exists());
+    let trashed: Vec<_> = std::fs::read_dir(data_home.join("Trash/files")).unwrap().collect();
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0].as_ref().unwrap().metadata().unwrap().ino(), inode, "the held file");
 }
 
 #[cfg(unix)]
