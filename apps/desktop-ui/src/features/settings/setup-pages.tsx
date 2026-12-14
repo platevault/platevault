@@ -190,8 +190,9 @@ export function SetupPage() {
   const noRecord: Action["unavailable"] = record ? undefined : { action: m.actions_blocked({ action: start.label }), reason: stored.isError ? readError(m, stored.error) : m.common_loading(), blockers: [], native: true }
   const status = running ? m.setup_footer_running() : unscanned.length > 0 ? m.setup_footer_unindexed({ count: unscanned.length, n: formatCount(unscanned.length) }) : finished ? m.setup_footer_finished() : undefined
   // One step and no strip (D-W172): the footer carries Start scan, then Open library. Setup has no skip.
+  // The step's label names its region: the page title, so no two regions share the Scan section's name.
   const flow: StepFlow = {
-    steps: [{ id: "setup", label: m.setup_scan_title(), state: "current", summary: status }],
+    steps: [{ id: "setup", label: m.setup_welcome_title(), state: "current", summary: status }],
     current: "setup",
     ordered: false,
     proceed: finished ? openLibrary : { ...start, unavailable: captures ? noRecord : noCaptures },
