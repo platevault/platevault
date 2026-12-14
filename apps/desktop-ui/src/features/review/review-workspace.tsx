@@ -618,9 +618,9 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         rows={height === "strip" ? (current ? [current] : []) : ordered}
         columns={columns}
         getRowId={(f) => f.asset.id}
-        selection={{ selected: [...selection.ids], onChange: (ids) =>
-            // The header's select-all box ticks every shown row at once, as ⌘A does; ticking the rows one by one up to all of them stays a hand selection.
-            setSelection((was) => ({ ids: new Set(ids), origin: ids.length === orderedIds.length && ids.length - was.ids.size > 1 ? "all" : "hand" })), rowLabel: name }}
+        selection={{ selected: [...selection.ids], rowGestures: true, onChange: (ids, via) =>
+            // The header's select-all box ticks every shown row at once, as ⌘A does; ticking the rows one by one, or a Ctrl/Shift row gesture, stays a hand selection.
+            setSelection((was) => ({ ids: new Set(ids), origin: via !== "row" && ids.length === orderedIds.length && ids.length - was.ids.size > 1 ? "all" : "hand" })), rowLabel: name }}
         sort={sort}
         onSortChange={setSort}
         activeRowId={currentId}
@@ -891,7 +891,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       {runner.dialog}
       {measureRunner.dialog}
       <ThresholdDialog open={thresholdOpen} onOpenChange={setThresholdOpen} frames={frames} metric={thresholdMetric} onSelect={selectByThreshold} />
-      <ImportMeasurementsDialog open={importOpen} onOpenChange={setImportOpen} frames={frames} writes={writes} />
+      <ImportMeasurementsDialog open={importOpen} onOpenChange={setImportOpen} frames={frames} writes={writes} href={`/sessions/${sessionId}`} />
     </>
   )
 }

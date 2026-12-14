@@ -578,6 +578,15 @@ export const commands = {
 	 */
 	projectInputs: (projectId: string) => typedError<ProjectInputs_Serialize, ErrorResponse>(__TAURI_INVOKE("project_inputs", { projectId })),
 	/**
+	 *  The Ready sessions the Project could take, its suggestions first, each
+	 *  with its match reason, blockers, field of view and provenance, separation,
+	 *  overlap and the group an add would put it in. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt record.
+	 */
+	projectSessionPicker: (projectId: string) => typedError<ProjectPicker, ErrorResponse>(__TAURI_INVOKE("project_session_picker", { projectId })),
+	/**
 	 *  Add whole Ready sessions, each at the admission basis the user saw, into
 	 *  `group_id` when given, else into the framing group of its rig and optics.
 	 * 
@@ -3462,6 +3471,16 @@ export type Association_Deserialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Deserialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
+	 */
+	recorded?: RecordedAssociation | null,
 };
 
 export type Association_Serialize = {
@@ -3473,6 +3492,16 @@ export type Association_Serialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Serialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
+	 */
+	recorded: RecordedAssociation | null,
 };
 
 export type Availability = "available" | "offline" | "missing" | "unreadable" | "identity_conflict" | 
@@ -5209,6 +5238,13 @@ export type ForeignItem_Serialize = {
 	/**  Why a ticked file didn't move; set exactly when `Failed`. */
 	reason: ForeignItemFailure | null,
 };
+
+/**  Where a row's field of view comes from. */
+export type FovProvenance = 
+/**  The confirmed rig's sensor, pixel size and focal length. */
+"equipment" | 
+/**  The session's anchor frame header. */
+"header";
 
 /**  The basis summary shown with a frame state. */
 export type FrameBasis = FrameBasis_Serialize | FrameBasis_Deserialize;
@@ -7780,6 +7816,52 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  */
 export type PermissionState = { state: "granted" } | { state: "denied" } | { state: "not_determined" } | { state: "unavailable"; reason: UnavailableReason };
 
+/**  A row's field of view with where it comes from (VSEL-FR-04). */
+export type PickerFov = {
+	field: FieldOfView,
+	provenance: FovProvenance,
+};
+
+/**  The group an add would put a session in: a dry run of placement. */
+export type PickerGroup = {
+	/**  `None` for a group the add would create. */
+	groupId: string | null,
+	name: GroupName,
+	/**  The session joins flagged "Framing unknown" (PRJ-FR-31). */
+	framingUnknown: boolean,
+};
+
+/**  One Ready session of the picker. */
+export type PickerRow = {
+	sessionId: string,
+	/**  The session's confirmed Target and rig: the match reason, never OBJECT. */
+	targetId: string,
+	targetDesignation: string,
+	rigId: string,
+	rigName: string,
+	/**  The Project's suggestion: its Target is a subject and its rig is on the list. */
+	suggested: boolean,
+	/**  An add puts the Target on the Project's subjects (VSEL-FR-03). */
+	addsTarget: boolean,
+	/**  An add puts the rig on the Project's rigs (VSEL-AC-18). */
+	addsRig: boolean,
+	basis: AdmissionBasis,
+	/**  What keeps it from being added for now, such as calibration not settled. */
+	blockers: AdmissionBlocker[],
+	fov: PickerFov | null,
+	/**
+	 *  Degrees from the session's pointing to the nearest subject; `None`
+	 *  when either position is unknown.
+	 */
+	separationDeg: number | null,
+	/**
+	 *  Percent of the footprint shared with the group it would join; `None`
+	 *  without a footprint on both sides.
+	 */
+	overlapPercent: number | null,
+	joins: PickerGroup,
+};
+
 /**
  *  Whether a pin's files still hold what it recorded (D-W113). Computed on
  *  read, never stored: the pin stays, the session shows the file as changed
@@ -8755,6 +8837,12 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 
 export type ProjectOperationState = "active" | "settled";
 
+/**  The picker: rows in order, suggestions first. */
+export type ProjectPicker = {
+	projectId: string,
+	rows: PickerRow[],
+};
+
 /**  A Project's stored override and the criteria it plans under. */
 export type ProjectPlanCriteria = {
 	projectId: string,
@@ -9097,6 +9185,14 @@ export type ReasonCode =
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
+
+/**  An association as it was recorded before the user confirmed one (LIB-FR-20). */
+export type RecordedAssociation = {
+	subjectId: string | null,
+	state: AssociationState,
+	evidence: EvidenceItem[],
+	provenance: Provenance,
+};
 
 /**  What a blocked subscription offers. */
 export type RecoveryAction = 

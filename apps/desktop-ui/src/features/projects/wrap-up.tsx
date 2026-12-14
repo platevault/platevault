@@ -191,6 +191,18 @@ function KeptNotice({ kept }: { kept: { path: string; reason: string }[] }) {
   )
 }
 
+/** The files a Trash move settled, so the summary names them beside the ones kept. */
+function MovedNotice({ moved }: { moved: { path: string }[] }) {
+  const m = useMessages()
+  if (moved.length === 0) return null
+  const columns: Column<(typeof moved)[number]>[] = [{ id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true }]
+  return (
+    <Notice tone="info" title={m.wrapup_moved_to_trash({ count: moved.length })}>
+      <BoxTable label={m.wrapup_moved_to_trash({ count: moved.length })} rows={moved} columns={columns} getRowId={(r) => r.path} />
+    </Notice>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Clean up
 // ---------------------------------------------------------------------------
@@ -457,6 +469,7 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
   ]
   // What stays: each row's refusals as the review names them; what the Trash move itself left stays on the page.
   const refused = (review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
+  const gone = (report?.moved ?? []).map((p) => ({ path: pathText(p) }))
   const left = (report?.refused ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
   const fields = (
     <>
@@ -471,7 +484,15 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
               selection={{ selected, onChange: setTicked, rowLabel: (g) => groupLabel(m, g.group) }}
               empty={m.wrapup_nothing_to_trash()}
             />
-            {data.protectedMasters.length > 0 ? <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })} /> : null}
+            {data.protectedMasters.length > 0 ? (
+              <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })}>
+                <ul>
+                  {data.protectedMasters.map((p, i) => (
+                    <li key={i}>{p.display}</li>
+                  ))}
+                </ul>
+              </Notice>
+            ) : null}
             <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashRows(m, g).length, 0)) })}</p>
             {chosen.length > 0 ? <FileReview groups={chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true }))} /> : null}
           </>
@@ -480,7 +501,16 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
       <KeptNotice kept={refused} />
     </>
   )
-  return { confirm, fields, result: <KeptNotice kept={left} /> }
+  return {
+    confirm,
+    fields,
+    result: (
+      <>
+        <MovedNotice moved={gone} />
+        <KeptNotice kept={left} />
+      </>
+    ),
+  }
 }
 
 // ---------------------------------------------------------------------------
