@@ -184,6 +184,24 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
     expect(sent("project_close")).toHaveLength(1)
   })
 
+  it("keeps Close project's revision conflict inline with its reason and Retry, not a toast (J12 S1)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(atArchive, {
+      project_close: () => {
+        throw { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 5, successors: [], window: null, correction: null }
+      },
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openWrapUp(user)
+    await user.click(closeChoice())
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_close_project() }))
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    // The refusal stays beside Close project with its reason and Retry: no toast carries it.
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_conflict())
+    expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(document.querySelector("[data-slot=toast]")).toBeNull()
+  })
+
   it("sends nothing on Escape or Cancel", async () => {
     const user = userEvent.setup()
     const { sent } = host(atArchive)
@@ -200,7 +218,7 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
 
   it("is not reachable before Finish: Wrap up resumes at Clean up", async () => {
     const user = userEvent.setup()
-    host({ ...atArchive, records: [], current: "clean_up" }, { project_clean_up_review: () => ({ projectId: P, desiredRevision: 4, generation: 1, entries: [] }) })
+    host({ ...atArchive, records: [], current: "clean_up" }, { project_clean_up_review: () => ({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", locations: [], entries: [] }) })
     renderAt(`/projects/${P}`)
     const dialog = await openWrapUp(user)
     await within(dialog).findByRole("button", { name: m.stepflow_proceed() })
