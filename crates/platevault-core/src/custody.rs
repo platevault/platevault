@@ -516,6 +516,21 @@ impl Held {
         }
         Ok(())
     }
+
+    /// Whether the held file, already proven by [`Held::unchanged`], still has
+    /// its reviewed size and modification time: a stat through its handle,
+    /// with no read. A write through an already open handle since the proof
+    /// moves the modification time. ctime is not compared: a rename moves it.
+    ///
+    /// # Errors
+    /// What differs, or why the handle cannot be read.
+    pub(crate) fn still(&self) -> Result<(), String> {
+        let now = self.entry.metadata().map_err(|error| error.to_string())?;
+        if now.len() != self.size_bytes || modified_nanos(&now) != Some(self.modified_ns) {
+            return Err(format!("{} changed since its proof", self.path.display()));
+        }
+        Ok(())
+    }
 }
 
 /// The status-change time, which every write and metadata change moves.

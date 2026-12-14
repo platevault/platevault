@@ -30,23 +30,26 @@ pub enum LeftoverTrash {
     Trashed,
     /// This operation moved nothing; `reason` says why.
     Kept { reason: ItemReason },
-    /// An entry could not be returned to its name and is at `at`, which may
-    /// be in the OS Trash; nothing is reported as moved or kept. Review the
-    /// destination again before retrying.
-    Stranded { at: NativePath, reason: ItemReason },
+    /// An entry could not be returned to its name. `at` is where it is,
+    /// verified to hold it now (possibly in the OS Trash), or `None` when
+    /// where it is is not known; `reason` names the last place it was seen.
+    /// Nothing is reported as moved or kept. Review the destination again
+    /// before retrying.
+    Stranded { at: Option<NativePath>, reason: ItemReason },
 }
 
 /// An entry a stopped Move to Trash left in its slot that startup recovery
-/// could not put back ([`Library::recover_leftover_trash`]).
+/// could not put back ([`Library::recover_leftover_trash`]); `at` when its
+/// place is verified.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StagedLeftover {
-    pub at: NativePath,
+    pub at: Option<NativePath>,
     pub detail: String,
 }
 
 impl Library {
     /// Startup recovery of Move to Trash slots (STO-FR-12,
-    /// `g881x-crash-states.md`): every entry a stop left set aside below a
+    /// `design-g881x-3zacf.md` section 1): every entry a stop left set aside below a
     /// Calibration location root goes back to its destination name when that
     /// name is free and the root is the registered folder. Nothing is deleted,
     /// overwritten or moved to the Trash; an entry that cannot go back stays
@@ -77,7 +80,10 @@ fn settle_site(site: &persistence_library::AdoptionSlots) -> Vec<StagedLeftover>
         .collect();
     crate::custody::staging::settle(&root, &site.root_identity, &slots)
         .into_iter()
-        .map(|left| StagedLeftover { at: NativePath::from_path(&left.at), detail: left.detail })
+        .map(|left| StagedLeftover {
+            at: left.at.as_deref().map(NativePath::from_path),
+            detail: left.detail,
+        })
         .collect()
 }
 
@@ -187,9 +193,10 @@ impl Library {
                 ) {
                     HeldRetirement::Moved => LeftoverTrash::Trashed,
                     HeldRetirement::Kept(reason) => LeftoverTrash::Kept { reason },
-                    HeldRetirement::Stranded { at, reason } => {
-                        LeftoverTrash::Stranded { at: NativePath::from_path(&at), reason }
-                    }
+                    HeldRetirement::Stranded { at, reason } => LeftoverTrash::Stranded {
+                        at: at.as_deref().map(NativePath::from_path),
+                        reason,
+                    },
                 },
             )
             .await

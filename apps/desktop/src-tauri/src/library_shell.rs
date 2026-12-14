@@ -545,7 +545,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             match library.recover_leftover_trash().await {
                 Ok(left) => {
                     for entry in left {
-                        tracing::error!(path = %entry.at.display(), detail = %entry.detail, "a set-aside leftover stays");
+                        let path = entry.at.as_ref().map(|at| at.display().to_string());
+                        tracing::error!(path = path.as_deref().unwrap_or("not known"), detail = %entry.detail, "a set-aside leftover stays");
                     }
                 }
                 Err(error) => {

@@ -1556,7 +1556,7 @@ impl platevault_core::custody::trash::OsTrash for CountingTrash {
         }
         if self.refuse_after_move {
             return HeldMove::Stranded {
-                at: PathBuf::from("/stranded/here"),
+                at: Some(PathBuf::from("/stranded/here")),
                 detail: "moved something it cannot account for".into(),
             };
         }
@@ -1745,7 +1745,7 @@ async fn a_move_the_os_cannot_prove_is_stranded_at_its_place_not_kept() {
     let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
     let outcome = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
     let LeftoverTrash::Stranded { at, .. } = outcome.unwrap() else { panic!("not stranded") };
-    assert_eq!(at, NativePath::from_path(Path::new("/stranded/here")), "the exact place");
+    assert_eq!(at, Some(NativePath::from_path(Path::new("/stranded/here"))), "the exact place");
 }
 
 /// STO-FR-12 recovery: a stop right after the copy was set aside leaves it
@@ -1773,7 +1773,7 @@ async fn a_copy_left_set_aside_by_a_stop_is_put_back_at_start() {
     std::fs::write(&left.copy, b"a user's file").unwrap();
     let stays = world.library.recover_leftover_trash().await.unwrap();
     assert_eq!(stays.len(), 1, "a taken name is never overwritten");
-    assert_eq!(stays[0].at, NativePath::from_path(&slot));
+    assert_eq!(stays[0].at, Some(NativePath::from_path(&slot)));
     assert_eq!(std::fs::read(&left.copy).unwrap(), b"a user's file");
     assert!(slot.exists());
 }

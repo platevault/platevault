@@ -4,7 +4,7 @@
 //! The set-aside slot of a Move to Trash of an adoption leftover (STO-FR-12),
 //! and its startup recovery. Linux only.
 //!
-//! Design (crash states, `g881x-crash-states.md`): an entry is set aside, by
+//! Design (crash states, `design-g881x-3zacf.md` section 1): an entry is set aside, by
 //! a no-replace rename, into `<location root>/.platevault-staging/<adoption
 //! operation id>`. The slot folder is opened through the registered root's
 //! handle, so renaming the entry's folder never moves or orphans it, and its
@@ -64,10 +64,52 @@ pub fn located(folder: &File, name: &OsStr) -> (PathBuf, Option<&'static str>) {
     (at, (!confirmed).then_some("that path was not confirmed"))
 }
 
-fn sync(folder: &File) {
-    // Linux only: a plain fsync of a folder, which every local file system
-    // the Trash lives on supports.
-    let _ = folder.sync_all();
+/// The current path of `name` in the open `folder` when that name holds the
+/// entry `want` now: the folder's path as the kernel names it now, never a
+/// path remembered from before a rename, confirmed to reach that very entry.
+/// `None` when the name holds something else, nothing, or the path cannot be
+/// confirmed.
+pub fn locate(folder: &File, name: &OsStr, want: Id) -> Option<PathBuf> {
+    if id_at(folder, name) != Some(want) {
+        return None;
+    }
+    let path = std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd())).ok()?;
+    let at = path.join(name);
+    let reached = std::fs::symlink_metadata(&at).ok().map(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    });
+    (reached == Some(want)).then_some(at)
+}
+
+/// The first of `names` that holds the entry `want` now ([`locate`]).
+pub fn find(names: &[(&File, &OsStr)], want: Option<Id>) -> Option<PathBuf> {
+    let want = want?;
+    names.iter().find_map(|(folder, name)| locate(folder, name, want))
+}
+
+/// Where an entry that may have left `name` in `folder` is, for a report:
+/// the verified path, or the last place it was seen when no name holds it.
+pub fn whereabouts(at: Option<&Path>, last: &(PathBuf, Option<&'static str>)) -> String {
+    match at {
+        Some(at) => format!("it is at {}", at.display()),
+        None => format!("where it is now is not known; it was last seen at {}", last.0.display()),
+    }
+}
+
+/// Make `folder`'s entries durable (Linux: a plain fsync of a folder, which
+/// every local file system the Trash lives on supports). `what` names it in
+/// the error and for the test seam.
+///
+/// # Errors
+/// The sync failed: a rename into or out of `folder` may not survive a power
+/// loss.
+pub fn sync(folder: &File, what: &str) -> Result<(), String> {
+    #[cfg(test)]
+    if hooks::sync_fails(what) {
+        return Err(format!("the {what} folder could not be synced: injected"));
+    }
+    folder.sync_all().map_err(|error| format!("the {what} folder could not be synced: {error}"))
 }
 
 /// The slot folder below the open `root`, created owner-only with `create`.
@@ -80,7 +122,7 @@ pub fn open(root: &File, create: bool) -> Result<Option<File>, String> {
     let opened = match openat(root, FOLDER, flags, Mode::empty()) {
         Err(Errno::NOENT) if create => {
             match mkdirat(root, FOLDER, Mode::RWXU) {
-                Ok(()) => sync(root),
+                Ok(()) => sync(root, "location root")?,
                 Err(Errno::EXIST) => {}
                 Err(errno) => return Err(format!("{FOLDER} cannot be made: {errno}")),
             }
@@ -97,7 +139,8 @@ pub fn open(root: &File, create: bool) -> Result<Option<File>, String> {
 }
 
 /// Rename `name` in `folder` into the empty `slot`, with no-replace: whatever
-/// is at `name` moves. Both folders are synced.
+/// is at `name` moves. The caller makes it durable ([`sync`]) and puts it back
+/// when that fails.
 ///
 /// # Errors
 /// Nothing moved: the slot is taken, the folders are on different volumes,
@@ -106,10 +149,7 @@ pub fn set_aside(folder: &File, name: &OsStr, staging: &File, slot: &OsStr) -> R
     #[cfg(test)]
     hooks::before_set_aside();
     renameat_with(folder, name, staging, slot, RenameFlags::NOREPLACE)
-        .map_err(|errno| format!("the entry could not be set aside: {errno}"))?;
-    sync(staging);
-    sync(folder);
-    Ok(())
+        .map_err(|errno| format!("the entry could not be set aside: {errno}"))
 }
 
 /// How [`put_back`] ended.
@@ -117,38 +157,45 @@ pub fn set_aside(folder: &File, name: &OsStr, staging: &File, slot: &OsStr) -> R
 pub enum Back {
     /// The entry that was in the slot is at its name again.
     Back,
-    /// The entry is at `at`, reported and logged.
-    Stays { at: PathBuf, detail: String },
+    /// The entry is at `at`, verified to hold it, or where it is is not
+    /// known (`None`); reported and logged.
+    Stays { at: Option<PathBuf>, detail: String },
 }
 
 /// Rule R: rename the entry in `slot` to `name` in `target`, with no-replace,
-/// and prove `name` now holds that very entry (device and inode).
+/// and prove `name` now holds that very entry (device and inode). Otherwise
+/// the entry is reported where its identity is found now: the slot, the name,
+/// or not known; never at a name that holds another entry.
 pub fn put_back(staging: &File, slot: &OsStr, target: &File, name: &OsStr, why: &str) -> Back {
     let staged = id_at(staging, slot);
+    let last = located(staging, slot);
     let returned = renameat_with(staging, slot, target, name, RenameFlags::NOREPLACE);
+    #[cfg(test)]
+    hooks::after_put_back();
     if returned.is_ok() && staged.is_some() && id_at(target, name) == staged {
-        sync(target);
-        sync(staging);
+        // A power loss before these land leaves the entry in its slot, where
+        // startup recovery applies this rule again: a failure is logged only.
+        for (folder, what) in [(target, "destination"), (staging, "staging")] {
+            if let Err(detail) = sync(folder, what) {
+                tracing::warn!(%detail, "a put-back may not be durable; startup recovery repeats it");
+            }
+        }
         return Back::Back;
     }
-    let ((at, unconfirmed), detail) = match returned {
-        Err(errno) => {
-            (located(staging, slot), format!("{why}; it could not go back to its name ({errno})"))
-        }
-        Ok(()) => (located(target, name), format!("{why}; its name now holds another entry")),
+    let detail = match returned {
+        Err(errno) => format!("{why}; it could not go back to its name ({errno})"),
+        Ok(()) => format!("{why}; its name now holds another entry"),
     };
-    let detail = match unconfirmed {
-        Some(note) => format!("{detail}; it is at {} ({note})", at.display()),
-        None => format!("{detail}; it is at {}", at.display()),
-    };
-    tracing::error!(path = %at.display(), %detail, "an entry set aside for the Trash stays away from its name");
+    let at = find(&[(target, name), (staging, slot)], staged);
+    let detail = format!("{detail}; {}", whereabouts(at.as_deref(), &last));
+    tracing::error!(path = ?at, %detail, "an entry set aside for the Trash stays away from its name");
     Back::Stays { at, detail }
 }
 
-/// An entry startup recovery left where it is.
+/// An entry startup recovery left where it is: `at` when verified.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Unsettled {
-    pub at: PathBuf,
+    pub at: Option<PathBuf>,
     pub detail: String,
 }
 
@@ -162,18 +209,21 @@ pub fn settle(
     slots: &[(String, PathBuf)],
 ) -> Vec<Unsettled> {
     let mut unsettled = Vec::new();
-    let mut leave = |at: PathBuf, detail: String| unsettled.push(Unsettled { at, detail });
+    let mut leave = |at: Option<PathBuf>, detail: String| unsettled.push(Unsettled { at, detail });
     if std::fs::symlink_metadata(root.join(FOLDER)).is_err() {
         return unsettled;
     }
     let below = match Below::enter(root, &root.join(FOLDER).join("slot")) {
         Ok(below) if below.root_is(root_identity) => below,
         Ok(_) => {
-            leave(root.join(FOLDER), "the location root is not the registered folder".into());
+            leave(
+                None,
+                format!("{}: the location root is not the registered folder", root.display()),
+            );
             return unsettled;
         }
         Err(check) => {
-            leave(root.join(FOLDER), check.detail().to_owned());
+            leave(None, format!("{}: {}", root.join(FOLDER).display(), check.detail()));
             return unsettled;
         }
     };
@@ -185,25 +235,26 @@ pub fn settle(
             .filter(|name| name != "." && name != "..")
             .collect(),
         Err(errno) => {
-            leave(root.join(FOLDER), format!("it cannot be listed: {errno}"));
+            leave(None, format!("{}: it cannot be listed: {errno}", root.join(FOLDER).display()));
             return unsettled;
         }
     };
     for slot in names {
+        let here = || locate(staging, &slot, id_at(staging, &slot)?);
         let destination =
             slots.iter().find(|(name, _)| OsStr::new(name) == slot).map(|(_, path)| path);
         let Some(destination) = destination else {
-            leave(located(staging, &slot).0, "no recorded adoption names this slot".into());
+            leave(here(), "no recorded adoption names this slot".into());
             continue;
         };
         let path = root.join(destination);
         let (Some(name), Ok(target)) = (path.file_name(), Below::enter(root, &path)) else {
             let detail = format!("the folder of {} cannot be entered", path.display());
-            leave(located(staging, &slot).0, detail);
+            leave(here(), detail);
             continue;
         };
         if !target.root_is(root_identity) {
-            leave(located(staging, &slot).0, "the location root changed".into());
+            leave(here(), "the location root changed".into());
             continue;
         }
         match put_back(staging, &slot, target.folder(), name, "recovered after a stop") {
@@ -224,25 +275,77 @@ pub mod hooks {
     thread_local! {
         static BEFORE_SET_ASIDE: Hook = RefCell::new(None);
         static AFTER_RECORD: Hook = RefCell::new(None);
+        static AFTER_DISPOSE: Hook = RefCell::new(None);
+        static AFTER_PUT_BACK: Hook = RefCell::new(None);
+        static AFTER_RETURN: Hook = RefCell::new(None);
+        static SYNC_FAILS: RefCell<Option<&'static str>> = const { RefCell::new(None) };
+    }
+
+    fn run(hook: &'static std::thread::LocalKey<Hook>) {
+        if let Some(hook) = hook.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    fn set(hook: &'static std::thread::LocalKey<Hook>, run: impl FnOnce() + 'static) {
+        hook.with(|slot| *slot.borrow_mut() = Some(Box::new(run)));
     }
 
     pub fn on_before_set_aside(hook: impl FnOnce() + 'static) {
-        BEFORE_SET_ASIDE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        set(&BEFORE_SET_ASIDE, hook);
     }
 
     pub fn on_after_record(hook: impl FnOnce() + 'static) {
-        AFTER_RECORD.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        set(&AFTER_RECORD, hook);
+    }
+
+    /// Right after the rename into the Trash, before anything checks it.
+    pub fn on_after_dispose(hook: impl FnOnce() + 'static) {
+        set(&AFTER_DISPOSE, hook);
+    }
+
+    /// Right after a put-back's rename, before its identity check.
+    pub fn on_after_put_back(hook: impl FnOnce() + 'static) {
+        set(&AFTER_PUT_BACK, hook);
+    }
+
+    /// Right after a failed proof's rename out of the Trash, before its check.
+    pub fn on_after_return(hook: impl FnOnce() + 'static) {
+        set(&AFTER_RETURN, hook);
+    }
+
+    /// The next sync of the folder named `what` fails.
+    pub fn fail_sync(what: &'static str) {
+        SYNC_FAILS.with(|slot| *slot.borrow_mut() = Some(what));
+    }
+
+    pub fn sync_fails(what: &str) -> bool {
+        SYNC_FAILS.with(|slot| {
+            let fails = *slot.borrow() == Some(what);
+            if fails {
+                *slot.borrow_mut() = None;
+            }
+            fails
+        })
     }
 
     pub fn before_set_aside() {
-        if let Some(hook) = BEFORE_SET_ASIDE.with(|slot| slot.borrow_mut().take()) {
-            hook();
-        }
+        run(&BEFORE_SET_ASIDE);
     }
 
     pub fn after_record() {
-        if let Some(hook) = AFTER_RECORD.with(|slot| slot.borrow_mut().take()) {
-            hook();
-        }
+        run(&AFTER_RECORD);
+    }
+
+    pub fn after_dispose() {
+        run(&AFTER_DISPOSE);
+    }
+
+    pub fn after_put_back() {
+        run(&AFTER_PUT_BACK);
+    }
+
+    pub fn after_return() {
+        run(&AFTER_RETURN);
     }
 }
