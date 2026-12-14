@@ -6,12 +6,12 @@
  * State facet starts on Open, so closed Projects stay out of the way until
  * asked for; `?issues=with-issues` (the status-bar counters' link) narrows
  * to the Projects that hold an issue. A row opens its Project; its ⋯ menu
- * and right click hold Duplicate… and Wrap up, then Dismiss or Restore for
+ * and right click hold Edit…, Duplicate… and Wrap up, then Dismiss or Restore for
  * each issue on the row. New Project… is the page's primary.
  */
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { Copy, Eye, FolderKanban, PackageCheck, Plus } from "lucide-react"
+import { Copy, Eye, FolderKanban, PackageCheck, Pencil, Plus } from "lucide-react"
 import { useEffect, useState } from "react"
 import { failureOf, type ProjectLifecycle, type ProjectRow, type ProjectSummary } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -24,10 +24,11 @@ import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge, statusMeta } from "@/components/app/status"
 import { projectNextStep, projectNextStepOrder } from "@/components/domain/project-next-step"
 import { formatCount } from "@/lib/format"
+import { ProjectDetailsDialog } from "./details-dialog"
 import { DuplicateProjectDialog } from "./duplicate-dialog"
 import { useProjectIssues } from "./issues"
 import { NewProjectDialog } from "./new-project-dialog"
-import { projectRowsQuery } from "./queries"
+import { isLocked, projectRowsQuery } from "./queries"
 import type { Subject } from "./subjects-field"
 
 /** The State facet's values: Closing reads with Closed, since both are locked and wait on nothing the user does. */
@@ -61,6 +62,7 @@ export function ProjectsPage() {
     void navigate({ to: "/projects", search: rest, replace: true })
   }, [newLinked, navigate, search])
   const [duplicating, setDuplicating] = useState<ProjectSummary | null>(null)
+  const [editing, setEditing] = useState<ProjectSummary | null>(null)
   const rows = [...(list.data ?? [])].sort((a, b) => a.name.localeCompare(b.name))
   const q = query.trim().toLocaleLowerCase()
   const shown = rows.filter(
@@ -83,6 +85,14 @@ export function ProjectsPage() {
       [
         { id: "open", label: m.verb_open(), icon: Eye, run: () => open(p) },
         { separator: true },
+        {
+          id: "edit",
+          label: m.project_edit(),
+          icon: Pencil,
+          opensDialog: true,
+          unavailable: isLocked(p.lifecycle) ? { action: m.actions_blocked({ action: m.project_edit() }), reason: m.project_closed(), blockers: [] } : undefined,
+          run: () => setEditing(p),
+        },
         { id: "duplicate", label: m.project_duplicate(), icon: Copy, opensDialog: true, run: () => setDuplicating(p) },
         { id: "wrap-up", label: m.wrapup_action(), icon: PackageCheck, run: () => open(p) },
       ],
@@ -136,6 +146,7 @@ export function ProjectsPage() {
         }}
       />
       <NewProjectDialog open={creating} onOpenChange={setCreating} initialSubjects={prefill} />
+      {editing ? <ProjectDetailsDialog header={editing} open onOpenChange={(next) => !next && setEditing(null)} /> : null}
       {duplicating ? <DuplicateProjectDialog header={duplicating} open onOpenChange={(next) => !next && setDuplicating(null)} /> : null}
     </>
   )
