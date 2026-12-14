@@ -20,9 +20,9 @@ mod support;
 use std::fs;
 use std::sync::Arc;
 
-use apply_support::{catalogued, meta, World};
+use apply_support::{catalogued, meta, scan_files, World};
 use platevault_core::library::Library;
-use platevault_core::{CaptureMetadata, ViewMode};
+use platevault_core::{CaptureMetadata, LocationRole, NativePath, ViewMode};
 use platevault_pixels::fixtures::{quantize, write_fits, FitsImage};
 use platevault_pixels::{SampleFormat, Scaling};
 use serde_json::{json, Value};
@@ -37,6 +37,14 @@ const NORMALIZED: &str = "2026-11-01/F_003.fits";
 const BROKEN: &str = "2026-11-01/F_004.fits";
 /// The only frame of the second session: no `IMAGETYP` at all.
 const UNLABELED: &str = "2026-11-02/U_001.fits";
+/// One session after the corrections below: three frames whose headers say
+/// LIGHT, FLAT and nothing, all corrected to FLAT in the catalog.
+const CORRECTED: &str = "2026-11-03/G_001.fits";
+const KEPT: &str = "2026-11-03/G_002.fits";
+const HEADERLESS: &str = "2026-11-03/G_003.fits";
+/// A session whose frames sit in two locations.
+const NATIVE: &str = "2026-11-04/H_001.fits";
+const FOREIGN: &str = "2026-11-04/H_002.fits";
 
 /// The mock shell over a world's library, with the suggestion command.
 struct Shell {
@@ -206,6 +214,128 @@ fn suggesting_a_sessions_frame_types_flags_a_mislabelled_flat_and_writes_nothing
             assert_eq!(&fs::read(world.light(path)).expect("the frame"), bytes, "{path}");
         }
     });
+}
+
+/// The row of the reply for the asset `id`.
+fn row_for(reply: &Value, id: Uuid) -> Value {
+    reply["frames"]
+        .as_array()
+        .expect("frames")
+        .iter()
+        .find(|row| row["assetId"] == json!(id))
+        .unwrap_or_else(|| panic!("a row for {id}: {reply}"))
+        .clone()
+}
+
+/// FR-008: the recorded `IMAGETYP` is the header's, never a catalog
+/// correction. Three frames corrected to FLAT share one session; each row
+/// still reports what its header says, and the flag compares that.
+#[test]
+fn the_recorded_imagetyp_is_the_header_and_not_a_catalog_correction() {
+    let world = tauri::async_runtime::block_on(catalogued(ViewMode::Symlinks));
+    let mut headerless = meta("LIGHT", Some("L"), 5.0, 100.0, "2026-11-03");
+    headerless.image_type = None;
+    let frames = vec![
+        (
+            CORRECTED.to_owned(),
+            meta("LIGHT", Some("L"), 5.0, 100.0, "2026-11-03"),
+            frame_at(33_000.0),
+        ),
+        (KEPT.to_owned(), meta("FLAT", Some("L"), 5.0, 100.0, "2026-11-03"), frame_at(33_000.0)),
+        (HEADERLESS.to_owned(), headerless, frame_at(33_000.0)),
+    ];
+    let shell = Shell::new(&world.library);
+    let (session, assets) = tauri::async_runtime::block_on(async {
+        world.add_lights(&frames).await;
+        world.correct(CORRECTED, &[("imageType", json!("FLAT"))]).await;
+        world.correct(HEADERLESS, &[("imageType", json!("FLAT"))]).await;
+        let mut assets = Vec::new();
+        for path in [CORRECTED, KEPT, HEADERLESS] {
+            assets.push(world.asset_at(&world.captures, path).await);
+        }
+        (world.session_of(&world.captures, KEPT).await.id, assets)
+    });
+    assert_eq!(
+        assets.iter().map(|asset| asset.effective.image_type.clone()).collect::<Vec<_>>(),
+        [Some("FLAT".into()), Some("FLAT".into()), Some("FLAT".into())],
+        "the corrections reached the effective metadata"
+    );
+
+    let reply = shell.call("suggest_frame_type", &json!({ "sessionId": session }));
+    assert_eq!(reply["frames"].as_array().expect("frames").len(), 3, "one session: {reply}");
+
+    // Header LIGHT, corrected to FLAT, measured flat: still flagged.
+    let corrected = row_for(&reply, assets[0].id);
+    assert_eq!(corrected["imagetyp"], json!({ "kind": "known", "frameType": "light" }));
+    assert_eq!(corrected["suggestion"]["candidates"], json!(["flat"]), "{corrected}");
+    assert_eq!(corrected["suggestion"]["disagreesWithImagetyp"], true, "{corrected}");
+
+    // Header FLAT, measured flat: recorded flat, no flag.
+    let kept = row_for(&reply, assets[1].id);
+    assert_eq!(kept["imagetyp"], json!({ "kind": "known", "frameType": "flat" }));
+    assert_eq!(kept["suggestion"]["disagreesWithImagetyp"], false, "{kept}");
+
+    // No header, corrected to FLAT: still absent, nothing to contradict.
+    let headerless = row_for(&reply, assets[2].id);
+    assert_eq!(headerless["imagetyp"], json!({ "kind": "absent" }), "{headerless}");
+    assert_eq!(headerless["suggestion"]["disagreesWithImagetyp"], false, "{headerless}");
+}
+
+/// A location whose root this host cannot decode degrades its own frames to
+/// could-not-measure and leaves the session's other frames measured.
+#[test]
+fn a_root_with_a_foreign_path_encoding_degrades_only_its_frames() {
+    let world = tauri::async_runtime::block_on(catalogued(ViewMode::Symlinks));
+    let labeled = || meta("LIGHT", Some("L"), 300.0, 100.0, "2026-11-04");
+    let shell = Shell::new(&world.library);
+    let (session, native, foreign) = tauri::async_runtime::block_on(async {
+        world.add_lights(&[(NATIVE.to_owned(), labeled(), frame_at(33_000.0))]).await;
+        let root = world.temp.path().join("Foreign");
+        fs::create_dir_all(&root).expect("the second root");
+        let root = fs::canonicalize(root).expect("canonical");
+        let location = world
+            .library
+            .register_location(
+                NativePath::from_path(&root),
+                "Foreign".into(),
+                LocationRole::Captures,
+            )
+            .await
+            .expect("register");
+        scan_files(
+            &world.library,
+            &location,
+            &root,
+            &[(FOREIGN.to_owned(), labeled(), frame_at(33_000.0))],
+        )
+        .await;
+        // The catalog keeps the other OS's UTF-16 encoding of the root.
+        let mut key = vec![1_u8];
+        for unit in "C:\\Foreign".encode_utf16() {
+            key.extend_from_slice(&unit.to_le_bytes());
+        }
+        let mut conn = world.conn().await;
+        sqlx::query("UPDATE locations SET path_key = ?1 WHERE id = ?2")
+            .bind(key)
+            .bind(location.id.to_string())
+            .execute(&mut conn)
+            .await
+            .expect("re-encode the root");
+        (
+            world.session_of(&world.captures, NATIVE).await.id,
+            world.asset_at(&world.captures, NATIVE).await.id,
+            world.asset_at(&location, FOREIGN).await.id,
+        )
+    });
+
+    let reply = shell.call("suggest_frame_type", &json!({ "sessionId": session }));
+    assert_eq!(reply["frames"].as_array().expect("frames").len(), 2, "{reply}");
+    let good = row_for(&reply, native);
+    assert_eq!(good["suggestion"]["kind"], "suggested", "{good}");
+    assert_eq!(good["suggestion"]["candidates"], json!(["flat"]));
+    let bad = row_for(&reply, foreign);
+    assert_eq!(bad["suggestion"]["kind"], "could_not_measure", "{bad}");
+    assert!(bad["suggestion"]["reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{bad}");
 }
 
 /// An unknown session is a refusal naming it.

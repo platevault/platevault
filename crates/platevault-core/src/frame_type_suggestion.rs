@@ -384,15 +384,16 @@ fn measure(
     sample_level(container, &mut file, grid, canceled)
 }
 
-/// The `IMAGETYP` a frame records, as the shared normalization table reads
-/// it: what the user would call unknown, unmapped or labeled (FR-001).
+/// The `IMAGETYP` a frame's header records, as the shared normalization table
+/// reads it: what the user would call unknown, unmapped or labeled (FR-001).
+/// A catalog correction never changes it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum RecordedImageType {
     Absent,
     Blank,
-    /// A normalized type: `light`, `dark`, `bias`, `flat` or `dark_flat`.
+    /// A normalized type: `light`, `dark`, `bias` or `flat`.
     Known {
         frame_type: String,
     },
@@ -466,16 +467,23 @@ pub async fn suggest_for_session(
 ) -> Result<SessionFrameSuggestions, LibraryError> {
     let catalog = library.catalog();
     let detail = catalog.session(session_id).await?;
-    let mut roots: HashMap<Uuid, PathBuf> = HashMap::new();
+    // A root this host cannot decode degrades its own frames only; a catalog
+    // read failure still fails the call.
+    let mut roots: HashMap<Uuid, Result<PathBuf, String>> = HashMap::new();
     let mut paths: Vec<Result<PathBuf, String>> = Vec::with_capacity(detail.assets.len());
     for asset in &detail.assets {
-        if let std::collections::hash_map::Entry::Vacant(slot) = roots.entry(asset.location_id) {
-            slot.insert(catalog.location(asset.location_id).await?.path.to_path_buf()?);
+        if asset.availability != Availability::Available {
+            paths.push(Err(format!("the frame is {:?}", asset.availability)));
+            continue;
         }
-        paths.push(match (asset.availability, asset.relative_path.relative_path()) {
-            (Availability::Available, Ok(relative)) => Ok(roots[&asset.location_id].join(relative)),
-            (Availability::Available, Err(error)) => Err(error.to_string()),
-            (availability, _) => Err(format!("the frame is {availability:?}")),
+        if let std::collections::hash_map::Entry::Vacant(slot) = roots.entry(asset.location_id) {
+            let location = catalog.location(asset.location_id).await?;
+            slot.insert(location.path.to_path_buf().map_err(|error| error.to_string()));
+        }
+        paths.push(match (&roots[&asset.location_id], asset.relative_path.relative_path()) {
+            (Ok(root), Ok(relative)) => Ok(root.join(relative)),
+            (Err(reason), _) => Err(format!("the location's path cannot be read here: {reason}")),
+            (Ok(_), Err(error)) => Err(error.to_string()),
         });
     }
     let frames: Vec<FrameToMeasure> = detail
@@ -513,7 +521,9 @@ pub async fn suggest_for_session(
 }
 
 fn row(asset: &Asset, outcome: FrameOutcome) -> FrameSuggestionRow {
-    let evidence = asset.effective.image_type_evidence();
+    // The header's value, never a catalog correction: `observed` is what the
+    // file records, `effective` overlays the user's corrections on it.
+    let evidence = asset.observed.image_type_evidence();
     let labeled = match &evidence {
         ImageTypeEvidence::Known(frame) => Some(*frame),
         ImageTypeEvidence::Absent

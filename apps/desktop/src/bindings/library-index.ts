@@ -9109,11 +9109,12 @@ export type ReasonCode =
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
 
 /**
- *  The `IMAGETYP` a frame records, as the shared normalization table reads
- *  it: what the user would call unknown, unmapped or labeled (FR-001).
+ *  The `IMAGETYP` a frame's header records, as the shared normalization table
+ *  reads it: what the user would call unknown, unmapped or labeled (FR-001).
+ *  A catalog correction never changes it.
  */
 export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
-/**  A normalized type: `light`, `dark`, `bias`, `flat` or `dark_flat`. */
+/**  A normalized type: `light`, `dark`, `bias` or `flat`. */
 { kind: "known"; frameType: string } | 
 /**  Text that names no recognised type. */
 { kind: "unrecognised"; text: string };
