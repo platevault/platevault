@@ -334,7 +334,7 @@ pub use held_frames::read_held_frames;
 #[doc(hidden)]
 pub use project_inputs::read_desired;
 mod project_inputs;
-pub use project_inputs::{NewGroup, SessionAdd};
+pub use project_inputs::{NewGroup, ProjectConsequence, ProjectOutcome, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
@@ -545,6 +545,11 @@ pub struct CorrectionOutcome {
     /// Superseded session records, preserved unchanged for traceability.
     pub predecessors: Vec<Session>,
     pub lineage: Option<SessionLineage>,
+    /// What the regroup does to each Project holding a replaced session: carried
+    /// into its successors, released, or kept by a frozen Project (D-W100). Empty
+    /// in a plan stored before this field existed.
+    #[serde(default)]
+    pub project_consequences: Vec<ProjectConsequence>,
 }
 
 /// Durable reviewed correction plan; confirming it re-validates every input.
@@ -1692,6 +1697,16 @@ impl Catalog {
             let outcome =
                 correct_in_txn(conn, expected, &preview.corrections, &mut grouping, correction_id)
                     .await?;
+            if !same_consequences(
+                &preview.proposal.project_consequences,
+                &outcome.project_consequences,
+            ) {
+                return Err(LibraryError::InvalidInput(
+                    "the Projects holding the corrected sessions changed since the preview; \
+                     preview the correction again"
+                        .into(),
+                ));
+            }
             sqlx::query(
                 "UPDATE correction_previews SET state = 'confirmed', correction_id = ?1, \
                  confirmed_at = ?2 WHERE id = ?3 AND state = 'pending'",
@@ -5003,7 +5018,7 @@ async fn regroup<G>(
     changed: &BTreeSet<Uuid>,
     grouping: &mut G,
     cause: Cause,
-) -> Result<Option<SessionLineage>>
+) -> Result<Option<Regrouped>>
 where
     G: Grouping,
 {
@@ -5044,6 +5059,13 @@ where
     let context =
         GroupContext { prior: &prior, old_session_of: &old_session_of, assets: &closure_assets };
     commit_plan(conn, plan, &context, cause).await
+}
+
+/// A regroup's lineage with what it did to the Projects holding the sessions
+/// it replaced.
+struct Regrouped {
+    lineage: SessionLineage,
+    consequences: Vec<ProjectConsequence>,
 }
 
 /// Every input asset must belong to exactly one candidate and nothing else,
@@ -5175,7 +5197,7 @@ async fn commit_plan(
     plan: GroupPlan,
     context: &GroupContext<'_>,
     cause: Cause,
-) -> Result<Option<SessionLineage>> {
+) -> Result<Option<Regrouped>> {
     for (id, candidate, _) in &plan.kept {
         // The framing's ordinal follows its anchor's capture order, which an
         // earlier framing arriving later moves on.
@@ -5233,8 +5255,8 @@ async fn commit_plan(
         grouping_revision,
     };
     insert_lineage(conn, &lineage, cause, &created_at).await?;
-    project_inputs::carry_regrouped(conn, &lineage).await?;
-    Ok(Some(lineage))
+    let consequences = project_inputs::carry_regrouped(conn, &lineage).await?;
+    Ok(Some(Regrouped { lineage, consequences }))
 }
 
 /// An asset moved when its capture key or its framing's anchor changed.
@@ -6070,7 +6092,11 @@ where
             changed.insert(*asset_id);
         }
     }
-    let lineage = regroup(conn, &changed, grouping, Cause::Correction(correction_id)).await?;
+    let regrouped = regroup(conn, &changed, grouping, Cause::Correction(correction_id)).await?;
+    let (lineage, project_consequences) = match regrouped {
+        Some(Regrouped { lineage, consequences }) => (Some(lineage), consequences),
+        None => (None, Vec::new()),
+    };
     invalidate_inferences(conn, &changed).await?;
     let ids: BTreeSet<Uuid> = by_asset.keys().copied().collect();
     let assets = load_assets(conn, &ids).await?;
@@ -6081,7 +6107,30 @@ where
         Some(lineage) => load_sessions(conn, &lineage.predecessors).await?,
         None => Vec::new(),
     };
-    Ok(CorrectionOutcome { correction_id, assets, sessions, predecessors, lineage })
+    Ok(CorrectionOutcome {
+        correction_id,
+        assets,
+        sessions,
+        predecessors,
+        lineage,
+        project_consequences,
+    })
+}
+
+/// The reviewed Project consequences still hold. Successor ids are new on every
+/// run, so a successor is compared by count, and the rest by value.
+fn same_consequences(reviewed: &[ProjectConsequence], current: &[ProjectConsequence]) -> bool {
+    let key = |item: &ProjectConsequence| {
+        (
+            item.project_id,
+            item.lifecycle,
+            item.group_id,
+            item.predecessor_session_id,
+            item.outcome,
+            item.successor_session_ids.len(),
+        )
+    };
+    reviewed.len() == current.len() && reviewed.iter().zip(current).all(|(a, b)| key(a) == key(b))
 }
 
 /// Inferred (non-Confirmed) associations of the current sessions holding changed

@@ -294,6 +294,157 @@ async fn correction_regroup_commits_lineage_atomically_and_inherits_only_shared_
     assert_eq!(tree(&fx.root), before, "headers unchanged");
 }
 
+/// Three Ha frames in one session held by a Project (group `RedCat`), and the
+/// correction that moves the third to OIII: the session splits in two.
+async fn held_split() -> (Fixture, Catalog, Session, AssetReference, Asset, Vec<CorrectionInput>) {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "Ha_003.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let (held, _, reference) = create_project_reference(&catalog, &assets).await;
+    let corrected = catalog.asset(by_name(&assets, "Ha_003.fits").id).await.unwrap();
+    let correction = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("OIII"),
+    }];
+    (fx, catalog, held, reference, corrected, correction)
+}
+
+async fn held_sessions(catalog: &Catalog, project: Uuid) -> BTreeSet<Uuid> {
+    let desired = catalog.project_desired(project).await.unwrap();
+    desired.sessions.iter().map(|member| member.session_id).collect()
+}
+
+/// LIB-FR-12, D-W100: the preview names what an open Project does with the
+/// session the correction replaces, without writing it; confirming does it.
+#[tokio::test]
+async fn a_correction_preview_names_the_carry_into_an_open_project() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    let group_id = desired.groups[0].id;
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let lineage = preview.proposal.lineage.clone().unwrap();
+    let [consequence] = preview.proposal.project_consequences.as_slice() else {
+        panic!("one Project holds the session: {:?}", preview.proposal.project_consequences);
+    };
+    assert_eq!(
+        (
+            consequence.project_id,
+            consequence.project_name.as_str(),
+            consequence.lifecycle,
+            consequence.group_id,
+            consequence.group_name.as_str(),
+            consequence.panel,
+            consequence.predecessor_session_id,
+            consequence.outcome,
+        ),
+        (
+            reference.id,
+            "NGC 7000 Ha",
+            platevault_model::ProjectLifecycle::Open,
+            group_id,
+            "RedCat",
+            false,
+            held.id,
+            persistence_library::ProjectOutcome::Carried,
+        )
+    );
+    let named: BTreeSet<Uuid> = consequence.successor_session_ids.iter().copied().collect();
+    let split: BTreeSet<Uuid> = lineage.successors.iter().copied().collect();
+    assert_eq!((named.len(), named.is_subset(&split)), (2, true), "both halves keep a frame");
+    assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    let confirmed = outcome.lineage.clone().unwrap().successors;
+    let [done] = outcome.project_consequences.as_slice() else { panic!("{outcome:?}") };
+    assert_eq!(done.successor_session_ids.len(), 2);
+    let carried: BTreeSet<Uuid> = done.successor_session_ids.iter().copied().collect();
+    assert_eq!(carried, confirmed.iter().copied().collect(), "the confirmed split is carried");
+    assert_eq!(held_sessions(&catalog, reference.id).await, carried);
+}
+
+/// D-W100: a Project that no longer holds the session makes the reviewed
+/// consequences stale; confirm refuses and writes nothing.
+#[tokio::test]
+async fn confirm_refuses_a_preview_whose_project_consequences_changed() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert_eq!(preview.proposal.project_consequences.len(), 1);
+    let revision = catalog.project_desired(reference.id).await.unwrap().revision;
+    catalog.remove_project_sessions(reference.id, revision, &[held.id]).await.unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_eq!(kind(&error), "invalid_input");
+    assert!(error.to_string().contains("preview the correction again"), "{error}");
+    let unchanged = catalog.asset(corrected.id).await.unwrap();
+    assert_eq!(unchanged.effective.filter.as_deref(), Some("Ha"));
+    assert!(catalog.correction_preview(preview.id).await.unwrap().confirmed_correction.is_none());
+}
+
+/// D-W100: a Closed Project keeps the replaced session; the preview says so and
+/// names no successor.
+#[tokio::test]
+async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    catalog.close().await.unwrap();
+    let mut conn = raw_connection(&fx.db).await;
+    let project = reference.id.to_string();
+    sqlx::query(
+        "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
+         VALUES (?1, NULL, '{}', '2026-10-20')",
+    )
+    .bind(&project)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for step in ["clean_up", "trash", "archive"] {
+        sqlx::query(
+            "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
+             VALUES (?1, ?2, 'skipped', '2026-10-20')",
+        )
+        .bind(&project)
+        .bind(step)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE projects SET lifecycle = 'closed', closed_at = '2026-10-20' WHERE id = ?1")
+        .bind(&project)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let [consequence] = preview.proposal.project_consequences.as_slice() else {
+        panic!("{:?}", preview.proposal.project_consequences);
+    };
+    assert_eq!(
+        (consequence.lifecycle, consequence.outcome, consequence.predecessor_session_id),
+        (
+            platevault_model::ProjectLifecycle::Closed,
+            persistence_library::ProjectOutcome::Kept,
+            held.id
+        )
+    );
+    assert_eq!(consequence.successor_session_ids, Vec::<Uuid>::new());
+    catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+}
+
 #[tokio::test]
 async fn same_size_preserved_mtime_rewrite_invalidates_reviewed_quality_after_rescan() {
     let fx = Fixture::new();
