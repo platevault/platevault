@@ -447,11 +447,16 @@ async fn closed_projects_are_not_listed() {
     world.apply().await;
     assert_eq!(dashboard(&world.library).await.projects.len(), 1);
     let trash = ScopedTrash::new(&world.temp.path().join("bin"));
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: Vec::new(),
     };
     world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();

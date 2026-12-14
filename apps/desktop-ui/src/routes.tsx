@@ -160,6 +160,9 @@ function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolve
     createRoute({ getParentRoute: () => appWindow, path: "/targets", component: TargetsPage, validateSearch: routeSearch("/targets") }),
     createRoute({ getParentRoute: () => appWindow, path: "/targets/$targetId", component: TargetPage, validateSearch: routeSearch("/targets/$targetId") }),
     createRoute({ getParentRoute: () => appWindow, path: "/activity", component: ActivityPage, validateSearch: routeSearch("/activity") }),
+    // FR-042: pages the palette does not list; their old paths land on the page that holds the content.
+    createRoute({ getParentRoute: () => appWindow, path: "/plan", beforeLoad: () => { throw redirect({ to: "/targets", replace: true }) } }),
+    createRoute({ getParentRoute: () => appWindow, path: "/storage", beforeLoad: () => { throw redirect({ to: "/settings/locations", replace: true }) } }),
     settingsPages(appWindow),
   ]
 }

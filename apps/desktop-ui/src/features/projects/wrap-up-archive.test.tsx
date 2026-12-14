@@ -308,6 +308,21 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(archiveButton()).toHaveAccessibleDescription(new RegExp(refusal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
   })
 
+  it("reads the Project as Closing while Archive and close is still running", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
+      project_wrap_up_archive_review: () => review("loc-a"),
+      project_close: () => new Promise(() => {}),
+    })
+    renderAt(`/projects/${P}`)
+    await openArchive()
+    await waitFor(() => expect(archiveButton()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(archiveButton())
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    expect((await screen.findAllByText(m.status_closing())).length).toBeGreaterThan(0)
+  })
+
   it("names an offline destination even when a session's source is offline too", async () => {
     const source = { code: "source_unavailable" as const, detail: "/Astro-T7/Captures/a1.fit is not online" }
     const { sent } = host({

@@ -151,6 +151,47 @@ const REGISTRY: &[RegistryEntry] = &[
     },
 ];
 
+// ── Mismatch detection (spec 021 FR-006 / T015) ─────────────────────────────
+
+/// Rebuild `v` with object keys inserted in sorted order at every depth, so its
+/// serialization is canonical whether or not `serde_json` preserves order.
+fn canonical(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            serde_json::Value::Object(
+                keys.into_iter().map(|k| (k.clone(), canonical(&map[k]))).collect(),
+            )
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonical).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// SHA-256 (hex) of `schema` serialized as canonical JSON with sorted keys
+/// (research R9). Covers the whole schema, so any payload change shows.
+#[must_use]
+pub fn schema_digest(schema: &serde_json::Value) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = canonical(schema).to_string();
+    Sha256::digest(canonical.as_bytes()).iter().fold(String::new(), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    })
+}
+
+/// Record both schema digests on `contract`; `mismatch` is set only when
+/// both are known (FR-006), and stays `None` otherwise.
+pub fn apply_schema_digests(contract: &mut ContractMeta, ts: Option<&str>, rust: Option<&str>) {
+    contract.ts_hash = ts.map(str::to_owned);
+    contract.rust_hash = rust.map(str::to_owned);
+    contract.mismatch = ts.zip(rust).map(|(ts, rust)| ts != rust);
+}
+
 // ── list_contracts ─────────────────────────────────────────────────────────
 
 fn dev_mode_disabled_err() -> ContractError {
@@ -241,7 +282,12 @@ pub fn list_calls(
 mod tests {
     use contracts_core::dev::{ContractCall, DevCallsListRequest, DevContractsListRequest};
 
-    use super::{clamp_limit, list_calls, list_contracts, ErrorCode, CALL_BUFFER_CAPACITY};
+    use contracts_core::dev::ContractMeta;
+
+    use super::{
+        apply_schema_digests, clamp_limit, list_calls, list_contracts, schema_digest, ErrorCode,
+        CALL_BUFFER_CAPACITY,
+    };
 
     fn make_call(id: &str, contract: &str) -> ContractCall {
         ContractCall {
@@ -337,5 +383,51 @@ mod tests {
         let buf: Vec<ContractCall> = (1..=150).map(|i| make_call(&i.to_string(), "x")).collect();
         let resp = list_calls(true, DevCallsListRequest::default(), buf).unwrap();
         assert_eq!(resp.calls.len(), CALL_BUFFER_CAPACITY);
+    }
+
+    // ── mismatch (FR-006) ──
+
+    fn meta() -> ContractMeta {
+        list_contracts(true, DevContractsListRequest::default())
+            .unwrap()
+            .contracts
+            .into_iter()
+            .find(|c| c.name == "settings.get")
+            .unwrap()
+    }
+
+    #[test]
+    fn schema_digest_changes_with_a_payload_field() {
+        let schema = serde_json::json!({
+            "operation": { "name": "x", "direction": "ui-to-core" },
+            "request": { "required": ["a"] }
+        });
+        let drifted = serde_json::json!({
+            "operation": { "name": "x", "direction": "ui-to-core" },
+            "request": { "required": ["a", "b"] }
+        });
+        assert_eq!(schema_digest(&schema).len(), 64);
+        assert_ne!(schema_digest(&schema), schema_digest(&drifted));
+    }
+
+    #[test]
+    fn schema_digest_ignores_key_order() {
+        let a: serde_json::Value =
+            serde_json::from_str(r#"{"b":{"y":1,"x":2},"a":[{"q":1,"p":2}]}"#).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(r#"{"a":[{"p":2,"q":1}],"b":{"x":2,"y":1}}"#).unwrap();
+        assert_eq!(schema_digest(&a), schema_digest(&b));
+    }
+
+    #[test]
+    fn digests_set_mismatch_only_when_both_known() {
+        let mut c = meta();
+        apply_schema_digests(&mut c, Some("aa"), Some("aa"));
+        assert_eq!(c.mismatch, Some(false));
+        apply_schema_digests(&mut c, Some("aa"), Some("bb"));
+        assert_eq!(c.mismatch, Some(true));
+        assert_eq!((c.ts_hash.as_deref(), c.rust_hash.as_deref()), (Some("aa"), Some("bb")));
+        apply_schema_digests(&mut c, None, Some("bb"));
+        assert!(c.mismatch.is_none() && c.ts_hash.is_none());
     }
 }

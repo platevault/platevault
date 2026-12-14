@@ -41,6 +41,8 @@ fn changes_survive_a_restart_and_touch_only_the_store() {
         PreferenceChange::SystemThemes { themes },
         PreferenceChange::Language { language: Language::PtBr },
         PreferenceChange::SingleKeyShortcuts { enabled: false },
+        PreferenceChange::AutomaticUpdateChecks { enabled: false },
+        PreferenceChange::ReleaseCandidates { enabled: true },
     ] {
         store.change(change).unwrap();
     }
@@ -49,6 +51,8 @@ fn changes_survive_a_restart_and_touch_only_the_store() {
         system_themes: themes,
         language: Language::PtBr,
         single_key_shortcuts: false,
+        automatic_update_checks: false,
+        release_candidates: true,
     };
     assert_eq!(store.view().preferences, expected);
     assert_eq!(entries(&dir), [PREFERENCES_FILE], "only the store's file, no leftovers");
@@ -74,6 +78,8 @@ fn restore_defaults_resets_every_preference() {
     store.change(PreferenceChange::SystemThemes { themes }).unwrap();
     store.change(PreferenceChange::Language { language: Language::PtBr }).unwrap();
     store.change(PreferenceChange::SingleKeyShortcuts { enabled: false }).unwrap();
+    store.change(PreferenceChange::AutomaticUpdateChecks { enabled: false }).unwrap();
+    store.change(PreferenceChange::ReleaseCandidates { enabled: true }).unwrap();
 
     let view = store.restore_defaults().unwrap();
     assert_eq!(view.preferences, AppearancePreferences::default());
@@ -87,6 +93,8 @@ fn restore_defaults_resets_every_preference() {
             },
             language: Language::EnGb,
             single_key_shortcuts: true,
+            automatic_update_checks: true,
+            release_candidates: false,
         }
     );
     drop(store);
@@ -200,6 +208,8 @@ fn a_save_writes_the_format_version() {
             "systemThemes": { "dark": "platevault-dark", "light": "platevault-light" },
             "language": "en-GB",
             "singleKeyShortcuts": true,
+            "automaticUpdateChecks": true,
+            "releaseCandidates": false,
         })
     );
 }
