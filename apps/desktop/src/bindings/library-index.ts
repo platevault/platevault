@@ -5001,6 +5001,7 @@ export type ErrorResponse = {
 	 *  `large-error-threshold`.
 	 */
 	drift: ViewDrift | null,
+	refused: TrashRefusal[],
 };
 
 /**
