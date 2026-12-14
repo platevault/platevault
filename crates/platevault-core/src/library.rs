@@ -525,6 +525,24 @@ impl Library {
         Ok(operation)
     }
 
+    /// Scan like [`Self::start_scan`], and also rehash every frame that holds a
+    /// bound digest, so a rewrite that kept its size, mtime and file id no longer
+    /// passes for the bytes the digest was taken from. It reads each such file in
+    /// full: run it on request or on a long interval, not on every scan.
+    ///
+    /// # Errors
+    /// As [`Self::start_scan`].
+    pub async fn start_content_verify_scan(
+        self: &Arc<Self>,
+        location_id: Uuid,
+        relative_scope: Option<NativePath>,
+    ) -> Result<ScanOperation, LibraryError> {
+        let operation =
+            self.catalog.begin_content_verify_scan(location_id, relative_scope.clone()).await?;
+        self.supervise_scan(&operation, relative_scope, None).await;
+        Ok(operation)
+    }
+
     /// Supervise a new scan confined to the reviewed relative subtree.
     ///
     /// # Errors

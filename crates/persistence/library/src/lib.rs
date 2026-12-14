@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use platevault_model::{
@@ -615,6 +615,10 @@ pub struct Catalog {
     /// Durable options the writer was opened with; a replacement writer reuses them.
     writer_options: SqliteConnectOptions,
     readers: SqlitePool,
+    /// Running scans that rehash every asset holding a bound digest, not only the
+    /// decided ones (`begin_content_verify_scan`). Process memory, not schema: a scan
+    /// does not survive a restart, and a resumed one is an ordinary scan.
+    content_verify: std::sync::Mutex<HashSet<Uuid>>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -712,6 +716,7 @@ impl Catalog {
             writer: Mutex::new(writer),
             writer_options,
             readers,
+            content_verify: std::sync::Mutex::default(),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })
@@ -1066,6 +1071,38 @@ impl Catalog {
         Ok(operation)
     }
 
+    /// Record a Running scan that also rehashes every asset holding a bound digest.
+    ///
+    /// A scan hashes only decided, aliased and Trashed frames: stats that equal the
+    /// recorded ones keep any other frame's digest, so a rewrite that restores size,
+    /// mtime and file id leaves it bound to bytes that are gone. This scan hashes
+    /// those frames too, and a digest that differs replaces the bound one through
+    /// the usual refresh, which records the observation, links the copies that
+    /// shared the old bytes and invalidates inferences made on them. Hashing
+    /// ignores a rehash the location's unfinished run already kept. The mark lives
+    /// only for this operation.
+    ///
+    /// # Errors
+    /// As [`Self::begin_scan`].
+    pub async fn begin_content_verify_scan(
+        &self,
+        location_id: Uuid,
+        scope: Option<NativePath>,
+    ) -> Result<ScanOperation> {
+        let operation = self.begin_scan(location_id, scope).await?;
+        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner).insert(operation.id);
+        Ok(operation)
+    }
+
+    fn verifies_content(&self, operation_id: Uuid) -> bool {
+        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner).contains(&operation_id)
+    }
+
+    /// The operation reached a terminal state: its content-verify mark ends.
+    fn end_content_verify(&self, operation_id: Uuid) {
+        self.content_verify.lock().unwrap_or_else(PoisonError::into_inner).remove(&operation_id);
+    }
+
     /// Record a new scan of a failed subtree; uncertain scopes never imply Missing.
     ///
     /// # Errors
@@ -1185,6 +1222,7 @@ impl Catalog {
         let status = load_operation(&mut txn, op.id).await?;
         txn.commit().await?;
         drop(writer);
+        self.end_content_verify(op.id);
         outcome.map(|()| status)
     }
 
@@ -1223,6 +1261,7 @@ impl Catalog {
             finalize_operation(conn, op.id, state, &op.progress, &[], &incomplete).await?;
             load_operation(conn, op.id).await?
         });
+        self.end_content_verify(operation_id);
         Ok(operation)
     }
 
@@ -1264,6 +1303,7 @@ impl Catalog {
         let op = load_operation_row(&mut conn, operation_id).await?;
         let location = load_location(&mut conn, op.location_id).await?;
         let run = rehash_run(&mut conn, &op).await?;
+        let verify = self.verifies_content(operation_id);
         let mut work = Vec::new();
         for file in files.iter().copied() {
             let matched =
@@ -1274,9 +1314,12 @@ impl Catalog {
             };
             let trashed = asset.availability == Availability::Trashed;
             let rehash = !trashed
-                && (asset.quality != Quality::Unreviewed || aliased_copy(&mut conn, asset).await?);
+                && (asset.quality != Quality::Unreviewed
+                    || (verify && asset.fingerprint.content_sha256.is_some())
+                    || aliased_copy(&mut conn, asset).await?);
             if trashed
-                || (rehash && !(rehash_kept(asset, run) && unchanged_observation(asset, file)))
+                || (rehash
+                    && (verify || !(rehash_kept(asset, run) && unchanged_observation(asset, file))))
             {
                 let key = path_key(&file.relative_path);
                 work.push((key, file.relative_path.clone(), file.fingerprint.clone()));
