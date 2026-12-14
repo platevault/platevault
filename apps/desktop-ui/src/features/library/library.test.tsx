@@ -33,6 +33,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
 import { ImportSheet } from "./import-sheet"
 import { locationIngestion } from "./ingestions"
+import { SESSION_PAGE } from "./queries"
 import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
 import { deviceKind, deviceNote } from "./words"
@@ -1266,6 +1267,25 @@ describe("Sessions › issues (063 FR-032, J38 S5a)", () => {
     const rows = await screen.findAllByRole("rowheader")
     await within(rows[0]?.closest("tr") as HTMLElement).findByText(m.issue_needs_calibration({ count: 1 }))
     expect(within(rows[1]?.closest("tr") as HTMLElement).queryByText(m.issue_needs_calibration({ count: 1 }))).toBeNull()
+  })
+
+  it("Pending work keeps the issue of a member on the second page of the library's read", async () => {
+    const summary = librarySession().detail.summary
+    const at = (id: string) => ({ ...summary, session: { ...summary.session, id, key: id } })
+    const fillers = Array.from({ length: SESSION_PAGE }, (_, i) => at(`filler-${i}`))
+    const late = at("page-two")
+    const all = [...fillers, late]
+    eventHost((command, args) => {
+      const { filter, offset } = args as { filter: string | null; offset: number }
+      if (command === "library_list_sessions") return (filter === null || filter === "needs_calibration" ? all : []).slice(offset, offset + SESSION_PAGE)
+      if (command === "home_dashboard") return { ...dashboard(tonight()), topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: all.length } }
+      if (command === "library_issues") return { issues: [count("i1", "needs-calibration")], dismissed: [], counts: { danger: 0, warning: 1, info: 0 }, pages: [] }
+      return emptyHome(command)
+    })
+    renderAt("/sessions?pending=1&q=page-two")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(m.issue_needs_calibration({ count: 1 }))).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: new RegExp(`^${m.verb_review()}`) })).toBeInTheDocument()
   })
 
   it("Assign opens the session's Target step", async () => {

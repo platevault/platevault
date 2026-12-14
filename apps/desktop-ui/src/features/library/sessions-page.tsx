@@ -106,11 +106,12 @@ export function SessionsPage() {
   const queue = useReviewQueue(useQueryClient(), filter === "needs-review")
   const counts = useQuery(filterCountsQuery())
   const issues = useRowIssues()
-  // Row membership in the library's three counts: the same filtered reads the Status facet lists.
+  // Row membership in the library's three counts: the same filtered reads the Status facet lists. Pending work counts every session, so its membership reads every page too.
+  const memberQuery = (f: SessionFilter) => (pending ? allSessionsQuery(f) : sessionsQuery(f))
   const members = [
-    ["needs-target", useQuery(sessionsQuery("needs_target")).data],
-    ["not-in-project", useQuery(sessionsQuery("not_in_any_project")).data],
-    ["needs-calibration", useQuery(sessionsQuery("needs_calibration")).data],
+    ["needs-target", useQuery(memberQuery("needs_target")).data],
+    ["not-in-project", useQuery(memberQuery("not_in_any_project")).data],
+    ["needs-calibration", useQuery(memberQuery("needs_calibration")).data],
   ] as const
   const memberOf = (s: SessionSummary): IssueKind[] => members.filter(([, rows]) => rows?.some((r) => r.session.id === s.session.id)).map(([kind]) => kind)
   const issuesOf = (s: SessionSummary) => issues.ofSession(s.session.id, memberOf(s))
@@ -126,7 +127,8 @@ export function SessionsPage() {
   // `?pending=1`: exactly the sessions Home's Pending work counts (same function).
   const dashboard = useQuery({ ...dashboardQuery(), enabled: pending })
   const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
-  const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, calibration.data ?? []) : null
+  // The needs-calibration members share this read's key, so it can hold data while Home counts none: only a count above zero reads it.
+  const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, dashboard.data.topLine.needsCalibration > 0 ? (calibration.data ?? []) : []) : null
   const failed = [sessions, ...(pending ? [dashboard, calibration] : [])].find((q) => q.error)
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
