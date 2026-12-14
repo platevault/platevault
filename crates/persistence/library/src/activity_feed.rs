@@ -443,8 +443,17 @@ async fn transfer_rows(
             counted(row, ActivityKind::Transfer, counts, &stops)
         })
         .collect::<Result<Vec<_>>>()?;
-    // A Project's archive is a move `archive_moves` ties to the Project: it
-    // reads as that Project's archive and names it, so Activity can open it.
+    mark_project_archives(conn, ids, &mut ops).await?;
+    Ok(ops)
+}
+
+// A Project's archive is a move `archive_moves` ties to the Project: it
+// reads as that Project's archive and names it, so Activity can open it.
+async fn mark_project_archives(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+    ops: &mut [ActivityOperation],
+) -> Result<()> {
     let projects: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT DISTINCT m.storage_operation_id, p.id, p.name FROM archive_moves m \
          JOIN projects p ON p.id = m.project_id \
@@ -464,7 +473,7 @@ async fn transfer_rows(
             });
         }
     }
-    Ok(ops)
+    Ok(())
 }
 
 fn land_counts(row: &SqliteRow) -> Result<LandCounts> {
