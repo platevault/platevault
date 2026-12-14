@@ -689,6 +689,11 @@ unavailable rather than replaying the traversal against another snapshot.
   `validation.request_invalid` (`relationKind`, `split_unsupported`): the request
   carries no mapping of proposed members to successor groups, so an accepted
   split could not be applied. Every other kind stored here has an accept path.
+- Guard: a panel kind (`panel_add`, `panel_replace`, `panel_merge`) with a
+  `new_reviewed_cross_target` scope is refused with
+  `relation_proposal.invalid_membership` (`cross_target_panel_unsupported`): a
+  panel keeps its source panel's scope, so only a mosaic kind creates a new
+  association.
 - Guard: under an `existing_cross_target` scope every subject, member and source
   is checked against the association's own target rows and groups. A merge's
   lineage must name its sources and one new identity (see

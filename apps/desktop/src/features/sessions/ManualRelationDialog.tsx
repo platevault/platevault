@@ -10,7 +10,7 @@
  *
  * Guard from contract:
  *  - reviewReason must contain non-whitespace text
- *  - new_reviewed_cross_target scope requires ≥2 distinct canonical target IDs
+ *  - a same-target or existing-association scope with a typed ID
  *  - missingEvidenceCodes must enumerate every unavailable measurement
  *  - at least one of proposedMembership / edges / lineage is non-empty
  *
@@ -55,6 +55,8 @@ const KNOWN_MISSING_EVIDENCE_CODES: Array<{
 // The dialog collects sessions and a source panel revision only, so it offers
 // the relations those describe. Merges, mosaics and splits also need lineage
 // or edges, which it cannot collect.
+type PanelScopeKind = 'same_target' | 'existing_cross_target';
+
 const RELATION_KINDS: Array<{
   value: Exclude<ProposalKind, 'manual_relation'>;
   label: () => string;
@@ -86,11 +88,11 @@ export function ManualRelationDialog({
   const [relationKind, setRelationKind] =
     useState<Exclude<ProposalKind, 'manual_relation'>>('panel_add');
   const [reviewReason, setReviewReason] = useState('');
+  // A panel relation keeps its source panel's scope, so a new association
+  // (which only a mosaic can create) is not offered.
   const [targetScopeKind, setTargetScopeKind] =
-    useState<ManualRelationReview['targetScope']['kind']>('same_target');
+    useState<PanelScopeKind>('same_target');
   const [canonicalTargetId, setCanonicalTargetId] = useState('');
-  const [crossTargetIds, setCrossTargetIds] = useState('');
-  const [crossTargetPurpose, setCrossTargetPurpose] = useState('');
   const [missingCodes, setMissingCodes] = useState<Set<string>>(new Set());
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -105,22 +107,8 @@ export function ManualRelationDialog({
   );
   const trimmedReason = reviewReason.trim();
 
-  // Cross-target validation: ≥2 distinct IDs required
-  const parsedCrossTargetIds = crossTargetIds
-    .split(/[\n,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const uniqueCrossTargetIds = [...new Set(parsedCrossTargetIds)];
-
-  const crossTargetValid =
-    targetScopeKind !== 'new_reviewed_cross_target' ||
-    (uniqueCrossTargetIds.length >= 2 && uniqueCrossTargetIds.every(isUuidV7));
-
-  // The scope decodes in Rust: typed IDs, and a purpose for a new association.
-  const scopeValid =
-    targetScopeKind === 'new_reviewed_cross_target'
-      ? crossTargetValid && crossTargetPurpose.trim().length > 0
-      : isUuidV7(canonicalTargetId.trim());
+  // The scope decodes in Rust: a typed ID.
+  const scopeValid = isUuidV7(canonicalTargetId.trim());
 
   const canSubmit =
     trimmedReason.length > 0 &&
@@ -137,16 +125,9 @@ export function ManualRelationDialog({
         canonicalTargetId: canonicalTargetId.trim(),
       };
     }
-    if (targetScopeKind === 'existing_cross_target') {
-      return {
-        kind: 'existing_cross_target',
-        crossTargetAssociationId: canonicalTargetId.trim(),
-      };
-    }
     return {
-      kind: 'new_reviewed_cross_target',
-      canonicalTargetIds: uniqueCrossTargetIds,
-      purpose: crossTargetPurpose.trim(),
+      kind: 'existing_cross_target',
+      crossTargetAssociationId: canonicalTargetId.trim(),
     };
   }
 
@@ -191,8 +172,6 @@ export function ManualRelationDialog({
       setReviewReason('');
       setMissingCodes(new Set());
       setCanonicalTargetId('');
-      setCrossTargetIds('');
-      setCrossTargetPurpose('');
     } catch {
       setSubmitError(m.manual_relation_submit_error());
     }
@@ -288,13 +267,7 @@ export function ManualRelationDialog({
             <legend className="pv-field-label">
               {m.proposal_manual_target_scope_label()}
             </legend>
-            {(
-              [
-                'same_target',
-                'existing_cross_target',
-                'new_reviewed_cross_target',
-              ] as const
-            ).map((kind) => (
+            {(['same_target', 'existing_cross_target'] as const).map((kind) => (
               <label key={kind} className="pv-radio-label">
                 <input
                   type="radio"
@@ -305,96 +278,34 @@ export function ManualRelationDialog({
                   aria-label={
                     kind === 'same_target'
                       ? m.manual_relation_scope_same()
-                      : kind === 'existing_cross_target'
-                        ? m.manual_relation_scope_existing_cross()
-                        : m.manual_relation_scope_new_cross()
+                      : m.manual_relation_scope_existing_cross()
                   }
                 />
-                {kind === 'same_target' && m.manual_relation_scope_same()}
-                {kind === 'existing_cross_target' &&
-                  m.manual_relation_scope_existing_cross()}
-                {kind === 'new_reviewed_cross_target' &&
-                  m.manual_relation_scope_new_cross()}
+                {kind === 'same_target'
+                  ? m.manual_relation_scope_same()
+                  : m.manual_relation_scope_existing_cross()}
               </label>
             ))}
           </fieldset>
-
-          {(targetScopeKind === 'same_target' ||
-            targetScopeKind === 'existing_cross_target') && (
-            <div>
-              <label htmlFor="target-id" className="pv-field-label">
-                {targetScopeKind === 'same_target'
+          <div>
+            <label htmlFor="target-id" className="pv-field-label">
+              {targetScopeKind === 'same_target'
+                ? m.manual_relation_target_id_label()
+                : m.manual_relation_association_id_label()}
+            </label>
+            <input
+              id="target-id"
+              type="text"
+              className="pv-input"
+              value={canonicalTargetId}
+              onChange={(e) => setCanonicalTargetId(e.target.value)}
+              aria-label={
+                targetScopeKind === 'same_target'
                   ? m.manual_relation_target_id_label()
-                  : m.manual_relation_association_id_label()}
-              </label>
-              <input
-                id="target-id"
-                type="text"
-                className="pv-input"
-                value={canonicalTargetId}
-                onChange={(e) => setCanonicalTargetId(e.target.value)}
-                aria-label={
-                  targetScopeKind === 'same_target'
-                    ? m.manual_relation_target_id_label()
-                    : m.manual_relation_association_id_label()
-                }
-              />
-            </div>
-          )}
-
-          {targetScopeKind === 'new_reviewed_cross_target' && (
-            <div className="pv-stack-2">
-              <div>
-                <label htmlFor="cross-target-ids" className="pv-field-label">
-                  {m.manual_relation_cross_target_ids_label()}
-                  {!crossTargetValid && (
-                    <span
-                      id="cross-target-ids-error"
-                      className="pv-field-error"
-                      role="alert"
-                    >
-                      {' '}
-                      {m.manual_relation_cross_target_min_error()}
-                    </span>
-                  )}
-                </label>
-                <textarea
-                  id="cross-target-ids"
-                  className="pv-input pv-input--textarea"
-                  aria-label={m.manual_relation_cross_target_ids_label()}
-                  value={crossTargetIds}
-                  onChange={(e) => setCrossTargetIds(e.target.value)}
-                  rows={3}
-                  aria-invalid={!crossTargetValid}
-                  aria-describedby={
-                    !crossTargetValid ? 'cross-target-ids-error' : undefined
-                  }
-                  data-testid="cross-target-ids-input"
-                />
-                <span className="pv-field-hint">
-                  {m.manual_relation_cross_target_count({
-                    count: uniqueCrossTargetIds.length,
-                  })}
-                </span>
-              </div>
-              <div>
-                <label
-                  htmlFor="cross-target-purpose"
-                  className="pv-field-label"
-                >
-                  {m.manual_relation_purpose_label()}
-                </label>
-                <input
-                  id="cross-target-purpose"
-                  type="text"
-                  className="pv-input"
-                  value={crossTargetPurpose}
-                  onChange={(e) => setCrossTargetPurpose(e.target.value)}
-                  aria-label={m.manual_relation_purpose_label()}
-                />
-              </div>
-            </div>
-          )}
+                  : m.manual_relation_association_id_label()
+              }
+            />
+          </div>
         </div>
 
         {/* Missing evidence disclosure — FR-026 */}

@@ -69,6 +69,11 @@ pub async fn resolve_parts(
         max_config: 0,
         source_panels: Vec::new(),
     };
+    // A panel relation keeps its source panel's scope, so a new association
+    // can only come from a mosaic: accept refuses this combination always.
+    if kind_is_panel(request.relation_kind) && scope.kind == "new_reviewed_cross_target" {
+        r.violations.push("cross_target_panel_unsupported");
+    }
     for source in &request.source_revision_refs {
         r.source(source).await?;
     }

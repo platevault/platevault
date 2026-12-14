@@ -215,6 +215,32 @@ fn same_target(p: &Panel) -> Value {
     json!({ "kind": "same_target", "canonicalTargetId": p.target_id })
 }
 
+#[tokio::test]
+async fn a_panel_relation_refuses_a_new_cross_target_scope_at_create() {
+    // Review r3: accept always refuses this combination, so create must too.
+    let db = db_with_settings().await;
+    let (t1, t2) = (new_target(&db).await, new_target(&db).await);
+    let panel = panel_in(&db, &t1).await;
+    let (_, other) = free_session(&db, t2.0).await;
+    let scope = json!({ "kind": "new_reviewed_cross_target",
+        "canonicalTargetIds": [t1.1, t2.1], "purpose": "Pair" });
+    for kind in ["panel_add", "panel_replace"] {
+        let req = request(
+            kind,
+            scope.clone(),
+            json!({
+                "sourceRevisionRefs": [panel_ref(&panel)],
+                "subjectRefs": [session_ref(&other)],
+                "proposedMembershipRefs": [session_ref(&other)],
+            }),
+        );
+        let err = relation_proposal_manual_create(db.pool(), &actor(), &req).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::RelationProposalInvalidMembership, "{kind}");
+        assert!(violation_codes(&err).contains(&"cross_target_panel_unsupported".to_owned()));
+    }
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM relation_proposal").await, 0);
+}
+
 fn panel_add(p: &Panel, added: &str) -> ManualRelationCreateRequest {
     request(
         "panel_add",
