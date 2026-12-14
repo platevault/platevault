@@ -180,6 +180,11 @@ pub enum ReasonCode {
     /// A library frame, an original source, a file in `Output/` or a master
     /// `Processing/` offered: Clean up, Trash and Close never touch it.
     Protected,
+    /// Import only: the raw set this calibration frame joins reads another
+    /// camera than the one Start saved for it. Found before the transfer,
+    /// nothing moved; found after indexing, the frame is in the library but
+    /// its set does not read that camera.
+    CameraMismatch,
 }
 
 impl ReasonCode {
@@ -254,6 +259,7 @@ pub struct StorageOperation {
 /// Why an entry's volume cannot take it to the OS Trash.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum TrashUnsupported {
     /// The OS would delete the entry immediately instead of keeping it restorable.
     DeletesImmediately,
@@ -268,6 +274,7 @@ pub enum TrashUnsupported {
 /// Whether the OS Trash keeps an entry restorable, decided per location.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "support", rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum TrashSupport {
     Supported,
     Unsupported { reason: TrashUnsupported, detail: String },
