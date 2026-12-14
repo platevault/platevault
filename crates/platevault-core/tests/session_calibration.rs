@@ -1604,7 +1604,8 @@ async fn failed_after_install(world: &World) -> Leftover {
     let copy = world.calibration.1.join(MASTER_DESTINATION);
     let first = world.library.calibration_review_adoption(&source, &destination).await.unwrap();
     let probe = SourceGoesOffline { source_root: stacks, destination: copy.clone() };
-    let failed = world.catalog().adopt_master(first.id, first.revision, probe).await.unwrap();
+    let failed =
+        Box::pin(world.catalog().adopt_master(first.id, first.revision, probe)).await.unwrap();
     assert_eq!(failed.state, AdoptionState::Failed, "{failed:?}");
     assert!(failed.installed.is_some() && copy.exists());
     Leftover { source, source_path, destination, copy, first }

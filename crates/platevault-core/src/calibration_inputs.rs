@@ -129,7 +129,7 @@ impl Library {
                 move |leftover| match retire(
                     trash.as_ref(),
                     &evidence,
-                    &[leftover.source.clone()],
+                    std::slice::from_ref(&leftover.source),
                     || Ok(()),
                 ) {
                     Retirement::Moved => LeftoverTrash::Trashed,
