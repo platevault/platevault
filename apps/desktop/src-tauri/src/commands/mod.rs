@@ -29,6 +29,8 @@ pub mod calibration_tolerances;
 pub mod cleanup;
 #[cfg(feature = "dev-tools")]
 pub mod dev;
+#[cfg(feature = "dev-tools")]
+pub mod dev_digest;
 #[cfg(feature = "e2e")]
 pub mod e2e_window;
 pub mod envelope;
@@ -56,6 +58,7 @@ pub mod observing_plans;
 pub mod onboarding;
 pub mod patterns;
 pub mod plan_apply;
+pub mod plan_criteria;
 pub mod plans;
 pub mod preferences;
 pub mod prepared_views;
@@ -79,6 +82,7 @@ pub mod sessions;
 pub mod sessions_archive;
 pub mod sessions_browse;
 pub mod settings;
+pub mod settings_activity;
 pub mod setup;
 pub mod status;
 pub(crate) mod stops;
