@@ -1651,12 +1651,14 @@ fn prepare_tree_with(
     };
     if previous_gone {
         let cleared = files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, removal);
-        if let Some(obstruction) = cleared.obstructed.first() {
+        if !cleared.obstructed.is_empty() {
+            // Every folder kept is named (review r4 finding 5).
+            let kept: Vec<String> =
+                cleared.obstructed.iter().map(|kept| kept.describe(project)).collect();
             return Err(LibraryError::IdentityConflict(format!(
-                "a folder found in place of an emptied one at {} couldn't go back under its name; \
-                 it is kept as {}, and Apply writes nothing in {}",
-                project.join(&obstruction.original).display(),
-                project.join(&obstruction.kept_as).display(),
+                "clearing the empty {VIEW_PREVIOUS_FOLDER} found folders holding something in \
+                 place of emptied ones: {}; Apply writes nothing in {}",
+                kept.join("; "),
                 project.display(),
             )));
         }
@@ -1738,13 +1740,31 @@ fn recover_folders(
             |()| Recovered::Installed,
         );
     }
-    match expected.view.as_ref().filter(|_| view_free && is(&previous, expected.view.as_ref())) {
-        Some(old) => recovery_rename(rename, &previous, &view, old).map_or_else(
-            |why| Recovered::Stuck(format!("restoring {} {why}", view.display())),
-            |()| Recovered::NotInstalled,
-        ),
-        None => Recovered::NotInstalled,
+    // Before the install, the Apply is released only once the old View is
+    // proven where it was, or put back there (review r4 finding 4): else it
+    // stays unsettled, both folders named, and the next start tries again.
+    let Some(old) = expected.view.as_ref() else { return Recovered::NotInstalled };
+    if files::is_folder(&view, old) {
+        return Recovered::NotInstalled;
     }
+    if fs::symlink_metadata(&previous).is_err() {
+        // Nothing is aside under this Apply's name: nothing to strand.
+        return Recovered::NotInstalled;
+    }
+    if !view_free || !files::is_folder(&previous, old) {
+        return Recovered::Stuck(format!(
+            "the old View can't be put back: {} {}, and {} is {}the old View this Apply moved \
+             aside; PlateVault tries again at the next start",
+            view.display(),
+            if view_free { "is free" } else { "holds another folder" },
+            previous.display(),
+            if files::is_folder(&previous, old) { "" } else { "not " },
+        ));
+    }
+    recovery_rename(rename, &previous, &view, old).map_or_else(
+        |why| Recovered::Stuck(format!("restoring {} {why}", view.display())),
+        |()| Recovered::NotInstalled,
+    )
 }
 
 /// A rename recovery makes, only while what it moves is the folder
@@ -1759,14 +1779,10 @@ fn recovery_rename(
     match files::rename_held(rename, from, to, identity) {
         files::HeldRename::Renamed => Ok(()),
         files::HeldRename::Refused(error) => Err(format!("failed: {error}")),
-        files::HeldRename::NotHeld | files::HeldRename::PutBack => {
+        files::HeldRename::NotHeld => {
             Err(format!("stopped: {} is not the folder this Apply recorded", from.display()))
         }
-        files::HeldRename::Stranded(error) => Err(format!(
-            "stopped: a folder found at {} moved to {} and couldn't go back ({error})",
-            from.display(),
-            to.display()
-        )),
+        files::HeldRename::Unproven(detail) => Err(format!("stopped: {detail}")),
     }
 }
 
@@ -2075,7 +2091,6 @@ impl Run<'_> {
         );
         if outcome == ApplyOutcome::Canceled && self.building_made {
             let (pin, named) = (self.pin.clone(), self.named.clone());
-            let building = self.building();
             let ours = self.ours();
             let obstructed = blocking(move || {
                 // Only through the pin, and only while the Project path
@@ -2083,19 +2098,29 @@ impl Run<'_> {
                 let Some(pin) = pin.filter(|pin| bound(Some(&**pin), &named).is_none()) else {
                     return Ok(Vec::new());
                 };
-                files::clear_building(&building, &ours);
+                let left = files::clear_building(&pin, &ours, removal_hook(pin.path()));
                 let cleared = files::remove_empty_folders_in_with(
                     &pin,
                     VIEW_BUILDING_FOLDER,
                     removal_hook(pin.path()),
                 );
-                Ok(cleared.obstructed)
+                // What Cancel's cleanup kept is named in the report (review
+                // r4 finding 1): a file not proven its own stays.
+                let project = pin.path();
+                let mut failures: Vec<(PathBuf, ItemReason)> =
+                    left.kept.into_iter().map(files::not_placed).collect();
+                failures.extend(
+                    left.obstructed
+                        .iter()
+                        .chain(&cleared.obstructed)
+                        .flat_map(|kept| kept.failures(project)),
+                );
+                Ok(failures)
             })
             .await?;
             // An entry found in place of one cleared that couldn't go back
             // is named in the report (review r3 finding 4).
-            let project = self.project.clone();
-            self.record(obstructed.iter().flat_map(|kept| kept.failures(&project)).collect());
+            self.record(obstructed);
         }
         self.journal.stop = Some(stop);
         let report = self.report(Some(outcome), Vec::new(), Vec::new(), Delivered::default());
@@ -2153,16 +2178,12 @@ impl Run<'_> {
                 None => pin.ok_or_else(|| LibraryError::InvalidInput("no pin".into()))?,
             };
             if fs::symlink_metadata(&building).is_ok() {
-                let kept = files::clear_building(&building, &ours);
-                if !kept.is_empty() {
-                    let failures = kept
-                        .into_iter()
-                        .map(|path| {
-                            let detail =
-                                format!("{} is not a file PlateVault placed", path.display());
-                            (path, ItemReason::new(ReasonCode::DestinationOccupied, detail))
-                        })
-                        .collect();
+                let left = files::clear_building(&pin, &ours, removal_hook(pin.path()));
+                let project = pin.path();
+                if !left.kept.is_empty() || !left.obstructed.is_empty() {
+                    let mut failures: Vec<(PathBuf, ItemReason)> =
+                        left.kept.into_iter().map(files::not_placed).collect();
+                    failures.extend(left.obstructed.iter().flat_map(|kept| kept.failures(project)));
                     return Ok(NewBuilding::Kept(failures));
                 }
                 let cleared = files::remove_empty_folders_in_with(
@@ -2173,7 +2194,6 @@ impl Run<'_> {
                 // An entry found in place of one cleared that couldn't go
                 // back stops Apply, named (review r3 finding 4).
                 if !cleared.obstructed.is_empty() {
-                    let project = pin.path();
                     let failures =
                         cleared.obstructed.iter().flat_map(|kept| kept.failures(project)).collect();
                     return Ok(NewBuilding::Kept(failures));
@@ -2464,44 +2484,42 @@ impl Run<'_> {
         let (rename, from, to) = (self.os.rename, building.to_path_buf(), view.to_path_buf());
         let installed =
             blocking(move || Ok(files::rename_held(rename, &from, &to, &expected))).await?;
-        let replaced = |at: &Path, detail: String| {
-            (ApplyStop::BuildUnverified { count: 1 }, Some((at.to_path_buf(), detail)))
-        };
         let (stop, failure) = match installed {
             files::HeldRename::Renamed => return Ok(None),
             files::HeldRename::Refused(error) => {
                 not_installed(view, &error);
                 (ApplyStop::NotInstalled, None)
             }
-            files::HeldRename::NotHeld | files::HeldRename::PutBack => replaced(
-                building,
-                format!(
+            files::HeldRename::NotHeld => (
+                ApplyStop::BuildUnverified { count: 1 },
+                Some(format!(
                     "{VIEW_BUILDING_FOLDER} is not the build this Apply verified; it is kept, and \
                      nothing is installed"
-                ),
+                )),
             ),
-            files::HeldRename::Stranded(error) => {
-                tracing::warn!(%error, "a folder installed in place of the build can't go back");
-                replaced(
-                    view,
-                    format!(
-                        "a folder in place of the verified build was renamed to {VIEW_FOLDER} and \
-                         couldn't go back; it is kept there, and the old View stays in \
-                         {VIEW_PREVIOUS_FOLDER}"
-                    ),
-                )
+            // What is at `View/` now may be another tool's: nothing moves,
+            // and the Apply stops unresolved, for the next start to settle
+            // once the folders are proven (review r4 finding 3).
+            files::HeldRename::Unproven(detail) => {
+                return Err(LibraryError::IdentityConflict(self.unanchored(&detail)));
             }
         };
-        let restorable = !matches!(&failure, Some((at, _)) if at == view);
-        if let Some((at, detail)) = failure {
-            self.record(vec![(at, ItemReason::new(ReasonCode::DestinationChanged, detail))]);
+        if let Some(detail) = failure {
+            let failure = ItemReason::new(ReasonCode::DestinationChanged, detail);
+            self.record(vec![(building.to_path_buf(), failure)]);
         }
-        if old && restorable {
+        if old {
             if let Err(restore) = self.restore_old_view().await? {
                 return Err(restore.error("installing the new View failed"));
             }
         }
         self.end(stop).await.map(Some)
+    }
+
+    /// `text` with the pin's anchor named by the Project's own path.
+    fn unanchored(&self, text: &str) -> String {
+        let anchor = self.project.display().to_string();
+        text.replace(&anchor, &self.named.display().to_string())
     }
 
     /// Move the old View aside (PREP-FR-18), recording the phase it reached;
@@ -2520,14 +2538,11 @@ impl Run<'_> {
             Aside::Canceled => self.cancel().await.map(Some),
             Aside::Failed => self.end(ApplyStop::AsideFailed).await.map(Some),
             Aside::Replaced => self.end(ApplyStop::ViewReplaced).await.map(Some),
-            Aside::Stranded => {
-                let detail = format!(
-                    "{VIEW_FOLDER} was not the View this Apply checked when it moved aside, and \
-                     couldn't go back under its name; it is kept as {VIEW_PREVIOUS_FOLDER}"
-                );
-                let failure = ItemReason::new(ReasonCode::DestinationChanged, detail);
-                self.record(vec![(view.to_path_buf(), failure)]);
-                self.end(ApplyStop::ViewReplaced).await.map(Some)
+            // Nothing moves back, and the Apply stops unresolved, for the
+            // next start to settle once the folders are proven (review r4
+            // finding 3).
+            Aside::Unproven(detail) => {
+                Err(LibraryError::IdentityConflict(self.unanchored(&detail)))
             }
         };
         // The write above ended the recorded wait, whichever way it went.
@@ -2541,8 +2556,9 @@ impl Run<'_> {
     /// it, the journal records the wait, the control hears of it, and Apply
     /// retries until the file is released or Cancel. Whether it waited.
     /// Only the old View this Apply recorded moves: `View/` must be it
-    /// before the move, and `View (previous)/` must be it after, else what
-    /// moved goes back ([`files::rename_held`], review r3 finding 2).
+    /// before every attempt, and `View (previous)/` must be it after; else
+    /// nothing moves back and Apply stops unresolved
+    /// ([`files::confirm_held`], review r4 finding 3).
     async fn move_old_view_aside(
         &self,
         view: &Path,
@@ -2551,34 +2567,33 @@ impl Run<'_> {
         let Some(expected) = self.journal.expected.view.clone() else {
             return Ok((Aside::Replaced, false));
         };
-        let (from, held) = (view.to_path_buf(), expected.clone());
-        if !blocking(move || Ok(files::is_folder(&from, &held))).await? {
-            return Ok((Aside::Replaced, false));
-        }
-        let (aside, waited) = match files::move_aside(self.os.rename, view, previous).await {
+        let attempt = files::move_aside(self.os.rename, view, previous, &expected).await;
+        let (aside, waited) = match attempt {
             Attempt::Ended(aside) => (aside, false),
             Attempt::Held => {
                 let held = self.unpinned(&NativePath::from_path(view));
                 self.library.catalog().record_apply_wait(self.journal.operation_id, &held).await?;
                 self.control.waiting(Some(&self.named.join(VIEW_FOLDER)));
-                let aside =
-                    files::wait_aside(self.os.rename, self.os.poll, view, previous, self.control)
-                        .await;
+                let aside = files::wait_aside(
+                    self.os.rename,
+                    self.os.poll,
+                    view,
+                    previous,
+                    &expected,
+                    self.control,
+                )
+                .await;
                 (aside, true)
             }
         };
         if !matches!(aside, Aside::Moved) {
             return Ok((aside, waited));
         }
-        let (rename, from, to) = (self.os.rename, view.to_path_buf(), previous.to_path_buf());
-        let confirmed =
-            blocking(move || Ok(files::confirm_held(rename, &from, &to, &expected))).await?;
+        let (from, to) = (view.to_path_buf(), previous.to_path_buf());
+        let confirmed = blocking(move || Ok(files::confirm_held(&from, &to, &expected))).await?;
         let aside = match confirmed {
             files::HeldRename::Renamed => Aside::Moved,
-            files::HeldRename::Stranded(error) => {
-                tracing::warn!(%error, "a folder moved aside in place of the old View can't go back");
-                Aside::Stranded
-            }
+            files::HeldRename::Unproven(detail) => Aside::Unproven(detail),
             _ => Aside::Replaced,
         };
         Ok((aside, waited))
@@ -2637,17 +2652,16 @@ impl Run<'_> {
         };
         let rename = self.os.rename;
         let (from, to) = (self.project.join(VIEW_PREVIOUS_FOLDER), self.project.join(VIEW_FOLDER));
+        let named = self.named.clone();
         blocking(move || {
             Ok(match files::rename_held(rename, &from, &to, &expected) {
                 files::HeldRename::Renamed => Ok(()),
                 files::HeldRename::Refused(error) => Err(NotRestored::Failed(error)),
-                files::HeldRename::NotHeld | files::HeldRename::PutBack => {
-                    Err(NotRestored::Replaced)
-                }
-                files::HeldRename::Stranded(error) => {
-                    tracing::warn!(%error, "a folder restored in place of the old View can't go back");
-                    Err(NotRestored::Stranded)
-                }
+                files::HeldRename::NotHeld => Err(NotRestored::Replaced),
+                files::HeldRename::Unproven(detail) => Err(NotRestored::Unproven(detail.replace(
+                    &from.parent().unwrap_or(&from).display().to_string(),
+                    &named.display().to_string(),
+                ))),
             })
         })
         .await
@@ -3029,9 +3043,9 @@ enum NotRestored {
     /// `View (previous)/` is not the old View this Apply moved aside: it is
     /// kept there, and nothing is put at `View/`.
     Replaced,
-    /// What was renamed to `View/` was not the old View, and it couldn't go
-    /// back because `View (previous)/` was taken meanwhile: it is kept.
-    Stranded,
+    /// After the rename, `View/` is not the old View: nothing moves back,
+    /// and the account names both folders (review r4 finding 3).
+    Unproven(String),
 }
 
 impl NotRestored {
@@ -3046,10 +3060,7 @@ impl NotRestored {
                 "{context}; {VIEW_PREVIOUS_FOLDER} is not the old View this Apply moved aside, \
                  so it is kept there and nothing is put at {VIEW_FOLDER}"
             ),
-            Self::Stranded => format!(
-                "{context}; a folder put at {VIEW_PREVIOUS_FOLDER} in place of the old View was \
-                 renamed to {VIEW_FOLDER} and couldn't go back; it is kept as {VIEW_FOLDER}"
-            ),
+            Self::Unproven(detail) => format!("{context}; {detail}"),
         })
     }
 }
@@ -3772,16 +3783,19 @@ mod tests {
         assert!(unrelated.is_dir(), "the unrelated folder kept its empty folders");
     }
 
-    /// PREP-AC-02: an empty folder put inside `View (previous)/` during
-    /// cleanup, in place of one the cleanup found empty, is never removed.
+    /// PREP-AC-02 (review r4 finding 5): a folder holding a file put inside
+    /// `View (previous)/` during cleanup, in place of one the cleanup found
+    /// empty, is kept at its name, untouched, and returned; the found empty
+    /// folder, moved away, is not chased.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_pre_existing_empty_folder_moved_in_during_cleanup_is_never_removed() {
+    fn a_folder_holding_a_file_moved_in_during_cleanup_is_kept_and_reported() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("NGC 7000");
         let pin = emptied_previous(&root);
         let theirs = temp.path().join("theirs");
         fs::create_dir(&theirs).unwrap();
+        fs::write(theirs.join("notes.txt"), b"theirs").unwrap();
         let inner = root.join(VIEW_PREVIOUS_FOLDER).join("a");
         let mut swapped = false;
         let cleared = files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |_, _| {
@@ -3791,24 +3805,31 @@ mod tests {
             }
         });
         assert!(swapped);
-        assert!(inner.is_dir(), "the folder moved in stays");
-        assert!(!temp.path().join("aside/b").exists(), "the found empty folder went");
-        assert!(!cleared.gone && cleared.obstructed.is_empty(), "{cleared:?}");
+        assert_eq!(fs::read(inner.join("notes.txt")).unwrap(), b"theirs", "it stays");
+        assert!(!cleared.gone, "{cleared:?}");
+        assert_eq!(
+            cleared.obstructed,
+            [files::Obstruction {
+                original: Path::new(VIEW_PREVIOUS_FOLDER).join("a"),
+                kept_as: None
+            }]
+        );
     }
 
-    /// PREP-AC-02 (review r1 and r2 finding 2): an empty folder put in place
-    /// of one the cleanup found empty, after its last check of the name and
-    /// before the removal, is never removed and is back under its name.
+    /// PREP-AC-02 (review r4 finding 5): a folder holding a file put in
+    /// place of one the cleanup found empty, after its last check of the
+    /// name and before the removal, is never removed: the kernel refuses to
+    /// remove a folder that holds anything, and it is returned, at its name.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn an_empty_folder_swapped_in_after_the_last_check_is_never_removed() {
+    fn a_folder_holding_a_file_swapped_in_after_the_last_check_is_never_removed() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("NGC 7000");
         let pin = emptied_previous(&root);
         let leaf = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
         let theirs = temp.path().join("theirs");
         fs::create_dir(&theirs).unwrap();
-        let theirs_identity = observe_folder_identity(&theirs).unwrap();
+        fs::write(theirs.join("notes.txt"), b"theirs").unwrap();
         let mut swapped = false;
         let cleared = files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |step, _| {
             if step == files::Removal::Checked && !std::mem::replace(&mut swapped, true) {
@@ -3817,52 +3838,15 @@ mod tests {
             }
         });
         assert!(swapped);
-        assert!(
-            observe_folder_identity(&leaf).is_ok_and(|now| same_identity(&now, &theirs_identity)),
-            "the folder swapped in stays at its name"
-        );
+        assert_eq!(fs::read(leaf.join("notes.txt")).unwrap(), b"theirs", "it stays at its name");
         assert!(temp.path().join("found").is_dir(), "the found folder, moved away, is not chased");
-        assert!(cleared.obstructed.is_empty(), "{cleared:?}");
-    }
-
-    /// PREP-AC-02 (review r2 finding 2): when the folder swapped in can't go
-    /// back under its name, because another entry took the name meanwhile,
-    /// it is not removed: the cleanup returns where it is now, for Apply to
-    /// report, and the entry at the name is left as it is.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn a_swapped_in_folder_that_cannot_go_back_is_reported_not_removed() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("NGC 7000");
-        let pin = emptied_previous(&root);
-        let leaf = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
-        let theirs = temp.path().join("theirs");
-        fs::create_dir(&theirs).unwrap();
-        let theirs_identity = observe_folder_identity(&theirs).unwrap();
-        let mut steps = Vec::new();
-        let cleared = files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |step, _| {
-            steps.push(step);
-            match (steps.len(), step) {
-                (1, files::Removal::Checked) => {
-                    fs::rename(&leaf, temp.path().join("found")).unwrap();
-                    fs::rename(&theirs, &leaf).unwrap();
-                }
-                (2, files::Removal::Moved) => fs::create_dir(&leaf).unwrap(),
-                _ => {}
-            }
-        });
-        assert_eq!(cleared.obstructed.len(), 1, "{cleared:?}");
-        let kept = root.join(&cleared.obstructed[0].kept_as);
-        assert!(cleared.obstructed[0]
-            .kept_as
-            .starts_with(Path::new(VIEW_PREVIOUS_FOLDER).join("a")));
-        assert_eq!(cleared.obstructed[0].original, Path::new(VIEW_PREVIOUS_FOLDER).join("a/b"));
-        assert!(
-            observe_folder_identity(&kept).is_ok_and(|now| same_identity(&now, &theirs_identity)),
-            "the folder swapped in is kept, under the name reported"
+        assert_eq!(
+            cleared.obstructed,
+            [files::Obstruction {
+                original: Path::new(VIEW_PREVIOUS_FOLDER).join("a/b"),
+                kept_as: None
+            }]
         );
-        assert!(leaf.is_dir(), "the folder that took the name stays");
-        assert!(temp.path().join("found").is_dir());
     }
 
     /// Nothing is pinned, so nothing is cleared, unless the folder is the
@@ -3907,22 +3891,56 @@ mod tests {
         assert!(!same_identity(&moved, &expected.root_identity), "not the one moved away");
     }
 
-    /// PREP-AC-02 (review r3 finding 4): a folder swapped in while an empty
-    /// `View (previous)/` is cleared, which can't go back because its name
-    /// was taken meanwhile, stops Apply before anything is written, and the
-    /// refusal names both where it was and where it is kept.
+    /// Whether any entry below `root` has a removal's hidden name.
+    fn holds_an_aside(root: &Path) -> bool {
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with(".pv-clearing-") {
+                    return true;
+                }
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push(entry.path());
+                }
+            }
+        }
+        false
+    }
+
+    /// PREP-AC-02 (review r4 finding 5): clearing empty folders never moves
+    /// a folder to a hidden name, so a stop at any step leaves every folder
+    /// under the name it had.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_blocked_put_back_is_in_the_apply_report() {
+    fn a_cleared_folder_is_never_moved_aside() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("NGC 7000");
-        let relative = Path::new(VIEW_PREVIOUS_FOLDER).join("a/b");
-        let leaf = root.join(&relative);
-        fs::create_dir_all(&leaf).unwrap();
+        let pin = emptied_previous(&root);
+        let mut hidden = Vec::new();
+        let cleared =
+            files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |step, at| {
+                if holds_an_aside(&root) {
+                    hidden.push((step, at.to_path_buf()));
+                }
+            });
+        assert!(hidden.is_empty(), "a folder was under a hidden name at {hidden:?}");
+        assert!(cleared.gone && cleared.obstructed.is_empty(), "{cleared:?}");
+    }
+
+    /// PREP-AC-02 (review r4 finding 5): a folder found holding a file in
+    /// place of each of two emptied ones, while an empty `View (previous)/`
+    /// is cleared, is kept at its name, and the refusal names both.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn every_blocked_folder_is_named_in_the_refusal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("NGC 7000");
+        let leaves = ["a/b", "c/d"].map(|leaf| Path::new(VIEW_PREVIOUS_FOLDER).join(leaf));
+        for leaf in &leaves {
+            fs::create_dir_all(root.join(leaf)).unwrap();
+        }
         let proven = observe_folder_identity(&root).unwrap();
-        let theirs = temp.path().join("theirs");
-        fs::create_dir(&theirs).unwrap();
-        let mut steps = 0;
+        let mut swapped = Vec::new();
         let refused = prepare_tree_with(
             &root,
             true,
@@ -3930,24 +3948,57 @@ mod tests {
             Some(&proven),
             || {},
             |step, at| {
-                if at != relative {
+                if step != files::Removal::Checked
+                    || !leaves.iter().any(|leaf| leaf == at)
+                    || swapped.contains(&at.to_path_buf())
+                {
                     return;
                 }
-                steps += 1;
-                match (steps, step) {
-                    (1, files::Removal::Checked) => {
-                        fs::rename(&leaf, temp.path().join("found")).unwrap();
-                        fs::rename(&theirs, &leaf).unwrap();
-                    }
-                    (2, files::Removal::Moved) => fs::create_dir(&leaf).unwrap(),
-                    _ => {}
-                }
+                swapped.push(at.to_path_buf());
+                let name = root.join(at);
+                fs::rename(&name, temp.path().join(format!("found {}", swapped.len()))).unwrap();
+                fs::create_dir(&name).unwrap();
+                fs::write(name.join("notes.txt"), b"theirs").unwrap();
             },
-        )
-        .unwrap_err();
-        let message = format!("{refused:?}");
-        assert!(message.contains(&leaf.display().to_string()), "names the original: {message}");
-        assert!(message.contains(".pv-clearing-"), "names where it is kept: {message}");
-        assert!(leaf.is_dir(), "the folder that took the name stays");
+        );
+        let message = format!("{:?}", refused.expect_err("two folders were kept"));
+        for leaf in &leaves {
+            let name = root.join(leaf);
+            assert!(message.contains(&name.display().to_string()), "{leaf:?}: {message}");
+            assert_eq!(fs::read(name.join("notes.txt")).unwrap(), b"theirs");
+        }
+    }
+
+    /// A rename that, once a marker is in its folder, lets another tool put
+    /// a folder of its own at the destination right after renaming.
+    fn rename_then_replaced(from: &Path, to: &Path) -> std::io::Result<()> {
+        crate::custody::transfer::rename_noreplace(from, to)?;
+        let parent = to.parent().unwrap();
+        if fs::remove_file(parent.join("replace after rename")).is_ok() {
+            fs::rename(to, parent.join("moved by the tool")).unwrap();
+            fs::create_dir(to).unwrap();
+            fs::write(to.join("theirs.txt"), b"theirs").unwrap();
+        }
+        Ok(())
+    }
+
+    /// PREP-FR-06 (review r4 finding 3): when the destination of a checked
+    /// rename is found to be another folder after it, that folder is never
+    /// renamed back: it may be one another tool put at its chosen name.
+    #[test]
+    fn a_destination_replaced_after_a_rename_is_never_moved_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let (from, to) = (temp.path().join("View"), temp.path().join("View (previous)"));
+        fs::create_dir(&from).unwrap();
+        let expected = observe_folder_identity(&from).unwrap();
+        fs::write(temp.path().join("replace after rename"), b"").unwrap();
+        let held = files::rename_held(rename_then_replaced, &from, &to, &expected);
+        assert!(!matches!(held, files::HeldRename::Renamed), "{held:?}");
+        assert_eq!(
+            fs::read(to.join("theirs.txt")).unwrap(),
+            b"theirs",
+            "the folder put at the destination stays there"
+        );
+        assert!(!from.exists(), "nothing was moved to the source name");
     }
 }

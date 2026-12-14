@@ -22,63 +22,40 @@ use platevault_core::apply::pacing::{on_removal, on_rename, Removal};
 use platevault_core::apply::{ApplyControl, Unattended};
 use platevault_core::*;
 
-/// Whether the failures of `report` name both `original`, the name an entry
-/// found in its place couldn't go back to, and the hidden name that entry
-/// is kept under beside it (a report carries each failure's code and path).
+/// Whether the failures of `report` name `original`, a folder kept at its
+/// name because it holds something (a report carries each failure's code
+/// and path).
 fn names_obstruction(report: &ApplyReport, original: &Path) -> bool {
-    let paths: Vec<PathBuf> =
-        report.failures.iter().filter_map(|failure| failure.path.to_path_buf().ok()).collect();
-    let parent = original.parent().unwrap_or_else(|| Path::new(""));
-    let named = paths.iter().any(|path| {
-        path.ends_with(original)
-            && failure_code(report, path) == Some(ReasonCode::DestinationOccupied)
-    });
-    let kept = paths.iter().any(|path| {
-        path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(".pv-clearing-"))
-            && path.parent().is_some_and(|folder| folder.ends_with(parent))
-            && failure_code(report, path) == Some(ReasonCode::DestinationChanged)
-    });
-    named && kept
+    report.failures.iter().any(|failure| {
+        failure.path.to_path_buf().is_ok_and(|path| path.ends_with(original))
+            && failure.reason.code == ReasonCode::DestinationOccupied
+    })
 }
 
-fn failure_code(report: &ApplyReport, path: &Path) -> Option<ReasonCode> {
-    report
-        .failures
-        .iter()
-        .find(|failure| failure.path.to_path_buf().is_ok_and(|at| at == path))
-        .map(|failure| failure.reason.code)
-}
-
-/// A hook that, at the removal of `relative`, swaps `theirs` in after the
-/// check and takes the name back after the move, so `theirs` can't go back.
-fn blocked_put_back(
+/// A hook that, at the check of the empty folder `relative` for removal,
+/// puts a folder holding a file of its own in its place, so `rmdir` finds
+/// it holding something.
+fn swapped_in_holding_a_file(
     folder: PathBuf,
     relative: PathBuf,
-    theirs: PathBuf,
     found: PathBuf,
 ) -> impl FnMut(Removal, &Path) + Send + 'static {
-    let mut steps = 0;
+    let mut swapped = false;
     move |step, at| {
-        if at != relative {
+        if at != relative || step != Removal::Checked || std::mem::replace(&mut swapped, true) {
             return;
         }
-        steps += 1;
         let name = folder.join(&relative);
-        match (steps, step) {
-            (1, Removal::Checked) => {
-                fs::rename(&name, &found).unwrap();
-                fs::rename(&theirs, &name).unwrap();
-            }
-            (2, Removal::Moved) => fs::create_dir(&name).unwrap(),
-            _ => {}
-        }
+        fs::rename(&name, &found).unwrap();
+        fs::create_dir(&name).unwrap();
+        fs::write(name.join("notes.txt"), b"theirs").unwrap();
     }
 }
 
-/// PREP-AC-02 (review r3 finding 4): clearing a `View (building)/` an
-/// earlier Apply left, a folder swapped in that can't go back under its
-/// name stops Apply `BuildingNotCleared`, naming where it was and where it
-/// is kept; it is never built over.
+/// PREP-AC-02 (review r3 finding 4, r4 finding 5): clearing a
+/// `View (building)/` an earlier Apply left, a folder found holding a file
+/// in place of an emptied one stops Apply `BuildingNotCleared`, named; it is
+/// kept at its name and never built over.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blocked_building_cleanup_is_reported_and_stops_apply() {
     let mut world = world(ViewMode::Copies).await;
@@ -93,21 +70,22 @@ async fn a_blocked_building_cleanup_is_reported_and_stops_apply() {
     world.reopen().await;
     let relative = Path::new("View (building)/a/b").to_path_buf();
     fs::create_dir_all(world.folder().join(&relative)).unwrap();
-    let theirs = world.temp.path().join("theirs");
-    fs::create_dir(&theirs).unwrap();
     let preview = world.preview().await;
-    let hook =
-        blocked_put_back(world.folder(), relative.clone(), theirs, world.temp.path().join("found"));
+    let hook = swapped_in_holding_a_file(
+        world.folder(),
+        relative.clone(),
+        world.temp.path().join("found"),
+    );
     let hooked = on_removal(&world.folder(), hook);
     let report = world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
     drop(hooked);
     assert!(matches!(report.stop, Some(ApplyStop::BuildingNotCleared { .. })), "{report:#?}");
     assert!(names_obstruction(&report, &relative), "{:#?}", report.failures);
-    let kept = fs::read_dir(world.building().join("a"))
-        .unwrap()
-        .flatten()
-        .any(|entry| entry.file_name().to_string_lossy().starts_with(".pv-clearing-"));
-    assert!(kept, "the folder swapped in stays under its hidden name");
+    assert_eq!(
+        fs::read(world.folder().join(&relative).join("notes.txt")).unwrap(),
+        b"theirs",
+        "the folder put there stays at its name"
+    );
 }
 
 /// Cancels once `View (building)/` is made.
@@ -127,20 +105,21 @@ impl ApplyControl for CancelOnceBuilding {
     }
 }
 
-/// PREP-AC-02 (review r3 finding 4): Cancel's cleanup of the new
-/// `View (building)/` names a folder swapped in that can't go back under
-/// its name, where it was and where it is kept.
+/// PREP-AC-02 (review r3 finding 4, r4 finding 5): Cancel's cleanup of the
+/// new `View (building)/` names a folder found holding a file in its place,
+/// kept at its name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blocked_cancel_cleanup_is_reported() {
     let world = world(ViewMode::Copies).await;
     world.apply().await;
     world.bump().await;
-    let theirs = world.temp.path().join("theirs");
-    fs::create_dir(&theirs).unwrap();
     let preview = world.preview().await;
     let relative = Path::new("View (building)").to_path_buf();
-    let hook =
-        blocked_put_back(world.folder(), relative.clone(), theirs, world.temp.path().join("found"));
+    let hook = swapped_in_holding_a_file(
+        world.folder(),
+        relative.clone(),
+        world.temp.path().join("found"),
+    );
     let hooked = on_removal(&world.folder(), hook);
     let control = CancelOnceBuilding::default();
     let report = world.library.apply(&World::request(&preview), &control).await.unwrap();
@@ -149,11 +128,13 @@ async fn a_blocked_cancel_cleanup_is_reported() {
     assert!(names_obstruction(&report, &relative), "{:#?}", report.failures);
 }
 
-/// PREP-FR-06 (review r3 finding 2): a folder put at `View/` after Apply's
-/// check and before the old View moves aside is never moved aside: it is
-/// back under `View/`, and Apply stops `ViewReplaced`.
+/// PREP-FR-06 (review r3 finding 2, r4 finding 3): a folder put at `View/`
+/// between Apply's check and the move aside is moved aside in the old
+/// View's place; Apply finds `View (previous)/` is not the old View, moves
+/// nothing back, since it can't tell whose it is, and stops unresolved,
+/// naming both folders.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_replaced_view_is_never_moved_aside() {
+async fn a_view_replaced_during_its_move_aside_is_kept_and_reported() {
     let world = world(ViewMode::Copies).await;
     world.apply().await;
     world.bump().await;
@@ -168,15 +149,16 @@ async fn a_replaced_view_is_never_moved_aside() {
             fs::rename(&theirs, &view).unwrap();
         }
     });
-    let report = world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
+    let ended = world.library.apply(&World::request(&preview), &Unattended).await;
     drop(hooked);
     assert_eq!(
-        fs::read(world.view().join("theirs.txt")).unwrap(),
+        fs::read(world.previous().join("theirs.txt")).unwrap(),
         b"theirs",
-        "the folder put at View/ stays there"
+        "the folder moved stays where it is, never moved again"
     );
-    assert!(!world.previous().exists(), "nothing was moved aside");
-    assert_eq!(report.stop, Some(ApplyStop::ViewReplaced), "{report:#?}");
+    assert!(!world.view().exists(), "nothing is put at View/");
+    let error = format!("{:?}", ended.expect_err("the Apply stops unresolved"));
+    assert!(error.contains("View (previous)") && error.contains("moved back"), "{error}");
 }
 
 /// STO-FR-10 (review r3 finding 3): an old copy replaced after retirement
@@ -222,4 +204,87 @@ fn wire_of(path: &Path) -> String {
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// A hook that, at the first check of a file below `below` for removal,
+/// calls `change` on that file, and records which file it was.
+fn at_first_file_check(
+    folder: PathBuf,
+    below: &'static str,
+    seen: Arc<Mutex<Option<PathBuf>>>,
+    change: fn(&Path),
+) -> impl FnMut(Removal, &Path) + Send + 'static {
+    move |step, at| {
+        let path = folder.join(at);
+        let mut seen = seen.lock().unwrap();
+        if step == Removal::Checked
+            && seen.is_none()
+            && at.starts_with(below)
+            && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+        {
+            change(&path);
+            *seen = Some(at.to_path_buf());
+        }
+    }
+}
+
+/// STO-FR-10 (review r4 finding 2): an old copy written in place, the same
+/// file, after retirement checked it and before its removal, is never
+/// deleted: it stays with the bytes written, named as a leftover.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_copy_edited_in_place_during_retirement_is_never_deleted() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    world.bump().await;
+    let preview = world.preview().await;
+    let edited: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let append = |path: &Path| {
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(b" an edit").unwrap();
+    };
+    let hook = at_first_file_check(world.folder(), "View (previous)", Arc::clone(&edited), append);
+    let hooked = on_removal(&world.folder(), hook);
+    let report = world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
+    drop(hooked);
+    let at = edited.lock().unwrap().clone().expect("an old copy was checked for removal");
+    let kept = fs::read(world.folder().join(&at)).expect("the edited copy stays");
+    assert!(kept.ends_with(b" an edit"), "with the bytes written");
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert!(
+        report.leftovers.iter().any(|item| item.path == native(&wire_of(&at))),
+        "{:#?}",
+        report.leftovers
+    );
+}
+
+/// PREP-FR-06 (review r4 finding 1): a file put in place of one of this
+/// Project's own while a `View (building)/` an earlier Apply left is
+/// cleared is never removed; Apply stops `BuildingNotCleared`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_replaced_during_building_cleanup_is_never_removed() {
+    let mut world = world(ViewMode::Copies).await;
+    world.apply().await;
+    world.bump().await;
+    let control = Recorder::default();
+    *control.stop_at.lock().unwrap() = Some(ApplyPhase::BuildVerified);
+    let preview = world.preview().await;
+    let stopped = world.library.apply(&World::request(&preview), &control).await.unwrap();
+    assert_eq!(stopped.outcome, None, "{stopped:#?}");
+    world.reopen().await;
+    let preview = world.preview().await;
+    let replaced: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let replace = |path: &Path| {
+        fs::rename(path, path.with_extension("found")).unwrap();
+        fs::write(path, b"theirs").unwrap();
+    };
+    let hook =
+        at_first_file_check(world.folder(), "View (building)", Arc::clone(&replaced), replace);
+    let hooked = on_removal(&world.folder(), hook);
+    let ended = world.library.apply(&World::request(&preview), &Unattended).await;
+    drop(hooked);
+    let at = replaced.lock().unwrap().clone().expect("a file was checked for removal");
+    assert_eq!(fs::read(world.folder().join(&at)).unwrap(), b"theirs", "the file put there stays");
+    let report = ended.unwrap();
+    assert!(matches!(report.stop, Some(ApplyStop::BuildingNotCleared { .. })), "{report:#?}");
 }

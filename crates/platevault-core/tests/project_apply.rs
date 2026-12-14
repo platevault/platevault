@@ -1608,6 +1608,35 @@ async fn a_restart_after_the_old_view_moved_restores_it() {
     assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
 }
 
+/// PREP-FR-06 (review r4 finding 4): a restart that finds the old View
+/// aside while another folder holds `View/` keeps the Apply unsettled,
+/// never releasing it, and puts the old View back at the first start after
+/// `View/` is free again.
+#[tokio::test]
+async fn recovery_restores_the_old_view_once_view_is_free() {
+    let mut world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let before = World::tree(&world.view());
+    world.bump().await;
+    let report = interrupted_at(&world, ApplyPhase::OldMoved).await;
+    fs::create_dir(world.view()).unwrap();
+    fs::write(world.view().join("theirs.txt"), b"theirs").unwrap();
+
+    world.reopen().await;
+    assert_eq!(World::tree(&world.previous()), before, "the old View stays aside");
+    assert_eq!(fs::read(world.view().join("theirs.txt")).unwrap(), b"theirs");
+    let journal = world.journal(report.operation_id).await;
+    assert_eq!(journal.outcome, None, "the Apply is not released: {journal:?}");
+
+    fs::remove_file(world.view().join("theirs.txt")).unwrap();
+    fs::remove_dir(world.view()).unwrap();
+    world.reopen().await;
+    assert_eq!(World::tree(&world.view()), before, "the old View is back");
+    assert!(!world.previous().exists());
+    let journal = world.journal(report.operation_id).await;
+    assert_eq!(journal.outcome, Some(ApplyOutcome::Failed));
+}
+
 #[tokio::test]
 async fn a_restart_after_a_move_the_journal_missed_restores_the_old_view() {
     let mut world = world(ViewMode::Symlinks).await;

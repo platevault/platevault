@@ -1922,7 +1922,8 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let (view, previous) = view_in(&temp);
             fs::create_dir(&previous).unwrap();
-            let moved = move_aside(rename, &view, &previous).await;
+            let old = crate::inventory::observe_folder_identity(&view).unwrap();
+            let moved = move_aside(rename, &view, &previous, &old).await;
             assert!(matches!(moved, Attempt::Ended(Aside::Failed)), "not refused: {moved:?}");
             kept(&view);
             assert_eq!(fs::read_dir(&previous).unwrap().count(), 0, "the empty folder stays");
