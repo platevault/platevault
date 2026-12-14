@@ -25,7 +25,7 @@ import { useFollowLink } from "@/components/app/links"
 import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
-import { formatCount } from "@/lib/format"
+import { formatCount, formatDate } from "@/lib/format"
 import { type Messages, verbatim } from "@/lib/i18n"
 import { MixedDarksNotice } from "@/components/domain/mixed-darks-notice"
 import { applyBlocker } from "./apply-words"
@@ -66,7 +66,10 @@ function calibrationSources(m: Messages, entries: readonly ViewPlanEntry[], sess
 
 function pinText(m: Messages, pin: SettledPin_Serialize, sessionName: (id: string) => string): string {
   if (pin.state === "declined") return m.calibrate_declined()
-  return inputText(m, pin.target.input, sessionName)
+  const { input, captured } = pin.target
+  // A master is named by its capture date, as in the planned check (068 CAL-FR-05).
+  if (input.form === "master" && captured) return m.calibrate_master_dated({ date: formatDate(captured), revision: input.revision })
+  return inputText(m, input, sessionName)
 }
 
 function inputText(m: Messages, input: InputRef, sessionName: (id: string) => string): string {
@@ -169,7 +172,7 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
     content: (
       <>
         {darks?.mixed ? <MixedDarksNotice versions={darks.versions} sessionName={sessionName} /> : null}
-        {mixedBias ? <Notice tone="warning" className="m-2" title={m.calibration_diagram_mixed_bias()} /> : null}
+        {mixedBias ? <Notice tone="warning" className="m-2 w-auto" title={m.calibration_diagram_mixed_bias()} /> : null}
         <BoxTable
           label={m.calibrate_check_title()}
           rows={sources}
