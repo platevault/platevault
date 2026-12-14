@@ -43,7 +43,8 @@ use super::{light_capture, load_master, night_of};
 use crate::admission::read_calibration;
 use crate::project_output::require_open;
 use crate::rigs::cameras::{
-    link_session_camera_by_model, load_cameras, load_session_camera, load_session_camera_link,
+    link_session_camera_by_model, load_cameras, load_derived_camera, load_session_camera,
+    DerivedCamera,
 };
 use crate::rigs::versions::{load_rig_versions, load_session_rig_version};
 use crate::workflow_settings::read_workflow_settings;
@@ -1736,6 +1737,22 @@ fn match_camera(cameras: &[Camera], link: Option<CameraLink>, model: Option<&str
     }
 }
 
+/// The camera a raw set's side of a match names: the camera its raw set
+/// derives to, never a fresh match of its header model. A set that needs an
+/// answer, or one whose header model names a camera it was never linked to,
+/// waits for the camera to be named, so no pin is made on it; a model the
+/// rigs hold no camera of compares by header.
+fn raw_set_camera(cameras: &[Camera], derived: DerivedCamera, model: Option<&str>) -> MatchCamera {
+    match derived {
+        DerivedCamera::Link(link) => match_camera(cameras, Some(link), None),
+        DerivedCamera::NeedsAnswer => MatchCamera::Ambiguous,
+        DerivedCamera::Unset => match match_camera(cameras, None, model) {
+            MatchCamera::Unlinked => MatchCamera::Unlinked,
+            MatchCamera::Known { .. } | MatchCamera::Ambiguous => MatchCamera::Ambiguous,
+        },
+    }
+}
+
 /// One light session's side of a match; `None` when it is not a light
 /// session of known type.
 async fn session_light(
@@ -1857,7 +1874,7 @@ async fn recorded_raw_set(
         && ids.len() == files.len()
         && assets.iter().all(|asset| asset.availability == Availability::Available);
     let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
-    let link = load_session_camera_link(conn, session_id).await?;
+    let derived = load_derived_camera(conn, session_id).await?;
     let first = files
         .iter()
         .find_map(|file| file.asset_id)
@@ -1881,7 +1898,7 @@ async fn recorded_raw_set(
         kind: current.kind,
         capture,
         captured: target.captured,
-        camera: match_camera(cameras, link, model.as_deref()),
+        camera: raw_set_camera(cameras, derived, model.as_deref()),
         rig_version_id: current.rig_version_id,
         rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
         files: files.clone(),
@@ -1911,7 +1928,7 @@ async fn raw_set_side(
         .collect();
     let assets = load_assets(conn, &chosen).await?;
     let model = assets.iter().find_map(|asset| asset.effective.camera.clone());
-    let link = load_session_camera_link(conn, session_id).await?;
+    let derived = load_derived_camera(conn, session_id).await?;
     let files = assets
         .iter()
         .map(|asset| {
@@ -1931,7 +1948,7 @@ async fn raw_set_side(
         .collect();
     Ok(InputSide {
         captured: key_night(&row.session.key),
-        camera: match_camera(cameras, link, model.as_deref()),
+        camera: raw_set_camera(cameras, derived, model.as_deref()),
         rig_version_id: load_session_rig_version(conn, session_id).await?.map(|version| version.id),
         rotator_deg: assets.iter().map(|asset| asset.effective.mechanical_rotation_deg).collect(),
         files,
@@ -2101,6 +2118,11 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
             }
         }
     };
+    Ok(judge_pin(observed))
+}
+
+/// A pin's health from each pinned file's observed copy.
+fn judge_pin(observed: Vec<(Option<Asset>, &PinnedFile)>) -> PinHealth {
     let mut health = PinHealth::Intact;
     for (asset, file) in observed {
         let file_health = match asset {
@@ -2124,7 +2146,79 @@ pub async fn pin_health(conn: &mut SqliteConnection, target: &PinTarget) -> Resu
             (PinHealth::Intact, PinHealth::Intact) => PinHealth::Intact,
         };
     }
-    Ok(health)
+    health
+}
+
+/// [`session_needs`] for each listed session, reading the calibration
+/// records, the pinned raw-set copies and each pinned master once for all of
+/// them.
+///
+/// # Errors
+/// `PersistenceFailure` for a corrupt record.
+pub async fn sessions_needs(
+    conn: &mut SqliteConnection,
+    session_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<CalibrationNeed>>> {
+    let calibrations = crate::admission::read_calibrations(conn, session_ids).await?;
+    let pins = || {
+        calibrations.values().flat_map(|calibration| {
+            KINDS.into_iter().filter_map(move |kind| match calibration.kind(kind) {
+                PinState::Pinned { target, .. } => Some(target),
+                _ => None,
+            })
+        })
+    };
+    let mut raw_ids = BTreeSet::new();
+    let mut masters = BTreeSet::new();
+    for target in pins() {
+        match target.input {
+            InputRef::RawSet { .. } => {
+                raw_ids.extend(target.files.iter().filter_map(|file| file.asset_id));
+            }
+            InputRef::Master { master_id, .. } => {
+                masters.insert(master_id);
+            }
+        }
+    }
+    let assets: HashMap<Uuid, Asset> =
+        load_assets(conn, &raw_ids).await?.into_iter().map(|asset| (asset.id, asset)).collect();
+    let mut copies = HashMap::with_capacity(masters.len());
+    for master_id in masters {
+        copies.insert(master_id, master_copy(conn, master_id).await?);
+    }
+    let health_of = |target: &PinTarget| match target.input {
+        InputRef::RawSet { .. } => judge_pin(
+            target
+                .files
+                .iter()
+                .map(|file| (file.asset_id.and_then(|id| assets.get(&id).cloned()), file))
+                .collect(),
+        ),
+        InputRef::Master { master_id, .. } => {
+            match (copies.get(&master_id), target.files.first()) {
+                (None | Some(None), _) | (_, None) => PinHealth::Missing,
+                (Some(Some(Some(asset))), Some(file)) => {
+                    judge_pin(vec![(Some(asset.clone()), file)])
+                }
+                (Some(Some(None)), Some(_)) => PinHealth::Intact,
+            }
+        }
+    };
+    let mut needs = HashMap::with_capacity(calibrations.len());
+    for (id, calibration) in &calibrations {
+        let mut health = CalibrationHealth::INTACT;
+        for kind in KINDS {
+            let PinState::Pinned { target, .. } = calibration.kind(kind) else { continue };
+            let observed = health_of(target);
+            match kind {
+                InputKind::Bias => health.bias = observed,
+                InputKind::Dark => health.dark = observed,
+                InputKind::Flat => health.flat = observed,
+            }
+        }
+        needs.insert(*id, calibration.needs(|kind| health.kind(kind)));
+    }
+    Ok(needs)
 }
 
 /// A pinned master's library copy as a scan last observed it: `None` when
