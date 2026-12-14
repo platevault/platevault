@@ -88,7 +88,7 @@ Recoveries that other journeys own end to end are referenced, not repeated (G5).
 - **Do:** In the session's frame review, select F-a and F-b and press **X**. Use the offered **Undo** action.
 - **Expect:** X marks both frames Unusable immediately. Undo restores their previous Usable quality and removes the resulting pending changes from open Projects that hold the session.
 - **Expect (negative):** No review draft or revision is created, and no file moves or reaches the OS Trash.
-- **Trace:** root FR-029 · PIX-FR-13 (primary), PIX-FR-14, PIX-FR-18 · VSEL-FR-12
+- **Trace:** root FR-029 (primary) · PIX-FR-13, PIX-FR-14, PIX-FR-18 · VSEL-FR-12
 
 ### S9 — Undo a mistaken Unusable mark {#S9}
 
