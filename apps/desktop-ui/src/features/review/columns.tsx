@@ -81,8 +81,9 @@ function qualityValue(frame: Frame): "usable" | "unusable" | "unreviewed" | "cha
 }
 
 /** The quality badge; `short` drops the reason after Unreviewed (table cells, thumbnails). */
-export function QualityLabel({ frame, short = false }: { frame: Frame; short?: boolean }) {
+export function QualityLabel({ frame, short = false, saving = false }: { frame: Frame; short?: boolean; saving?: boolean }) {
   const m = useMessages()
+  if (saving) return <StatusBadge kind="quality" value="saving" label={m.review_mark_saving()} />
   return <StatusBadge kind="quality" value={qualityValue(frame)} label={qualityWord(m, frame, short)} />
 }
 
@@ -203,8 +204,10 @@ function FrameName({ m, display }: { m: Messages; display: Frame["display"] }) {
   return display.omitted?.length ? `${display.name} · ${m.naming_left_out_tokens({ tokens: display.omitted.join(", ") })}` : display.name
 }
 
+const NONE_SAVING: ReadonlySet<string> = new Set()
+
 /** Every column of the frame table; the Frame column is the row header. */
-export function frameColumns(m: Messages): Column<Frame>[] {
+export function frameColumns(m: Messages, saving: ReadonlySet<string> = NONE_SAVING): Column<Frame>[] {
   return [
     { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => (
         // The path shows on hover whether or not the name is cut (PIX-FR-16); titleWhenCut would set it only when cut.
@@ -223,7 +226,7 @@ export function frameColumns(m: Messages): Column<Frame>[] {
       cell: (f) => (f.asset.effective.exposureSeconds !== null ? formatExposure(f.asset.effective.exposureSeconds) : "–"),
       hideable: true,
     },
-    { id: "quality", header: m.review_col_quality(), sortValue: (f) => qualityWord(m, f, true), cell: (f) => <QualityLabel frame={f} short /> },
+    { id: "quality", header: m.review_col_quality(), sortValue: (f) => qualityWord(m, f, true), cell: (f) => <QualityLabel frame={f} short saving={saving.has(f.asset.id)} /> },
     measurementColumn(m),
     ...FRAME_METRICS.map((metric) => metricColumn(m, metric)),
     importedFwhmColumn(m),
