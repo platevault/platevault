@@ -257,10 +257,6 @@ pub use submissions::Submission;
 mod calibration;
 use calibration::pinned_calibration_kinds;
 
-/// The batch calibration read behind the Sessions list, with the offline
-/// kinds beside the needs; public so a test can compare it with admission.
-#[doc(hidden)]
-pub use calibration::sessions_observations;
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
     InputQuery, ProjectDarkBasis, StoredMaster,
