@@ -6,15 +6,20 @@
 //! composes one catalog method with the calibration [`Rules`] and, where
 //! files are hashed, the disk probe.
 
-use persistence_library::{CalibrationInputDetail, CalibrationInputSummary, InputQuery};
+use std::sync::Arc;
+
+use persistence_library::{
+    AdoptionLeftover, CalibrationInputDetail, CalibrationInputSummary, InputQuery,
+};
 use uuid::Uuid;
 
 use crate::calibration::Rules;
-use crate::library::{InventoryProbe, Library};
+use crate::custody::trash::{retire, OsTrash, Retirement};
+use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision,
-    SessionCalibration,
+    BetterMatch, CandidateRef, CleanUpOutcome, CustodyFact, EntryEvidence, InputKind, InputRef,
+    LibraryError, Revision, SessionCalibration,
 };
 
 impl Library {
@@ -62,6 +67,59 @@ impl Library {
         expected: Revision,
     ) -> Result<AdoptionOperation, LibraryError> {
         Box::pin(self.catalog().adopt_master(review, expected, InventoryProbe::default())).await
+    }
+
+    /// `PlateVault`'s own unregistered copy at a destination, with the evidence
+    /// a reviewed Move to Trash re-verifies (STO-FR-12). `None` when the
+    /// destination holds no recorded copy of ours.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::adoption_leftover`] and
+    /// [`Self::review_storage_entry`].
+    pub async fn calibration_review_leftover(
+        &self,
+        destination: &AdoptionDestination,
+    ) -> Result<Option<(AdoptionLeftover, EntryEvidence)>, LibraryError> {
+        let Some(leftover) =
+            self.catalog().adoption_leftover(destination, InventoryProbe::default()).await?
+        else {
+            return Ok(None);
+        };
+        let evidence = self.review_storage_entry(leftover.path.clone()).await?;
+        Ok(leftover.is_reviewed(&evidence).then_some((leftover, evidence)))
+    }
+
+    /// Move the reviewed leftover to the OS Trash. It moves only while the
+    /// destination still holds the recorded copy the user reviewed and the
+    /// evidence still matches the entry (D19); adoption then retries with a
+    /// new review. Returns `Trashed` or `Kept`, never `Deleted`.
+    ///
+    /// # Errors
+    /// `IdentityConflict` when `reviewed` is not the recorded leftover now at
+    /// the destination; see [`Self::calibration_review_leftover`].
+    pub async fn calibration_trash_leftover(
+        &self,
+        destination: &AdoptionDestination,
+        reviewed: &EntryEvidence,
+        trash: &Arc<dyn OsTrash>,
+    ) -> Result<CleanUpOutcome, LibraryError> {
+        let current =
+            self.catalog().adoption_leftover(destination, InventoryProbe::default()).await?;
+        if !current.is_some_and(|leftover| leftover.is_reviewed(reviewed)) {
+            return Err(LibraryError::IdentityConflict(
+                "the reviewed entry is not PlateVault's recorded copy at the destination".into(),
+            ));
+        }
+        let (trash, reviewed) = (Arc::clone(trash), reviewed.clone());
+        blocking(move || {
+            Ok(match retire(trash.as_ref(), &reviewed, &[], || Ok(())) {
+                Retirement::Moved => CleanUpOutcome::Trashed,
+                Retirement::Unsupported(reason)
+                | Retirement::Blocked(reason)
+                | Retirement::Uncertain(reason) => CleanUpOutcome::Kept { reason },
+            })
+        })
+        .await
     }
 
     /// Durable adoption operations, including interrupted ones after restart.

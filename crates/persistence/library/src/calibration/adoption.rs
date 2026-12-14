@@ -14,8 +14,8 @@ use std::sync::Arc;
 use platevault_model::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionPhase, AdoptionReview,
     AdoptionSource, AdoptionState, Availability, CalibrationRules, CandidateRef, Classification,
-    CreatedFile, LibraryError, LibraryErrorCode, Location, LocationRole, MasterProvenance,
-    NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
+    CreatedFile, EntryEvidence, EntryKind, LibraryError, LibraryErrorCode, Location, LocationRole,
+    MasterProvenance, NativePath, ObservationFingerprint, ReviewState, ReviewedSource, Revision,
 };
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
@@ -64,7 +64,7 @@ impl Catalog {
                 "expected names another asset than source {asset_id}"
             )));
         }
-        let (asset, listed, source_location, target) = {
+        let (asset, listed, source_location, target, leftover) = {
             let mut conn = self.reader().await?;
             let mut snapshot = conn.begin().await?;
             let asset = check_expected_assets(&mut snapshot, std::slice::from_ref(expected))
@@ -74,8 +74,9 @@ impl Catalog {
             let listed = inventory::list_inputs(&mut snapshot, rules).await?;
             let source_location = load_location(&mut snapshot, asset.location_id).await?;
             let target = load_location(&mut snapshot, destination.location_id).await?;
+            let leftover = recorded_leftover(&mut snapshot, destination).await?;
             snapshot.rollback().await?;
-            (asset, listed, source_location, target)
+            (asset, listed, source_location, target, leftover)
         };
         let wanted = CandidateRef::Candidate { asset_id: asset.id };
         let Some(candidate) = listed.into_iter().find(|listed| listed.summary.input == wanted)
@@ -102,7 +103,11 @@ impl Catalog {
         let asset_id = asset.id;
         let sha256 = blocking(move || {
             verify_online(&target_root, &probe)?;
-            contained_write::require_vacant(&target_root, &relative)?;
+            contained_write::require_vacant(&target_root, &relative).map_err(|occupied| {
+                leftover
+                    .and_then(|recorded| recognise(&target_root, &relative, recorded, &probe))
+                    .map_or(occupied, |own| leftover_refusal(&own))
+            })?;
             source_root.verify(&probe)?;
             let sha256 = current_digest(&source_root, &source_relative, &reviewed, &probe)
                 .map_err(|error| {
@@ -199,6 +204,31 @@ impl Catalog {
         write_txn!(self, |conn| start_operation(conn, &attempt.review, expected, id, &start)
             .await?);
         self.run(&attempt, id, expected, start).await
+    }
+
+    /// `PlateVault`'s own recorded, unregistered copy at a destination, when the
+    /// destination still holds it (STO-FR-12). Reads only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown location, `PersistenceFailure` when the
+    /// catalog cannot be read.
+    pub async fn adoption_leftover<P: SourceProbe>(
+        &self,
+        destination: &AdoptionDestination,
+        probe: P,
+    ) -> Result<Option<AdoptionLeftover>> {
+        let (recorded, target) = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let recorded = recorded_leftover(&mut snapshot, destination).await?;
+            let target = load_location(&mut snapshot, destination.location_id).await?;
+            snapshot.rollback().await?;
+            (recorded, target)
+        };
+        let Some(recorded) = recorded else { return Ok(None) };
+        let relative = destination.validate()?;
+        let root = SourceRoot::new(target)?;
+        blocking(move || Ok(recognise(&root, &relative, recorded, &probe))).await
     }
 
     /// Durable adoption operations in start order, Interrupted ones included.
@@ -701,6 +731,105 @@ async fn require_unregistered(
     }
 }
 
+/// `PlateVault`'s own unregistered copy at an adoption destination (STO-FR-12):
+/// the file a failed or interrupted adoption installed, still holding its
+/// recorded identity and the digest its review recorded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdoptionLeftover {
+    pub operation_id: Uuid,
+    pub review_id: Uuid,
+    /// Absolute path of the copy.
+    pub path: NativePath,
+    pub installed: CreatedFile,
+    pub sha256: String,
+}
+
+impl AdoptionLeftover {
+    /// Whether `evidence`, reviewed for a Move to Trash, is this copy.
+    #[must_use]
+    pub fn is_reviewed(&self, evidence: &EntryEvidence) -> bool {
+        evidence.kind == EntryKind::File
+            && evidence.path == self.path
+            && evidence.sha256.as_deref() == Some(self.sha256.as_str())
+            && evidence.fingerprint.identity.is_recorded(&self.installed.identity)
+    }
+}
+
+/// The newest failed or interrupted operation that installed a copy for a
+/// review of this destination, before the disk is read.
+struct Recorded {
+    operation_id: Uuid,
+    review_id: Uuid,
+    installed: CreatedFile,
+    sha256: String,
+}
+
+async fn recorded_leftover(
+    conn: &mut SqliteConnection,
+    destination: &AdoptionDestination,
+) -> Result<Option<Recorded>> {
+    let row = sqlx::query(
+        "SELECT o.id, o.review_id, o.state, o.installed, r.source FROM adoption_operations o \
+         JOIN adoption_reviews r ON r.id = o.review_id \
+         WHERE r.destination_location_id = ?1 AND r.destination_path_key = ?2 \
+         AND o.installed IS NOT NULL ORDER BY o.started_at DESC, o.rowid DESC LIMIT 1",
+    )
+    .bind(destination.location_id.to_string())
+    .bind(path_key(&destination.relative_path))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let state: AdoptionState = from_text(&row.try_get::<String, _>("state")?)?;
+    if !matches!(state, AdoptionState::Failed | AdoptionState::Interrupted) {
+        return Ok(None);
+    }
+    let source: ReviewedSource = from_json(&row.try_get::<String, _>("source")?)?;
+    Ok(Some(Recorded {
+        operation_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+        review_id: parse_uuid(&row.try_get::<String, _>("review_id")?)?,
+        installed: from_json(&row.try_get::<String, _>("installed")?)?,
+        sha256: source.sha256,
+    }))
+}
+
+/// The recorded copy, when the destination still holds that very file with the
+/// reviewed bytes on a volume whose file IDs prove it. Anything else is not
+/// ours to name and stays an ordinary occupied destination.
+fn recognise<P: SourceProbe>(
+    root: &SourceRoot,
+    relative: &Path,
+    recorded: Recorded,
+    probe: &P,
+) -> Option<AdoptionLeftover> {
+    let installed = &recorded.installed;
+    if !installed.identity.volume.file_ids_stable || installed.identity.file_id.is_none() {
+        return None;
+    }
+    let target = root.path.join(relative);
+    let observed = probe.fingerprint(&target).ok()?;
+    let sha256 =
+        contained_write::rehash_installed(root, relative, installed, &observed, probe).ok()?;
+    (sha256 == recorded.sha256).then(|| AdoptionLeftover {
+        operation_id: recorded.operation_id,
+        review_id: recorded.review_id,
+        path: NativePath::from_path(&target),
+        installed: recorded.installed,
+        sha256,
+    })
+}
+
+fn leftover_refusal(leftover: &AdoptionLeftover) -> LibraryError {
+    scoped(
+        LibraryError::IdentityConflict(format!(
+            "PlateVault's own unregistered copy from adoption operation {} holds the \
+             destination; review Move to Trash, then adopt again",
+            leftover.operation_id
+        )),
+        leftover.path.clone(),
+        None,
+    )
+}
+
 async fn insert_review(conn: &mut SqliteConnection, review: &AdoptionReview) -> Result<()> {
     sqlx::query(
         "INSERT INTO adoption_reviews (id, revision, state, source_asset_id, source, \
@@ -1039,11 +1168,12 @@ mod tests {
 
     use platevault_model::{
         AdoptionDestination, AdoptionPhase, AdoptionSource, AdoptionState, Asset, CalibrationRules,
-        CaptureKey, CaptureMetadata, Classification, Evaluation, ExpectedAsset, FileIdentity,
-        GroupingResult, ImageFormat, InputEvidence, InputForm, InputKind, LibraryError,
-        LibraryErrorCode, LightEvidence, Location, LocationRole, MasterBasis, MasterEvidence,
-        NativePath, ObservationFingerprint, PathSensitivity, ScanBatch, ScanFile, ScanObservation,
-        ScanProgress, ScanState, SessionCandidate, VolumeIdentity,
+        CaptureKey, CaptureMetadata, Classification, EntryEvidence, EntryKind, Evaluation,
+        ExpectedAsset, FileIdentity, GroupingResult, ImageFormat, InputEvidence, InputForm,
+        InputKind, LibraryError, LibraryErrorCode, LightEvidence, Location, LocationRole,
+        MasterBasis, MasterEvidence, NativePath, ObservationFingerprint, PathSensitivity,
+        ScanBatch, ScanFile, ScanObservation, ScanProgress, ScanState, SessionCandidate,
+        VolumeIdentity,
     };
     use sha2::{Digest, Sha256};
     use uuid::Uuid;
@@ -1436,5 +1566,92 @@ mod tests {
         let retried = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
         assert_eq!(retried.state, AdoptionState::Failed, "a new review is required: {retried:?}");
         assert_eq!(masters(&lib.catalog).await, 0);
+    }
+
+    /// STO-FR-12: a second review that meets `PlateVault`'s own recorded,
+    /// unregistered copy names it; once the copy is moved away after review,
+    /// adoption retries and registers.
+    #[tokio::test]
+    async fn an_own_leftover_copy_is_named_and_adoption_retries_after_it_is_trashed() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let first = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::InterruptAfterInstalled);
+        lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap_err();
+        let lib = reopen(lib).await;
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+
+        let refused = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+        assert!(refused.to_string().contains("own unregistered copy"), "{refused}");
+        assert_eq!(refused.response(None, None).scope, Some(NativePath::from_path(&copy)));
+        assert!(copy.exists(), "the refusal replaces nothing");
+
+        let leftover =
+            lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().expect("recorded");
+        assert_eq!(leftover.review_id, first.id);
+        assert_eq!(leftover.path, NativePath::from_path(&copy));
+        assert_eq!(leftover.sha256, sha_of(&copy));
+        let evidence = EntryEvidence {
+            path: leftover.path.clone(),
+            root: None,
+            kind: EntryKind::File,
+            fingerprint: Probe.fingerprint(&copy).unwrap(),
+            sha256: Some(leftover.sha256.clone()),
+        };
+        assert!(leftover.is_reviewed(&evidence));
+        let other = EntryEvidence { sha256: Some("0".repeat(64)), ..evidence };
+        assert!(!leftover.is_reviewed(&other), "other bytes are not the reviewed copy");
+
+        // The reviewed Move to Trash is core's; a removal stands in for it here.
+        std::fs::remove_file(&copy).unwrap();
+        let review = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        let operation = lib.catalog.adopt_master(review.id, review.revision, Probe).await.unwrap();
+        assert_eq!(operation.state, AdoptionState::Completed, "{operation:?}");
+        assert_eq!(masters(&lib.catalog).await, 1);
+        assert!(lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().is_none());
+    }
+
+    /// A file that is not the recorded copy is not ours to name: the ordinary
+    /// occupied refusal stands and no leftover is offered.
+    #[tokio::test]
+    async fn a_replaced_copy_is_not_a_leftover() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let first = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::InterruptAfterInstalled);
+        lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap_err();
+        let lib = reopen(lib).await;
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+        let bytes = std::fs::read(&copy).unwrap();
+        let _held = std::fs::File::open(&copy).unwrap();
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&copy, &bytes).unwrap();
+
+        assert!(lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().is_none());
+        let refused = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+        assert!(!refused.to_string().contains("own unregistered copy"), "{refused}");
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
     }
 }
