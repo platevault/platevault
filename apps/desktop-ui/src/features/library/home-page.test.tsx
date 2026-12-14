@@ -135,10 +135,12 @@ describe("Home unread pending work (J18 S7)", () => {
     expect(screen.queryByText(m.home_import_to_start())).toBeNull()
   })
 
-  it("still guides a library with nothing pending to Import", async () => {
+  it("still guides a library with nothing pending to Import, without the deadlines notice", async () => {
     host((command) => (command === "home_dashboard" ? dashboard() : undefined))
     renderHome()
     expect(await screen.findByText(m.home_import_to_start())).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Import…" })).toBeInTheDocument()
+    expect(screen.queryByText("Goal deadlines and calibration processes isn't available yet.")).toBeNull()
   })
 })
 
