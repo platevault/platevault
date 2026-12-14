@@ -34,14 +34,15 @@ use platevault_core::wrap_up::ArchiveControl;
 #[cfg(feature = "e2e")]
 use platevault_core::TrashSupport;
 use platevault_core::{
-    ArchiveReview, CleanUpReport, CleanUpRequest, CleanUpReview, CloseReport, CloseRequest,
-    ClosedSnapshot, DuplicateRequest, LibraryError, Project, TrashReport, TrashRequest,
-    TrashReview, WrapUpStatus, WrapUpStep,
+    ActivitySubject, ArchiveReview, CleanUpReport, CleanUpRequest, CleanUpReview, CloseReport,
+    CloseRequest, ClosedSnapshot, DuplicateRequest, LibraryError, Project, TrashReport,
+    TrashRequest, TrashReview, WrapUpStatus, WrapUpStep,
 };
 use tauri::State;
 use uuid::Uuid;
 
 use super::library::{fail, Reply};
+use super::settings_activity::{record_refusal, ActivityEvents};
 use super::stops::{Entered, Stops};
 
 /// The OS Trash Close and wrap-up recovery move entries to: one adapter for
@@ -150,13 +151,21 @@ pub async fn project_close(
     library: State<'_, Arc<Library>>,
     trash: State<'_, WrapUpTrash>,
     runs: State<'_, CloseRuns>,
+    events: State<'_, ActivityEvents>,
     request: CloseRequest,
 ) -> Reply<CloseReport> {
     let control = Attended(runs.0.enter(request.project_id));
-    library
-        .close_project(&request, trash.get(), &control)
-        .await
-        .map_err(fail(Some(request.project_id)))
+    let result = library.close_project(&request, trash.get(), &control).await;
+    if let Err(error) = &result {
+        // A refused Close is history (J12 S5); its review is not, so no retry.
+        let subject = ActivitySubject {
+            kind: "project".into(),
+            id: Some(request.project_id),
+            label: String::new(),
+        };
+        record_refusal(&library, &events, "project_close", subject, error).await;
+    }
+    result.map_err(fail(Some(request.project_id)))
 }
 
 /// Stop the running Close of `project_id` before its archive's next durable

@@ -129,7 +129,11 @@ export function useWrapUp(header: ProjectHeader): WrapUpChrome {
   const dialogs = locked || !read.data ? null : (
     <WrapUpFlowDialog header={header} status={status} open={open} onOpenChange={setOpen} gate={gate} steps={views} finish={finish} onFinishChange={setFinish} />
   )
-  return { item: locked ? null : item, lead, dialogs }
+  // A locked Project has no Wrap up; a Reopen the policy refuses is still shown, with why (J12 S1).
+  const reopen = status.transitions.find((t) => t.trigger === "reopen" && t.refusal?.kind === "reopen_off")
+  const reopenItem: Action | null =
+    locked && reopen ? { id: "reopen", label: m.wrapup_reopen(), unavailable: { action: m.actions_blocked({ action: m.wrapup_reopen() }), reason: m.wrapup_reopen_off(), blockers: [] }, run: () => undefined } : null
+  return { item: locked ? reopenItem : item, lead, dialogs }
 }
 
 /** One action's dialog: its confirm and its settings. */
@@ -430,7 +434,8 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
           const result = await projectWrite(client, () => library.projectWrapUpTrash({ projectId: header.id, digest: review.digest, ticked: chosen.map((g) => g.group) }))
           if (result.ok) {
             setReport(result.data)
-            toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
+            // A step proceeded with nothing ticked reads Skipped in the strip; it moved nothing to report (PRJ-AC-31).
+            if (chosen.length > 0) toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
           }
           return result
         },

@@ -156,6 +156,26 @@ describe("Target page", () => {
   )
 
   it(
+    "turns Favourite off at once, without a confirm, and Undo turns it back on (063 FR-029)",
+    async () => {
+      const user = userEvent.setup()
+      // `targets_set_favourite` answers whether the ★ changed.
+      const lib = host({ targets_get: detail, targets_set_favourite: () => true })
+      renderTarget()
+      await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
+      expect(screen.queryByRole("alertdialog")).toBeNull()
+      await waitFor(() => expect(lib.sent("targets_set_favourite")).toHaveLength(1))
+      expect(await screen.findByText(m.store_saved_removed_from_favourites({ name: "M 31" }))).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([
+        { targetId: "t-m31", favourite: false },
+        { targetId: "t-m31", favourite: true },
+      ]))
+    },
+    TEST_MS,
+  )
+
+  it(
     "enables notifications only after the library's review, sending the reviewed site and revisions",
     async () => {
       const user = userEvent.setup()
@@ -323,7 +343,7 @@ describe("Target page", () => {
       })
       renderTarget("/targets/t-m31?site=site-1&night=2026-10-29&rig=r1&fav=yes")
       await user.click(await screen.findByRole("button", { name: m.targets_favourite(), pressed: true }))
-      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" } } })
+      expect(lib.sent("targets_get")[0]?.args).toEqual({ targetId: "t-m31", context: { siteId: "site-1", night: "2026-10-29", rigs: { kind: "rig", equipmentId: "r1" }, projectId: null } })
       await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(1))
       expect(await screen.findByRole("button", { name: m.targets_favourite(), pressed: false })).toBeInTheDocument()
       expect(screen.getByRole("heading", { name: "M 31" })).toBeInTheDocument()
@@ -639,6 +659,31 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
   )
 
   it(
+    "keeps the session rows a step below the channel lines and names the coordinate frame in capitals",
+    async () => {
+      host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+      })
+      renderTarget()
+      const box = await screen.findByRole("region", { name: m.nav_library() })
+      const table = await within(box).findByRole("table", { name: m.nav_sessions() })
+      // The box body spaces its direct children, so the channel list and the session table must be two adjacent ones.
+      const body = table.closest("[data-box-body]") as HTMLElement
+      expect(body).toHaveClass("space-y-3")
+      const child = (node: Element) => [...body.children].find((c) => c.contains(node))
+      const list = child(within(box).getByText(m.coverage_captured()))
+      expect(list).toBeDefined()
+      expect(list?.nextElementSibling).toBe(child(table))
+      const identity = screen.getByRole("region", { name: m.target_identity() })
+      expect(within(identity).getByText(/ · ICRS$/)).toBeInTheDocument()
+      expect(within(identity).queryByText(/icrs/)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "names each session by its night, channel and exposure, and adds the picked one at the revisions the preview read",
     async () => {
       const user = userEvent.setup()
@@ -665,7 +710,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
       await user.click(add)
       await waitFor(() => expect(lib.sent("project_add_session")).toHaveLength(1))
-      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4 })
+      expect(lib.sent("project_add_session")[0]?.args).toEqual({ session: { sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, projectId: "p1", expectedRevision: 4, targetId: "t-m31", addsSubject: false })
     },
     TEST_MS,
   )
@@ -700,6 +745,34 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
         [{ sessionId: "s-ha-2", groupingRevision: 2, decisionRevision: 9 }, 5],
         [{ sessionId: "s-ha-3", groupingRevision: 2, decisionRevision: 9 }, 6],
       ])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "review-7 probe 2: blocks Add and sends nothing when a picked session's preview is on another Target",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        targets_get: detail,
+        library_target_coverage: withContributions({}, { sessionId: "s-ha-2" }),
+        library_session: librarySession,
+        project_list: () => [OPEN],
+        // The coverage still lists s-ha on M 31; the session now resolves to NGC 7000.
+        project_preview_session_addition: (args: Record<string, unknown>) => ({ ...preview(args), targetId: "t-ngc7000", addsSubject: true }),
+        project_add_session: added(),
+      })
+      renderTarget()
+      const dialog = await openAdd(user)
+      await waitFor(() => expect(sessionBoxes(dialog)).toHaveLength(3))
+      // No session starts picked: pick the one whose preview resolves to another Target.
+      await user.click(sessionBoxes(dialog)[1]!)
+      await waitFor(() => expect(lib.sent("project_preview_session_addition")).not.toHaveLength(0))
+      const add = within(dialog).getByRole("button", { name: m.session_add_session() })
+      await waitFor(() => expect(add).toHaveAccessibleDescription(expect.stringContaining(m.target_session_moved())))
+      expect(add).toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      expect(lib.sent("project_add_session")).toEqual([])
     },
     TEST_MS,
   )
