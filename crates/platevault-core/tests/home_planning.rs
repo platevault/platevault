@@ -71,11 +71,27 @@ fn criteria() -> PlanCriteria {
     }
 }
 
+/// The Ha and OIII curves above as the saved library criteria (D-W175):
+/// Tonight and the calendar grade with these, never the workflow settings'.
 async fn curves(library: &Library) {
-    let mut settings = WorkflowSettings::default();
-    settings.moon_avoidance.set(Band::Ha, LENIENT);
-    settings.moon_avoidance.set(Band::Oiii, STRICT);
-    library.save_workflow_settings(0, &settings).await.unwrap();
+    let mut values = library.catalog().library_plan_criteria().await.unwrap().criteria;
+    values.moon.set(Band::Ha, LENIENT);
+    values.moon.set(Band::Oiii, STRICT);
+    save_library(library, &values).await;
+}
+
+async fn save_library(library: &Library, values: &PlanCriteriaValues) {
+    let catalog = library.catalog();
+    let revision = catalog.library_plan_criteria().await.unwrap().revision;
+    catalog.save_library_plan_criteria(revision, values).await.unwrap();
+}
+
+/// The opposite curves in the workflow settings: Ha strict, OIII lenient.
+async fn workflow_curves(library: &Library, ha: MoonAvoidanceCurve, oiii: MoonAvoidanceCurve) {
+    let (mut settings, revision) = library.catalog().workflow_settings().await.unwrap();
+    settings.moon_avoidance.set(Band::Ha, ha);
+    settings.moon_avoidance.set(Band::Oiii, oiii);
+    library.save_workflow_settings(revision, &settings).await.unwrap();
 }
 
 async fn ngc7000(library: &Library) -> Uuid {
@@ -456,6 +472,69 @@ async fn calendar_names_missing_site_or_criteria() {
     let zero = CalendarQuery { first_night: FULL, nights: 0 };
     let error = library.planning_calendar(&zero).await.unwrap_err();
     assert_eq!(error.field().map(FieldPath::as_str), Some("nights"), "{error:?}");
+}
+
+/// D-W175, astro_plan-9vpwc: the saved library Moon curves grade Tonight's
+/// goals, its next good night and the calendar, not the workflow settings'
+/// older copy. The workflow settings hold the opposite curves (a workflow
+/// save syncs into the library row, so it is written first); a read from
+/// them would grade OIII good and Ha poor.
+#[tokio::test]
+async fn tonight_and_the_calendar_grade_with_the_library_curves_not_the_workflow_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    home_site(&library).await;
+    workflow_curves(&library, STRICT, LENIENT).await;
+    curves(&library).await;
+    let (settings, _) = library.catalog().workflow_settings().await.unwrap();
+    assert_eq!(settings.moon_avoidance.curve(Band::Ha), STRICT, "the sources disagree");
+    let target = ngc7000(&library).await;
+    let rig = mono(&library).await;
+    project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
+
+    let tonight = tonight(&library, FULL).await;
+    assert_eq!(grade(&tonight.goals, Some("Ha")).grade, Some(BandGrade::Good));
+    assert!(grade(&tonight.goals, Some("Ha")).window.is_some());
+    assert_eq!(grade(&tonight.goals, Some("OIII")).grade, Some(BandGrade::Poor));
+    assert_eq!(tonight.next_good_night, Some(NextGoodNight::Tonight));
+
+    let calendar = calendar(&library, FULL, 1).await;
+    let full = &calendar.nights[0];
+    let channels: Vec<_> = full.suited_goals.iter().map(|g| g.channel.as_deref()).collect();
+    assert_eq!(channels, [Some("Ha")]);
+    let ruled_out: Vec<_> =
+        full.moon_ruled_out_goals.iter().map(|g| g.channel.as_deref()).collect();
+    assert_eq!(ruled_out, [Some("OIII")]);
+}
+
+/// D-W175, astro_plan-9vpwc: Tonight's windows use the saved library Moon
+/// curves. Every band strict in the library and lenient in the workflow
+/// settings: NGC 7000 has no window on the full Moon; the library lenient
+/// again, it has one.
+#[tokio::test]
+async fn tonight_windows_follow_the_library_curves_not_the_workflow_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    home_site(&library).await;
+    let target = ngc7000(&library).await;
+    library.catalog().set_favourite(target, true).await.unwrap();
+    let base = library.catalog().library_plan_criteria().await.unwrap().criteria;
+    let every = |curve: MoonAvoidanceCurve| {
+        let mut values = base;
+        for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+            values.moon.set(band, curve);
+        }
+        values
+    };
+    let (mut settings, revision) = library.catalog().workflow_settings().await.unwrap();
+    settings.moon_avoidance = every(LENIENT).moon;
+    library.save_workflow_settings(revision, &settings).await.unwrap();
+
+    save_library(&library, &every(STRICT)).await;
+    assert!(!tonight(&library, FULL).await.has_window(target), "strict library curves");
+
+    save_library(&library, &every(LENIENT)).await;
+    assert!(tonight(&library, FULL).await.has_window(target), "lenient library curves");
 }
 
 /// PLAN-AC-14, PLAN-FR-12: five weeks of nights from the first, each with
