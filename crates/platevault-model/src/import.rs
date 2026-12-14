@@ -15,9 +15,9 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::{
-    Availability, CaptureKey, CaptureMetadata, EntryEvidence, FileIdentity, ItemReason,
-    LocationRole, NamingFallback, NamingFrameType, NativePath, ObservationFingerprint, Revision,
-    SplitLimits,
+    Availability, Camera, CameraResolution, CaptureKey, CaptureMetadata, EntryEvidence,
+    FileIdentity, ItemReason, LocationRole, NamingFallback, NamingFrameType, NativePath,
+    ObservationFingerprint, Revision, SplitLimits,
 };
 
 /// A source folder saved under a name, for Import new.
@@ -215,6 +215,16 @@ pub struct ImportItem {
     /// `{target}` from it; `None` is Unclassified. Never OBJECT.
     #[serde(default)]
     pub target_id: Option<Uuid>,
+    /// The camera the user chose for a dark or bias whose header model names
+    /// several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+    /// on the session the frame forms.
+    #[serde(default)]
+    pub camera_choice: Option<Uuid>,
+    /// The "which camera?" question import review asks for such a frame;
+    /// `None` when its model names one camera, none, or it isn't a dark or
+    /// bias.
+    #[serde(default)]
+    pub camera: Option<ImportCameraQuestion>,
     pub excluded: bool,
     pub role: Option<LocationRole>,
     pub destination_location_id: Option<Uuid>,
@@ -258,6 +268,137 @@ pub enum ImportTargetChoice {
     Target { target_id: Uuid },
 }
 
+/// Which of several cameras of one model a dark or bias was taken with
+/// (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+/// model, which several cameras of it leave ambiguous.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCameraQuestion {
+    /// The camera model the header names.
+    pub model: String,
+    /// The cameras of that model, in id order. Empty when no camera of the
+    /// rigs matches any more: the user adds a matching camera and rechecks,
+    /// or excludes the file.
+    pub choices: Vec<ImportCameraOption>,
+    /// The camera the user chose, while it is still one of `choices`.
+    pub chosen: Option<Uuid>,
+}
+
+/// A camera import review offers, named by its alias.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ImportCameraOption {
+    pub camera_id: Uuid,
+    /// The camera's alias, else its model.
+    pub name: String,
+}
+
+/// Whether a frame needs a camera answer, judged against the rigs' cameras
+/// now (LIB-FR-26, LIB-AC-28). Recheck, the import view and Start all read
+/// it from [`camera_choice_state`], so they never disagree.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CameraChoiceState {
+    /// Not a dark or bias, or no header model: it matches by model and
+    /// never blocks. A stale answer is ignored.
+    NotNeeded,
+    /// No answer and exactly one camera of its model: that camera, without
+    /// asking. Start records it and the session check uses it.
+    Resolved { camera_id: Uuid },
+    /// The answer is one of the cameras its model names now.
+    Valid { camera_id: Uuid, candidates: Vec<Uuid> },
+    /// Several cameras of its model and no answer, or an answer that is no
+    /// longer one of them (deleted, or its model edited). `candidates` may be
+    /// empty. Start refuses it until answered or excluded.
+    NeedsAnswer { candidates: Vec<Uuid> },
+}
+
+/// The camera answer `record` needs against the current `cameras`: the
+/// candidates are recomputed from the header model each time, and a saved
+/// answer counts only while it is still one of them.
+#[must_use]
+pub fn camera_choice_state(record: &ImportItemRecord, cameras: &[Camera]) -> CameraChoiceState {
+    let asked = matches!(
+        record.item.frame_type(),
+        Some(
+            NamingFrameType::Dark
+                | NamingFrameType::Bias
+                | NamingFrameType::MasterDark
+                | NamingFrameType::MasterBias
+        )
+    );
+    let model = record.metadata.as_ref().and_then(|metadata| metadata.camera.as_deref());
+    let Some(model) = model.map(str::trim).filter(|model| asked && !model.is_empty()) else {
+        return CameraChoiceState::NotNeeded;
+    };
+    let candidates = match Camera::resolve_model(cameras, model) {
+        CameraResolution::Unknown => Vec::new(),
+        CameraResolution::Model { camera_id } => vec![camera_id],
+        CameraResolution::Choose { camera_ids } => camera_ids,
+    };
+    match record.item.camera_choice {
+        Some(camera_id) if candidates.contains(&camera_id) => {
+            CameraChoiceState::Valid { camera_id, candidates }
+        }
+        Some(_) => CameraChoiceState::NeedsAnswer { candidates },
+        None => match candidates.as_slice() {
+            [] => CameraChoiceState::NotNeeded,
+            [camera_id] => CameraChoiceState::Resolved { camera_id: *camera_id },
+            _ => CameraChoiceState::NeedsAnswer { candidates },
+        },
+    }
+}
+
+impl CameraChoiceState {
+    /// The camera this state settles on, if any: the valid answer, or the
+    /// one camera of the model.
+    #[must_use]
+    pub fn camera_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Valid { camera_id, .. } | Self::Resolved { camera_id } => Some(*camera_id),
+            Self::NotNeeded | Self::NeedsAnswer { .. } => None,
+        }
+    }
+}
+
+/// The "which camera?" question import review shows for `record`, from
+/// [`camera_choice_state`] against the current `cameras` (LIB-AC-28): the
+/// model's cameras, with the answer while it is still one of them. A frame
+/// that needs an answer is asked even with no matching camera left. With
+/// `settled`, a frame of one matching camera gets a one-choice question
+/// naming it as chosen: Start records that, so Copy and Move index on the
+/// camera Start checked, not on a later state.
+#[must_use]
+pub fn camera_question(
+    record: &ImportItemRecord,
+    cameras: &[Camera],
+    settled: bool,
+) -> Option<ImportCameraQuestion> {
+    let (candidates, chosen) = match camera_choice_state(record, cameras) {
+        CameraChoiceState::Resolved { camera_id } if settled => (vec![camera_id], Some(camera_id)),
+        CameraChoiceState::NotNeeded | CameraChoiceState::Resolved { .. } => return None,
+        CameraChoiceState::Valid { camera_id, candidates } => (candidates, Some(camera_id)),
+        CameraChoiceState::NeedsAnswer { candidates } => (candidates, None),
+    };
+    let model = record
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.camera.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())?
+        .to_owned();
+    let choices = candidates
+        .iter()
+        .filter_map(|id| cameras.iter().find(|camera| camera.id == *id))
+        .map(|camera| ImportCameraOption {
+            camera_id: camera.id,
+            name: camera.alias.clone().unwrap_or_else(|| camera.model.clone()),
+        })
+        .collect();
+    Some(ImportCameraQuestion { model, choices, chosen })
+}
+
 /// The last settle check of a source file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,6 +428,12 @@ pub struct ImportItemRecord {
     pub storage: Option<StorageRef>,
     /// Identity of the copy the transfer wrote, once it landed.
     pub written: Option<FileIdentity>,
+    /// The catalog asset indexing found the landed copy as. Adoption and a
+    /// raw set's derived camera key the camera chosen in review by it: a
+    /// verified remap keeps the asset, while another scanned copy of the
+    /// bytes is another asset.
+    #[serde(default)]
+    pub indexed_asset: Option<Uuid>,
 }
 
 /// The location chosen for a role that has several.
