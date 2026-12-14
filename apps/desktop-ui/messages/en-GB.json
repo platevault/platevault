@@ -8170,5 +8170,13 @@
   "equipment_no_bias_tip": "Sessions for this camera start settled as No bias.",
   "settings_template_tip": "Template for the names of this frame type. Tokens are replaced with each item's values; the preview shows the result.",
   "apps_path_tip": "The executable this profile launches.",
-  "apps_launch_arguments_tip": "Arguments passed at launch. Tokens in braces are replaced when the tool starts."
+  "apps_launch_arguments_tip": "Arguments passed at launch. Tokens in braces are replaced when the tool starts.",
+  "criteria_min_altitude_tip": "Lowest altitude at which a Target counts as observable in Home's Tonight and calendar.",
+  "criteria_darkness_tip": "How far the Sun must be below the horizon for a window to count in Home's Tonight and calendar.",
+  "criteria_moon_tip": "How Home treats the Moon: no limit, Moon below the horizon, or a minimum separation from the Target.",
+  "criteria_min_separation_tip": "Smallest angle between the Moon and the Target.",
+  "criteria_min_duration_tip": "Windows shorter than this are not listed in Home.",
+  "moon_limits_tip": "Least separation from the Moon for this filter band: the full-Moon separation, shrinking as the Moon dims over the width in days.",
+  "moon_limits_separation_tip": "Separation required from the Moon at full Moon.",
+  "moon_limits_width_tip": "Half width in days from full Moon; the required separation shrinks as the Moon dims."
 }

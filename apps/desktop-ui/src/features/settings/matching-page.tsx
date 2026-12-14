@@ -126,7 +126,7 @@ function MatchingValues({ record }: { record: WorkflowSettingsRecord_Serialize }
         />
       </Section>
       <Section title={m.tonight_moon_limits()} level={3}>
-        <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: curveText(m, moonAvoidance[band]) }))} />
+        <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: <TipText text={curveText(m, moonAvoidance[band])} label={`${m.tonight_moon_limits()}: ${band}`} tip={m.moon_limits_tip()} /> }))} />
       </Section>
     </>
   )

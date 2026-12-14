@@ -19,6 +19,7 @@ import { KeyValueList } from "@/components/app/data"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { TipText } from "@/components/app/tips"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
@@ -122,7 +123,7 @@ export function ReminderSettings({ editing, onEditing }: { editing: boolean; onE
       <Read query={lead} label={m.plan_reminder_lead()}>
         {(stored) => (
           <>
-            <KeyValueList items={[{ label: m.plan_reminder_lead(), value: leadText(m, stored.leadMinutes) }]} />
+            <KeyValueList items={[{ label: m.plan_reminder_lead(), value: <TipText text={leadText(m, stored.leadMinutes)} label={m.plan_reminder_lead()} tip={m.plan_reminder_lead_tip()} /> }]} />
             <LeadTimeDialog minutes={stored.leadMinutes} revision={stored.revision} open={editing} onOpenChange={onEditing} />
           </>
         )}

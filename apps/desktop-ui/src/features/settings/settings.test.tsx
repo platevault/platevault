@@ -1291,6 +1291,26 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "offers the policy tips on the summary rows before Edit opens",
+    async () => {
+      serve()
+      const cases: [string, string[]][] = [
+        ["/settings/targets", [m.settings_lookup_online_tip(), m.settings_lookup_provider_tip()]],
+        ["/settings/locations", [m.settings_low_space_tip()]],
+        ["/settings/matching", [m.moon_limits_tip()]],
+      ]
+      for (const [path, tips] of cases) {
+        renderAt(path)
+        for (const tip of tips) {
+          await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.getAttribute("aria-label")?.includes(tip))).toBe(true))
+        }
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
     "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
     async () => {
       serve()
