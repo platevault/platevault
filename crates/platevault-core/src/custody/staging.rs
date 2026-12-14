@@ -122,8 +122,7 @@ pub fn open(root: &File, create: bool) -> Result<Option<File>, String> {
     let opened = match openat(root, FOLDER, flags, Mode::empty()) {
         Err(Errno::NOENT) if create => {
             match mkdirat(root, FOLDER, Mode::RWXU) {
-                Ok(()) => sync(root, "location root")?,
-                Err(Errno::EXIST) => {}
+                Ok(()) | Err(Errno::EXIST) => {}
                 Err(errno) => return Err(format!("{FOLDER} cannot be made: {errno}")),
             }
             openat(root, FOLDER, flags, Mode::empty())
@@ -132,7 +131,14 @@ pub fn open(root: &File, create: bool) -> Result<Option<File>, String> {
         opened => opened,
     };
     match opened {
-        Ok(folder) => Ok(Some(File::from(folder))),
+        Ok(folder) => {
+            // Synced on every use that may move an entry in, so a folder made
+            // by an earlier attempt whose sync failed is durable now.
+            if create {
+                sync(root, "location root")?;
+            }
+            Ok(Some(File::from(folder)))
+        }
         Err(Errno::LOOP | Errno::NOTDIR) => Err(format!("{FOLDER} is not a real folder")),
         Err(errno) => Err(format!("{FOLDER} cannot be opened: {errno}")),
     }
@@ -202,7 +208,10 @@ pub struct Unsettled {
 /// Startup recovery for one location root (design note, "Startup recovery"):
 /// rule R for every entry of its slot folder. `slots` maps a slot name, an
 /// adoption operation id, to that operation's destination below the root.
-/// Entries it cannot put back stay and are returned.
+/// Entries it cannot put back stay and are returned. The root is verified
+/// before anything else: only "no slot folder below the registered root" is
+/// a clean absence; a root that is missing, another folder or unreadable, and
+/// a listing that fails, are returned as not inspected, for the next start.
 pub fn settle(
     root: &Path,
     root_identity: &FileIdentity,
@@ -210,35 +219,52 @@ pub fn settle(
 ) -> Vec<Unsettled> {
     let mut unsettled = Vec::new();
     let mut leave = |at: Option<PathBuf>, detail: String| unsettled.push(Unsettled { at, detail });
-    if std::fs::symlink_metadata(root.join(FOLDER)).is_err() {
-        return unsettled;
-    }
-    let below = match Below::enter(root, &root.join(FOLDER).join("slot")) {
+    let uninspected = |why: &str| {
+        format!(
+            "{}: {why}; its set-aside entries were not inspected, retried at the next start",
+            root.display()
+        )
+    };
+    let below = match Below::enter(root, &root.join(FOLDER)) {
         Ok(below) if below.root_is(root_identity) => below,
         Ok(_) => {
-            leave(
-                None,
-                format!("{}: the location root is not the registered folder", root.display()),
-            );
+            leave(None, uninspected("the folder there is not the registered location root"));
             return unsettled;
         }
         Err(check) => {
-            leave(None, format!("{}: {}", root.join(FOLDER).display(), check.detail()));
+            leave(None, uninspected(check.detail()));
             return unsettled;
         }
     };
-    let staging = below.folder();
-    let names: Vec<OsString> = match Dir::read_from(staging) {
-        Ok(dir) => dir
-            .filter_map(Result::ok)
-            .map(|entry| OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string())
-            .filter(|name| name != "." && name != "..")
-            .collect(),
+    let staging = match open(below.folder(), false) {
+        Ok(Some(staging)) => staging,
+        Ok(None) => return unsettled,
+        Err(detail) => {
+            leave(None, uninspected(&detail));
+            return unsettled;
+        }
+    };
+    let staging = &staging;
+    let mut names: Vec<OsString> = Vec::new();
+    match Dir::read_from(staging) {
+        Ok(dir) => {
+            for entry in dir {
+                match entry {
+                    Ok(entry) => {
+                        names.push(OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string());
+                    }
+                    Err(errno) => {
+                        leave(None, uninspected(&format!("an entry cannot be read: {errno}")));
+                    }
+                }
+            }
+        }
         Err(errno) => {
-            leave(None, format!("{}: it cannot be listed: {errno}", root.join(FOLDER).display()));
+            leave(None, uninspected(&format!("{FOLDER} cannot be listed: {errno}")));
             return unsettled;
         }
-    };
+    }
+    names.retain(|name| name != "." && name != "..");
     for slot in names {
         let here = || locate(staging, &slot, id_at(staging, &slot)?);
         let destination =
@@ -277,7 +303,6 @@ pub mod hooks {
         static AFTER_RECORD: Hook = RefCell::new(None);
         static AFTER_DISPOSE: Hook = RefCell::new(None);
         static AFTER_PUT_BACK: Hook = RefCell::new(None);
-        static AFTER_RETURN: Hook = RefCell::new(None);
         static SYNC_FAILS: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     }
 
@@ -299,7 +324,7 @@ pub mod hooks {
         set(&AFTER_RECORD, hook);
     }
 
-    /// Right after the rename into the Trash, before anything checks it.
+    /// Right after the link into the Trash, before anything checks it.
     pub fn on_after_dispose(hook: impl FnOnce() + 'static) {
         set(&AFTER_DISPOSE, hook);
     }
@@ -307,11 +332,6 @@ pub mod hooks {
     /// Right after a put-back's rename, before its identity check.
     pub fn on_after_put_back(hook: impl FnOnce() + 'static) {
         set(&AFTER_PUT_BACK, hook);
-    }
-
-    /// Right after a failed proof's rename out of the Trash, before its check.
-    pub fn on_after_return(hook: impl FnOnce() + 'static) {
-        set(&AFTER_RETURN, hook);
     }
 
     /// The next sync of the folder named `what` fails.
@@ -343,9 +363,5 @@ pub mod hooks {
 
     pub fn after_put_back() {
         run(&AFTER_PUT_BACK);
-    }
-
-    pub fn after_return() {
-        run(&AFTER_RETURN);
     }
 }
