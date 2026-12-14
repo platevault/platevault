@@ -27,8 +27,10 @@
 //!   user can swap the staged entry between that last comparison and the
 //!   rename. That is not prevented: an entry in the Trash found to be another
 //!   one is reported as such, and one that cannot be compared is reported as
-//!   unverified; either is then in the Trash with its record. Nothing ever
-//!   leaves the Trash, and where the checked entry went is never claimed. A
+//!   unverified; in either case the last rename that succeeded put the entry
+//!   in the Trash with its record, and where it is now was not observed.
+//!   Nothing ever leaves the Trash, and where the checked entry went is never
+//!   claimed. A
 //!   cross-device or unsupported rename is refused; nothing is copied and
 //!   deleted. A missing home Trash is created owner-only, with its data home,
 //!   as the Trash and base directory specifications ask.
@@ -303,12 +305,21 @@ pub(crate) fn retire(
     // The adapter checks the object it holds, not the path: an entry that
     // took the path after the checks above fails that check and is put back.
     // One swapped in after the adapter's last comparison is not prevented;
-    // the adapter reports what it then found in the Trash.
-    let swapped = std::cell::Cell::new(false);
+    // the adapter reports what it then found in the Trash. A check whose
+    // read failed is kept apart from one that read another entry: only the
+    // latter is drift.
+    let rejected = std::cell::RefCell::new(None::<Rejected>);
     let reviewed = |held: &HeldEntry| {
-        let holds = super::reviewed_held(source, held);
-        swapped.set(swapped.get() || !holds);
-        holds
+        let rejection = match super::check_held(source, held) {
+            super::HeldCheck::Reviewed => return true,
+            super::HeldCheck::Different(detail) => Rejected::Different(detail),
+            super::HeldCheck::Unread(detail) => Rejected::Unread(detail),
+        };
+        let mut first = rejected.borrow_mut();
+        if !matches!(*first, Some(Rejected::Different(_))) {
+            *first = Some(rejection);
+        }
+        false
     };
     let refused = match trash.move_to_trash(&path, &reviewed) {
         Ok(()) => None,
@@ -329,7 +340,15 @@ pub(crate) fn retire(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Observed::Empty,
         Err(error) => Observed::Unknown(error.to_string()),
     };
-    settle(&path, refused, now, swapped.get(), || super::in_place(source))
+    settle(&path, refused, now, rejected.into_inner(), || super::in_place(source))
+}
+
+/// Why the adapter's check of the held entry answered no.
+enum Rejected {
+    /// It read the held entry and found another one: drift.
+    Different(String),
+    /// A read it needed failed: the held entry's identity was not observed.
+    Unread(String),
 }
 
 /// What the entry's path held when it was observed after the move.
@@ -343,14 +362,15 @@ enum Observed {
 }
 
 /// How a move the adapter reported as done or refused ended, from what the
-/// path held afterwards. `swapped` is whether the adapter's check found an
-/// entry that is not the reviewed one; `in_place` whether the reviewed
-/// entry is at the path. Each reason states only what was observed.
+/// path held afterwards. `rejected` is why the adapter's check answered no,
+/// if it did: only a check that read another entry is drift, and one whose
+/// read failed never reads as one. `in_place` is whether the reviewed entry
+/// is at the path. Each reason states only what was observed.
 fn settle(
     path: &Path,
     refused: Option<String>,
     now: Observed,
-    swapped: bool,
+    rejected: Option<Rejected>,
     in_place: impl Fn() -> bool,
 ) -> Retirement {
     let shown = path.display();
@@ -360,26 +380,35 @@ fn settle(
         Some(refusal) => format!("the OS Trash refused ({refusal})"),
         None => "the OS Trash reported the move".to_owned(),
     };
-    match (refused, now) {
-        (None, Observed::Empty) => Retirement::Moved,
-        (Some(refusal), Observed::Present) if swapped => {
-            Retirement::Blocked(ItemReason::new(ReasonCode::SourceDrift, refusal))
+    match (refused, now, rejected) {
+        (None, Observed::Empty, _) => Retirement::Moved,
+        (Some(refusal), Observed::Present, Some(Rejected::Different(check))) => {
+            Retirement::Blocked(ItemReason::new(
+                ReasonCode::SourceDrift,
+                format!("{check}; {refusal}"),
+            ))
         }
-        (refused, Observed::Present) if in_place() => Retirement::Blocked(ItemReason::new(
+        (Some(refusal), Observed::Present, Some(Rejected::Unread(check))) if in_place() => {
+            Retirement::Blocked(ItemReason::new(
+                ReasonCode::SourceUnavailable,
+                format!("{check}; {refusal}"),
+            ))
+        }
+        (refused, Observed::Present, _) if in_place() => Retirement::Blocked(ItemReason::new(
             ReasonCode::TrashFailed,
             match refused {
                 Some(refusal) => format!("the OS Trash refused: {refusal}"),
                 None => "the OS Trash reported the move but the entry is still in place".into(),
             },
         )),
-        (refused, Observed::Present) => uncertain(format!(
+        (refused, Observed::Present, _) => uncertain(format!(
             "{}; the entry at {shown} is not proven to be the checked one",
             asked(&refused)
         )),
-        (refused, Observed::Empty) => {
+        (refused, Observed::Empty, _) => {
             uncertain(format!("{}; nothing is at {shown}", asked(&refused)))
         }
-        (refused, Observed::Unknown(error)) => uncertain(format!(
+        (refused, Observed::Unknown(error), _) => uncertain(format!(
             "{}; {shown} could not be observed afterwards ({error})",
             asked(&refused)
         )),
@@ -592,9 +621,9 @@ mod platform {
         // checked there, then renamed into the Trash; nothing is ever moved
         // out of the Trash. An entry that fails the check or the comparison
         // after it, or whose check cannot run, is not renamed into the Trash:
-        // it goes back to its path or, when that fails, stays in the staging
-        // folder. One swapped in after that comparison can still enter it
-        // (the shortcut below).
+        // it is renamed back to its path or, when that rename fails, the last
+        // rename that succeeded put it in the staging folder. One swapped in
+        // after that comparison can still enter it (the shortcut below).
         #[cfg(test)]
         let rename = |from: &Path, to: &Path| system.rename(from, to);
         #[cfg(not(test))]
@@ -623,7 +652,7 @@ mod platform {
         };
         if !reviewed(&held) {
             return Err(put_back(&format!(
-                "the entry at {} is not the reviewed one",
+                "the entry at {} did not pass the check",
                 source.display()
             )));
         }
@@ -751,8 +780,9 @@ mod platform {
 
     /// Return the staged entry to `source`, never over another entry, and
     /// refuse the move: `returned` when it is back (its empty staging folder
-    /// is removed); otherwise it stays in its staging folder beside
-    /// `source`, never in the Trash, and the refusal names that path.
+    /// is removed); otherwise the last rename that succeeded put it in its
+    /// staging folder beside `source`, never in the Trash, and the refusal
+    /// names that path as last known: where it is now was not observed.
     fn unstage(
         rename: &Rename<'_>,
         staged: &Path,
@@ -2148,21 +2178,75 @@ mod tests {
         let refused = || Some("busy".to_owned());
         let unknown = || Observed::Unknown("Permission denied".into());
 
-        let failed = detail(settle(path, refused(), unknown(), false, || false));
+        let failed = detail(settle(path, refused(), unknown(), None, || false));
         assert!(
             failed.contains("could not be observed afterwards (Permission denied)"),
             "{failed}"
         );
         assert!(!failed.contains("no longer in place"), "{failed}");
-        let reported = detail(settle(path, None, unknown(), false, || false));
+        let reported = detail(settle(path, None, unknown(), None, || false));
         assert!(reported.contains("reported the move"), "{reported}");
         assert!(reported.contains("could not be observed afterwards"), "{reported}");
-        let present = detail(settle(path, None, Observed::Present, false, || false));
+        let present = detail(settle(path, None, Observed::Present, None, || false));
         assert!(present.contains("not proven to be the checked one"), "{present}");
         assert!(!present.contains("another entry"), "{present}");
-        let empty = detail(settle(path, refused(), Observed::Empty, false, || false));
+        let empty = detail(settle(path, refused(), Observed::Empty, None, || false));
         assert!(empty.contains("nothing is at /library/light_001.fits"), "{empty}");
-        assert!(matches!(settle(path, None, Observed::Empty, false, || false), Retirement::Moved));
+        assert!(matches!(settle(path, None, Observed::Empty, None, || false), Retirement::Moved));
+    }
+
+    /// A check whose read failed observed no identity, so a refusal after it
+    /// is never drift: the entry put back in place is blocked as unreadable,
+    /// and one not proven in place stays uncertain. Only a check that read
+    /// another entry is drift.
+    #[test]
+    fn settle_reads_drift_only_from_a_check_that_read_another_entry() {
+        let path = Path::new("/library/light_001.fits");
+        let refused = || Some("the entry did not pass the check; it was put back".to_owned());
+        let unread = || Some(Rejected::Unread("metadata (Permission denied)".into()));
+        let blocked = |outcome: Retirement| match outcome {
+            Retirement::Blocked(reason) => reason,
+            _ => panic!("a refusal with the entry in place must be blocked"),
+        };
+
+        let read_failed = blocked(settle(path, refused(), Observed::Present, unread(), || true));
+        assert_eq!(read_failed.code, ReasonCode::SourceUnavailable, "{}", read_failed.detail);
+        assert!(read_failed.detail.contains("Permission denied"), "{}", read_failed.detail);
+        let Retirement::Uncertain(unproven) =
+            settle(path, refused(), Observed::Present, unread(), || false)
+        else {
+            panic!("an entry not proven in place must stay uncertain");
+        };
+        assert_eq!(unproven.code, ReasonCode::TrashFailed, "{}", unproven.detail);
+        let different = Some(Rejected::Different("another entry".into()));
+        let drift = blocked(settle(path, refused(), Observed::Present, different, || true));
+        assert_eq!(drift.code, ReasonCode::SourceDrift, "{}", drift.detail);
+    }
+
+    /// The reviewer's case (round 5): an unchanged file whose held metadata
+    /// read fails. Nothing moves to the Trash, the file is put back at its
+    /// path, and the refusal names the failed read, never drift.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retire_reports_a_failed_read_of_an_unchanged_entry_as_unreadable_not_drift() {
+        let (temp, entry, _stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = SystemTrash::with_data_home(root.join("share"));
+
+        crate::inventory::HELD_METADATA_FAULT
+            .with(|fault| fault.set(Some(std::io::ErrorKind::PermissionDenied)));
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+        crate::inventory::HELD_METADATA_FAULT.with(|fault| fault.set(None));
+
+        let Retirement::Blocked(reason) = outcome else {
+            panic!("a failed read must refuse the move with the entry put back");
+        };
+        assert_eq!(reason.code, ReasonCode::SourceUnavailable, "{}", reason.detail);
+        assert!(reason.detail.contains("metadata"), "{}", reason.detail);
+        assert!(!reason.detail.contains("not the reviewed"), "{}", reason.detail);
+        assert_eq!(std::fs::read(&entry).unwrap(), b"frame", "the file is put back");
+        assert!(super::super::in_place(&source), "the reviewed file is at its path");
+        assert_nothing_trashed_nothing_lost(&root, &[b"frame", b"other"]);
     }
 
     /// The check judges the object the adapter holds, not what its path names

@@ -317,6 +317,10 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
           viewRemoved: false,
           results: [
             {
+              path: path("View/Ha/Light_001.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "trash_failed", detail: "what entered the Trash is not known", nowAt: null } },
+            },
+            {
               path: path("View/Ha/Light_002.fits"),
               outcome: { outcome: "uncertain", reason: { code: "put_back_failed", detail: `it could not be returned; last known at ${lastKnown}`, nowAt: null } },
             },
@@ -329,7 +333,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     const dialog = await openWrapUp(user)
     await screen.findByText("View/Ha/Light_002.fits")
     await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
-    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done_unproven({ deleted: 0, trashed: 0, kept: 1, unproven: 1 }) })
+    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done_unproven({ deleted: 0, trashed: 0, kept: 1, unproven: 2 }) })
     const row = within(result).getByText("View/Ha/Light_002.fits").closest("tr")!.textContent
     expect(row).toContain(m.library_cleanup_uncertain())
     expect(row).toContain(m.reason_put_back_failed())
