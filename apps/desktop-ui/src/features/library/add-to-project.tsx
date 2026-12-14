@@ -130,8 +130,14 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
   const handingOver = useRef(false)
   const projectId = values.projectId || openProjects[0]?.id || NEW_PROJECT
   const isNew = projectId === NEW_PROJECT
-  const addTo = async (id: string, revision: number, name: string) => {
+  // The sessions and Targets Add was confirmed on: New Project… hands over to a sheet, and reads that refresh meanwhile must not drop a session from the write.
+  const committed = useRef<{ sessionId: string; expected: null; targetId: string }[]>([])
+  const commit = () => {
     const added = sessions.flatMap((s) => (s.targetId === null ? [] : [{ sessionId: s.sessionId, expected: null, targetId: s.targetId }]))
+    committed.current = added
+    return added.length === sessions.length
+  }
+  const addTo = async (id: string, revision: number, name: string, added: { sessionId: string; expected: null; targetId: string }[]) => {
     const result = await homeWrite(client, () => library.projectAddSessions(id, revision, added, null))
     if (result.ok) toast({ message: m.sessions_added_to_project({ count: added.length, project: name }) })
     return result
@@ -146,7 +152,7 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         open
         onOpenChange={(open) => !open && onClose()}
         onCreated={(id, revision, name) => {
-          void addTo(id, revision, name).then((result) => {
+          void addTo(id, revision, name, committed.current).then((result) => {
             if (!result.ok) toast({ message: failureMessage(m, result.failure) })
           })
         }}
@@ -172,13 +178,14 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
                 ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
                 : undefined,
         run: async () => {
+          if (!commit()) return
           if (isNew) {
             handingOver.current = true
             setCreating(true)
             return { ok: true as const, data: undefined }
           }
           // The chosen Project left the list (it closed): refuse, so the dialog stays open and the user chooses again.
-          return project ? addTo(project.id, project.revision, project.name) : { ok: false as const, failure: PROJECT_GONE }
+          return project ? addTo(project.id, project.revision, project.name, committed.current) : { ok: false as const, failure: PROJECT_GONE }
         },
       }}
     >

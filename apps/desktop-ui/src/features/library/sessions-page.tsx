@@ -30,7 +30,6 @@ import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
 import { AddSessionsToProjectDialog, type NewProjectSheet } from "./add-to-project"
-import { confirmedTarget } from "./session-intake"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
 import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionQuery, sessionsQuery } from "./queries"
@@ -212,7 +211,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     />
     {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
       const read = addReads[i]?.data
-      return { sessionId, targetId: (read ? confirmedTarget(read)?.id : null) ?? null }
+      return { sessionId, targetId: read?.currentTarget ?? null }
     })} unread={addUnread} newProject={newProject} onClose={() => setAdding(null)} /> : null}
     {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
     </>

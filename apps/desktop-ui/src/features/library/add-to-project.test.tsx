@@ -133,6 +133,22 @@ describe("Add selected Sessions to a Project", () => {
     expect(calls[1]![1]).toMatchObject({ projectId: "p-new", expectedRevision: 7, sessions: [{ sessionId: S1, targetId: T1 }, { sessionId: S2, targetId: T2 }] })
   })
 
+  it("New Project… still adds every session when a read refreshed during the handoff no longer names a Target", async () => {
+    const calls = host(() => [])
+    const user = userEvent.setup()
+    const { rerender } = view()
+    await openNewProject(user)
+    await screen.findByRole("dialog", { name: "New Project sheet" })
+    rerender(
+      <QueryClientProvider client={client}>
+        <AddSessionsToProjectDialog sessions={[BOTH[0]!, { sessionId: S2, targetId: null }]} newProject={NewProjectStub} onClose={() => undefined} />
+      </QueryClientProvider>,
+    )
+    await user.click(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(calls.map(([c]) => c)).toEqual(["project_create", "project_add_sessions"]))
+    expect(calls[1]![1]).toMatchObject({ sessions: [{ sessionId: S1, targetId: T1 }, { sessionId: S2, targetId: T2 }] })
+  })
+
   it("cancelling New Project… sends no add", async () => {
     const calls = host(() => [])
     const user = userEvent.setup()
