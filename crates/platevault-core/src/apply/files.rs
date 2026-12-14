@@ -650,49 +650,178 @@ pub fn remove_empty_folders(root: &Path) {
     }
 }
 
-/// Remove the folder `name` in the Project folder `root`, and every folder
-/// below it that holds nothing, deepest first, only once `root` is proven
-/// the folder `proven` names (PREP-FR-06, PREP-AC-02). Each removal goes
-/// through an open handle of its parent and removes only the folder that
-/// handle found empty, by its identity ([`held`]), so renaming `root`, a
-/// folder above it or one below it never points a removal at another
-/// folder. Where no handle binds the removals (Windows, review r1 finding
-/// 3), or `root` isn't proven, nothing is removed: an empty folder left in
-/// place is safe, and a swap that then finds `View (previous)/` there stops
-/// with `ApplyStop::PreviousAppeared` rather than clear a folder it can't
-/// tell apart.
-/// Whether `name` is gone now.
-pub fn remove_empty_folders_in(root: &Path, proven: &FileIdentity, name: &str) -> bool {
-    remove_empty_folders_in_with(root, proven, name, || {})
+// ── The pinned Project folder ────────────────────────────────────────────────
+
+/// The Project folder an Apply proved, held open as itself until the Apply
+/// returns (PREP-FR-06, PREP-AC-02; review r2, `3zacf-write-states.md`).
+/// Every write and removal of the Apply resolves through [`Pin::path`],
+/// never through the Project's path, so a folder put at that path after the
+/// check is never written in:
+///
+/// - Linux: `/proc/self/fd/<handle>`; the kernel resolves each name below
+///   it from the held folder, whatever the Project path names now.
+/// - macOS: `/.vol/<device>/<inode>`, the folder resolved by its ID.
+/// - Windows: the Project path, while the handle is held without
+///   `FILE_SHARE_DELETE`, so the folder can't be renamed or replaced
+///   ([`Folder`]).
+///
+/// On Linux and macOS the anchor is proven to resolve to the held folder
+/// before a pin is given out; where it doesn't (no `/proc`, or a volume
+/// without `/.vol` such as FAT or exFAT) there is no pin and Apply writes
+/// nothing.
+pub struct Pin {
+    folder: Folder,
+    anchor: PathBuf,
 }
 
-/// [`remove_empty_folders_in`], calling `before_removal` after each folder
-/// is found emptied and right before its removal, where a test changes the
-/// tree.
+impl std::fmt::Debug for Pin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pin").field("anchor", &self.anchor).finish_non_exhaustive()
+    }
+}
+
+impl Pin {
+    /// Pin the folder at `root` once it is proven the folder `proven` names:
+    /// opened as itself, its handle the folder of that ID, which `root`
+    /// still names.
+    #[must_use]
+    pub fn prove(root: &Path, proven: &FileIdentity) -> Option<Self> {
+        let folder = Folder::open(root).ok()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let held = rustix::fs::fstat(folder.handle()).ok()?;
+            if !held::proves(root, &held, proven) {
+                return None;
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        if !crate::inventory::observe_folder_identity(root).is_ok_and(|now| now.is_recorded(proven))
+        {
+            return None;
+        }
+        Self::anchored(folder, root)
+    }
+
+    /// Pin the folder this Apply just made at `root`: only while `root`
+    /// names the folder opened and it holds nothing, so a folder put there
+    /// between the two is never taken for it unless it is empty too.
+    #[must_use]
+    pub fn made(root: &Path) -> Option<Self> {
+        let folder = Folder::open(root).ok()?;
+        if !folder.list().is_ok_and(|listed| listed.is_empty()) {
+            return None;
+        }
+        let pin = Self::anchored(folder, root)?;
+        pin.named(root).then_some(pin)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn anchored(folder: Folder, _root: &Path) -> Option<Self> {
+        let held = rustix::fs::fstat(folder.handle()).ok()?;
+        #[cfg(target_os = "linux")]
+        let anchor = {
+            use std::os::fd::AsRawFd as _;
+            PathBuf::from(format!("/proc/self/fd/{}", folder.handle().as_raw_fd()))
+        };
+        #[cfg(target_os = "macos")]
+        let anchor = PathBuf::from(format!("/.vol/{}/{}", held.st_dev, held.st_ino));
+        // The anchor is used only once it resolves to the held folder.
+        let resolved = rustix::fs::stat(&anchor).ok()?;
+        let same = held.st_dev == resolved.st_dev && held.st_ino == resolved.st_ino;
+        same.then_some(Self { folder, anchor })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn anchored(folder: Folder, root: &Path) -> Option<Self> {
+        if cfg!(windows) {
+            Some(Self { folder, anchor: root.to_path_buf() })
+        } else {
+            None
+        }
+    }
+
+    /// Where every write of the Apply goes: the held folder.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.anchor
+    }
+
+    /// Whether the Project path `root` still names the held folder. Only
+    /// tells Apply whether to go on; no write depends on it.
+    #[must_use]
+    pub fn named(&self, root: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            let (Ok(held), Ok(now)) =
+                (rustix::fs::fstat(self.folder.handle()), rustix::fs::lstat(root))
+            else {
+                return false;
+            };
+            held.st_dev == now.st_dev && held.st_ino == now.st_ino
+        }
+        #[cfg(not(unix))]
+        {
+            // Held without `FILE_SHARE_DELETE`: the path can't be moved.
+            let _ = root;
+            true
+        }
+    }
+}
+
+/// What clearing an empty folder through the pin left.
+#[derive(Debug, Default)]
+pub struct Cleared {
+    /// The folder is gone from its name.
+    pub gone: bool,
+    /// Folders found in place of one emptied, which couldn't go back under
+    /// their name, each relative to the Project folder under the name it
+    /// has now; nothing of them was removed.
+    pub obstructed: Vec<PathBuf>,
+}
+
+/// Remove the folder `name` in the pinned Project folder, and every folder
+/// below it that holds nothing, deepest first (PREP-FR-06, PREP-AC-02).
+/// Each removal goes through an open handle of its parent and removes only
+/// the folder that handle found empty, by its identity ([`held`]), so a
+/// folder put in place of one, at any depth, is never removed. Where no
+/// handle binds the removals (Windows, review r1 finding 3), nothing is
+/// removed: an empty folder left in place is safe, and a swap that then
+/// finds `View (previous)/` there stops with `ApplyStop::PreviousAppeared`
+/// rather than clear a folder it can't tell apart.
+pub fn remove_empty_folders_in(pin: &Pin, name: &str) -> Cleared {
+    remove_empty_folders_in_with(pin, name, |_| {})
+}
+
+/// Where [`remove_empty_folders_in_with`] calls its hook, so a test can
+/// change the tree at each step of one removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// The name was checked to be the folder found emptied.
+    Checked,
+    /// The folder at the name was moved to this cleanup's own name.
+    Moved,
+}
+
+/// [`remove_empty_folders_in`], calling `hook` at each step of each
+/// removal, where a test changes the tree.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn remove_empty_folders_in_with(
-    root: &Path,
-    proven: &FileIdentity,
+    pin: &Pin,
     name: &str,
-    mut before_removal: impl FnMut(),
-) -> bool {
-    let Ok(handle) = held::open(rustix::fs::CWD, root) else { return false };
-    let Ok(held) = rustix::fs::fstat(&handle) else { return false };
-    if !held::proves(root, &held, proven) {
-        return false;
-    }
-    held::clear(&handle, &held, std::ffi::OsStr::new(name), &mut before_removal);
-    rustix::fs::statat(&handle, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_err()
+    mut hook: impl FnMut(Removal),
+) -> Cleared {
+    let handle = pin.folder.handle();
+    let Ok(held) = rustix::fs::fstat(handle) else { return Cleared::default() };
+    let mut obstructed = Vec::new();
+    let name = std::ffi::OsStr::new(name);
+    held::clear(handle, &held, Path::new(""), name, &mut hook, &mut obstructed);
+    let gone = rustix::fs::statat(handle, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_err();
+    Cleared { gone, obstructed }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn remove_empty_folders_in_with(
-    root: &Path,
-    _proven: &FileIdentity,
-    name: &str,
-    _before_removal: impl FnMut(),
-) -> bool {
-    fs::symlink_metadata(root.join(name)).is_err()
+pub fn remove_empty_folders_in_with(pin: &Pin, name: &str, _hook: impl FnMut(Removal)) -> Cleared {
+    Cleared { gone: fs::symlink_metadata(pin.path().join(name)).is_err(), obstructed: Vec::new() }
 }
 
 /// Empty folders removed through open folder handles.
@@ -700,7 +829,7 @@ pub fn remove_empty_folders_in_with(
 mod held {
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt as _;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use rustix::fd::{AsFd, OwnedFd};
     use rustix::fs::{
@@ -708,6 +837,7 @@ mod held {
         Stat,
     };
 
+    use super::Removal;
     use crate::inventory::observe_folder_identity;
     use crate::FileIdentity;
 
@@ -750,63 +880,80 @@ mod held {
         Some(names)
     }
 
-    /// Remove `name` in the folder `parent` (described by `outer`) once the
-    /// folders below it that hold nothing are gone and it lists nothing: only
-    /// a folder on `parent`'s drive, and only while `name` in `parent` is
-    /// still the folder that was emptied. Whether it was removed.
-    pub(super) fn clear(
-        parent: &OwnedFd,
+    /// Remove `name` in the folder `parent` (described by `outer`, at
+    /// `at` from the Project folder) once the folders below it that hold
+    /// nothing are gone and it lists nothing: only a folder on `parent`'s
+    /// drive, and only while `name` in `parent` is still the folder that was
+    /// emptied ([`remove_if_held`]). Whether it was removed.
+    pub(super) fn clear<P: AsFd>(
+        parent: P,
         outer: &Stat,
+        at: &Path,
         name: &OsStr,
-        before_removal: &mut impl FnMut(),
+        hook: &mut impl FnMut(Removal),
+        obstructed: &mut Vec<PathBuf>,
     ) -> bool {
-        let Ok(folder) = open(parent, name) else { return false };
+        let Ok(folder) = open(&parent, name) else { return false };
         let Ok(held) = fstat(&folder) else { return false };
         if held.st_dev != outer.st_dev {
             return false;
         }
         let Some(names) = entries(&folder) else { return false };
+        let below = at.join(name);
         let mut emptied = true;
         for inner in names {
-            emptied &= clear(&folder, &held, &inner, before_removal);
+            emptied &= clear(&folder, &held, &below, &inner, hook, obstructed);
         }
-        if !emptied {
-            return false;
-        }
-        before_removal();
-        remove_if_held(parent, name, &held)
+        drop(folder);
+        emptied && remove_if_held(&parent, at, name, &held, hook, obstructed)
     }
 
     /// This cleanup's own names, so no two removals share one.
     static ASIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     /// Remove the entry `name` of `parent` only while it is the folder `held`
-    /// describes (PREP-AC-02, review r1 finding 2). No call removes a folder
-    /// on condition of its identity, and a check followed by `rmdir` of the
-    /// name can remove another empty folder put there between the two. So
-    /// the entry is first renamed, in one step and replacing nothing, to a
-    /// hidden name of this cleanup's own in the same folder; whatever folder
-    /// moved is then the one checked, and `rmdir` removes it only while it
-    /// is the held one and empty. Anything else goes back under its name. A
-    /// volume with no no-replace rename (macOS exFAT) renames nothing, and
-    /// the folder stays: an empty folder left in place is safe.
+    /// describes (PREP-AC-02, review r1 and r2 finding 2). POSIX has no
+    /// `rmdir` on condition of a folder's identity, so:
     ///
-    /// Accepted gap: an entry renamed to this cleanup's own hidden name
-    /// between the rename and the `rmdir` is not guarded against, as no
-    /// other process uses those names.
-    fn remove_if_held(parent: &OwnedFd, name: &OsStr, held: &Stat) -> bool {
-        let number = ASIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let aside = format!(".pv-clearing-{}-{number}", std::process::id());
-        if renameat_with(parent, name, parent, aside.as_str(), RenameFlags::NOREPLACE).is_err() {
+    /// 1. the entry must be the held folder now (`statat`); else it is kept;
+    /// 2. it is renamed, replacing nothing, to a hidden name only this
+    ///    cleanup makes, in the same folder, through the parent's handle;
+    /// 3. the folder now under that name must be the held one; only then is
+    ///    it removed, and `rmdir` removes it only while it is empty;
+    /// 4. anything else goes back under `name`, replacing nothing; when
+    ///    `name` was taken meanwhile it stays under the hidden name and is
+    ///    returned in `obstructed`, for Apply to report.
+    ///
+    /// Nothing is ever removed but the held folder. A volume with no
+    /// no-replace rename (macOS exFAT) renames nothing, and the folder stays.
+    /// Residual (`3zacf-write-states.md` R3): a process renaming an empty
+    /// folder onto this cleanup's own hidden name between 3's check and its
+    /// `rmdir`.
+    fn remove_if_held<P: AsFd>(
+        parent: P,
+        at: &Path,
+        name: &OsStr,
+        held: &Stat,
+        hook: &mut impl FnMut(Removal),
+        obstructed: &mut Vec<PathBuf>,
+    ) -> bool {
+        if !statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|now| same(&now, held)) {
             return false;
         }
-        let ours = statat(parent, aside.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+        hook(Removal::Checked);
+        let number = ASIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let aside = format!(".pv-clearing-{}-{number}", std::process::id());
+        if renameat_with(&parent, name, &parent, aside.as_str(), RenameFlags::NOREPLACE).is_err() {
+            return false;
+        }
+        hook(Removal::Moved);
+        let ours = statat(&parent, aside.as_str(), AtFlags::SYMLINK_NOFOLLOW)
             .is_ok_and(|now| same(&now, held));
-        if ours && unlinkat(parent, aside.as_str(), AtFlags::REMOVEDIR).is_ok() {
+        if ours && unlinkat(&parent, aside.as_str(), AtFlags::REMOVEDIR).is_ok() {
             return true;
         }
         if let Err(error) =
-            renameat_with(parent, aside.as_str(), parent, name, RenameFlags::NOREPLACE)
+            renameat_with(&parent, aside.as_str(), &parent, name, RenameFlags::NOREPLACE)
         {
             tracing::warn!(
                 name = %Path::new(name).display(),
@@ -814,6 +961,7 @@ mod held {
                 %error,
                 "a folder found in place of an emptied one couldn't go back under its name"
             );
+            obstructed.push(at.join(aside));
         }
         false
     }
@@ -1031,15 +1179,15 @@ pub fn kept_files(project: &Path) -> Result<Vec<PathBuf>, Unreadable> {
     files_below(&previous)
 }
 
-/// Remove an emptied `<project>/View (previous)/` through the Project
-/// folder proven to be `proven` ([`remove_empty_folders_in`]), never by its
-/// path (review r1 finding 1); whether it is gone now.
-pub fn clear_previous(project: &Path, proven: &FileIdentity) -> bool {
-    let previous = project.join(VIEW_PREVIOUS_FOLDER);
+/// Remove an emptied `<project>/View (previous)/` through the pinned
+/// Project folder ([`remove_empty_folders_in`]), never by its path (review
+/// r1 finding 1); what that left.
+pub fn clear_previous(pin: &Pin) -> Cleared {
+    let previous = pin.path().join(VIEW_PREVIOUS_FOLDER);
     if holds_nothing(&previous) {
-        return remove_empty_folders_in(project, proven, VIEW_PREVIOUS_FOLDER);
+        return remove_empty_folders_in(pin, VIEW_PREVIOUS_FOLDER);
     }
-    fs::symlink_metadata(&previous).is_err()
+    Cleared { gone: fs::symlink_metadata(&previous).is_err(), obstructed: Vec::new() }
 }
 
 /// One kept file ready to move, which the journal claims first.

@@ -271,14 +271,15 @@ impl ApplyControl for ReplaceFolderAt {
     }
 }
 
-/// PREP-FR-06, PREP-AC-02 (review r1 finding 1): the Project folder
-/// replaced after Apply's check, before the build or before the swap, gets
-/// no write: Apply stops `ProjectFolderReplaced`, and the folder now at the
-/// path keeps every entry, its empty folders too; the Project's own, moved
-/// away, keeps its View.
+/// PREP-FR-06, PREP-AC-02 (review r1 and r2 finding 1): the Project folder
+/// replaced after Apply's check, before the build, before the swap or with
+/// the old View moved aside, gets no write: Apply stops
+/// `ProjectFolderReplaced`, and the folder now at the path keeps every
+/// entry, its empty folders too; the Project's own, moved away, keeps its
+/// View, put back there through the pin when it was aside.
 #[tokio::test]
 async fn a_project_folder_replaced_after_the_check_gets_no_write() {
-    for phase in [ApplyPhase::SourcesVerified, ApplyPhase::BuildVerified] {
+    for phase in [ApplyPhase::SourcesVerified, ApplyPhase::BuildVerified, ApplyPhase::OldMoved] {
         let world = world(ViewMode::Copies).await;
         world.apply().await;
         world.bump().await;

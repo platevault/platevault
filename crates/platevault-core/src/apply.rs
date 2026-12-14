@@ -557,7 +557,7 @@ impl Library {
         let root = checked.root.unwrap_or(ProjectRoot::Unrelated);
         let root_identity = checked.root_identity;
         let folder = project.clone();
-        let expected =
+        let (expected, pin) =
             blocking(move || prepare_tree(&folder, previous_gone, root, root_identity.as_ref()))
                 .await?;
         let reserved = self
@@ -589,7 +589,7 @@ impl Library {
             claim,
             reserved_at: reserved.reserved_at,
             journal,
-            project,
+            pin: Arc::new(pin),
             inputs,
             plan,
             ticked,
@@ -605,15 +605,18 @@ impl Library {
         control: &dyn ApplyControl,
         os: Os,
     ) -> Result<ApplyReport, LibraryError> {
-        let Started { claim, journal, project, inputs, plan, ticked, kept_missing, .. } = started;
+        let Started { claim, journal, pin, inputs, plan, ticked, kept_missing, .. } = started;
         let control = Claimed { control, cancel: &claim.cancel };
         let project_id = journal.project_id;
+        let named = journal.expected.root.to_path_buf()?;
         let mut run = Run {
             library: self,
             control: &control,
             os,
             journal,
-            project,
+            project: pin.path().to_path_buf(),
+            pin: Some(pin),
+            named,
             inputs,
             snapshots: Arc::new(BTreeMap::new()),
             patches: Arc::new(BTreeMap::new()),
@@ -644,19 +647,35 @@ impl Library {
         // installed now; restoring the old one and settling stay possible.
         let refused = require_subjects_and_rigs(inputs.subjects, inputs.rigs).err();
         let may_install = refused.is_none();
-        let root = journal.expected.root.to_path_buf()?;
+        let named = journal.expected.root.to_path_buf()?;
+        // Recovery re-pins the Project folder by its recorded ID; it writes
+        // only through that pin. Before the build nothing is written, so a
+        // folder that can't be pinned (replaced, or a drive with no stable
+        // folder IDs) only settles the journal (`3zacf-write-states.md` 15).
+        let (identity, at) = (journal.expected.root_identity.clone(), named.clone());
+        let pin = blocking(move || Ok(files::Pin::prove(&at, &identity).map(Arc::new))).await?;
+        if pin.is_none() && !before(journal.phase, ApplyPhase::BuildVerified) {
+            return Err(LibraryError::IdentityConflict(format!(
+                "{} can't be proven the Project folder this Apply was writing in; nothing is \
+                 changed there, and PlateVault tries again at the next start",
+                named.display()
+            )));
+        }
+        let root = pin.as_ref().map_or_else(|| named.clone(), |pin| pin.path().to_path_buf());
         let expected = journal.expected.clone();
         let phase = journal.phase;
         let installed =
             blocking(move || Ok(recover_folders(&root, &expected, phase, os.rename, may_install)))
                 .await?;
-        let project = journal.expected.root.to_path_buf()?;
+        let project = pin.as_ref().map_or_else(|| named.clone(), |pin| pin.path().to_path_buf());
         let mut run = Run {
             library: self,
             control: &Unattended,
             os,
             journal,
             project,
+            pin,
+            named,
             inputs,
             snapshots: Arc::new(BTreeMap::new()),
             patches: Arc::new(BTreeMap::new()),
@@ -1452,21 +1471,33 @@ fn pinned_digest(root: &Path, path: &Path, now: &crate::ObservationFingerprint) 
 }
 
 /// Make a new Project folder, or prove the Project's own is still the
-/// folder the check proved, then record the identities the swap expects
-/// and only after that remove an empty `View (previous)/`. A folder that
-/// appeared at a new Project's path since the check, or replaced the
-/// Project's own, is never adopted or cleared (PREP-FR-06, PREP-AC-02).
+/// folder the check proved, and pin it ([`files::Pin`]); then record the
+/// identities the swap expects and only after that remove an empty
+/// `View (previous)/`, through the pin. A folder that appeared at a new
+/// Project's path since the check, or replaced the Project's own, is never
+/// adopted or cleared (PREP-FR-06, PREP-AC-02). Where no pin can be made
+/// (no anchor on this platform or volume), Apply writes nothing more.
 fn prepare_tree(
     project: &Path,
     previous_gone: bool,
     root: ProjectRoot,
     proven: Option<&FileIdentity>,
-) -> Result<ExpectedTree, LibraryError> {
+) -> Result<(ExpectedTree, files::Pin), LibraryError> {
     let occupied =
         || refusal(&[ApplyBlocker::ProjectFolderOccupied { path: NativePath::from_path(project) }]);
-    let root_identity = match root {
+    let unpinned = || {
+        LibraryError::IdentityConflict(format!(
+            "{} can't be held open as the Project folder on this drive, so Apply writes nothing \
+             there",
+            project.display()
+        ))
+    };
+    let (root_identity, pin) = match root {
         ProjectRoot::New => match fs::create_dir(project) {
-            Ok(()) => observe_folder_identity(project)?,
+            Ok(()) => {
+                let identity = observe_folder_identity(project)?;
+                (identity, files::Pin::made(project).ok_or_else(unpinned)?)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(occupied());
             }
@@ -1474,14 +1505,15 @@ fn prepare_tree(
         },
         ProjectRoot::Owned => {
             let Some(proven) = proven else { return Err(occupied()) };
-            match observe_folder_identity(project) {
+            let now = match observe_folder_identity(project) {
                 Ok(now) if proves_folder(&now, proven) => now,
                 _ => return Err(occupied()),
-            }
+            };
+            (now, files::Pin::prove(project, proven).ok_or_else(occupied)?)
         }
         ProjectRoot::Unrelated => return Err(occupied()),
     };
-    let view = project.join(VIEW_FOLDER);
+    let view = pin.path().join(VIEW_FOLDER);
     let expected = ExpectedTree {
         root: NativePath::from_path(project),
         root_identity,
@@ -1494,9 +1526,16 @@ fn prepare_tree(
         root_owned: true,
     };
     if previous_gone {
-        files::remove_empty_folders_in(project, &expected.root_identity, VIEW_PREVIOUS_FOLDER);
+        let cleared = files::remove_empty_folders_in(&pin, VIEW_PREVIOUS_FOLDER);
+        if let Some(kept) = cleared.obstructed.first() {
+            return Err(LibraryError::IdentityConflict(format!(
+                "a folder found in place of an emptied one in {} is kept as {}",
+                project.display(),
+                project.join(kept).display()
+            )));
+        }
     }
-    Ok(expected)
+    Ok((expected, pin))
 }
 
 // ── One Apply ────────────────────────────────────────────────────────────────
@@ -1698,7 +1737,8 @@ struct Started {
     /// When the reservation committed (RFC 3339, UTC).
     reserved_at: String,
     journal: ApplyJournal,
-    project: PathBuf,
+    /// The pinned Project folder ([`files::Pin`]).
+    pin: Arc<files::Pin>,
     inputs: Arc<ApplyInputs>,
     plan: Plan,
     ticked: BTreeSet<PathBuf>,
@@ -1758,9 +1798,15 @@ struct Run<'a> {
     control: &'a dyn ApplyControl,
     os: Os,
     journal: ApplyJournal,
+    /// Where every write goes: the pinned Project folder ([`files::Pin`]),
+    /// or, with no pin, the Project path, where nothing is written (only a
+    /// recovery before the build may run without one).
     project: PathBuf,
+    /// The Project folder this Apply proved, held open until it returns.
+    pin: Option<Arc<files::Pin>>,
+    /// The Project's path, which may come to name another folder.
+    named: PathBuf,
     inputs: Arc<ApplyInputs>,
-    /// Each original's snapshot, by asset or master id.
     snapshots: Arc<BTreeMap<Uuid, EntryEvidence>>,
     /// Each patched copy the build plans, by entry path.
     patches: Arc<BTreeMap<PathBuf, PlannedPatch>>,
@@ -1776,10 +1822,27 @@ impl Run<'_> {
         self.project.join(VIEW_BUILDING_FOLDER)
     }
 
+    /// `path` as the Project path names it, not the pin: what the catalog
+    /// and the report keep, as before the pin.
+    fn unpinned(&self, path: &NativePath) -> NativePath {
+        path.to_path_buf()
+            .ok()
+            .and_then(|path| {
+                path.strip_prefix(&self.project).ok().map(|below| self.named.join(below))
+            })
+            .map_or_else(|| path.clone(), |named| NativePath::from_path(&named))
+    }
+
+    /// [`Self::unpinned`] for every path `evidence` carries.
+    fn unpin(&self, evidence: &mut EntryEvidence) {
+        evidence.path = self.unpinned(&evidence.path);
+        evidence.root = evidence.root.as_ref().map(|root| self.unpinned(root));
+    }
+
     /// [`bound`] for this Apply's next write step.
-    async fn unbound(&self, binds: Binds) -> Result<Option<ApplyStop>, LibraryError> {
-        let (project, expected) = (self.project.clone(), self.journal.expected.clone());
-        blocking(move || Ok(bound(&project, &expected, binds))).await
+    async fn unbound(&self) -> Result<Option<ApplyStop>, LibraryError> {
+        let (pin, named) = (self.pin.clone(), self.named.clone());
+        blocking(move || Ok(bound(pin.as_deref(), &named))).await
     }
 
     /// After the new View is installed, a write step goes ahead only while
@@ -1787,12 +1850,12 @@ impl Run<'_> {
     /// otherwise Apply breaks off, writing nothing more there, and the next
     /// start finds it so again.
     async fn still_root(&self) -> Result<(), LibraryError> {
-        match self.unbound(Binds::Root).await? {
+        match self.unbound().await? {
             None => Ok(()),
             Some(_) => Err(LibraryError::IdentityConflict(format!(
                 "{} is no longer the Project folder this Apply installed its View in; nothing \
                  more is written there",
-                self.project.display()
+                self.named.display()
             ))),
         }
     }
@@ -1856,16 +1919,15 @@ impl Run<'_> {
             "Apply ended {outcome:?}; the current View is unchanged"
         );
         if outcome == ApplyOutcome::Canceled && self.building_made {
-            let (project, expected) = (self.project.clone(), self.journal.expected.clone());
+            let (pin, named) = (self.pin.clone(), self.named.clone());
             let building = self.building();
             let ours = self.ours();
             blocking(move || {
-                // Only a `View (building)/` still in the proven Project
-                // folder is cleared (review r1 finding 1).
-                if bound(&project, &expected, Binds::Building).is_none() {
+                // Only through the pin, and only while the Project path
+                // still names it (`3zacf-write-states.md` 16).
+                if let Some(pin) = pin.filter(|pin| bound(Some(&**pin), &named).is_none()) {
                     files::clear_building(&building, &ours);
-                    let root = &expected.root_identity;
-                    files::remove_empty_folders_in(&project, root, VIEW_BUILDING_FOLDER);
+                    files::remove_empty_folders_in(&pin, VIEW_BUILDING_FOLDER);
                 }
                 Ok(())
             })
@@ -1894,41 +1956,44 @@ impl Run<'_> {
         }
     }
 
-    /// Record each failure for the report; how many there were.
+    /// Record each failure for the report, named by the Project's path, not
+    /// the pin's; how many there were.
     fn record(&mut self, failures: Vec<(PathBuf, ItemReason)>) -> u64 {
         let count = u64::try_from(failures.len()).unwrap_or(u64::MAX);
-        self.failures.extend(failures.into_iter().map(|(path, reason)| ApplyFailure {
-            reason: files::reported(&path, &reason),
-            path: NativePath::from_path(&path),
+        let (at, named) = (&self.project, &self.named);
+        self.failures.extend(failures.into_iter().map(|(path, reason)| {
+            let path =
+                path.strip_prefix(at).map_or_else(|_| path.clone(), |below| named.join(below));
+            ApplyFailure {
+                reason: files::reported(&path, &reason),
+                path: NativePath::from_path(&path),
+            }
         }));
         count
     }
 
-    /// A fresh `View (building)/` in the proven Project folder, after
+    /// A fresh `View (building)/` in the pinned Project folder, after
     /// clearing one an earlier failed Apply of this Project left: its
     /// identity, the files that clearing couldn't prove its own, or the stop
-    /// when the Project folder is no longer the one proven (review r1
-    /// finding 1). A leftover emptied but not removed, where no handle binds
-    /// the removal (Windows), is taken as the new one: it is in the proven
-    /// Project folder and holds nothing.
+    /// when the Project path no longer names the pinned folder (review r1
+    /// finding 1). Every write goes through the pin. A leftover emptied but
+    /// not removed, where no handle binds the removal (Windows), is taken as
+    /// the new one: it is in the pinned Project folder and holds nothing.
     async fn make_building(&self) -> Result<NewBuilding, LibraryError> {
-        let (project, expected) = (self.project.clone(), self.journal.expected.clone());
+        let (pin, named) = (self.pin.clone(), self.named.clone());
         let building = self.building();
         let ours = self.ours();
         blocking(move || {
-            if let Some(stop) = bound(&project, &expected, Binds::Root) {
-                return Ok(NewBuilding::Stopped(stop));
-            }
+            let pin = match bound(pin.as_deref(), &named) {
+                Some(stop) => return Ok(NewBuilding::Stopped(stop)),
+                None => pin.ok_or_else(|| LibraryError::InvalidInput("no pin".into()))?,
+            };
             if fs::symlink_metadata(&building).is_ok() {
                 let kept = files::clear_building(&building, &ours);
                 if !kept.is_empty() {
                     return Ok(NewBuilding::Kept(kept));
                 }
-                let root = &expected.root_identity;
-                files::remove_empty_folders_in(&project, root, VIEW_BUILDING_FOLDER);
-            }
-            if let Some(stop) = bound(&project, &expected, Binds::Root) {
-                return Ok(NewBuilding::Stopped(stop));
+                files::remove_empty_folders_in(&pin, VIEW_BUILDING_FOLDER);
             }
             match fs::create_dir(&building) {
                 Ok(()) => {}
@@ -2054,7 +2119,7 @@ impl Run<'_> {
                 return self.cancel().await;
             }
             let Some(snapshot) = self.snapshots.get(&entry.source_id).cloned() else { continue };
-            if let Some(stop) = self.unbound(Binds::Building).await? {
+            if let Some(stop) = self.unbound().await? {
                 return self.end(stop).await;
             }
             let placing = files::Placing {
@@ -2126,13 +2191,16 @@ impl Run<'_> {
         };
         Ok(Ok((0_u32..)
             .zip(found)
-            .map(|(seq, (path, evidence))| ForeignItem {
-                seq,
-                ticked: ticked.contains(&path),
-                path: NativePath::from_path(&path),
-                evidence,
-                state: ForeignItemState::Pending,
-                reason: None,
+            .map(|(seq, (path, mut evidence))| {
+                self.unpin(&mut evidence);
+                ForeignItem {
+                    seq,
+                    ticked: ticked.contains(&path),
+                    path: NativePath::from_path(&path),
+                    evidence,
+                    state: ForeignItemState::Pending,
+                    reason: None,
+                }
             })
             .collect()))
     }
@@ -2158,19 +2226,21 @@ impl Run<'_> {
         if self.control.canceled() {
             return self.cancel().await;
         }
-        if let Some(stop) = self.unbound(Binds::Root).await? {
+        if let Some(stop) = self.unbound().await? {
             return self.end(stop).await;
         }
         if let Some(stop) = self.make_way(old).await? {
             return self.end(stop).await;
         }
         if old {
-            let (root, view_path, previous_path) =
-                (self.project.clone(), view.clone(), previous.clone());
+            let (pin, named, view_path, previous_path) =
+                (self.pin.clone(), self.named.clone(), view.clone(), previous.clone());
             let expected = expected.clone();
-            let ready =
-                blocking(move || Ok(swap_ready(&root, &view_path, &previous_path, &expected)))
-                    .await?;
+            let ready = blocking(move || {
+                let named = bound(pin.as_deref(), &named).is_none();
+                Ok(swap_ready(named, &view_path, &previous_path, &expected))
+            })
+            .await?;
             if let Err(stop) = ready {
                 return self.end(stop).await;
             }
@@ -2183,11 +2253,12 @@ impl Run<'_> {
         }
         let rename = self.os.rename;
         let (from, to) = (building.clone(), view.clone());
-        // The install is bound like every write (review r1 finding 1); a
-        // Project folder replaced since is left as it is, old View aside
-        // or not, since putting it back would write there too.
-        if let Some(stop) = self.unbound(Binds::Building).await? {
-            return self.end(stop).await;
+        // The install goes through the pin, like every write. A Project path
+        // that no longer names the pinned folder stops Apply here; the old
+        // View, if aside, goes back in the pinned folder, never at the path
+        // (`3zacf-write-states.md` 12, 13).
+        if let Some(stop) = self.unbound().await? {
+            return self.stop_with_old_view_back(old, stop).await;
         }
         let installed = blocking(move || Ok(rename(&from, &to))).await?;
         if let Err(error) = installed {
@@ -2243,9 +2314,9 @@ impl Run<'_> {
         if let Attempt::Ended(aside) = files::move_aside(self.os.rename, view, previous).await {
             return Ok((aside, false));
         }
-        let held = NativePath::from_path(view);
+        let held = self.unpinned(&NativePath::from_path(view));
         self.library.catalog().record_apply_wait(self.journal.operation_id, &held).await?;
-        self.control.waiting(Some(view));
+        self.control.waiting(Some(&self.named.join(VIEW_FOLDER)));
         let aside =
             files::wait_aside(self.os.rename, self.os.poll, view, previous, self.control).await;
         Ok((aside, true))
@@ -2276,6 +2347,26 @@ impl Run<'_> {
     async fn still_reserved(&self, reserved: &Reserved) -> Result<bool, LibraryError> {
         let now = self.library.catalog().apply_inputs(self.journal.project_id).await?;
         Ok(reserved.holds(&now, self.journal.operation_id))
+    }
+
+    /// End Apply with `stop` before the install, the old View first moved
+    /// back when it is aside (`old`): through the pin, so in the Project's
+    /// own folder, never at a path that now names another
+    /// (`3zacf-write-states.md` 13).
+    async fn stop_with_old_view_back(
+        &mut self,
+        old: bool,
+        stop: ApplyStop,
+    ) -> Result<ApplyReport, LibraryError> {
+        if old {
+            if let Err(restore) = self.restore_old_view().await? {
+                return Err(LibraryError::IdentityConflict(format!(
+                    "the Project folder moved during Apply; restoring its old View in it failed \
+                     ({restore}); PlateVault restores it at the next start"
+                )));
+            }
+        }
+        self.end(stop).await
     }
 
     /// Move the old View back from `View (previous)/`; the rename's error
@@ -2328,7 +2419,7 @@ impl Run<'_> {
         let (project_id, operation_id) = (self.journal.project_id, self.journal.operation_id);
         let mut failed = Vec::new();
         for relative in kept {
-            if let Some(stop) = self.unbound(Binds::Root).await? {
+            if let Some(stop) = self.unbound().await? {
                 return Ok(Some(stop));
             }
             let path = NativePath::from_path(&Path::new(VIEW_PREVIOUS_FOLDER).join(&relative));
@@ -2355,9 +2446,19 @@ impl Run<'_> {
         for path in &self.kept_missing {
             catalog.record_kept_move(project_id, operation_id, path, true).await?;
         }
-        let project = self.project.clone();
-        let root = self.journal.expected.root_identity.clone();
-        let gone = blocking(move || Ok(files::clear_previous(&project, &root))).await?;
+        let Some(pin) = self.pin.clone() else { return Ok(Some(ApplyStop::ProjectFolderReplaced)) };
+        let cleared = blocking(move || Ok(files::clear_previous(&pin))).await?;
+        // A folder found in place of an emptied one that couldn't go back
+        // under its name is named in the report (`3zacf-write-states.md`).
+        for kept in &cleared.obstructed {
+            let detail =
+                format!("a folder put in place of an emptied one is kept as {}", kept.display());
+            failed.push((
+                self.project.join(kept),
+                ItemReason::new(ReasonCode::DestinationChanged, detail),
+            ));
+        }
+        let gone = cleared.gone;
         if !failed.is_empty() {
             let count = self.record(failed);
             return Ok(Some(ApplyStop::KeptNotMoved { count }));
@@ -2399,7 +2500,8 @@ impl Run<'_> {
             let at = self.project.join(path.relative_path().unwrap_or_default());
             match outcome {
                 Ok(files::Restored::Untouched) => continue,
-                Ok(files::Restored::Back(evidence)) => {
+                Ok(files::Restored::Back(mut evidence)) => {
+                    self.unpin(&mut evidence);
                     let project_id = self.journal.project_id;
                     let catalog = self.library.catalog();
                     catalog.record_previous_item_evidence(project_id, &path, &evidence).await?;
@@ -2450,7 +2552,11 @@ impl Run<'_> {
             let claim = KeptMove {
                 path: path.clone(),
                 kept: NativePath::from_path(&Path::new(VIEW_KEPT_FOLDER).join(&ready.kept)),
-                evidence: ready.evidence.clone(),
+                evidence: {
+                    let mut evidence = ready.evidence.clone();
+                    self.unpin(&mut evidence);
+                    evidence
+                },
             };
             self.library.catalog().claim_kept_move(self.journal.operation_id, &claim).await?;
             let tried = ready.number;
@@ -2592,8 +2698,11 @@ impl Run<'_> {
         self.still_root().await?;
         let project = self.project.clone();
         let retired = blocking(move || Ok(files::retire(&project, &old.entries, &sources))).await?;
-        let report =
-            self.report(Some(ApplyOutcome::Applied), foreign, retired.leftovers, delivered);
+        let mut leftovers = retired.leftovers;
+        for item in &mut leftovers {
+            self.unpin(&mut item.evidence);
+        }
+        let report = self.report(Some(ApplyOutcome::Applied), foreign, leftovers, delivered);
         catalog.settle_apply(&self.journal, &report.leftovers, retired.gone, &report).await?;
         Ok(report)
     }
@@ -2636,55 +2745,30 @@ fn is_folder(path: &Path, identity: &FileIdentity) -> bool {
     observe_folder_identity(path).is_ok_and(|observed| same_identity(&observed, identity))
 }
 
-/// Which of this Apply's folders a write step may still write in (review
-/// r1 finding 1).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Binds {
-    /// The Project folder only.
-    Root,
-    /// The Project folder and the `View (building)/` this Apply made.
-    Building,
+/// Whether Apply goes on to its next write step: only while it holds the
+/// pinned Project folder and the Project path `named` still names it; else
+/// the stop that ends Apply there (PREP-FR-06, PREP-AC-02, review r1 and r2
+/// finding 1).
+///
+/// Design (`3zacf-write-states.md`): no write depends on this check. Every
+/// write and removal goes through the pin ([`files::Pin::path`]), which
+/// resolves to the folder the check proved whatever the path names now, so
+/// a folder put at the path is never written in. This check only keeps
+/// Apply from installing a View, or settling one, in a folder the Project's
+/// path no longer names.
+fn bound(pin: Option<&files::Pin>, named: &Path) -> Option<ApplyStop> {
+    if pin.is_some_and(|pin| pin.named(named)) {
+        return None;
+    }
+    tracing::warn!(folder = %named.display(), "the Project folder moved since Apply's check");
+    Some(ApplyStop::ProjectFolderReplaced)
 }
 
-/// Whether the Project folder at `project`, and with [`Binds::Building`] the
-/// `View (building)/` this Apply made, are still the folders `expected`
-/// recorded; else the stop that ends Apply before its next write
-/// (PREP-FR-06, PREP-AC-02, review r1 finding 1).
-///
-/// Design: the check proved the Project folder and the reservation recorded
-/// its identity in `expected`; every later write step reads the folder at
-/// the path again right before it writes and goes ahead only while it is
-/// still that folder. A Project folder renamed or replaced since, or a
-/// `View (building)/` replaced in it, stops Apply with
-/// [`ApplyStop::ProjectFolderReplaced`] and nothing is written or removed
-/// there. Removals of folders go further and run through the Project
-/// folder's own handle ([`files::remove_empty_folders_in`]).
-///
-/// shortcut: a write goes by path after this re-check, so a swap in the
-/// moment between the two is not caught; upgrade by making each write
-/// relative to a held Project folder handle, as the removals are.
-fn bound(project: &Path, expected: &ExpectedTree, binds: Binds) -> Option<ApplyStop> {
-    let refuse = |folder: &Path| {
-        tracing::warn!(folder = %folder.display(), "the Project folder changed since Apply's check");
-        Some(ApplyStop::ProjectFolderReplaced)
-    };
-    if !is_folder(project, &expected.root_identity) {
-        return refuse(project);
-    }
-    if binds == Binds::Building {
-        let building = project.join(VIEW_BUILDING_FOLDER);
-        if !expected.building.as_ref().is_some_and(|identity| is_folder(&building, identity)) {
-            return refuse(&building);
-        }
-    }
-    None
-}
-
-/// The Project folder and `View/` are still the ones this Apply recorded,
-/// and `View (previous)/` is free, right before the swap; else why not, with
-/// the folder logged.
+/// The Project path still names the pinned folder (`named`), `View/` is
+/// still the one this Apply recorded, and `View (previous)/` is free, right
+/// before the swap; else why not, with the folder logged.
 fn swap_ready(
-    root: &Path,
+    named: bool,
     view: &Path,
     previous: &Path,
     expected: &ExpectedTree,
@@ -2694,8 +2778,8 @@ fn swap_ready(
         tracing::warn!(folder = %folder.display(), ?stop, "Apply won't swap the View");
         Err(stop)
     };
-    if !is(root, &expected.root_identity) {
-        return refuse(root, ApplyStop::ProjectFolderReplaced);
+    if !named {
+        return refuse(view, ApplyStop::ProjectFolderReplaced);
     }
     if !expected.view.as_ref().is_some_and(|identity| is(view, identity)) {
         return refuse(view, ApplyStop::ViewReplaced);
@@ -3281,7 +3365,8 @@ mod tests {
         assert!(refused.is_err() && empty.is_dir());
 
         let proven = observe_folder_identity(&folder).unwrap();
-        let expected = prepare_tree(&folder, true, ProjectRoot::Owned, Some(&proven)).unwrap();
+        let (expected, _pin) =
+            prepare_tree(&folder, true, ProjectRoot::Owned, Some(&proven)).unwrap();
         assert!(proves_folder(&expected.root_identity, &proven));
         // Review r1 finding 3: only where a held handle binds the removal
         // (Linux, macOS) is the proven folder's empty `View (previous)/`
@@ -3292,10 +3377,44 @@ mod tests {
     }
 
     /// PREP-AC-02: the Project folder `root`, holding `View (previous)/a/b`
-    /// empty, and its proven identity.
-    fn emptied_previous(root: &Path) -> FileIdentity {
+    /// empty, pinned as the proven one.
+    fn emptied_previous(root: &Path) -> files::Pin {
         fs::create_dir_all(root.join(VIEW_PREVIOUS_FOLDER).join("a/b")).unwrap();
-        observe_folder_identity(root).unwrap()
+        let proven = observe_folder_identity(root).unwrap();
+        files::Pin::prove(root, &proven).expect("a temp folder pins")
+    }
+
+    /// PREP-FR-06, PREP-AC-02 (review r2 finding 1): a write through the pin
+    /// lands in the folder the check proved, even after that folder was
+    /// renamed and another put at its path; the pin says the path no longer
+    /// names it, and the folder at the path gets nothing.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_write_through_the_pin_never_reaches_a_folder_put_at_the_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("NGC 7000");
+        let pin = emptied_previous(&root);
+        assert!(pin.named(&root));
+        let renamed = temp.path().join("renamed");
+        fs::rename(&root, &renamed).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(pin.path().join(VIEW_BUILDING_FOLDER)).unwrap();
+        fs::write(pin.path().join(VIEW_BUILDING_FOLDER).join("Light.fits"), b"ours").unwrap();
+        assert!(!pin.named(&root), "the path names another folder now");
+        assert!(renamed.join(VIEW_BUILDING_FOLDER).join("Light.fits").is_file());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "the folder at the path got nothing");
+    }
+
+    /// PREP-FR-06: a folder made for a New Project is pinned only while it
+    /// is still empty; one already holding anything is never taken for it.
+    #[test]
+    fn only_an_empty_new_folder_is_pinned() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("NGC 7000");
+        fs::create_dir_all(folder.join("Processing")).unwrap();
+        assert!(files::Pin::made(&folder).is_none());
+        fs::remove_dir(folder.join("Processing")).unwrap();
+        assert_eq!(files::Pin::made(&folder).is_some(), cfg!(any(unix, windows)));
     }
 
     /// PREP-FR-06, PREP-AC-02: the Project folder renamed during cleanup,
@@ -3306,11 +3425,11 @@ mod tests {
     fn a_project_folder_renamed_during_cleanup_leaves_the_folder_at_its_path_untouched() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("NGC 7000");
-        let proven = emptied_previous(&root);
+        let pin = emptied_previous(&root);
         let renamed = temp.path().join("renamed");
         let unrelated = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
         let mut swapped = false;
-        files::remove_empty_folders_in_with(&root, &proven, VIEW_PREVIOUS_FOLDER, || {
+        files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |_| {
             if !std::mem::replace(&mut swapped, true) {
                 fs::rename(&root, &renamed).unwrap();
                 fs::create_dir_all(&unrelated).unwrap();
@@ -3329,10 +3448,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().join("Processing");
         let root = parent.join("NGC 7000");
-        let proven = emptied_previous(&root);
+        let pin = emptied_previous(&root);
         let unrelated = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
         let mut swapped = false;
-        files::remove_empty_folders_in_with(&root, &proven, VIEW_PREVIOUS_FOLDER, || {
+        files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |_| {
             if !std::mem::replace(&mut swapped, true) {
                 fs::rename(&parent, temp.path().join("old")).unwrap();
                 fs::create_dir_all(&unrelated).unwrap();
@@ -3349,12 +3468,12 @@ mod tests {
     fn a_pre_existing_empty_folder_moved_in_during_cleanup_is_never_removed() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("NGC 7000");
-        let proven = emptied_previous(&root);
+        let pin = emptied_previous(&root);
         let theirs = temp.path().join("theirs");
         fs::create_dir(&theirs).unwrap();
         let inner = root.join(VIEW_PREVIOUS_FOLDER).join("a");
         let mut swapped = false;
-        files::remove_empty_folders_in_with(&root, &proven, VIEW_PREVIOUS_FOLDER, || {
+        let cleared = files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |_| {
             if !std::mem::replace(&mut swapped, true) {
                 fs::rename(&inner, temp.path().join("aside")).unwrap();
                 fs::rename(&theirs, &inner).unwrap();
@@ -3363,24 +3482,25 @@ mod tests {
         assert!(swapped);
         assert!(inner.is_dir(), "the folder moved in stays");
         assert!(!temp.path().join("aside/b").exists(), "the found empty folder went");
+        assert!(!cleared.gone && cleared.obstructed.is_empty(), "{cleared:?}");
     }
 
-    /// PREP-AC-02 (review r1 finding 2): an empty folder put in place of one
-    /// the cleanup found empty, after its last check and before the removal,
-    /// is never removed: the removal is bound to the folder found empty.
+    /// PREP-AC-02 (review r1 and r2 finding 2): an empty folder put in place
+    /// of one the cleanup found empty, after its last check of the name and
+    /// before the removal, is never removed and is back under its name.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn an_empty_folder_swapped_in_after_the_last_check_is_never_removed() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("NGC 7000");
-        let proven = emptied_previous(&root);
+        let pin = emptied_previous(&root);
         let leaf = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
         let theirs = temp.path().join("theirs");
         fs::create_dir(&theirs).unwrap();
         let theirs_identity = observe_folder_identity(&theirs).unwrap();
         let mut swapped = false;
-        files::remove_empty_folders_in_with(&root, &proven, VIEW_PREVIOUS_FOLDER, || {
-            if !std::mem::replace(&mut swapped, true) {
+        let cleared = files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |step| {
+            if step == files::Removal::Checked && !std::mem::replace(&mut swapped, true) {
                 fs::rename(&leaf, temp.path().join("found")).unwrap();
                 fs::rename(&theirs, &leaf).unwrap();
             }
@@ -3391,9 +3511,48 @@ mod tests {
             "the folder swapped in stays at its name"
         );
         assert!(temp.path().join("found").is_dir(), "the found folder, moved away, is not chased");
+        assert!(cleared.obstructed.is_empty(), "{cleared:?}");
     }
 
-    /// Cleanup removes nothing unless the folder is the proven one.
+    /// PREP-AC-02 (review r2 finding 2): when the folder swapped in can't go
+    /// back under its name, because another entry took the name meanwhile,
+    /// it is not removed: the cleanup returns where it is now, for Apply to
+    /// report, and the entry at the name is left as it is.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_swapped_in_folder_that_cannot_go_back_is_reported_not_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("NGC 7000");
+        let pin = emptied_previous(&root);
+        let leaf = root.join(VIEW_PREVIOUS_FOLDER).join("a/b");
+        let theirs = temp.path().join("theirs");
+        fs::create_dir(&theirs).unwrap();
+        let theirs_identity = observe_folder_identity(&theirs).unwrap();
+        let mut steps = Vec::new();
+        let cleared = files::remove_empty_folders_in_with(&pin, VIEW_PREVIOUS_FOLDER, |step| {
+            steps.push(step);
+            match (steps.len(), step) {
+                (1, files::Removal::Checked) => {
+                    fs::rename(&leaf, temp.path().join("found")).unwrap();
+                    fs::rename(&theirs, &leaf).unwrap();
+                }
+                (2, files::Removal::Moved) => fs::create_dir(&leaf).unwrap(),
+                _ => {}
+            }
+        });
+        assert_eq!(cleared.obstructed.len(), 1, "{cleared:?}");
+        let kept = root.join(&cleared.obstructed[0]);
+        assert!(cleared.obstructed[0].starts_with(Path::new(VIEW_PREVIOUS_FOLDER).join("a")));
+        assert!(
+            observe_folder_identity(&kept).is_ok_and(|now| same_identity(&now, &theirs_identity)),
+            "the folder swapped in is kept, under the name reported"
+        );
+        assert!(leaf.is_dir(), "the folder that took the name stays");
+        assert!(temp.path().join("found").is_dir());
+    }
+
+    /// Nothing is pinned, so nothing is cleared, unless the folder is the
+    /// proven one.
     #[test]
     fn cleanup_removes_nothing_in_a_folder_not_proven() {
         let temp = tempfile::tempdir().unwrap();
@@ -3402,7 +3561,7 @@ mod tests {
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
         let other = observe_folder_identity(&other).unwrap();
-        files::remove_empty_folders_in(&root, &other, VIEW_PREVIOUS_FOLDER);
+        assert!(files::Pin::prove(&root, &other).is_none());
         assert!(root.join(VIEW_PREVIOUS_FOLDER).join("a/b").is_dir());
     }
 }
