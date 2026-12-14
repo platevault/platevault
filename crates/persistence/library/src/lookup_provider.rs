@@ -4,10 +4,14 @@
 //! The saved Target lookup provider (spec 064 LIB-FR-13): one revision-checked
 //! row, the default at revision 0 while none is saved.
 
-use platevault_model::{LibraryError, LookupSettings, Revision};
+use platevault_model::{
+    ActivityChange, ActivityOperation, ActivitySubject, LibraryError, LookupSettings, Revision,
+};
+use serde_json::json;
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 
+use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::{conflict, db_revision, from_json, now, revision, to_json, Catalog, Result};
 
 /// The identity a Conflict on the lookup provider names.
@@ -35,27 +39,74 @@ impl Catalog {
         expected: Revision,
         settings: &LookupSettings,
     ) -> Result<Revision> {
+        let saved =
+            write_txn!(self, |conn| write_lookup_settings(conn, expected, settings).await?.1);
+        Ok(saved)
+    }
+
+    /// [`Self::save_lookup_settings`] that also records the edit for Activity
+    /// in the same transaction: `effective` gives the settings in force for a
+    /// stored value at its revision, read inside the transaction as the value
+    /// before. An edit that cannot be recorded is not saved; a save that
+    /// leaves the value as it was records nothing. The caller announces the
+    /// returned row after this commit.
+    ///
+    /// # Errors
+    /// As [`Self::save_lookup_settings`]; `PersistenceFailure` also when the
+    /// edit cannot be recorded, and then nothing is stored.
+    pub async fn save_lookup_settings_recorded(
+        &self,
+        expected: Revision,
+        settings: &LookupSettings,
+        attempt: &SettingsAttempt,
+        effective: impl Fn(LookupSettings, Revision) -> LookupSettings + Send,
+    ) -> Result<(Revision, Option<ActivityOperation>)> {
+        let subject = ActivitySubject {
+            kind: SETTINGS_SUBJECT.into(),
+            id: attempt.subject_id,
+            label: attempt.label.clone(),
+        };
         let saved = write_txn!(self, |conn| {
-            let (_, current) = read_lookup_settings(conn).await?;
-            if current != expected {
-                return Err(conflict(LOOKUP_PROVIDER_ID, current));
-            }
-            let next = current + 1;
-            sqlx::query(
-                "INSERT INTO lookup_provider (id, settings, revision, updated_at) \
-                 VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
-                 settings = excluded.settings, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(to_json(settings)?)
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            next
+            let ((stored, current), next) = write_lookup_settings(conn, expected, settings).await?;
+            let before = json!(effective(stored, current));
+            let after = json!(settings);
+            let row = if before == after {
+                None
+            } else {
+                let change =
+                    ActivityChange { before: before.to_string(), after: after.to_string() };
+                Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
+            };
+            (next, row)
         });
         Ok(saved)
     }
+}
+
+// Store `settings` over revision `expected`, returning the stored value and
+// revision it replaced and the new revision.
+async fn write_lookup_settings(
+    conn: &mut SqliteConnection,
+    expected: Revision,
+    settings: &LookupSettings,
+) -> Result<((LookupSettings, Revision), Revision)> {
+    let (stored, current) = read_lookup_settings(conn).await?;
+    if current != expected {
+        return Err(conflict(LOOKUP_PROVIDER_ID, current));
+    }
+    let next = current + 1;
+    sqlx::query(
+        "INSERT INTO lookup_provider (id, settings, revision, updated_at) \
+         VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
+         settings = excluded.settings, revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(to_json(settings)?)
+    .bind(db_revision(next)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(((stored, current), next))
 }
 
 async fn read_lookup_settings(conn: &mut SqliteConnection) -> Result<(LookupSettings, Revision)> {
