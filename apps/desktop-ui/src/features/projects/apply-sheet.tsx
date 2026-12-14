@@ -147,12 +147,17 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     run: async () => {
       if (!reviewed) return
       setStartFailure(null)
-      const result = await beginApply(client, {
-        projectId: reviewed.projectId,
-        desiredRevision: reviewed.desiredRevision,
-        basisDigest: reviewed.basisDigest,
-        ticked: reviewed.foreign.filter((f) => ticked.includes(pathText(f.path))).map((f) => f.path),
-      })
+      const chosen = reviewed.foreign.filter((f) => ticked.includes(pathText(f.path)))
+      const result = await beginApply(
+        client,
+        {
+          projectId: reviewed.projectId,
+          desiredRevision: reviewed.desiredRevision,
+          basisDigest: reviewed.basisDigest,
+          ticked: chosen.map((f) => f.path),
+        },
+        chosen,
+      )
       if (!result.ok && failureRoute(result.failure) === "retry") {
         keepOpen.current = true
         setStartFailure(failureMessage(m, result.failure))

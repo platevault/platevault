@@ -733,6 +733,43 @@ fn every_configured_hard_bound_rejects_the_adjacent_float_outside_it() {
 }
 
 #[test]
+fn huge_cross_field_operands_return_out_of_bounds_without_overflow() {
+    // A huge decimal saturates its stored integer, so the `sibling - 100000` and
+    // `moderate + 500` cross checks must not overflow (panic or wrap). Each case
+    // is red with an out_of_bounds issue on the huge field and no cross issue.
+    type Case = (&'static str, &'static str, fn(&mut MatchingSettings, FiniteDecimal));
+    let cases: [Case; 2] = [
+        ("sibling.coverageMinPercent", "settings.mosaic_sibling_gap", |s, v| {
+            s.sibling.coverage_min_percent = v;
+        }),
+        ("darkThermal.moderateDeg", "settings.dark_thermal_gap", |s, v| {
+            s.dark_thermal.moderate_deg = v;
+        }),
+    ];
+    for (field_path, cross_code, mutate) in cases {
+        for value in [1e300, -1e300] {
+            let mut settings = settings_with_rotation_cap(decimal(10.0));
+            mutate(&mut settings, decimal(value));
+            let validation = std::panic::catch_unwind(|| settings.validate())
+                .unwrap_or_else(|_| panic!("{field_path} at {value} panicked"));
+            assert!(!validation.valid, "{field_path} accepted {value}");
+            assert!(
+                validation.issues.iter().any(|issue| {
+                    issue.code.as_str() == "settings.out_of_bounds"
+                        && issue.severity == SettingsSeverity::Red
+                        && issue.field_paths.iter().any(|path| path.as_str() == field_path)
+                }),
+                "{field_path} at {value} produced no out_of_bounds issue"
+            );
+            assert!(
+                !validation.issues.iter().any(|issue| issue.code.as_str() == cross_code),
+                "{field_path} at {value} reported {cross_code} from an out-of-range operand"
+            );
+        }
+    }
+}
+
+#[test]
 fn stale_errors_are_typed_and_detail_shapes_are_allowlisted_on_decode() {
     let stale = PortableContractError::try_new(
         ErrorCode::RelationProposalStale,

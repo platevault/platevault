@@ -129,7 +129,11 @@ export function useWrapUp(header: ProjectHeader): WrapUpChrome {
   const dialogs = locked || !read.data ? null : (
     <WrapUpFlowDialog header={header} status={status} open={open} onOpenChange={setOpen} gate={gate} steps={views} finish={finish} onFinishChange={setFinish} />
   )
-  return { item: locked ? null : item, lead, dialogs }
+  // A locked Project has no Wrap up; a Reopen the policy refuses is still shown, with why (J12 S1).
+  const reopen = status.transitions.find((t) => t.trigger === "reopen" && t.refusal?.kind === "reopen_off")
+  const reopenItem: Action | null =
+    locked && reopen ? { id: "reopen", label: m.wrapup_reopen(), unavailable: { action: m.actions_blocked({ action: m.wrapup_reopen() }), reason: m.wrapup_reopen_off(), blockers: [] }, run: () => undefined } : null
+  return { item: locked ? reopenItem : item, lead, dialogs }
 }
 
 /** One action's dialog: its confirm and its settings. */
@@ -183,6 +187,18 @@ function KeptNotice({ kept }: { kept: { path: string; reason: string }[] }) {
   return (
     <Notice tone="warning" title={m.wrapup_kept_in_place({ count: kept.length })}>
       <BoxTable label={m.wrapup_kept_in_place({ count: kept.length })} rows={kept} columns={columns} getRowId={(r) => r.path} />
+    </Notice>
+  )
+}
+
+/** The files a Trash move settled, so the summary names them beside the ones kept. */
+function MovedNotice({ moved }: { moved: { path: string }[] }) {
+  const m = useMessages()
+  if (moved.length === 0) return null
+  const columns: Column<(typeof moved)[number]>[] = [{ id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true }]
+  return (
+    <Notice tone="info" title={m.wrapup_moved_to_trash({ count: moved.length })}>
+      <BoxTable label={m.wrapup_moved_to_trash({ count: moved.length })} rows={moved} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )
 }
@@ -326,7 +342,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
         label,
         kind: chosen.length > 0 ? "destructive" : undefined,
         run: async () => {
-          const result = await projectWrite(client, () => library.projectCleanUp({ projectId: header.id, desiredRevision: review.desiredRevision, generation: review.generation, selected: chosen.map((e) => e.path) }))
+          const result = await projectWrite(client, () => library.projectCleanUp({ projectId: header.id, desiredRevision: review.desiredRevision, generation: review.generation, digest: review.digest, selected: chosen.map((e) => e.path) }))
           if (result.ok) setReport(result.data)
           return result
         },
@@ -430,7 +446,8 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
           const result = await projectWrite(client, () => library.projectWrapUpTrash({ projectId: header.id, digest: review.digest, ticked: chosen.map((g) => g.group) }))
           if (result.ok) {
             setReport(result.data)
-            toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
+            // A step proceeded with nothing ticked reads Skipped in the strip; it moved nothing to report (PRJ-AC-31).
+            if (chosen.length > 0) toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
           }
           return result
         },
@@ -443,6 +460,7 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
   ]
   // What stays: each row's refusals as the review names them; what the Trash move itself left stays on the page.
   const refused = (review?.groups.flatMap((g) => g.refused) ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
+  const gone = (report?.moved ?? []).map((p) => ({ path: pathText(p) }))
   const left = (report?.refused ?? []).map((r) => ({ path: pathText(r.path), reason: reasonText(m, r.reason.code) }))
   const fields = (
     <>
@@ -457,7 +475,15 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
               selection={{ selected, onChange: setTicked, rowLabel: (g) => groupLabel(m, g.group) }}
               empty={m.wrapup_nothing_to_trash()}
             />
-            {data.protectedMasters.length > 0 ? <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })} /> : null}
+            {data.protectedMasters.length > 0 ? (
+              <Notice tone="info" title={m.wrapup_protected_masters({ count: data.protectedMasters.length })}>
+                <ul>
+                  {data.protectedMasters.map((p, i) => (
+                    <li key={i}>{p.display}</li>
+                  ))}
+                </ul>
+              </Notice>
+            ) : null}
             <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashRows(m, g).length, 0)) })}</p>
             {chosen.length > 0 ? <FileReview groups={chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true }))} /> : null}
           </>
@@ -466,7 +492,16 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
       <KeptNotice kept={refused} />
     </>
   )
-  return { confirm, fields, result: <KeptNotice kept={left} /> }
+  return {
+    confirm,
+    fields,
+    result: (
+      <>
+        <MovedNotice moved={gone} />
+        <KeptNotice kept={left} />
+      </>
+    ),
+  }
 }
 
 // ---------------------------------------------------------------------------
