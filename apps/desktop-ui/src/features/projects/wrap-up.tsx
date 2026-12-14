@@ -430,7 +430,8 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
           const result = await projectWrite(client, () => library.projectWrapUpTrash({ projectId: header.id, digest: review.digest, ticked: chosen.map((g) => g.group) }))
           if (result.ok) {
             setReport(result.data)
-            toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
+            // A step proceeded with nothing ticked reads Skipped in the strip; it moved nothing to report (PRJ-AC-31).
+            if (chosen.length > 0) toast({ message: m.wrapup_trash_done({ moved: result.data.moved.length, refused: result.data.refused.length }) })
           }
           return result
         },
