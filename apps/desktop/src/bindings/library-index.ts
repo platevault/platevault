@@ -8621,6 +8621,16 @@ export type ProjectConsequence = {
 	outcome: ProjectOutcome,
 	/**  Sessions that take the predecessor's place; empty unless carried. */
 	successorSessionIds: string[],
+	/**
+	 *  Digest of each successor's member frames, sorted. It names the reviewed
+	 *  partition: session ids are new on every run, the frames in them are not.
+	 */
+	successorKeys: string[],
+	/**
+	 *  The Project reads the replaced session as Needs review until it is Ready
+	 *  again, and Apply waits (D-W100): true for a carried session.
+	 */
+	needsReview: boolean,
 };
 
 /**  Everything a Project holds as its intent, read in one snapshot. */

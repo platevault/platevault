@@ -1697,15 +1697,16 @@ impl Catalog {
             let outcome =
                 correct_in_txn(conn, expected, &preview.corrections, &mut grouping, correction_id)
                     .await?;
-            if !same_consequences(
+            if let Some(project) = changed_project(
                 &preview.proposal.project_consequences,
                 &outcome.project_consequences,
             ) {
-                return Err(LibraryError::InvalidInput(
-                    "the Projects holding the corrected sessions changed since the preview; \
-                     preview the correction again"
-                        .into(),
-                ));
+                let current = projects::require_project(conn, project).await?;
+                return Err(LibraryError::Conflict {
+                    id: project,
+                    current,
+                    successors: Vec::new(),
+                });
             }
             sqlx::query(
                 "UPDATE correction_previews SET state = 'confirmed', correction_id = ?1, \
@@ -6117,20 +6118,35 @@ where
     })
 }
 
-/// The reviewed Project consequences still hold. Successor ids are new on every
-/// run, so a successor is compared by count, and the rest by value.
-fn same_consequences(reviewed: &[ProjectConsequence], current: &[ProjectConsequence]) -> bool {
-    let key = |item: &ProjectConsequence| {
-        (
-            item.project_id,
-            item.lifecycle,
-            item.group_id,
-            item.predecessor_session_id,
-            item.outcome,
-            item.successor_session_ids.len(),
-        )
+/// The first Project whose reviewed consequence no longer holds, if any. Session
+/// ids are new on every run, so a successor is compared by the frames it holds
+/// (`successor_keys`); every other field is compared as reviewed.
+fn changed_project(
+    reviewed: &[ProjectConsequence],
+    current: &[ProjectConsequence],
+) -> Option<Uuid> {
+    let stable = |items: &[ProjectConsequence]| -> Vec<ProjectConsequence> {
+        items
+            .iter()
+            .cloned()
+            .map(|mut item| {
+                item.successor_session_ids.clear();
+                item
+            })
+            .collect()
     };
-    reviewed.len() == current.len() && reviewed.iter().zip(current).all(|(a, b)| key(a) == key(b))
+    let (reviewed, current) = (stable(reviewed), stable(current));
+    reviewed
+        .iter()
+        .zip(&current)
+        .find(|(before, now)| before != now)
+        .map(|(before, _)| before.project_id)
+        .or_else(|| {
+            reviewed
+                .get(current.len())
+                .or_else(|| current.get(reviewed.len()))
+                .map(|item| item.project_id)
+        })
 }
 
 /// Inferred (non-Confirmed) associations of the current sessions holding changed

@@ -385,21 +385,155 @@ async fn confirm_refuses_a_preview_whose_project_consequences_changed() {
 
     let error =
         catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
-    assert_eq!(kind(&error), "invalid_input");
-    assert!(error.to_string().contains("preview the correction again"), "{error}");
-    let unchanged = catalog.asset(corrected.id).await.unwrap();
-    assert_eq!(unchanged.effective.filter.as_deref(), Some("Ha"));
-    assert!(catalog.correction_preview(preview.id).await.unwrap().confirmed_correction.is_none());
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
 }
 
-/// D-W100: a Closed Project keeps the replaced session; the preview says so and
-/// names no successor.
+/// Confirm leaves the catalog as the reviewed preview found it.
+async fn assert_unconfirmed(catalog: &Catalog, preview: Uuid, corrected: &Asset) {
+    let unchanged = catalog.asset(corrected.id).await.unwrap();
+    assert_eq!(unchanged.effective.filter.as_deref(), Some("Ha"));
+    assert!(catalog.correction_preview(preview).await.unwrap().confirmed_correction.is_none());
+}
+
+/// Review r1 finding 1a: a group that became a panel after the preview is a
+/// different consequence; confirm refuses it and writes nothing.
 #[tokio::test]
-async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session() {
-    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+async fn confirm_refuses_a_preview_whose_group_became_a_panel() {
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert!(!preview.proposal.project_consequences[0].panel);
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    catalog
+        .set_project_group_panel(reference.id, desired.revision, desired.groups[0].id, true, None)
+        .await
+        .unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// Group of `assets` with the last frame of the first candidate and the first
+/// frame of the second swapped, for a confirm that partitions differently.
+fn swapped(assets: &[Asset]) -> GroupingResult {
+    let mut result = group(assets);
+    if let [first, second] = result.sessions.as_mut_slice() {
+        if first.asset_ids.len() >= 2 {
+            std::mem::swap(&mut first.asset_ids[1], &mut second.asset_ids[0]);
+        }
+    }
+    result
+}
+
+/// Review r1 finding 1b: the same number of successors holding different
+/// frames is a different consequence; confirm refuses it and writes nothing.
+#[tokio::test]
+async fn confirm_refuses_a_repartition_with_the_same_number_of_sessions() {
+    let (_fx, catalog, _held, _reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], swapped).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// An unchanged split still confirms although every successor id is new.
+#[tokio::test]
+async fn confirm_accepts_the_reviewed_partition_under_fresh_ids() {
+    let (_fx, catalog, _held, _reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let reviewed = &preview.proposal.project_consequences[0].successor_session_ids;
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_ne!(&outcome.project_consequences[0].successor_session_ids, reviewed);
+    assert_eq!(
+        outcome.project_consequences[0].successor_keys,
+        preview.proposal.project_consequences[0].successor_keys,
+        "the same frames, in new sessions"
+    );
+}
+
+/// Review r1 finding 2: reversing a split of halves that sit in different
+/// groups reports each half in its own source group, both carried.
+#[tokio::test]
+async fn reversing_a_split_across_groups_names_each_source_group() {
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let split =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let confirmed =
+        catalog.confirm_correction(split.id, &[expected(&corrected)], group).await.unwrap();
+    let halves = confirmed.lineage.unwrap().successors;
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    let other = persistence_library::NewGroup {
+        id: Uuid::new_v4(),
+        rig_id: desired.groups[0].rig_id,
+        name: platevault_model::GroupName::new("Half").unwrap(),
+        origin: platevault_model::GroupOrigin::User,
+        optics: platevault_model::OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
+        framing: None,
+    };
+    catalog
+        .create_project_group(reference.id, desired.revision, &other, &halves[..1])
+        .await
+        .unwrap();
+    let corrected = catalog.asset(corrected.id).await.unwrap();
+    let back = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("Ha"),
+    }];
+
+    let preview = catalog.preview_correction(&[expected(&corrected)], &back, group).await.unwrap();
+    let rows = &preview.proposal.project_consequences;
+    let sources: BTreeSet<Uuid> = rows.iter().map(|row| row.group_id).collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(sources.len(), 2, "each half names its own group: {rows:?}");
+    assert!(rows.iter().all(|row| row.outcome == persistence_library::ProjectOutcome::Carried));
+}
+
+/// Review r1 finding 2: reversing a split merges two held halves into one
+/// session; both predecessors contributed frames, so neither is released.
+#[tokio::test]
+async fn reversing_a_split_carries_both_predecessors_into_the_merged_session() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let split =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let confirmed =
+        catalog.confirm_correction(split.id, &[expected(&corrected)], group).await.unwrap();
+    let halves = confirmed.lineage.unwrap().successors;
+    let corrected = catalog.asset(corrected.id).await.unwrap();
+    let back = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("Ha"),
+    }];
+
+    let preview = catalog.preview_correction(&[expected(&corrected)], &back, group).await.unwrap();
+    let rows = &preview.proposal.project_consequences;
+    let predecessors: BTreeSet<Uuid> = rows.iter().map(|row| row.predecessor_session_id).collect();
+    assert_eq!(predecessors, halves.iter().copied().collect(), "both halves, never {}", held.id);
+    for row in rows {
+        assert_eq!(row.outcome, persistence_library::ProjectOutcome::Carried, "{row:?}");
+        assert_eq!(row.successor_session_ids.len(), 1, "{row:?}");
+    }
+    assert_eq!(rows[0].successor_session_ids, rows[1].successor_session_ids);
+    let outcome = catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await;
+    outcome.unwrap();
+    assert_eq!(held_sessions(&catalog, reference.id).await.len(), 1, "the merged session");
+}
+
+/// Close or archive a Project the way Wrap up records it, on a closed catalog,
+/// and reopen the catalog.
+async fn freeze_project(fx: &Fixture, catalog: Catalog, project: Uuid, archived: bool) -> Catalog {
     catalog.close().await.unwrap();
     let mut conn = raw_connection(&fx.db).await;
-    let project = reference.id.to_string();
+    let project = project.to_string();
     sqlx::query(
         "INSERT INTO project_snapshots (project_id, applied_generation, snapshot, taken_at) \
          VALUES (?1, NULL, '{}', '2026-10-20')",
@@ -409,23 +543,78 @@ async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session()
     .await
     .unwrap();
     for step in ["clean_up", "trash", "archive"] {
+        let outcome = if archived && step == "archive" { "finished" } else { "skipped" };
         sqlx::query(
             "INSERT INTO project_wrap_up_steps (project_id, step, outcome, recorded_at) \
-             VALUES (?1, ?2, 'skipped', '2026-10-20')",
+             VALUES (?1, ?2, ?3, '2026-10-20')",
         )
         .bind(&project)
         .bind(step)
+        .bind(outcome)
         .execute(&mut conn)
         .await
         .unwrap();
     }
-    sqlx::query("UPDATE projects SET lifecycle = 'closed', closed_at = '2026-10-20' WHERE id = ?1")
+    let state = if archived { "closing" } else { "closed" };
+    sqlx::query("UPDATE projects SET lifecycle = ?2, closed_at = '2026-10-20' WHERE id = ?1")
         .bind(&project)
+        .bind(state)
         .execute(&mut conn)
         .await
         .unwrap();
+    if archived {
+        sqlx::query("UPDATE projects SET lifecycle = 'archived' WHERE id = ?1")
+            .bind(&project)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
     conn.close().await.unwrap();
-    let catalog = Catalog::open(&fx.db).await.unwrap();
+    Catalog::open(&fx.db).await.unwrap()
+}
+
+/// A second open Project on the first one's Target and rig that holds `session`.
+async fn hold_in_second_project(catalog: &Catalog, first: Uuid, session: Uuid) -> Uuid {
+    let first = catalog.project(first).await.unwrap();
+    let target = first.subjects[0].target_id;
+    let rig = first.rig_ids[0];
+    let second = catalog
+        .create_project(&platevault_model::ProjectInput {
+            name: "Second".into(),
+            notes: None,
+            subjects: vec![platevault_model::SubjectInput { target_id: target, name: None }],
+            rig_ids: vec![rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    membership_support::admit(catalog, session, Quality::Usable).await;
+    let revision = catalog.project_desired(second.id).await.unwrap().revision;
+    let adds = [persistence_library::SessionAdd {
+        session_id: session,
+        group_id: Uuid::new_v4(),
+        placement: platevault_model::SessionPlacement::FramingUnknown,
+        expected: None,
+        target_id: target,
+    }];
+    let groups = [persistence_library::NewGroup {
+        id: adds[0].group_id,
+        rig_id: rig,
+        name: platevault_model::GroupName::new("Second").unwrap(),
+        origin: platevault_model::GroupOrigin::Framing,
+        optics: platevault_model::OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
+        framing: None,
+    }];
+    catalog.add_project_sessions(second.id, revision, &groups, &adds).await.unwrap();
+    second.id
+}
+
+/// D-W100: a Closed Project keeps the replaced session; the preview says so and
+/// names no successor.
+#[tokio::test]
+async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let catalog = freeze_project(&fx, catalog, reference.id, false).await;
 
     let preview =
         catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
@@ -443,6 +632,109 @@ async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session()
     assert_eq!(consequence.successor_session_ids, Vec::<Uuid>::new());
     catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
     assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+}
+
+/// Design matrix 4: an open and an Archived Project hold the session; the open
+/// one carries it, the archived one keeps it.
+#[tokio::test]
+async fn a_preview_names_an_open_and_an_archived_project_apart() {
+    let (fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let second = hold_in_second_project(&catalog, reference.id, held.id).await;
+    let catalog = freeze_project(&fx, catalog, reference.id, true).await;
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let rows = &preview.proposal.project_consequences;
+    let seen: BTreeMap<_, _> = rows.iter().map(|row| (row.project_id, row)).collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let archived = seen[&reference.id];
+    assert_eq!(archived.lifecycle, platevault_model::ProjectLifecycle::Archived);
+    assert_eq!(archived.outcome, persistence_library::ProjectOutcome::Kept);
+    assert_eq!((archived.successor_keys.len(), archived.needs_review), (0, false));
+    let open = seen[&second];
+    assert_eq!(open.lifecycle, platevault_model::ProjectLifecycle::Open);
+    assert_eq!(open.outcome, persistence_library::ProjectOutcome::Carried);
+    assert_eq!((open.successor_keys.len(), open.needs_review), (2, true));
+    catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_eq!(held_sessions(&catalog, reference.id).await, BTreeSet::from([held.id]));
+    assert!(!held_sessions(&catalog, second).await.contains(&held.id));
+}
+
+/// Design matrix 6: a session in a panel group reports the panel and the same
+/// group.
+#[tokio::test]
+async fn a_preview_marks_a_panel_group() {
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    let group_id = desired.groups[0].id;
+    catalog
+        .set_project_group_panel(reference.id, desired.revision, group_id, true, None)
+        .await
+        .unwrap();
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let [row] = preview.proposal.project_consequences.as_slice() else { panic!("{preview:?}") };
+    assert_eq!((row.panel, row.group_id), (true, group_id));
+}
+
+/// Design matrix 5: a session no Project holds has no consequences, and the
+/// correction still confirms.
+#[tokio::test]
+async fn a_preview_for_an_unheld_session_has_no_project_consequences() {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "Ha_003.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let corrected = by_name(&assets, "Ha_003.fits").clone();
+    let correction = vec![CorrectionInput {
+        asset_id: corrected.id,
+        field: "filter".into(),
+        value: serde_json::json!("OIII"),
+    }];
+
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert!(preview.proposal.lineage.is_some());
+    assert_eq!(preview.proposal.project_consequences, Vec::new());
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    assert_eq!(outcome.project_consequences, Vec::new());
+}
+
+/// Design matrix 8 and review r1 point 6: a plan stored before the field existed
+/// still reads, as an empty list; confirming it while a Project holds the
+/// session needs a fresh preview.
+#[tokio::test]
+async fn a_stored_plan_without_consequences_reads_and_is_refused_while_a_project_holds_it() {
+    let (fx, catalog, _held, _reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert_eq!(preview.proposal.project_consequences.len(), 1);
+    catalog.close().await.unwrap();
+    let mut conn = raw_connection(&fx.db).await;
+    sqlx::query(
+        "UPDATE correction_previews SET proposal = json_remove(proposal, '$.projectConsequences') \
+         WHERE id = ?1",
+    )
+    .bind(preview.id.to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+
+    let stored = catalog.correction_preview(preview.id).await.unwrap();
+    assert_eq!(stored.proposal.project_consequences, Vec::new());
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
 }
 
 #[tokio::test]

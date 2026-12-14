@@ -38,6 +38,7 @@ use platevault_model::{
 };
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -1072,6 +1073,22 @@ pub struct ProjectConsequence {
     pub outcome: ProjectOutcome,
     /// Sessions that take the predecessor's place; empty unless carried.
     pub successor_session_ids: Vec<Uuid>,
+    /// Digest of each successor's member frames, sorted. It names the reviewed
+    /// partition: session ids are new on every run, the frames in them are not.
+    pub successor_keys: Vec<String>,
+    /// The Project reads the replaced session as Needs review until it is Ready
+    /// again, and Apply waits (D-W100): true for a carried session.
+    pub needs_review: bool,
+}
+
+/// Digest of the frames a session holds, stable across runs.
+async fn partition_key(conn: &mut SqliteConnection, session: Uuid) -> Result<String> {
+    let members = super::current_members(conn, session).await?;
+    let mut digest = Sha256::new();
+    for asset in members {
+        digest.update(asset.as_bytes());
+    }
+    Ok(hex::encode(digest.finalize()))
 }
 
 /// A regroup that replaced sessions an open Project holds keeps their frames
@@ -1154,7 +1171,49 @@ async fn kept_by_frozen(
                 predecessor_session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
                 outcome: ProjectOutcome::Kept,
                 successor_session_ids: Vec::new(),
+                successor_keys: Vec::new(),
+                needs_review: false,
             })
+        })
+        .collect()
+}
+
+/// The open Project's consequences, one per held predecessor: carried into the
+/// successors that took frames from it, or released when none did.
+fn carried_consequences(
+    project: Uuid,
+    places: &[HeldPlace],
+    contributions: &BTreeMap<Uuid, BTreeSet<Uuid>>,
+    keys: &BTreeMap<Uuid, String>,
+) -> Vec<ProjectConsequence> {
+    places
+        .iter()
+        .map(|place| {
+            let successors: Vec<Uuid> = contributions
+                .get(&place.session_id)
+                .map(|taken| taken.iter().copied().collect())
+                .unwrap_or_default();
+            let mut successor_keys: Vec<String> =
+                successors.iter().map(|successor| keys[successor].clone()).collect();
+            successor_keys.sort();
+            let outcome = if successors.is_empty() {
+                ProjectOutcome::Released
+            } else {
+                ProjectOutcome::Carried
+            };
+            ProjectConsequence {
+                project_id: project,
+                project_name: place.project_name.clone(),
+                lifecycle: ProjectLifecycle::Open,
+                group_id: place.group_id,
+                group_name: place.group_name.clone(),
+                panel: place.panel,
+                predecessor_session_id: place.session_id,
+                outcome,
+                successor_session_ids: successors,
+                successor_keys,
+                needs_review: outcome == ProjectOutcome::Carried,
+            }
         })
         .collect()
 }
@@ -1181,6 +1240,9 @@ async fn carry_into(
         .collect();
     let session_of = super::current_session_of(conn, &copies).await?;
     let mut joins: BTreeMap<Uuid, &HeldPlace> = BTreeMap::new();
+    // Which successors took frames from each predecessor, whichever placement
+    // the successor ends up with.
+    let mut contributions: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
     let mut carried = Vec::with_capacity(moving.len());
     for (place, capture) in moving {
         let successor = capture
@@ -1196,33 +1258,14 @@ async fn carry_into(
                 ))
             })?;
         joins.entry(successor).or_insert(place);
+        contributions.entry(place.session_id).or_default().insert(successor);
         carried.push((successor, capture));
     }
-    let consequences: Vec<ProjectConsequence> = places
-        .iter()
-        .map(|place| {
-            let successors: Vec<Uuid> = joins
-                .iter()
-                .filter(|(_, joined)| joined.session_id == place.session_id)
-                .map(|(successor, _)| *successor)
-                .collect();
-            ProjectConsequence {
-                project_id: project,
-                project_name: place.project_name.clone(),
-                lifecycle: ProjectLifecycle::Open,
-                group_id: place.group_id,
-                group_name: place.group_name.clone(),
-                panel: place.panel,
-                predecessor_session_id: place.session_id,
-                outcome: if successors.is_empty() {
-                    ProjectOutcome::Released
-                } else {
-                    ProjectOutcome::Carried
-                },
-                successor_session_ids: successors,
-            }
-        })
-        .collect();
+    let mut keys: BTreeMap<Uuid, String> = BTreeMap::new();
+    for successor in joins.keys() {
+        keys.insert(*successor, partition_key(conn, *successor).await?);
+    }
+    let consequences = carried_consequences(project, places, &contributions, &keys);
     for (successor, place) in joins {
         let basis = AdmissionBasis {
             grouping_revision: lineage.grouping_revision,
