@@ -1694,6 +1694,7 @@ impl Catalog {
                     "confirmation expectations differ from the reviewed preview".into(),
                 ));
             }
+            let revisions = project_revisions(conn).await?;
             let outcome =
                 correct_in_txn(conn, expected, &preview.corrections, &mut grouping, correction_id)
                     .await?;
@@ -1701,7 +1702,8 @@ impl Catalog {
                 &preview.proposal.project_consequences,
                 &outcome.project_consequences,
             ) {
-                let current = projects::require_project(conn, project).await?;
+                // The revision before the refused carry, not the one it bumped.
+                let current = revisions.get(&project).copied().unwrap_or_default();
                 return Err(LibraryError::Conflict {
                     id: project,
                     current,
@@ -6118,35 +6120,43 @@ where
     })
 }
 
-/// The first Project whose reviewed consequence no longer holds, if any. Session
-/// ids are new on every run, so a successor is compared by the frames it holds
-/// (`successor_keys`); every other field is compared as reviewed.
+/// The committed revision of every Project, read before a correction's carry
+/// advances the ones it writes.
+async fn project_revisions(conn: &mut SqliteConnection) -> Result<BTreeMap<Uuid, Revision>> {
+    let rows = sqlx::query("SELECT id, revision FROM projects").fetch_all(&mut *conn).await?;
+    rows.iter()
+        .map(|row| {
+            Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, revision(row.try_get("revision")?)?))
+        })
+        .collect()
+}
+
+/// The first Project whose reviewed consequence no longer holds, if any. Rows
+/// are matched by Project and replaced session, so an added or removed hold
+/// names the Project that gained or lost it. Session ids are new on every run,
+/// so a successor is compared by `successor_keys` (its frames and the place it
+/// takes); every other field is compared as reviewed.
 fn changed_project(
     reviewed: &[ProjectConsequence],
     current: &[ProjectConsequence],
 ) -> Option<Uuid> {
-    let stable = |items: &[ProjectConsequence]| -> Vec<ProjectConsequence> {
+    let stable = |items: &[ProjectConsequence]| -> BTreeMap<(Uuid, Uuid), ProjectConsequence> {
         items
             .iter()
             .cloned()
             .map(|mut item| {
                 item.successor_session_ids.clear();
-                item
+                ((item.project_id, item.predecessor_session_id), item)
             })
             .collect()
     };
     let (reviewed, current) = (stable(reviewed), stable(current));
     reviewed
-        .iter()
-        .zip(&current)
-        .find(|(before, now)| before != now)
-        .map(|(before, _)| before.project_id)
-        .or_else(|| {
-            reviewed
-                .get(current.len())
-                .or_else(|| current.get(reviewed.len()))
-                .map(|item| item.project_id)
-        })
+        .keys()
+        .chain(current.keys())
+        .filter(|key| reviewed.get(key) != current.get(key))
+        .min()
+        .map(|(project, _)| *project)
 }
 
 /// Inferred (non-Confirmed) associations of the current sessions holding changed

@@ -8616,14 +8616,20 @@ export type ProjectConsequence = {
 	groupName: string,
 	/**  The group is a panel of a mosaic Project. */
 	panel: boolean,
+	/**
+	 *  Why the replaced session sits in that group; a user move survives
+	 *  recomputation.
+	 */
+	placement: SessionPlacement,
 	/**  The replaced session the Project held. */
 	predecessorSessionId: string,
 	outcome: ProjectOutcome,
 	/**  Sessions that take the predecessor's place; empty unless carried. */
 	successorSessionIds: string[],
 	/**
-	 *  Digest of each successor's member frames, sorted. It names the reviewed
-	 *  partition: session ids are new on every run, the frames in them are not.
+	 *  Digest of each successor's member frames and of the group, placement and
+	 *  Target it takes in the Project, sorted. It names the reviewed result:
+	 *  session ids are new on every run, the frames and placements are not.
 	 */
 	successorKeys: string[],
 	/**

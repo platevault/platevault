@@ -370,6 +370,8 @@ async fn a_correction_preview_names_the_carry_into_an_open_project() {
     let carried: BTreeSet<Uuid> = done.successor_session_ids.iter().copied().collect();
     assert_eq!(carried, confirmed.iter().copied().collect(), "the confirmed split is carried");
     assert_eq!(held_sessions(&catalog, reference.id).await, carried);
+    let old = catalog.session(held.id).await.unwrap();
+    assert_eq!(old.summary.successors, confirmed, "the predecessor stays queryable, superseded");
 }
 
 /// D-W100: a Project that no longer holds the session makes the reviewed
@@ -412,7 +414,67 @@ async fn confirm_refuses_a_preview_whose_group_became_a_panel() {
 
     let error =
         catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
-    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_conflict_on(&catalog, &error, reference.id).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// The refusal names `project` and its live, committed revision.
+async fn assert_conflict_on(catalog: &Catalog, error: &LibraryError, project: Uuid) {
+    let LibraryError::Conflict { id, current, .. } = error else { panic!("{error:?}") };
+    let live = catalog.project_desired(project).await.unwrap().revision;
+    assert_eq!((*id, *current), (project, live), "{error:?}");
+}
+
+/// Review r2 finding 1: the same group with another placement is a different
+/// result (a user move survives recomputation); confirm refuses it.
+#[tokio::test]
+async fn confirm_refuses_a_preview_whose_placement_changed_in_the_same_group() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    assert_eq!(
+        preview.proposal.project_consequences[0].placement,
+        platevault_model::SessionPlacement::FramingUnknown
+    );
+    let desired = catalog.project_desired(reference.id).await.unwrap();
+    catalog
+        .move_project_sessions(reference.id, desired.revision, &[held.id], desired.groups[0].id)
+        .await
+        .unwrap();
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, reference.id).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// Review r2 finding 3: a Project that starts holding the session after the
+/// preview is the one named, though the reviewed holder sorts after it.
+#[tokio::test]
+async fn a_new_holder_is_the_project_a_stale_confirm_names() {
+    let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let added = hold_in_second_project(&catalog, reference.id, held.id, Some(reference.id)).await;
+    assert!(added < reference.id);
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, added).await;
+    assert_unconfirmed(&catalog, preview.id, &corrected).await;
+}
+
+/// Design matrix 7: a Project closed after the preview makes it stale.
+#[tokio::test]
+async fn confirm_refuses_a_preview_whose_project_closed() {
+    let (fx, catalog, _held, reference, corrected, correction) = held_split().await;
+    let preview =
+        catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
+    let catalog = freeze_project(&fx, catalog, reference.id, false).await;
+
+    let error =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
+    assert_conflict_on(&catalog, &error, reference.id).await;
     assert_unconfirmed(&catalog, preview.id, &corrected).await;
 }
 
@@ -526,6 +588,8 @@ async fn reversing_a_split_carries_both_predecessors_into_the_merged_session() {
     let outcome = catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await;
     outcome.unwrap();
     assert_eq!(held_sessions(&catalog, reference.id).await.len(), 1, "the merged session");
+    let original = catalog.session(held.id).await.unwrap();
+    assert!(!original.summary.successors.is_empty(), "the first session stays superseded");
 }
 
 /// Close or archive a Project the way Wrap up records it, on a closed catalog,
@@ -574,20 +638,34 @@ async fn freeze_project(fx: &Fixture, catalog: Catalog, project: Uuid, archived:
 }
 
 /// A second open Project on the first one's Target and rig that holds `session`.
-async fn hold_in_second_project(catalog: &Catalog, first: Uuid, session: Uuid) -> Uuid {
+/// With `below`, empty Projects are created until one sorts before it.
+async fn hold_in_second_project(
+    catalog: &Catalog,
+    first: Uuid,
+    session: Uuid,
+    below: Option<Uuid>,
+) -> Uuid {
     let first = catalog.project(first).await.unwrap();
     let target = first.subjects[0].target_id;
     let rig = first.rig_ids[0];
-    let second = catalog
-        .create_project(&platevault_model::ProjectInput {
-            name: "Second".into(),
-            notes: None,
-            subjects: vec![platevault_model::SubjectInput { target_id: target, name: None }],
-            rig_ids: vec![rig],
-            goals: Vec::new(),
-        })
-        .await
-        .unwrap();
+    let mut second = None;
+    for n in 0..64 {
+        let created = catalog
+            .create_project(&platevault_model::ProjectInput {
+                name: format!("Second {n}"),
+                notes: None,
+                subjects: vec![platevault_model::SubjectInput { target_id: target, name: None }],
+                rig_ids: vec![rig],
+                goals: Vec::new(),
+            })
+            .await
+            .unwrap();
+        if below.is_none_or(|limit| created.id < limit) {
+            second = Some(created);
+            break;
+        }
+    }
+    let second = second.expect("a Project id sorting first");
     membership_support::admit(catalog, session, Quality::Usable).await;
     let revision = catalog.project_desired(second.id).await.unwrap().revision;
     let adds = [persistence_library::SessionAdd {
@@ -639,7 +717,7 @@ async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session()
 #[tokio::test]
 async fn a_preview_names_an_open_and_an_archived_project_apart() {
     let (fx, catalog, held, reference, corrected, correction) = held_split().await;
-    let second = hold_in_second_project(&catalog, reference.id, held.id).await;
+    let second = hold_in_second_project(&catalog, reference.id, held.id, None).await;
     let catalog = freeze_project(&fx, catalog, reference.id, true).await;
 
     let preview =

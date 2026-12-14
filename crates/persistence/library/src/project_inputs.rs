@@ -1068,26 +1068,38 @@ pub struct ProjectConsequence {
     pub group_name: String,
     /// The group is a panel of a mosaic Project.
     pub panel: bool,
+    /// Why the replaced session sits in that group; a user move survives
+    /// recomputation.
+    pub placement: SessionPlacement,
     /// The replaced session the Project held.
     pub predecessor_session_id: Uuid,
     pub outcome: ProjectOutcome,
     /// Sessions that take the predecessor's place; empty unless carried.
     pub successor_session_ids: Vec<Uuid>,
-    /// Digest of each successor's member frames, sorted. It names the reviewed
-    /// partition: session ids are new on every run, the frames in them are not.
+    /// Digest of each successor's member frames and of the group, placement and
+    /// Target it takes in the Project, sorted. It names the reviewed result:
+    /// session ids are new on every run, the frames and placements are not.
     pub successor_keys: Vec<String>,
     /// The Project reads the replaced session as Needs review until it is Ready
     /// again, and Apply waits (D-W100): true for a carried session.
     pub needs_review: bool,
 }
 
-/// Digest of the frames a session holds, stable across runs.
-async fn partition_key(conn: &mut SqliteConnection, session: Uuid) -> Result<String> {
+/// Digest of the frames a session holds and the place it takes in the Project,
+/// stable across runs.
+async fn successor_key(
+    conn: &mut SqliteConnection,
+    session: Uuid,
+    place: &HeldPlace,
+) -> Result<String> {
     let members = super::current_members(conn, session).await?;
     let mut digest = Sha256::new();
     for asset in members {
         digest.update(asset.as_bytes());
     }
+    digest.update(place.group_id.as_bytes());
+    digest.update(to_text(&place.placement)?.as_bytes());
+    digest.update(place.target_id.as_bytes());
     Ok(hex::encode(digest.finalize()))
 }
 
@@ -1150,7 +1162,7 @@ async fn kept_by_frozen(
 ) -> Result<Vec<ProjectConsequence>> {
     let rows = sqlx::query(
         "SELECT ps.project_id, p.name AS project_name, p.lifecycle, ps.session_id, \
-         ps.group_id, pg.name AS group_name, pg.panel \
+         ps.group_id, ps.placement, pg.name AS group_name, pg.panel \
          FROM project_sessions ps JOIN projects p ON p.id = ps.project_id \
          JOIN project_groups pg ON pg.id = ps.group_id AND pg.project_id = ps.project_id \
          WHERE p.lifecycle <> 'open' AND ps.session_id IN (SELECT value FROM json_each(?1)) \
@@ -1168,6 +1180,7 @@ async fn kept_by_frozen(
                 group_id: parse_uuid(&row.try_get::<String, _>("group_id")?)?,
                 group_name: row.try_get("group_name")?,
                 panel: row.try_get::<i64, _>("panel")? == 1,
+                placement: from_text(&row.try_get::<String, _>("placement")?)?,
                 predecessor_session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
                 outcome: ProjectOutcome::Kept,
                 successor_session_ids: Vec::new(),
@@ -1208,6 +1221,7 @@ fn carried_consequences(
                 group_id: place.group_id,
                 group_name: place.group_name.clone(),
                 panel: place.panel,
+                placement: place.placement,
                 predecessor_session_id: place.session_id,
                 outcome,
                 successor_session_ids: successors,
@@ -1262,8 +1276,8 @@ async fn carry_into(
         carried.push((successor, capture));
     }
     let mut keys: BTreeMap<Uuid, String> = BTreeMap::new();
-    for successor in joins.keys() {
-        keys.insert(*successor, partition_key(conn, *successor).await?);
+    for (successor, place) in &joins {
+        keys.insert(*successor, successor_key(conn, *successor, place).await?);
     }
     let consequences = carried_consequences(project, places, &contributions, &keys);
     for (successor, place) in joins {
