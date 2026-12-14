@@ -27,16 +27,19 @@
  * invalidates `libraryKey("libraryIssues")` itself.
  */
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CircleAlert, CircleCheck, HardDrive } from "lucide-react"
+import { Bell, CircleAlert, CircleCheck, HardDrive } from "lucide-react"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
 import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { StepLink } from "@/components/app/contracts"
 import { toast } from "@/components/app/feedback"
+import { markNotificationsRead, useNotificationHistory } from "@/components/app/notification-history"
 import { ISSUE_SEVERITY_ICON } from "@/components/app/issue-copy"
 import { failureMessage } from "@/components/app/run-result"
 import {
+  ListEmptyRow,
+  ListNotice,
   ListOperationRow,
   ListPopover,
   ListRows,
@@ -51,7 +54,7 @@ import {
 } from "@/components/app/status-bar"
 import { useSelectionContext } from "@/components/app/status-selection"
 import { Button } from "@/components/ui/button"
-import { formatCount, formatList } from "@/lib/format"
+import { formatCount, formatList, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
@@ -218,14 +221,14 @@ function RunningScans({ running, inline, nameOf, group }: { running: ScanOperati
   const [open, setOpen] = useState(false)
   const rows = useRef<HTMLUListElement>(null)
   const rest = running.length - inline.length
-  // Focus moves before the cancelled item unmounts (WCAG 2.4.3): to the next scan in its list, else to the first issue counter.
+  // Focus moves before the cancelled item unmounts (WCAG 2.4.3): to the next scan in its list, else to the bell.
   const cancel = (scan: ScanOperation, listed: boolean) => {
     const listGoes = listed && rest <= 1
     const scans = listGoes ? [] : listed ? running : inline
     const next = scans[scans.indexOf(scan) + 1]
     const scope = listed ? rows.current : group.current
     const footer = group.current?.closest("footer")
-    const target = (next ? scope?.querySelector<HTMLElement>(`[data-operation="${next.id}"] a`) : null) ?? footer?.querySelector<HTMLElement>("[data-status-counter]")
+    const target = (next ? scope?.querySelector<HTMLElement>(`[data-operation="${next.id}"] a`) : null) ?? footer?.querySelector<HTMLElement>("[data-status-bell]")
     target?.focus()
     if (listGoes) setOpen(false)
     void cancelScan(m, scan)
@@ -258,7 +261,7 @@ function ArchiveItem({ op, expanded = false }: { op: ActivityOperation; expanded
 }
 
 /** The running scans; shown once Activity, where each opens, is registered. */
-function RunningWork({
+export function RunningWork({
   running,
   archives,
   nameOf,
@@ -292,7 +295,7 @@ function RunningWork({
       />
     )
   }
-  if (running.length === 0 && archives.length === 0) return null
+  if (running.length === 0 && archives.length === 0) return <StatusText data-status-idle="">{m.status_bar_idle()}</StatusText>
   const shown = archives.slice(0, wide ? 2 : 1)
   return (
     <>
@@ -349,6 +352,35 @@ function IssueCounters() {
         })
       )}
     </StatusGroup>
+  )
+}
+
+/** The bell: the unread count, opening the notification history; opening it marks all seen. */
+export function NotificationBell() {
+  const m = useMessages()
+  const { entries, unread } = useNotificationHistory()
+  const [open, setOpen] = useState(false)
+  const label = unread > 0 ? `${m.status_bar_notifications()}: ${m.status_bar_unread({ count: unread })}` : m.status_bar_notifications()
+  return (
+    <ListPopover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) markNotificationsRead()
+      }}
+      width="lg"
+      title={m.status_bar_notifications()}
+      link={{ label: m.nav_activity(), to: "/activity" }}
+      trigger={{ label, icon: Bell, content: unread > 0 ? unread : undefined, "data-status-bell": unread }}
+    >
+      <ListRows>
+        {entries.length === 0 ? (
+          <ListEmptyRow>{m.status_bar_no_notifications()}</ListEmptyRow>
+        ) : (
+          entries.map((entry) => <ListNotice key={entry.id} id={String(entry.id)} tone="neutral" text={entry.message} full={entry.message} href={entry.href} onNavigate={() => setOpen(false)} at={entry.at} time={formatTime(entry.at)} />)
+        )}
+      </ListRows>
+    </ListPopover>
   )
 }
 
@@ -430,8 +462,13 @@ export function StatusBar() {
           <SelectionItem />
         </>
       }
-      middle={activity ? <RunningWork running={running} archives={archives} nameOf={nameOf} wide={wide} failed={scans.isError} onRetry={() => void scans.refetch()} archivesFailed={feed.isError} onRetryArchives={() => void feed.refetch()} /> : null}
-      end={<IssueCounters />}
+      middle={activity ? <RunningWork running={running} archives={archives} nameOf={nameOf} wide={wide} failed={scans.isError} onRetry={() => void scans.refetch()} archivesFailed={feed.isError} onRetryArchives={() => void feed.refetch()} /> : <StatusText data-status-idle="">{m.status_bar_idle()}</StatusText>}
+      end={
+        <>
+          <IssueCounters />
+          <NotificationBell />
+        </>
+      }
     />
   )
 }
