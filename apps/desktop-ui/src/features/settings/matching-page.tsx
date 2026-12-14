@@ -23,6 +23,7 @@ import type { Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { DataTable } from "@/components/app/data-table"
 import { NumberField, SwitchField } from "@/components/app/fields"
+import { TipText } from "@/components/app/tips"
 import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { curveText, MOON_BANDS, MoonLimitsDialog } from "@/components/domain/moon-limits"
@@ -87,8 +88,21 @@ function MatchingValues({ record }: { record: WorkflowSettingsRecord_Serialize }
   const m = useMessages()
   const { calibration, moonAvoidance } = record.settings
   const days = (value: number) => m.settings_value_days({ count: value, n: numberText(value) })
+  const tips: Record<string, string> = {
+    centre: m.equipment_matching_centre_tip(),
+    rotation: m.equipment_matching_rotation_tip(),
+    overlap: m.equipment_matching_overlap_tip(),
+    "panel-min": m.equipment_matching_panel_min_tip(),
+    "panel-max": m.equipment_matching_panel_max_tip(),
+    "flat-fine": m.equipment_matching_flat_fine_tip(),
+    "flat-warn": m.equipment_matching_flat_warn_tip(),
+    "window-nights": m.equipment_matching_window_nights_tip(),
+    "darks-window-days": m.equipment_matching_window_days_tip(),
+    "bias-window-days": m.equipment_matching_window_days_tip(),
+  }
+  const withTip = (text: string, tip: string | undefined) => (tip ? <TipText text={text} tip={tip} /> : text)
   const columns: Column<Threshold>[] = [
-    { id: "setting", header: m.settings_matching_col_setting(), rowHeader: true, static: true, cell: (r) => r.setting },
+    { id: "setting", header: m.settings_matching_col_setting(), rowHeader: true, static: true, cell: (r) => withTip(r.setting, tips[r.id]) },
     { id: "value", header: m.settings_matching_col_value(), static: true, cell: (r) => r.value },
     { id: "unit", header: m.settings_matching_col_unit(), static: true, cell: (r) => r.unit },
   ]
@@ -106,8 +120,8 @@ function MatchingValues({ record }: { record: WorkflowSettingsRecord_Serialize }
       <Section title={m.settings_raw_frames()} level={3}>
         <KeyValueList
           items={[
-            { label: m.settings_keep_raws(), value: calibration.keepRawFrames ? m.equipment_rotator_yes() : m.equipment_rotator_no() },
-            { label: m.settings_old_master_after(), value: days(calibration.oldMasterAfterDays) },
+            { label: m.settings_keep_raws(), value: <TipText text={calibration.keepRawFrames ? m.equipment_rotator_yes() : m.equipment_rotator_no()} label={m.settings_keep_raws()} tip={m.settings_keep_raws_tip()} /> },
+            { label: m.settings_old_master_after(), value: <TipText text={days(calibration.oldMasterAfterDays)} label={m.settings_old_master_after()} tip={m.settings_old_master_after_tip()} /> },
           ]}
         />
       </Section>

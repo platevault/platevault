@@ -90,4 +90,17 @@ describe("Settings › Matching", () => {
     },
     TEST_MS,
   )
+
+  it(
+    "offers a tip on the threshold rows and on the raw-frame retention row, without opening Edit",
+    async () => {
+      renderMatching()
+      const table = await screen.findByRole("table", { name: m.settings_label_matching() })
+      const window = within(table).getByRole("row", { name: new RegExp(m.equipment_matching_window_nights()) })
+      expect(within(window).getByRole("note", { name: new RegExp(m.equipment_matching_window_nights_tip().slice(0, 20)) })).toBeInTheDocument()
+      const keep = screen.getByText(m.settings_keep_raws()).closest("div") as HTMLElement
+      expect(within(keep).getByRole("note", { name: new RegExp(m.settings_keep_raws_tip().slice(0, 10)) })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
 })

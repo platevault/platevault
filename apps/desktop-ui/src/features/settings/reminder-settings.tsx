@@ -85,13 +85,14 @@ function LeadTimeDialog({ minutes, revision, open, onOpenChange }: { minutes: nu
     >
       <SelectField
         label={m.plan_reminder_lead()}
+        tip={m.plan_reminder_lead_tip()}
         value={values.choice}
         options={[...PRESETS.map((p) => ({ value: String(p), label: leadText(m, p) })), { value: CUSTOM, label: m.plan_lead_custom() }]}
         onChange={(choice) => set({ choice })}
       />
       {custom ? (
         <>
-          <NumberField label={m.plan_lead_amount()} min={1} step={1} value={values.amount} onChange={(amount) => set({ amount })} error={lead === null ? m.plan_reason_lead_out_of_range() : undefined} />
+          <NumberField label={m.plan_lead_amount()} tip={m.plan_reminder_lead_tip()} min={1} step={1} value={values.amount} onChange={(amount) => set({ amount })} error={lead === null ? m.plan_reason_lead_out_of_range() : undefined} />
           <SelectField
             label={m.plan_lead_unit()}
             value={values.unit}

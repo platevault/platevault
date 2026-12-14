@@ -143,6 +143,7 @@ function LowSpaceDialog({ record, open, onOpenChange }: { record: WorkflowSettin
     >
       <NumberField
         label={m.settings_low_space_below()}
+        tip={m.settings_low_space_tip()}
         unit={m.settings_unit_percent()}
         min={LOW_SPACE.min}
         max={LOW_SPACE.max}

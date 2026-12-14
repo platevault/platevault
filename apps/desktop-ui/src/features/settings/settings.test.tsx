@@ -1277,6 +1277,20 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
+    "offers the same single-key shortcuts tip in Appearance and in Help",
+    async () => {
+      serve()
+      for (const path of ["/settings/appearance", "/settings/help"]) {
+        renderAt(path)
+        await screen.findByRole("switch", { name: m.shortcuts_single_key() })
+        expect(screen.getByRole("note", { name: new RegExp(m.settings_tip_single_key().slice(0, 20)) })).toBeInTheDocument()
+        cleanup()
+      }
+    },
+    TEST_MS,
+  )
+
+  it(
     "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
     async () => {
       serve()
