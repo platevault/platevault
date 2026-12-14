@@ -443,7 +443,8 @@ async fn extra_copies(world: &World, path: &str, count: usize) -> Vec<Asset> {
 }
 
 /// An OS Trash whose first move leaves an entry that took the path out of
-/// place, beside it at `stranded`, and that counts its moves.
+/// place, beside it at `stranded` where it really is, and that counts its
+/// moves.
 #[cfg(unix)]
 struct StrandingTrash {
     stranded: PathBuf,
@@ -461,6 +462,7 @@ impl OsTrash for StrandingTrash {
         _reviewed: &dyn Fn(&Path) -> bool,
     ) -> Result<(), MoveRefused> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::fs::write(&self.stranded, b"stranger").unwrap();
         Err(MoveRefused::NotPutBack {
             at: self.stranded.clone(),
             detail: format!("another entry took {} and could not be put back", entry.display()),

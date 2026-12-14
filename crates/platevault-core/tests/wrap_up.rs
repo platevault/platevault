@@ -480,6 +480,7 @@ impl platevault_core::custody::trash::OsTrash for StrandingTrash {
         _reviewed: &dyn Fn(&Path) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(&self.stranded, b"stranger").unwrap();
         Err(platevault_core::custody::trash::MoveRefused::NotPutBack {
             at: self.stranded.clone(),
             detail: format!("another entry took {} and could not be put back", entry.display()),

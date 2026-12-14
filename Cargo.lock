@@ -4918,7 +4918,6 @@ dependencies = [
  "metadata_core",
  "metadata_fits",
  "metadata_xisf",
- "objc2-foundation 0.3.2",
  "parking_lot",
  "patterns",
  "persistence_library",

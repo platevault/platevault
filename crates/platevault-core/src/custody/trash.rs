@@ -10,10 +10,11 @@
 //! There is no fallback of any kind: when the OS Trash cannot take an entry,
 //! the entry stays where it is and the item reports why.
 //!
-//! - macOS: `NSFileManager trashItemAtURL`, which moves the entry itself and
-//!   refuses instead of deleting where a volume has no Trash; support comes
-//!   from the volume's `statfs` flags. It trashes by path only, so its last
-//!   check follows the move: until that changes, every volume is unsupported.
+//! - macOS: unqualified on every volume, at preflight and at the move itself.
+//!   `NSFileManager trashItemAtURL` trashes by path only, so its last check
+//!   would follow the move; until the entry can be checked before it enters
+//!   the Trash, the move refuses without touching the entry. A read-only or
+//!   network volume keeps its own refusal, from the volume's `statfs` flags.
 //! - Linux: the freedesktop.org Trash, by a no-replace rename on the entry's
 //!   own device only. The entry is renamed into a fresh owner-only folder
 //!   beside it, checked there, and only then renamed into the Trash; nothing
@@ -213,12 +214,7 @@ pub(crate) fn retire(
     };
     let refused = match trash.move_to_trash(&path, &reviewed) {
         Ok(()) => None,
-        Err(MoveRefused::NotPutBack { at, .. }) => {
-            return Retirement::NotPutBack(
-                ItemReason::new(ReasonCode::PutBackFailed, at.display().to_string())
-                    .now_at(crate::NativePath::from_path(&at)),
-            );
-        }
+        Err(MoveRefused::NotPutBack { at, .. }) => return not_put_back(&at),
         Err(MoveRefused::Unsupported(detail)) => {
             return Retirement::Unsupported(ItemReason::new(
                 ReasonCode::TrashUnsupported,
@@ -255,6 +251,23 @@ pub(crate) fn retire(
     }
 }
 
+/// An entry that left its path and was not returned, at `at` where the
+/// adapter last put it. `at` is named as where the entry is only while
+/// something is there to see; a path that no longer exists is a last-known
+/// path, so the item is uncertain and says so.
+fn not_put_back(at: &Path) -> Retirement {
+    if std::fs::symlink_metadata(at).is_err() {
+        return Retirement::Uncertain(ItemReason::new(
+            ReasonCode::PutBackFailed,
+            format!("last known at {}; nothing is there now", at.display()),
+        ));
+    }
+    Retirement::NotPutBack(
+        ItemReason::new(ReasonCode::PutBackFailed, at.display().to_string())
+            .now_at(crate::NativePath::from_path(at)),
+    )
+}
+
 fn unsupported(reason: TrashUnsupported, detail: impl Into<String>) -> TrashSupport {
     TrashSupport::Unsupported { reason, detail: detail.into() }
 }
@@ -262,7 +275,7 @@ fn unsupported(reason: TrashUnsupported, detail: impl Into<String>) -> TrashSupp
 /// Rename `from` to `to` without ever replacing an entry at `to`, by a
 /// no-replace rename only. A volume without one answers an error that
 /// `noreplace_unsupported` names; nothing is linked, copied or unlinked.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn rename_noreplace(from: &Path, to: &Path) -> rustix::io::Result<()> {
     use rustix::fs::CWD;
     rustix::fs::renameat_with(CWD, from, CWD, to, rustix::fs::RenameFlags::NOREPLACE)
@@ -273,61 +286,6 @@ fn rename_noreplace(from: &Path, to: &Path) -> rustix::io::Result<()> {
 fn noreplace_unsupported(error: rustix::io::Errno) -> bool {
     use rustix::io::Errno;
     matches!(error, Errno::INVAL | Errno::NOSYS | Errno::NOTSUP)
-}
-
-/// Return an entry that left `entry` from `moved`, never over another
-/// entry: to `entry`, else to a free name beside it. `Err` names where the
-/// entry is (that free name, or still `moved`) and why it is not at `entry`.
-#[cfg(target_os = "macos")]
-fn return_entry(
-    rename: &dyn Fn(&Path, &Path) -> rustix::io::Result<()>,
-    moved: &Path,
-    entry: &Path,
-) -> Result<(), (std::path::PathBuf, String)> {
-    let first = match rename(moved, entry) {
-        Ok(()) => return Ok(()),
-        Err(error) => error,
-    };
-    let (Some(folder), Some(name)) = (entry.parent(), entry.file_name()) else {
-        return Err((moved.to_path_buf(), first.to_string()));
-    };
-    for attempt in 1_u32..=1_000 {
-        let mut free = name.to_owned();
-        free.push(format!(".platevault-returned-{attempt}"));
-        let free = folder.join(free);
-        match rename(moved, &free) {
-            Ok(()) => return Err((free, first.to_string())),
-            Err(rustix::io::Errno::EXIST) => {}
-            Err(error) => return Err((moved.to_path_buf(), format!("{first}; {error}"))),
-        }
-    }
-    Err((moved.to_path_buf(), format!("{first}; no free name beside it")))
-}
-
-/// Return an entry that was not the reviewed one from `moved` to `entry`,
-/// or beside it, never over another entry, and refuse the move: as put
-/// back, or as not put back and where it now is.
-#[cfg(target_os = "macos")]
-fn put_back(
-    rename: &dyn Fn(&Path, &Path) -> rustix::io::Result<()>,
-    moved: &Path,
-    entry: &Path,
-) -> MoveRefused {
-    match return_entry(rename, moved, entry) {
-        Ok(()) => MoveRefused::Refused(format!(
-            "another entry took {} before it moved; it was put back",
-            entry.display()
-        )),
-        Err((at, error)) => MoveRefused::NotPutBack {
-            detail: format!(
-                "another entry took {} before it moved; it could not be put back ({error}) and \
-                 is at {}",
-                entry.display(),
-                at.display()
-            ),
-            at,
-        },
-    }
 }
 
 // ── macOS ─────────────────────────────────────────────────────────────────────
@@ -365,22 +323,35 @@ fn mac_volume(flags: u32, filesystem: &str) -> TrashSupport {
 /// trashes by path only, so the last identity check follows the move, and
 /// a put-back that fails would leave an unchosen entry in the Trash: every
 /// volume refuses until an entry is checked before it enters the Trash.
+/// What the macOS Trash refuses with, on every volume and at the move
+/// itself, so no caller has to run preflight first.
+#[cfg(any(target_os = "macos", test))]
+const MAC_MOVES_BEFORE_CHECK: &str = "the macOS Trash moves an entry before its last check";
+
 #[cfg(any(target_os = "macos", test))]
 fn mac_support(flags: u32, filesystem: &str) -> TrashSupport {
     match mac_volume(flags, filesystem) {
-        TrashSupport::Supported => unsupported(
-            TrashUnsupported::Unqualified,
-            "the macOS Trash moves an entry before its last check",
-        ),
+        TrashSupport::Supported => {
+            unsupported(TrashUnsupported::Unqualified, MAC_MOVES_BEFORE_CHECK)
+        }
         refusal @ TrashSupport::Unsupported { .. } => refusal,
     }
+}
+
+/// The refusal of the move itself: nothing is opened, checked or moved.
+#[cfg(any(target_os = "macos", test))]
+fn mac_move_refusal(entry: &Path) -> MoveRefused {
+    MoveRefused::Unsupported(format!(
+        "{MAC_MOVES_BEFORE_CHECK}; {} stays in place",
+        entry.display()
+    ))
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
     use std::path::Path;
 
-    use super::{mac_support, unsupported, SystemTrash};
+    use super::{mac_move_refusal, mac_support, unsupported, SystemTrash};
     use crate::{TrashSupport, TrashUnsupported};
 
     pub(super) fn support(_trash: &SystemTrash, entry: &Path, _size_bytes: u64) -> TrashSupport {
@@ -407,35 +378,9 @@ mod platform {
     pub(super) fn move_entry(
         _trash: &SystemTrash,
         entry: &Path,
-        reviewed: &dyn Fn(&Path) -> bool,
+        _reviewed: &dyn Fn(&Path) -> bool,
     ) -> Result<(), super::MoveRefused> {
-        use objc2_foundation::{NSFileManager, NSString, NSURL};
-        // APFS and HFS+ names are UTF-8; any other name is refused, not guessed.
-        let text =
-            entry.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", entry.display()))?;
-        if !reviewed(entry) {
-            return Err(format!("{} is not the reviewed entry", entry.display()).into());
-        }
-        // NSFileManager moves the entry itself and fails where a volume has no
-        // Trash; the Finder method could prompt or delete immediately instead.
-        let url = NSURL::fileURLWithPath(&NSString::from_str(text));
-        let mut resulting = None;
-        NSFileManager::defaultManager()
-            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
-            .map_err(|error| error.to_string())?;
-        let moved = resulting
-            .and_then(|url| url.path())
-            .map(|path| std::path::PathBuf::from(path.to_string()))
-            .ok_or_else(|| format!("the OS Trash did not say where {} went", entry.display()))?;
-        // The move is by path: check the entry it took, and put back one that
-        // took the path after the check above. NSFileManager can only trash
-        // a path, and a staged name would be the one Finder's Put Back
-        // restores, so here the check before the move cannot cover the move
-        // itself.
-        if reviewed(&moved) {
-            return Ok(());
-        }
-        Err(super::put_back(&super::rename_noreplace, &moved, entry))
+        Err(super::mac_move_refusal(entry))
     }
 }
 
@@ -1199,6 +1144,37 @@ mod tests {
         assert_eq!(reason(&mac_support(0, "smbfs")), Some(TrashUnsupported::DeletesImmediately));
     }
 
+    /// The macOS move itself refuses, not only preflight: whatever the
+    /// caller asked first, nothing is checked, opened or moved.
+    #[test]
+    fn macos_move_refuses_without_checking_or_touching_the_entry() {
+        let refusal = mac_move_refusal(Path::new("/volume/light_001.fits"));
+        assert!(
+            matches!(&refusal, MoveRefused::Unsupported(detail)
+                if detail.contains(MAC_MOVES_BEFORE_CHECK)
+                    && detail.contains("/volume/light_001.fits stays in place")),
+            "{refusal:?}"
+        );
+    }
+
+    /// The public move method on a macOS host, over a real entry on any
+    /// volume: it refuses at once, never asks whether the entry is the
+    /// reviewed one, and leaves the entry where it is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_system_trash_move_refuses_and_leaves_the_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let entry = temp.path().join("light_001.fits");
+        std::fs::write(&entry, b"frame").unwrap();
+
+        let refusal = SystemTrash::default()
+            .move_to_trash(&entry, &|_| panic!("nothing is checked before the refusal"))
+            .unwrap_err();
+
+        assert!(matches!(refusal, MoveRefused::Unsupported(_)), "{refusal:?}");
+        assert_eq!(std::fs::read(&entry).unwrap(), b"frame");
+    }
+
     #[test]
     fn windows_drives_that_delete_immediately_are_unsupported() {
         let fixed =
@@ -1799,6 +1775,11 @@ mod tests {
     fn linux_trash_only_receives_the_checked_entry_and_nothing_leaves_it() {
         let (temp, entry, _stranger, source) = swap_fixture();
         let root = std::fs::canonicalize(temp.path()).unwrap();
+        let identity_before = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(&entry).unwrap();
+            (meta.dev(), meta.ino())
+        };
         let log: Log = Log::default();
         let renames = std::sync::Arc::clone(&log);
         let trash = faulty(&root, move |from: &Path, to: &Path| {
@@ -1823,7 +1804,16 @@ mod tests {
         assert!(std::fs::symlink_metadata(folder).is_err(), "the staging folder is removed");
         assert_eq!(beside(&entry), ["stranger.fits"]);
         let [name] = trashed(&root).try_into().unwrap();
-        assert_eq!(std::fs::read(root.join("share/Trash/files").join(name)).unwrap(), b"frame");
+        let in_trash = root.join("share/Trash/files").join(name);
+        assert_eq!(std::fs::read(&in_trash).unwrap(), b"frame");
+        // The file that enters the Trash is the one reviewed, by inode, not
+        // only a name or bytes that match.
+        let identity = |path: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(path).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        assert_eq!(identity(&in_trash), identity_before);
     }
 
     /// An I/O error moving the checked entry into the Trash, then another
@@ -1876,6 +1866,34 @@ mod tests {
         assert_in_staging_folder(&at, &root);
         assert_eq!(reason.detail, at.display().to_string());
         assert_eq!(std::fs::read(&at).unwrap(), b"frame");
+        assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
+    }
+
+    /// An entry that could not be returned and is no longer at the path the
+    /// adapter last put it is uncertain, with that path as last known and no
+    /// claim of where it is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retire_calls_an_unseen_staging_path_last_known_not_current() {
+        let (temp, _entry, _stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = faulty(&root, |from: &Path, to: &Path| match step_of(from, to) {
+            Step::IntoTrash => Some(rustix::io::Errno::IO),
+            Step::OutOfStage => {
+                std::fs::remove_file(from).unwrap();
+                Some(rustix::io::Errno::IO)
+            }
+            _ => None,
+        });
+
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+
+        let Retirement::Uncertain(reason) = outcome else {
+            panic!("a path nothing is at must not read as where the entry is");
+        };
+        assert_eq!(reason.code, ReasonCode::PutBackFailed, "{}", reason.detail);
+        assert_eq!(reason.now_at, None, "{}", reason.detail);
+        assert!(reason.detail.contains("last known at"), "{}", reason.detail);
         assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
     }
 
