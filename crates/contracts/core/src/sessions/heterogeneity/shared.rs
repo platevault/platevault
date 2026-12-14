@@ -734,9 +734,9 @@ impl ProtectedResourceState {
 #[serde(rename_all = "camelCase")]
 pub struct MutationContext {
     pub command_id: CanonicalUuid,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<SafeText>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_digest: Option<Digest>,
 }
 
@@ -842,8 +842,9 @@ pub enum SafeErrorDetails {
         proposal_id: CanonicalId,
         violations: BoundedList<Violation, 100>,
     },
+    /// `command_id` is the request's command ID, any UUID version.
     Idempotency {
-        command_id: CanonicalId,
+        command_id: CanonicalUuid,
     },
     Operation {
         command_id: CanonicalId,
