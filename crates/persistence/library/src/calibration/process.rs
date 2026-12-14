@@ -280,19 +280,7 @@ impl Catalog {
                          process"
                     )));
                 }
-                let held: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM calibration_processes WHERE id != ?1 \
-                     AND json_extract(process, '$.masterId') = ?2",
-                )
-                .bind(process_id.to_string())
-                .bind(&existing)
-                .fetch_optional(&mut *conn)
-                .await?;
-                if held.is_some() {
-                    return Err(LibraryError::IdentityConflict(format!(
-                        "master {existing} is registered for another calibration process"
-                    )));
-                }
+                refuse_held_master(&mut *conn, process_id, &existing).await?;
                 parse_uuid(&existing)?
             } else {
                 let location = load_location(conn, stored.location_id).await?;
@@ -387,4 +375,26 @@ fn decode(revision: i64, json: &str) -> Result<CalibrationProcess> {
     let mut process: CalibrationProcess = from_json(json)?;
     process.revision = u64::try_from(revision).map_err(|_| revision_range())?;
     Ok(process)
+}
+
+/// Refuses a master already registered for a process other than `process_id`.
+async fn refuse_held_master(
+    conn: &mut SqliteConnection,
+    process_id: Uuid,
+    master_id: &str,
+) -> Result<()> {
+    let held: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM calibration_processes WHERE id != ?1 \
+         AND json_extract(process, '$.masterId') = ?2",
+    )
+    .bind(process_id.to_string())
+    .bind(master_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if held.is_some() {
+        return Err(LibraryError::IdentityConflict(format!(
+            "master {master_id} is registered for another calibration process"
+        )));
+    }
+    Ok(())
 }
