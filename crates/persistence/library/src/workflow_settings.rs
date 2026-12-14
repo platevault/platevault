@@ -70,6 +70,11 @@ impl Catalog {
             if current != expected {
                 return Err(conflict(WORKFLOW_SETTINGS_ID, current));
             }
+            // STO-IMP-FR-09: keywords being saved meet the WBPP rules; the
+            // recorded ones a save keeps are not refused for an older rule.
+            if settings.keywords != before.keywords {
+                settings.keywords.validate().map_err(|error| error.within_field("keywords"))?;
+            }
             if let Some(id) = settings.storage.default_archive {
                 require_archive_destination(conn, id).await?;
             }

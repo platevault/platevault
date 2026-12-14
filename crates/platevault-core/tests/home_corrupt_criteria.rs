@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A corrupt recorded Home criteria row (astro-plan-wre19.15, spec 064): Home
-//! still reads, with Tonight unavailable and asking for criteria, and a valid
+//! still reads, with Tonight unavailable as `CriteriaUnreadable`, and a valid
 //! save replaces the row under the revision check.
 
 use platevault_core::library::Library;
@@ -58,7 +58,7 @@ async fn corrupt_criteria_leave_home_readable_and_a_save_repairs_them() {
     let home = library.home_dashboard(&tonight()).await.unwrap();
     assert_eq!(
         home.tonight.unavailable_reason,
-        Some(goal_grades::HomePlanningUnavailable::NoCriteria)
+        Some(goal_grades::HomePlanningUnavailable::CriteriaUnreadable)
     );
     assert!(home.tonight.site.is_some() && home.tonight.goals.is_empty());
 
