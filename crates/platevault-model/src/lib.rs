@@ -190,6 +190,11 @@ pub enum LibraryError {
     NotFound(String),
     #[error("revision conflict for {id}; current revision {current}")]
     Conflict { id: Uuid, current: Revision, successors: Vec<Uuid> },
+    /// A request whose approved items were refused as a whole: each is gone
+    /// or changed since its review, and nothing was done. The wire code is
+    /// `conflict`; the response names every refused item.
+    #[error("revision conflict for {id}; current revision {current}; {} approved item(s) refused", .refused.len())]
+    ApprovalRefused { id: Uuid, current: Revision, refused: Box<[TrashRefusal]> },
     /// A selected window `key` is not among the windows recomputed at `site`;
     /// `current` is its Target's revision. The wire code is `conflict`.
     #[error(
@@ -403,6 +408,9 @@ pub struct ErrorResponse {
     /// since Apply; boxed so the response stays below the workspace's
     /// `large-error-threshold`.
     pub drift: Option<Box<ViewDrift>>,
+    // Every approved item a Trash conflict turned back: its id and path,
+    // and why (gone or changed since its review).
+    pub refused: Box<[TrashRefusal]>,
 }
 
 /// The View entries that differ from their Apply snapshot: the first few by
@@ -524,6 +532,7 @@ impl LibraryError {
             }
             error @ (Self::Context { .. }
             | Self::Conflict { .. }
+            | Self::ApprovalRefused { .. }
             | Self::WindowConflict { .. }
             | Self::StalePrefill { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
@@ -540,9 +549,10 @@ impl LibraryError {
         match self {
             Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
             Self::NotFound(_) => LibraryErrorCode::NotFound,
-            Self::Conflict { .. } | Self::WindowConflict { .. } | Self::StalePrefill { .. } => {
-                LibraryErrorCode::Conflict
-            }
+            Self::Conflict { .. }
+            | Self::WindowConflict { .. }
+            | Self::ApprovalRefused { .. }
+            | Self::StalePrefill { .. } => LibraryErrorCode::Conflict,
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
@@ -584,12 +594,18 @@ impl LibraryError {
             correction: None,
             field: None,
             drift: None,
+            refused: Box::default(),
         };
         match self {
             Self::Conflict { id, current, successors } => {
                 response.identity = Some(*id);
                 response.current_revision = Some(*current);
                 response.successors.clone_from(successors);
+            }
+            Self::ApprovalRefused { id, current, refused } => {
+                response.identity = Some(*id);
+                response.current_revision = Some(*current);
+                response.refused.clone_from(refused);
             }
             Self::StalePrefill { session_id, .. } => response.identity = Some(*session_id),
             Self::WindowConflict { key, current, .. } => {

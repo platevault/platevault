@@ -26,7 +26,7 @@ use std::time::Duration;
 use apply_support::{
     corrected, digest, world, World, DARKS, HA, HA_GAIN_0, OIII, OIII_FLATS, PROJECT, SEP24, SEP28,
 };
-use cleanup_support::ScopedTrash;
+use cleanup_support::{NoTrashBelow, ScopedTrash};
 use platevault_core::apply::Unattended;
 use platevault_core::projects::SessionToAdd;
 use platevault_core::wrap_up::ArchiveControl;
@@ -51,11 +51,16 @@ fn write(world: &World, relative: &str) -> std::path::PathBuf {
 
 /// Proceed through Clean up and Trash with nothing ticked.
 async fn skip_to_archive(world: &World, trash: &Arc<ScopedTrash>) {
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: Vec::new(),
     };
     world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
@@ -125,7 +130,11 @@ async fn clean_up_retires_only_the_reviewed_rows_and_never_output() {
     let processing = write(&world, "Processing/WBPP/master/masterLight_Ha.xisf");
     let trash = bin(&world);
 
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     assert!(review.entries.len() > 1, "{review:#?}");
     assert!(review.entries.iter().all(|entry| entry.preselected), "Copies are ticked");
     assert!(review.entries.iter().all(|entry| entry.path.display().starts_with("View")));
@@ -133,6 +142,7 @@ async fn clean_up_retires_only_the_reviewed_rows_and_never_output() {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected,
     };
     let stray = request(vec![NativePath::from_path(Path::new("Output/NGC7000_final.xisf"))]);
@@ -195,7 +205,11 @@ async fn clean_up_rows_name_other_project_references_and_retained_original_evide
     let preview = world.preview().await;
     world.library.apply(&World::request(&preview), &Unattended).await.unwrap();
 
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     // Light names repeat across nights, so a row is found by its original.
     let row = |light: &str| {
         let found = review.entries.iter().find(|entry| match &entry.retained_original {
@@ -238,7 +252,11 @@ async fn clean_up_rows_name_other_project_references_and_retained_original_evide
     // The size shown is what the leftover holds now, not what Apply saw.
     let note = world.previous().join("notes.txt");
     fs::OpenOptions::new().append(true).open(&note).unwrap().write_all(b" and more").unwrap();
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let leftover = review
         .entries
         .iter()
@@ -313,7 +331,11 @@ async fn clean_up_counts_other_projects_pins_and_only_the_previous_entries_that_
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
     let sadr = [CleanUpReference { project_id: other.project, name: "Sadr region".into() }];
 
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let dark = row_of(&review, &world.calibration_file(DARKS[0]));
     assert_eq!(dark.other_projects, sadr, "its pin uses the dark: {dark:#?}");
     assert!(!dark.preselected, "a copy another Project's pin uses is not ticked");
@@ -336,7 +358,11 @@ async fn clean_up_counts_other_projects_pins_and_only_the_previous_entries_that_
         "only the note is left"
     );
 
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let dark = row_of(&review, &world.calibration_file(DARKS[0]));
     assert!(dark.other_projects.is_empty(), "a retired previous entry is no reference: {dark:#?}");
     assert!(dark.preselected, "{dark:#?}");
@@ -364,7 +390,11 @@ async fn an_unresolved_pin_does_not_drop_the_protection_of_a_still_pinned_one() 
         for kind in kinds {
             other.pin(gain_0, kind, &PinState::Unresolved).await;
         }
-        let review = world.library.clean_up_review(world.project).await.unwrap();
+        let review = world
+            .library
+            .clean_up_review(world.project, cleanup_support::review_trash())
+            .await
+            .unwrap();
         let dark = row_of(&review, &world.calibration_file(DARKS[0]));
         assert_eq!(dark.other_projects, sadr, "{kinds:?} unresolved: {dark:#?}");
         assert!(!dark.preselected, "{kinds:?} unresolved: {dark:#?}");
@@ -388,15 +418,25 @@ async fn a_placed_leftover_names_the_original_it_was_placed_from() {
         target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
     }];
     world.library.add_project_sessions(other.project, expected, &adds, None).await.unwrap();
-    let placed =
-        row_of(&world.library.clean_up_review(world.project).await.unwrap(), &world.light(HA[0]));
+    let placed = row_of(
+        &world
+            .library
+            .clean_up_review(world.project, cleanup_support::review_trash())
+            .await
+            .unwrap(),
+        &world.light(HA[0]),
+    );
     let edited = placed.path.relative_path().unwrap();
     fs::write(world.folder().join(&edited), b"a tool rewrote this copy's header").unwrap();
     world.bump().await;
     let report = world.apply().await;
     assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
 
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let changed = review
         .entries
         .iter()
@@ -434,13 +474,18 @@ async fn clean_up_removes_every_view_copy_without_changing_originals_output_or_p
     let originals_before = [HA[0], OIII[0]].map(|path| fs::read(world.light(path)).unwrap());
     let trash = bin(&world);
 
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     assert!(!review.entries.is_empty(), "the View has copies to remove");
     assert!(review.entries.iter().all(|entry| entry.preselected), "every Copy is ticked");
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
     };
     let report = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
@@ -502,12 +547,13 @@ async fn clean_up_keeps_an_entry_not_put_back_uncertain_and_stops() {
     world.apply().await;
     let stranded = world.view().join("light_001.fits.platevault-returned-1");
     let trash = Arc::new(StrandingTrash { stranded: stranded.clone(), calls: AtomicUsize::new(0) });
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world.library.clean_up_review(world.project, trash.clone()).await.unwrap();
     assert!(review.entries.len() > 1, "{review:#?}");
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
     };
 
@@ -539,7 +585,11 @@ async fn clean_up_trashes_a_patched_copy_only_while_it_holds_its_patch() {
     let world = corrected(ViewMode::Copies).await;
     world.apply().await;
     let trash = bin(&world);
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let row = |relative: &str| {
         let name = Path::new(relative).file_name().unwrap().to_string_lossy().into_owned();
         let found = review.entries.iter().find(|entry| entry.path.display().ends_with(&name));
@@ -558,6 +608,7 @@ async fn clean_up_trashes_a_patched_copy_only_while_it_holds_its_patch() {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: vec![sep24.clone(), sep28.clone()],
     };
     let report = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
@@ -579,7 +630,11 @@ async fn symlinks_are_deleted_after_their_no_follow_check() {
     let world = world(ViewMode::Symlinks).await;
     world.apply().await;
     let trash = bin(&world);
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     assert!(review.entries.iter().all(|entry| !entry.preselected), "Symlinks are unticked");
     let changed = world.folder().join(review.entries[0].path.to_path_buf().unwrap());
     let elsewhere = write(&world, "elsewhere.fits");
@@ -590,6 +645,7 @@ async fn symlinks_are_deleted_after_their_no_follow_check() {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
     };
     let report = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
@@ -599,6 +655,292 @@ async fn symlinks_are_deleted_after_their_no_follow_check() {
     assert_eq!(trash.moved(), Vec::<std::path::PathBuf>::new(), "a link is deleted, not trashed");
     assert!(!report.view_removed, "the kept link holds the View");
     assert!(world.light(HA[0]).exists() && world.light(OIII[0]).exists());
+}
+
+/// STO-FR-04, J27 S7: review reports Trash support per folder with movable
+/// and blocked counts, and each row the evidence execution re-verifies: a
+/// copy's identity and placed digest, and a link's identity and target.
+#[tokio::test]
+#[cfg(unix)] // Symlinks mode places links.
+async fn clean_up_review_reports_trash_support_and_entry_evidence() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    assert_eq!(review.locations.len(), 1, "{review:#?}");
+    let view = &review.locations[0];
+    assert_eq!(view.folder, NativePath::from_path(Path::new("View")));
+    assert_eq!(view.support, TrashSupport::Supported);
+    assert_eq!((view.movable, view.blocked), (review.entries.len(), 0));
+    for entry in &review.entries {
+        assert_eq!(entry.action, CleanUpAction::Trash, "{entry:#?}");
+        assert!(entry.evidence.identity.is_some(), "{entry:#?}");
+        let RetainedOriginal::OnRecord { sha256, .. } = &entry.retained_original else {
+            panic!("{entry:#?}")
+        };
+        assert_eq!(
+            entry.evidence.sha256.as_ref(),
+            Some(sha256),
+            "an unpatched copy holds its original's bytes"
+        );
+        assert_eq!(entry.evidence.link_target, None);
+    }
+    assert_eq!(review.digest.len(), 64, "a SHA-256 of the review");
+
+    let links = world_links().await;
+    let review = links
+        .library
+        .clean_up_review(links.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    for entry in &review.entries {
+        assert_eq!(entry.action, CleanUpAction::Delete, "a placed link is deleted");
+        assert_eq!(entry.evidence.sha256, None, "a link holds no bytes");
+        let RetainedOriginal::OnRecord { path, .. } = &entry.retained_original else {
+            panic!("{entry:#?}")
+        };
+        assert_eq!(entry.evidence.link_target.as_ref(), Some(path), "{entry:#?}");
+    }
+}
+
+async fn world_links() -> World {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    world
+}
+
+/// STO-FR-04/05, J27 S10: a View on a folder with no safe OS Trash blocks
+/// every copy at review, before anything moves, and preselects none. Clean
+/// up then moves nothing, asks the OS for nothing and keeps each copy,
+/// naming why; there is no permanent-delete fallback.
+#[tokio::test]
+async fn clean_up_without_safe_trash_blocks_every_copy_before_it_moves() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let scratch = NoTrashBelow::new(&world.folder());
+    let review = world.library.clean_up_review(world.project, scratch.dyn_trash()).await.unwrap();
+    assert_ne!(review.entries.len(), 0);
+    let view = &review.locations[0];
+    assert!(matches!(view.support, TrashSupport::Unsupported { .. }), "{view:#?}");
+    assert_eq!((view.movable, view.blocked), (0, review.entries.len()));
+    for entry in &review.entries {
+        let CleanUpAction::Blocked { reason } = &entry.action else { panic!("{entry:#?}") };
+        assert_eq!(reason.code, ReasonCode::TrashUnsupported, "{entry:#?}");
+        assert!(!entry.preselected, "a copy the Trash can't take is never ticked");
+    }
+
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
+    };
+    let report = world.library.clean_up(&request, scratch.dyn_trash()).await.unwrap();
+    assert_eq!(scratch.asked.load(Ordering::SeqCst), 0, "the OS Trash is never asked");
+    for (entry, result) in review.entries.iter().zip(&report.results) {
+        let CleanUpOutcome::Kept { reason } = &result.outcome else { panic!("{report:#?}") };
+        assert_eq!(reason.code, ReasonCode::TrashUnsupported);
+        assert!(world.folder().join(entry.path.to_path_buf().unwrap()).exists(), "it stays");
+    }
+    assert!(!report.view_removed);
+}
+
+/// STO-FR-04: Clean up runs only the review the user saw. Once a row's
+/// evidence or Trash support changes, the old review's digest no longer
+/// matches and Clean up refuses it, moving nothing.
+#[tokio::test]
+async fn clean_up_refuses_a_review_whose_trash_support_changed() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let trash = bin(&world);
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: vec![review.entries[0].path.clone()],
+    };
+    let scratch = NoTrashBelow::new(&world.folder());
+    let refused = world.library.clean_up(&request, scratch.dyn_trash()).await.unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    let stale = CleanUpRequest { digest: "0".repeat(64), ..request.clone() };
+    let refused = world.library.clean_up(&stale, trash.dyn_trash()).await.unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(trash.moved(), Vec::<std::path::PathBuf>::new(), "nothing moved");
+    assert!(world.folder().join(review.entries[0].path.to_path_buf().unwrap()).exists());
+    let report = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
+    assert_eq!(report.results[0].outcome, CleanUpOutcome::Trashed, "the matching review runs");
+}
+
+/// STO-FR-04/05: Clean up runs the review the user confirmed. A copy the
+/// review blocked because its Trash couldn't take it stays, named, even
+/// when the Trash comes back between the review and the move.
+#[tokio::test]
+async fn clean_up_keeps_a_blocked_copy_when_the_trash_returns_mid_run() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let probe = cleanup_support::TrashReturns::new(&world.temp.path().join("probe"), 1_000);
+    let review = world.library.clean_up_review(world.project, probe.dyn_trash()).await.unwrap();
+    let checks = 1_000 - probe.unsupported.load(Ordering::SeqCst);
+    assert!(review
+        .entries
+        .iter()
+        .all(|entry| matches!(entry.action, CleanUpAction::Blocked { .. })));
+    // The run's own review sees no Trash; every check after it does.
+    let trash = cleanup_support::TrashReturns::new(&world.temp.path().join("bin"), checks);
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
+    };
+    let report = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
+    assert_eq!(trash.bin.moved(), Vec::<std::path::PathBuf>::new(), "{report:#?}");
+    for (entry, result) in review.entries.iter().zip(&report.results) {
+        let CleanUpOutcome::Kept { reason } = &result.outcome else { panic!("{report:#?}") };
+        assert_eq!(reason.code, ReasonCode::TrashUnsupported, "{report:#?}");
+        assert!(world.folder().join(entry.path.to_path_buf().unwrap()).exists(), "it stays");
+    }
+}
+
+/// STO-FR-02/04: consent covers the other-Project warnings the user saw.
+/// Once another open Project starts referencing a ticked copy's original,
+/// the old review no longer matches and Clean up moves nothing.
+#[tokio::test]
+async fn clean_up_refuses_a_review_once_another_project_references_a_copy() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let trash = bin(&world);
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
+    let held = review
+        .entries
+        .iter()
+        .find(|entry| match &entry.retained_original {
+            RetainedOriginal::OnRecord { path, .. } => {
+                world.light(HA[0]).ends_with(path.to_path_buf().unwrap())
+            }
+            RetainedOriginal::PlacedFrom { .. } | RetainedOriginal::Missing => false,
+        })
+        .unwrap_or_else(|| panic!("{review:#?}"));
+    assert!(held.preselected && held.other_projects.is_empty(), "{held:#?}");
+
+    let ha = world.session_of(&world.captures, HA[0]).await.id;
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let other = catalog
+        .create_project(&ProjectInput {
+            name: "Sadr region".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let expected = catalog.project_desired(other.id).await.unwrap().revision;
+    let adds = [SessionToAdd {
+        session_id: ha,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
+    }];
+    world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
+
+    let request = CleanUpRequest {
+        project_id: world.project,
+        desired_revision: review.desired_revision,
+        generation: review.generation,
+        digest: review.digest.clone(),
+        selected: vec![held.path.clone()],
+    };
+    let refused = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(trash.moved(), Vec::<std::path::PathBuf>::new(), "nothing moved");
+    assert!(world.folder().join(held.path.to_path_buf().unwrap()).exists());
+}
+
+/// Consent given for one Project never executes against another: two
+/// Projects whose empty reviews share revision and generation still differ
+/// in digest, so executing A's review for B conflicts and leaves B as it was.
+#[tokio::test]
+async fn clean_up_consent_for_one_project_conflicts_for_another() {
+    let world = world(ViewMode::Copies).await;
+    let trash = bin(&world);
+    let catalog = world.catalog();
+    let target_id = catalog.project(world.project).await.unwrap().subjects[0].target_id;
+    let mut ids = Vec::new();
+    for name in ["Twin A", "Twin B"] {
+        let input = ProjectInput {
+            name: name.into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id, name: None }],
+            rig_ids: vec![world.rig],
+            goals: Vec::new(),
+        };
+        ids.push(catalog.create_project(&input).await.unwrap().id);
+    }
+    let (a, b) = (ids[0], ids[1]);
+    let review_a = world.library.clean_up_review(a, trash.dyn_trash()).await.unwrap();
+    let review_b = world.library.clean_up_review(b, trash.dyn_trash()).await.unwrap();
+    assert!(review_a.entries.is_empty() && review_b.entries.is_empty());
+    assert_eq!(review_a.desired_revision, review_b.desired_revision);
+    assert_eq!(review_a.generation, review_b.generation);
+    let before = catalog.project_desired(b).await.unwrap().revision;
+
+    let request = CleanUpRequest {
+        project_id: b,
+        desired_revision: review_a.desired_revision,
+        generation: review_a.generation,
+        digest: review_a.digest.clone(),
+        selected: Vec::new(),
+    };
+    let refused = world.library.clean_up(&request, trash.dyn_trash()).await.unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(catalog.project_desired(b).await.unwrap().revision, before);
+    let again = world.library.clean_up_review(b, trash.dyn_trash()).await.unwrap();
+    assert_eq!(again.digest, review_b.digest, "B's review is unchanged");
+}
+
+/// STO-FR-04/05: a copy Clean up could never prove, here one with no
+/// identity recorded when it was written, is blocked at review, named,
+/// unticked and never counted as movable.
+#[tokio::test]
+async fn clean_up_review_blocks_a_copy_it_can_never_prove() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let project = world.project.to_string();
+    // A built View's entries are fixed; lift that guard to record the copy
+    // as one written without an identity.
+    world.sql("DROP TRIGGER view_manifest_entries_built_update", &[]).await;
+    world
+        .sql(
+            "UPDATE view_manifest_entries SET entry = json_set(entry, '$.written', json('null')) \
+             WHERE project_id = ?1 AND seq = \
+             (SELECT MIN(seq) FROM view_manifest_entries WHERE project_id = ?1)",
+            &[&project],
+        )
+        .await;
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
+    let unproven: Vec<_> = review
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.action, CleanUpAction::Blocked { .. }))
+        .collect();
+    assert_eq!(unproven.len(), 1, "{review:#?}");
+    let CleanUpAction::Blocked { reason } = &unproven[0].action else { unreachable!() };
+    assert_eq!(reason.code, ReasonCode::KeptCopyUnproven, "{reason:#?}");
+    assert!(!unproven[0].preselected, "an unprovable copy is never ticked");
+    let view = &review.locations[0];
+    assert_eq!((view.movable, view.blocked), (review.entries.len() - 1, 1), "{view:#?}");
 }
 
 /// PRJ-FR-15, D-W43: the Trash step moves a row only when it is ticked.
@@ -612,11 +954,16 @@ async fn trash_moves_a_row_only_when_it_is_ticked() {
     world.mark(&ha, Quality::Unusable).await;
     world.apply().await;
     let trash = bin(&world);
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: Vec::new(),
     };
     world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
@@ -745,7 +1092,11 @@ async fn adopted_master() -> (World, std::path::PathBuf, ProcessingMasterOffer) 
 #[cfg(unix)]
 async fn adopted_master_at_trash() -> (World, std::path::PathBuf) {
     let (world, source, _) = Box::pin(adopted_master()).await;
-    let cleanup = world.library.clean_up_review(world.project).await.unwrap();
+    let cleanup = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     world
         .library
         .clean_up(
@@ -753,6 +1104,7 @@ async fn adopted_master_at_trash() -> (World, std::path::PathBuf) {
                 project_id: world.project,
                 desired_revision: cleanup.desired_revision,
                 generation: cleanup.generation,
+                digest: cleanup.digest.clone(),
                 selected: Vec::new(),
             },
             bin(&world).dyn_trash(),
@@ -1722,6 +2074,96 @@ async fn activity_row(world: &World, id: Uuid) -> ActivityOperation {
     rows.into_iter().find(|row| row.id == id).expect("the operation is listed")
 }
 
+/// The Activity rows that record a kept-View repoint.
+async fn repoint_rows(world: &World) -> Vec<ActivityOperation> {
+    let rows = world.catalog().activity_operations(None, 0, 100).await.unwrap();
+    rows.into_iter().filter(|row| row.kind == ActivityKind::ViewRepoint).collect()
+}
+
+/// Each reviewed link, named by its path in `world`'s View, sorted.
+fn view_names(world: &World, links: &[KeptViewLink]) -> Vec<String> {
+    let view = world.view();
+    let mut names: Vec<String> = links
+        .iter()
+        .map(|link| {
+            let path = link.link.to_path_buf().unwrap();
+            path.strip_prefix(&view).unwrap().display().to_string()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The one repoint row records `world`'s Project and names each of `links`,
+/// each now reading a copy at `archive`.
+async fn assert_repoint_recorded(world: &World, archive: &Location, links: &[KeptViewLink]) {
+    let rows = repoint_rows(world).await;
+    let [row] = rows.as_slice() else { panic!("one repoint row: {rows:#?}") };
+    assert_eq!(row.status, OperationStatus::Succeeded, "{row:#?}");
+    assert!(row.settled_at.is_some(), "{row:#?}");
+    let subject = row.subject.as_ref().expect("the row names the Project");
+    assert_eq!((subject.kind.as_str(), subject.id), ("project", Some(world.project)));
+    let name = world.catalog().project(world.project).await.unwrap().name;
+    assert_eq!(subject.label, name);
+    let mut named: Vec<String> = row.item_outcomes.iter().map(|item| item.item.clone()).collect();
+    named.sort();
+    assert_eq!(named, view_names(world, links), "each repointed link is named");
+    for item in &row.item_outcomes {
+        assert_eq!(item.outcome, ActivityItemOutcomeKind::Succeeded, "{item:#?}");
+        assert_eq!(item.location_id, archive.id, "{item:#?}");
+    }
+}
+
+/// STO-FR-06, STO-AC-27: Wrap up's Close with archive repoints the kept
+/// View, and Activity records the repoint for the Project, naming each link.
+#[tokio::test]
+async fn close_with_archive_records_each_kept_view_repoint_in_activity() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    assert_eq!(review.links.len(), 4, "{review:#?}");
+    let request = close_all(&world, &archive, &review).await;
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert_eq!(report.lifecycle, ProjectLifecycle::Archived, "{report:#?}");
+    assert_repoint_recorded(&world, &archive, &review.links).await;
+}
+
+/// STO-FR-06/13, STO-AC-29: Sessions > Archive of a session only a Closed
+/// Project holds repoints that Project's kept View, and Activity records the
+/// repoint for it, naming each link.
+#[tokio::test]
+async fn sessions_archive_records_each_kept_view_repoint_in_activity() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let close = CloseRequest {
+        project_id: world.project,
+        desired_revision: revision(&world).await,
+        archive: None,
+    };
+    world.library.close_project(&close, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert!(repoint_rows(&world).await.is_empty(), "Close without archive repoints nothing");
+    let oiii = world.session_of(&world.captures, OIII[0]).await.id;
+    let review = world.library.sessions_archive_review(&[oiii], archive.id).await.unwrap();
+    assert!(!review.links.is_empty(), "{review:#?}");
+    let selection = ArchiveSelection {
+        destination: archive.id,
+        sessions: vec![oiii],
+        digest: review.digest.clone(),
+        originals: ArchiveOriginals::Trash,
+    };
+    let progress =
+        world.library.sessions_archive(&selection, trash.dyn_trash(), &Unattended).await.unwrap();
+    assert!(progress.settled, "{progress:#?}");
+    assert_repoint_recorded(&world, &archive, &review.links).await;
+}
+
 /// D-W174: a request without `originals` trashes them, as before.
 #[test]
 fn an_archive_selection_without_originals_trashes_them() {
@@ -2455,12 +2897,17 @@ async fn clean_up_waits_until_a_pending_open_has_started_its_process() {
         .await;
     world.apply().await;
     let trash = bin(&world);
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let chosen = review.entries[0].path.clone();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: vec![chosen.clone()],
     };
 
@@ -2603,11 +3050,16 @@ async fn close_freezes_records_a_retired_view_named_so_their_delete_is_refused()
 
     // Clean up removes the whole View, which retires its manifest.
     let trash = bin(&world);
-    let review = world.library.clean_up_review(world.project).await.unwrap();
+    let review = world
+        .library
+        .clean_up_review(world.project, cleanup_support::review_trash())
+        .await
+        .unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
         generation: review.generation,
+        digest: review.digest.clone(),
         selected: review.entries.iter().map(|entry| entry.path.clone()).collect(),
     };
     assert!(world.library.clean_up(&request, trash.dyn_trash()).await.unwrap().view_removed);

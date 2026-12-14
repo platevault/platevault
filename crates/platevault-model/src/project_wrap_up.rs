@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ClosedSnapshot, EntryPlacement, ItemReason, LifecycleTransition, Location, NativePath,
-    PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision, VolumeIdentity,
-    WrapUpRecord, WrapUpStep, Writability,
+    ClosedSnapshot, EntryPlacement, FileIdentity, ItemReason, LifecycleTransition, Location,
+    NativePath, PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision, TrashSupport,
+    VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
 };
 
 /// Why Wrap up doesn't open, or one of its steps can't run now.
@@ -114,6 +114,52 @@ pub enum RetainedOriginal {
     Missing,
 }
 
+/// What reviewed Clean up does with one row, decided before anything moves
+/// (STO-FR-04/05). Execution still checks each row again.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum CleanUpAction {
+    /// A link `PlateVault` placed: deleted after its no-follow check, never
+    /// sent to the Trash.
+    Delete,
+    /// Moved to the OS Trash.
+    Trash,
+    /// Its location has no safe OS Trash, so it stays; Keep files or Reveal
+    /// location instead (STO-FR-05). There is no permanent-delete fallback.
+    Blocked { reason: ItemReason },
+}
+
+/// What review recorded for a row and execution re-verifies before it
+/// moves (STO-FR-04, D19).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CleanUpEvidence {
+    /// The no-follow identity on record; `None` when none was recorded.
+    pub identity: Option<FileIdentity>,
+    /// The SHA-256 a file must still hold: a copy's placed (or patched)
+    /// bytes. `None` for a link, or when no digest is on record.
+    pub sha256: Option<String>,
+    /// A link's recorded target path, read without following it.
+    pub link_target: Option<NativePath>,
+}
+
+/// Trash support for one folder Clean up offers rows from (`View/` or
+/// `View (previous)/`), with how many of its rows can go and how many stay.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CleanUpLocation {
+    /// Relative to the Project folder.
+    pub folder: NativePath,
+    pub support: TrashSupport,
+    /// Rows Clean up can delete or move to the OS Trash.
+    pub movable: usize,
+    /// Rows refused because the OS Trash can't take them.
+    pub blocked: usize,
+}
+
 /// One Clean up row (STO-FR-01/02).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,8 +173,10 @@ pub struct CleanUpEntry {
     /// Other open Projects that reference the entry's original, by name.
     pub other_projects: Vec<CleanUpReference>,
     pub retained_original: RetainedOriginal,
-    /// Copies are ticked, unless another Project references them; Symlinks
-    /// and leftovers are not.
+    pub evidence: CleanUpEvidence,
+    pub action: CleanUpAction,
+    /// Copies are ticked, unless another Project references them or the OS
+    /// Trash can't take them; Symlinks and leftovers are not.
     pub preselected: bool,
 }
 
@@ -142,6 +190,11 @@ pub struct CleanUpReview {
     pub desired_revision: Revision,
     /// The installed View's generation, if there is one.
     pub generation: Option<Revision>,
+    /// SHA-256 of this review; Clean up refuses a request that no longer
+    /// matches it.
+    pub digest: String,
+    /// One per folder that has rows, in row order.
+    pub locations: Vec<CleanUpLocation>,
     pub entries: Vec<CleanUpEntry>,
 }
 
@@ -153,6 +206,8 @@ pub struct CleanUpRequest {
     pub project_id: Uuid,
     pub desired_revision: Revision,
     pub generation: Option<Revision>,
+    /// The reviewed [`CleanUpReview::digest`].
+    pub digest: String,
     pub selected: Vec<NativePath>,
 }
 

@@ -48,6 +48,7 @@ pub mod issues;
 pub mod library;
 pub mod library_cleanup;
 pub mod library_dialogs;
+pub mod library_update;
 pub mod lifecycle;
 pub mod log;
 pub mod lookup_provider;

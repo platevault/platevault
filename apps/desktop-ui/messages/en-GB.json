@@ -4467,6 +4467,8 @@
   "review_note_samples_of": "{count} of {total}, region shown",
   "review_mark_rest_changed": "Only {marked} of {count} frames were still unreviewed, so only those were marked Usable.",
   "review_mark_rest_usable": "Mark rest usable",
+  "review_finishing": "Finishing the review",
+  "review_mark_saving": "Saving",
   "review_mark_rest_none": "No frame is unreviewed",
   "review_mark_rest_title": [
     {
@@ -7422,7 +7424,6 @@
   "home_wait_calibration": "Calibration needed",
   "home_wait_apply": "Apply not finished",
   "home_wait_view": "Old View to check",
-  "home_deadlines_processes": "Goal deadlines and calibration processes",
   "home_job_scan": "Scan",
   "home_job_measurement": "Measurement run",
   "home_job_project": "{name} operation",
@@ -7842,6 +7843,8 @@
   "project_blocker_rig_mismatch": "Another rig",
   "project_in_project": "In project",
   "project_captured": "Captured",
+  "project_goals_read_failed": "The goal progress couldn't be read",
+  "project_warning_exposure_mismatch": "Exposure mismatch for {subject} on {rig}, channel {channel}: lights {lights}, darks {darks}",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [
@@ -8156,6 +8159,7 @@
   "equipment_show": "Show",
   "targets_planned_empty": "Nothing planned",
   "targets_planned_windows": "Planned windows",
+  "targets_planned_none_in_project": "No {name} subject has a planned window this week",
   "targets_export_plan_title": "Export the plan's calendar",
   "targets_plan_notifications_title": "Notify me of every planned Target's windows",
   "targets_plan_notifications_targets": "Targets",

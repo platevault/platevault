@@ -4791,6 +4791,8 @@
   "review_note_samples_of": "{count} de {total}, região exibida",
   "review_mark_rest_changed": "Só {marked} de {count} quadros ainda estavam sem revisão, então só esses foram marcados como Utilizáveis.",
   "review_mark_rest_usable": "Marcar o resto como utilizável",
+  "review_finishing": "Concluindo a revisão",
+  "review_mark_saving": "Salvando",
   "review_mark_rest_none": "Nenhum frame não revisado",
   "review_mark_rest_title": [
     {
@@ -7932,7 +7934,6 @@
   "home_wait_calibration": "Calibração necessária",
   "home_wait_apply": "Apply não concluído",
   "home_wait_view": "View antiga a conferir",
-  "home_deadlines_processes": "Prazos de metas e processos de calibração",
   "home_job_scan": "Escaneamento",
   "home_job_measurement": "Execução de medição",
   "home_job_project": "Operação de {name}",
@@ -8380,6 +8381,8 @@
   "project_blocker_rig_mismatch": "Outro equipamento",
   "project_in_project": "No projeto",
   "project_captured": "Capturado",
+  "project_goals_read_failed": "Não foi possível ler o progresso das metas",
+  "project_warning_exposure_mismatch": "Exposição incompatível para {subject} em {rig}, canal {channel}: lights {lights}, darks {darks}",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [
@@ -8712,6 +8715,7 @@
   "equipment_show": "Mostrar",
   "targets_planned_empty": "Nada planejado",
   "targets_planned_windows": "Janelas planejadas",
+  "targets_planned_none_in_project": "Nenhum objeto de {name} tem uma janela planejada nesta semana",
   "targets_export_plan_title": "Exportar o calendário do plano",
   "targets_plan_notifications_title": "Avisar sobre as janelas de todos os Alvos planejados",
   "targets_plan_notifications_targets": "Alvos",
