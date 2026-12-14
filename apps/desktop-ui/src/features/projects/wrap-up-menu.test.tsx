@@ -123,6 +123,8 @@ const cleanUpReview: CleanUpReview = {
   projectId: P,
   desiredRevision: 4,
   generation: 1,
+  digest: "c",
+  locations: [],
   entries: [
     {
       path: path("/p/Cygnus HOO/View/a.fit"),
@@ -131,6 +133,8 @@ const cleanUpReview: CleanUpReview = {
       preselected: true,
       otherProjects: [],
       retainedOriginal: { evidence: "on_record", root: path("/A"), path: path("/A/a.fit"), sizeBytes: 10, sha256: "ab".repeat(32) },
+      evidence: { identity: null, sha256: null, linkTarget: null },
+      action: { action: "trash" },
     },
   ],
 }
@@ -225,7 +229,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByText(m.wrapup_entries_to_clean({ count: "1" }))).toBeInTheDocument()
     await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
-    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ projectId: P, desiredRevision: 4, generation: 1, selected: [cleanUpReview.entries[0]!.path] })
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", selected: [cleanUpReview.entries[0]!.path] })
   })
 
   it("opens at Move to Trash with only what goes, and moves the ticked groups", async () => {
