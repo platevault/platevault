@@ -305,6 +305,105 @@ async fn a_project_folder_replaced_after_the_check_gets_no_write() {
     }
 }
 
+/// Puts a folder of its own at `View (building)/` once `phase` is recorded,
+/// the verified build moved away.
+struct ReplaceBuildingAt {
+    phase: ApplyPhase,
+    building: PathBuf,
+    away: PathBuf,
+}
+
+impl ApplyControl for ReplaceBuildingAt {
+    fn interrupted(&self, phase: ApplyPhase) -> bool {
+        if phase == self.phase {
+            fs::rename(&self.building, &self.away).unwrap();
+            fs::create_dir(&self.building).unwrap();
+            fs::write(self.building.join("theirs.txt"), b"theirs").unwrap();
+        }
+        false
+    }
+}
+
+/// PREP-FR-06 (review r3 finding 2): only the build Apply checked is
+/// installed. A folder put at `View (building)/` after the check, with the
+/// old View aside, is never renamed to `View/`: Apply stops before the
+/// manifest is committed, the old View goes back and the folder stays
+/// where it was put.
+#[tokio::test]
+async fn a_build_replaced_before_install_is_never_installed() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    world.bump().await;
+    let view = World::tree(&world.view());
+    let preview = world.preview().await;
+    let control = ReplaceBuildingAt {
+        phase: ApplyPhase::OldMoved,
+        building: world.building(),
+        away: world.temp.path().join("verified build"),
+    };
+    let report = world.library.apply(&World::request(&preview), &control).await.unwrap();
+    assert_eq!(
+        fs::read(world.building().join("theirs.txt")).unwrap(),
+        b"theirs",
+        "the folder put there stays"
+    );
+    assert_eq!(World::tree(&world.view()), view, "the old View is back");
+    assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{report:#?}");
+    assert!(matches!(report.stop, Some(ApplyStop::BuildUnverified { count: 1 })), "{report:#?}");
+    assert!(control.away.is_dir(), "the verified build, moved away, is not chased");
+}
+
+/// At `phase`, in the Project folder, puts a folder of its own at
+/// `View (previous)/` in place of the old View; then moves the Project
+/// folder away and puts an empty one at its path, so Apply stops and puts
+/// the old View back.
+struct ReplacePreviousAt {
+    phase: ApplyPhase,
+    folder: PathBuf,
+    old_view: PathBuf,
+    away: PathBuf,
+}
+
+impl ApplyControl for ReplacePreviousAt {
+    fn interrupted(&self, phase: ApplyPhase) -> bool {
+        if phase == self.phase {
+            let previous = self.folder.join("View (previous)");
+            fs::rename(&previous, &self.old_view).unwrap();
+            fs::create_dir(&previous).unwrap();
+            fs::write(previous.join("theirs.txt"), b"theirs").unwrap();
+            fs::rename(&self.folder, &self.away).unwrap();
+            fs::create_dir(&self.folder).unwrap();
+        }
+        false
+    }
+}
+
+/// PREP-FR-06 (review r3 finding 2): a rollback puts back only the old View
+/// this Apply moved aside. A folder put at `View (previous)/` in its place
+/// is never renamed to `View/`; it is kept, and the error names both.
+#[tokio::test]
+async fn a_rollback_restores_only_the_recorded_old_view() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    world.bump().await;
+    let preview = world.preview().await;
+    let control = ReplacePreviousAt {
+        phase: ApplyPhase::OldMoved,
+        folder: world.folder(),
+        old_view: world.temp.path().join("old View"),
+        away: world.temp.path().join("Project moved away"),
+    };
+    let ended = world.library.apply(&World::request(&preview), &control).await;
+    assert!(!control.away.join("View").exists(), "the folder put there is not installed");
+    assert_eq!(
+        fs::read(control.away.join("View (previous)/theirs.txt")).unwrap(),
+        b"theirs",
+        "it stays where it was put"
+    );
+    let error = format!("{:?}", ended.unwrap_err());
+    assert!(error.contains("View (previous)") && error.contains("kept"), "{error}");
+}
+
 /// PREP-FR-06: the sheet's "new" binds the Apply: a folder that appears at
 /// the path after the sheet is never adopted.
 #[tokio::test]

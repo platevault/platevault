@@ -502,6 +502,8 @@ struct Walked {
     /// Every file and link, sorted.
     files: Vec<PathBuf>,
     unreadable: Unreadable,
+    /// How many folders are under a removal's hidden name.
+    asides: usize,
 }
 
 /// An entry a walk couldn't read. The OS error goes to the log only.
@@ -593,6 +595,9 @@ fn walk_below(folder: &Folder, walked: &mut Walked) {
     for entry in &listed {
         let path = folder.path().join(&entry.name);
         if entry.folder {
+            if entry.name.to_str().is_some_and(|name| name.starts_with(ASIDE_PREFIX)) {
+                walked.asides += 1;
+            }
             match folder.child(&entry.name) {
                 Ok(child) => walk_below(&child, walked),
                 // Gone since the folder was listed: nothing to account for.
@@ -746,6 +751,26 @@ impl Pin {
         &self.anchor
     }
 
+    /// The identity of the held folder, read from its handle, never by a
+    /// lookup of `named`, the path the Project's records name it by: so the
+    /// identity a journal records is the folder pinned (review r3
+    /// finding 1).
+    ///
+    /// # Errors
+    /// As [`crate::inventory::observe_folder_identity`].
+    pub fn identity(&self, named: &Path) -> Result<FileIdentity, crate::LibraryError> {
+        #[cfg(unix)]
+        {
+            crate::inventory::observe_held_folder_identity(named, self.folder.handle())
+        }
+        #[cfg(not(unix))]
+        {
+            // Held without `FILE_SHARE_DELETE`: `named` can't be renamed or
+            // replaced while the pin holds it.
+            crate::inventory::observe_folder_identity(named)
+        }
+    }
+
     /// Whether the Project path `root` still names the held folder. Only
     /// tells Apply whether to go on; no write depends on it.
     #[must_use]
@@ -770,45 +795,78 @@ impl Pin {
 
 /// What clearing an empty folder through the pin left.
 #[derive(Debug, Default)]
+#[must_use = "an entry kept under a hidden name must be reported"]
 pub struct Cleared {
     /// The folder is gone from its name.
     pub gone: bool,
-    /// Folders found in place of one emptied, which couldn't go back under
-    /// their name, each relative to the Project folder under the name it
-    /// has now; nothing of them was removed.
-    pub obstructed: Vec<PathBuf>,
+    /// Entries found in place of one emptied, which couldn't go back under
+    /// their name; nothing of them was removed.
+    pub obstructed: Vec<Obstruction>,
 }
 
-/// Remove the folder `name` in the pinned Project folder, and every folder
-/// below it that holds nothing, deepest first (PREP-FR-06, PREP-AC-02).
-/// Each removal goes through an open handle of its parent and removes only
-/// the folder that handle found empty, by its identity ([`held`]), so a
-/// folder put in place of one, at any depth, is never removed. Where no
-/// handle binds the removals (Windows, review r1 finding 3), nothing is
-/// removed: an empty folder left in place is safe, and a swap that then
-/// finds `View (previous)/` there stops with `ApplyStop::PreviousAppeared`
-/// rather than clear a folder it can't tell apart.
-pub fn remove_empty_folders_in(pin: &Pin, name: &str) -> Cleared {
-    remove_empty_folders_in_with(pin, name, |_| {})
+/// The hidden name a removal through the pin moves an entry to before it
+/// removes it ([`held`]), followed by the process ID and a number.
+pub const ASIDE_PREFIX: &str = ".pv-clearing-";
+
+/// An entry found in place of one Apply was removing, which couldn't go
+/// back under its name because another entry took it meanwhile: kept under
+/// a hidden name, nothing of it removed, for Apply to report and to stop
+/// reusing the folder (review r3 finding 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "an entry kept under a hidden name must be reported"]
+pub struct Obstruction {
+    /// Where it was, relative to the Project folder.
+    pub original: PathBuf,
+    /// Where it is kept, relative to the Project folder.
+    pub kept_as: PathBuf,
+}
+
+impl Obstruction {
+    /// The failures Apply records for it, at its paths in `project`: the
+    /// name it couldn't go back to, taken by another entry, and the hidden
+    /// name it is kept under. A report carries only each failure's code and
+    /// path (CT3); the full account goes to the log ([`reported`]).
+    pub fn failures(&self, project: &Path) -> [(PathBuf, ItemReason); 2] {
+        let detail = format!(
+            "{} was found in place of an entry PlateVault removed and couldn't go back under \
+             its name, which another entry took; it is kept as {}",
+            self.original.display(),
+            self.kept_as.display()
+        );
+        [
+            (project.join(&self.original), reason(ReasonCode::DestinationOccupied, &detail)),
+            (project.join(&self.kept_as), reason(ReasonCode::DestinationChanged, detail)),
+        ]
+    }
 }
 
 /// Where [`remove_empty_folders_in_with`] calls its hook, so a test can
 /// change the tree at each step of one removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Removal {
-    /// The name was checked to be the folder found emptied.
+    /// The name was checked to be the entry to remove.
     Checked,
-    /// The folder at the name was moved to this cleanup's own name.
+    /// The entry at the name was moved to this cleanup's own name.
     Moved,
 }
 
-/// [`remove_empty_folders_in`], calling `hook` at each step of each
-/// removal, where a test changes the tree.
+/// Remove the folder `name` in the pinned Project folder, and every folder
+/// below it that holds nothing, deepest first (PREP-FR-06, PREP-AC-02).
+/// Each removal goes through an open handle of its parent and removes only
+/// the folder that handle found empty, by its identity ([`held`]), so a
+/// folder put in place of one, at any depth, is never removed; one that
+/// can't go back under its name is returned. `hook` is called at each step
+/// of each removal with the entry's path relative to the Project folder,
+/// where a test changes the tree. Where no handle binds the removals
+/// (Windows, review r1 finding 3), nothing is removed: an empty folder left
+/// in place is safe, and a swap that then finds `View (previous)/` there
+/// stops with `ApplyStop::PreviousAppeared` rather than clear a folder it
+/// can't tell apart.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn remove_empty_folders_in_with(
     pin: &Pin,
     name: &str,
-    mut hook: impl FnMut(Removal),
+    mut hook: impl FnMut(Removal, &Path),
 ) -> Cleared {
     let handle = pin.folder.handle();
     let Ok(held) = rustix::fs::fstat(handle) else { return Cleared::default() };
@@ -820,26 +878,32 @@ pub fn remove_empty_folders_in_with(
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn remove_empty_folders_in_with(pin: &Pin, name: &str, _hook: impl FnMut(Removal)) -> Cleared {
+pub fn remove_empty_folders_in_with(
+    pin: &Pin,
+    name: &str,
+    _hook: impl FnMut(Removal, &Path),
+) -> Cleared {
     Cleared { gone: fs::symlink_metadata(pin.path().join(name)).is_err(), obstructed: Vec::new() }
 }
 
-/// Empty folders removed through open folder handles.
+/// Entries removed through open folder handles, each only while its name
+/// still holds the entry that was checked.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod held {
     use std::ffi::{OsStr, OsString};
+    use std::io::Read as _;
     use std::os::unix::ffi::OsStrExt as _;
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path};
 
     use rustix::fd::{AsFd, OwnedFd};
     use rustix::fs::{
-        fstat, lstat, renameat_with, statat, unlinkat, AtFlags, Dir, Mode, OFlags, RenameFlags,
-        Stat,
+        fstat, lstat, readlinkat, renameat_with, statat, unlinkat, AtFlags, Dir, FileType, Mode,
+        OFlags, RenameFlags, Stat,
     };
 
-    use super::Removal;
+    use super::{Obstruction, Removal, ASIDE_PREFIX};
     use crate::inventory::observe_folder_identity;
-    use crate::FileIdentity;
+    use crate::{file_ids_match, FileIdentity, ManifestEntry};
 
     /// Open the folder `path` in `at`, never following a link.
     pub(super) fn open<Fd: AsFd, P: rustix::path::Arg>(
@@ -890,8 +954,8 @@ mod held {
         outer: &Stat,
         at: &Path,
         name: &OsStr,
-        hook: &mut impl FnMut(Removal),
-        obstructed: &mut Vec<PathBuf>,
+        hook: &mut impl FnMut(Removal, &Path),
+        obstructed: &mut Vec<Obstruction>,
     ) -> bool {
         let Ok(folder) = open(&parent, name) else { return false };
         let Ok(held) = fstat(&folder) else { return false };
@@ -905,73 +969,191 @@ mod held {
             emptied &= clear(&folder, &held, &below, &inner, hook, obstructed);
         }
         drop(folder);
-        emptied && remove_if_held(&parent, at, name, &held, hook, obstructed)
+        emptied
+            && match remove_if_held(&parent, at, name, &held, hook) {
+                Outcome::Removed => true,
+                Outcome::Kept => false,
+                Outcome::Obstructed(obstruction) => {
+                    obstructed.push(obstruction);
+                    false
+                }
+            }
     }
 
     /// This cleanup's own names, so no two removals share one.
     static ASIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-    /// Remove the entry `name` of `parent` only while it is the folder `held`
-    /// describes (PREP-AC-02, review r1 and r2 finding 2). POSIX has no
-    /// `rmdir` on condition of a folder's identity, so:
+    /// How [`remove_if_held`] ended.
+    #[must_use = "an entry kept under a hidden name must be reported"]
+    pub(super) enum Outcome {
+        /// The held entry is gone.
+        Removed,
+        /// Nothing was removed, and whatever is at the name is there still.
+        Kept,
+        /// An entry found in place of the held one couldn't go back under
+        /// its name; it is kept under a hidden name.
+        Obstructed(Obstruction),
+    }
+
+    /// Remove the entry `name` of `parent` (at `at` from the Project folder)
+    /// only while it is the entry `held` describes: a folder, a file or a
+    /// link (PREP-AC-02, STO-FR-10, review r1 to r3). POSIX has no removal
+    /// on condition of an entry's identity, so:
     ///
-    /// 1. the entry must be the held folder now (`statat`); else it is kept;
+    /// 1. the entry must be the held one now (`statat`); else it is kept;
     /// 2. it is renamed, replacing nothing, to a hidden name only this
-    ///    cleanup makes, in the same folder, through the parent's handle;
-    /// 3. the folder now under that name must be the held one; only then is
-    ///    it removed, and `rmdir` removes it only while it is empty;
+    ///    cleanup makes ([`ASIDE_PREFIX`]), in the same folder, through the
+    ///    parent's handle;
+    /// 3. the entry now under that name must be the held one; only then is
+    ///    it removed, and `rmdir` removes a folder only while it is empty;
     /// 4. anything else goes back under `name`, replacing nothing; when
     ///    `name` was taken meanwhile it stays under the hidden name and is
-    ///    returned in `obstructed`, for Apply to report.
+    ///    returned, for Apply to report.
     ///
-    /// Nothing is ever removed but the held folder. A volume with no
-    /// no-replace rename (macOS exFAT) renames nothing, and the folder stays.
-    /// Residual (`3zacf-write-states.md` R3): a process renaming an empty
-    /// folder onto this cleanup's own hidden name between 3's check and its
-    /// `rmdir`.
-    fn remove_if_held<P: AsFd>(
+    /// Nothing is ever removed but the held entry. A volume with no
+    /// no-replace rename (macOS exFAT) renames nothing, and the entry stays.
+    /// Residual (`design-g881x-3zacf.md` Z2): a process renaming an entry
+    /// onto this cleanup's own hidden name between 3's check and its removal.
+    pub(super) fn remove_if_held<P: AsFd>(
         parent: P,
         at: &Path,
         name: &OsStr,
         held: &Stat,
-        hook: &mut impl FnMut(Removal),
-        obstructed: &mut Vec<PathBuf>,
-    ) -> bool {
+        hook: &mut impl FnMut(Removal, &Path),
+    ) -> Outcome {
         if !statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|now| same(&now, held)) {
-            return false;
+            return Outcome::Kept;
         }
-        hook(Removal::Checked);
+        hook(Removal::Checked, &at.join(name));
         let number = ASIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let aside = format!(".pv-clearing-{}-{number}", std::process::id());
+        let aside = format!("{ASIDE_PREFIX}{}-{number}", std::process::id());
         if renameat_with(&parent, name, &parent, aside.as_str(), RenameFlags::NOREPLACE).is_err() {
-            return false;
+            return Outcome::Kept;
         }
-        hook(Removal::Moved);
+        hook(Removal::Moved, &at.join(name));
         let ours = statat(&parent, aside.as_str(), AtFlags::SYMLINK_NOFOLLOW)
             .is_ok_and(|now| same(&now, held));
-        if ours && unlinkat(&parent, aside.as_str(), AtFlags::REMOVEDIR).is_ok() {
-            return true;
+        let flags = if FileType::from_raw_mode(held.st_mode) == FileType::Directory {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        };
+        if ours && unlinkat(&parent, aside.as_str(), flags).is_ok() {
+            return Outcome::Removed;
         }
-        if let Err(error) =
-            renameat_with(&parent, aside.as_str(), &parent, name, RenameFlags::NOREPLACE)
-        {
-            tracing::warn!(
-                name = %Path::new(name).display(),
-                kept_as = aside,
-                %error,
-                "a folder found in place of an emptied one couldn't go back under its name"
-            );
-            obstructed.push(at.join(aside));
+        match renameat_with(&parent, aside.as_str(), &parent, name, RenameFlags::NOREPLACE) {
+            Ok(()) => Outcome::Kept,
+            Err(error) => {
+                tracing::warn!(
+                    name = %Path::new(name).display(),
+                    kept_as = aside,
+                    %error,
+                    "an entry found in place of one removed couldn't go back under its name"
+                );
+                Outcome::Obstructed(Obstruction {
+                    original: at.join(name),
+                    kept_as: at.join(aside),
+                })
+            }
         }
-        false
+    }
+
+    /// The folder holding `relative` below the folder `root` holds open,
+    /// each folder on the way entered as itself, never through a link; and
+    /// the entry's name.
+    pub(super) fn parent_of(root: impl AsFd, relative: &Path) -> Option<(OwnedFd, &OsStr)> {
+        let name = relative.file_name()?;
+        let mut folder = open(&root, ".").ok()?;
+        for part in relative.parent()?.components() {
+            let Component::Normal(part) = part else { return None };
+            folder = open(&folder, part).ok()?;
+        }
+        Some((folder, name))
+    }
+
+    /// The old copy `name` in `parent`, once it is still the copy `entry`
+    /// placed: opened without following a link, the file written by the
+    /// identity of that open handle, re-read through it to the digest it was
+    /// proven to hold, unchanged while read (review r3 finding 3). Its
+    /// `fstat`: what its removal holds it to.
+    pub(super) fn placed_copy(
+        parent: &OwnedFd,
+        name: &OsStr,
+        entry: &ManifestEntry,
+    ) -> Option<Stat> {
+        use sha2::{Digest as _, Sha256};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).ok()?;
+        let held = fstat(&opened).ok()?;
+        let written = entry.written.as_ref()?;
+        let mut file = std::fs::File::from(opened);
+        let before = file.metadata().ok()?;
+        if !before.is_file() || !is_written(&file, &held, &fstat(parent).ok()?, written) {
+            return None;
+        }
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; 1 << 20];
+        loop {
+            let read = file.read(&mut buffer).ok()?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let after = file.metadata().ok()?;
+        let unchanged =
+            after.len() == before.len() && after.modified().ok() == before.modified().ok();
+        (unchanged && hex::encode(hasher.finalize()) == entry.copy_sha256()).then_some(held)
+    }
+
+    /// Whether the open `file` (`held` its `fstat`) is the entry recorded as
+    /// `written`, on the drive of `parent`: by its inode and, on Linux, the
+    /// kernel file handle read through it, where the drive's IDs are stable.
+    fn is_written(
+        file: &std::fs::File,
+        held: &Stat,
+        parent: &Stat,
+        written: &FileIdentity,
+    ) -> bool {
+        held.st_dev == parent.st_dev
+            && (!written.volume.file_ids_stable
+                || fs_file_handle_linux::of_file(file).is_ok_and(|kernel| {
+                    let opened = FileIdentity::unix_file_id(held.st_ino, kernel.as_deref());
+                    file_ids_match(written.file_id.as_deref(), Some(&opened))
+                }))
+    }
+
+    /// The old link `name` in `parent`, once it is still the link `entry`
+    /// placed, by its inode, and reads `original` (`readlinkat`): its
+    /// `lstat`, what its removal holds it to. A link holds no data, so a
+    /// link at that inode reading the same original is the same to remove.
+    pub(super) fn placed_link(
+        parent: &OwnedFd,
+        name: &OsStr,
+        entry: &ManifestEntry,
+        original: &Path,
+    ) -> Option<Stat> {
+        let link = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        if FileType::from_raw_mode(link.st_mode) != FileType::Symlink {
+            return None;
+        }
+        let written = entry.written.as_ref()?;
+        let inode = written.file_id.as_deref().and_then(FileIdentity::unix_inode);
+        let ours = link.st_dev == fstat(parent).ok()?.st_dev
+            && (!written.volume.file_ids_stable || inode == Some(link.st_ino));
+        let target = readlinkat(parent, name, Vec::new()).ok()?;
+        let target = Path::new(OsStr::from_bytes(target.as_bytes()));
+        (ours && fs_pathsafe::link_reads(target, original)).then_some(link)
     }
 }
 
 /// Whether `folder` is absent or a real folder holding no file or link at
-/// any depth, with nothing below it unreadable.
+/// any depth, with nothing below it unreadable and no folder kept under a
+/// removal's hidden name ([`ASIDE_PREFIX`]): one that couldn't go back under
+/// its name is somebody's, so it is something held (review r3 finding 4).
 pub fn holds_nothing(folder: &Path) -> bool {
     let walked = walk(folder);
-    walked.files.is_empty() && walked.unreadable.is_empty()
+    walked.files.is_empty() && walked.unreadable.is_empty() && walked.asides == 0
 }
 
 /// Every file `folder` holds, relative to it, never following a link; or,
@@ -1181,11 +1363,11 @@ pub fn kept_files(project: &Path) -> Result<Vec<PathBuf>, Unreadable> {
 
 /// Remove an emptied `<project>/View (previous)/` through the pinned
 /// Project folder ([`remove_empty_folders_in`]), never by its path (review
-/// r1 finding 1); what that left.
-pub fn clear_previous(pin: &Pin) -> Cleared {
+/// r1 finding 1); what that left. `hook` is [`remove_empty_folders_in_with`]'s.
+pub fn clear_previous(pin: &Pin, hook: impl FnMut(Removal, &Path)) -> Cleared {
     let previous = pin.path().join(VIEW_PREVIOUS_FOLDER);
     if holds_nothing(&previous) {
-        return remove_empty_folders_in(pin, VIEW_PREVIOUS_FOLDER);
+        return remove_empty_folders_in_with(pin, VIEW_PREVIOUS_FOLDER, hook);
     }
     Cleared { gone: fs::symlink_metadata(&previous).is_err(), obstructed: Vec::new() }
 }
@@ -1497,6 +1679,76 @@ pub fn restore_leftover(
 /// A rename that never replaces; tests stand in a tool holding a file.
 pub type Rename = fn(&Path, &Path) -> io::Result<()>;
 
+/// Whether `path` is, read now without following a link, the folder
+/// `identity` recorded.
+pub fn is_folder(path: &Path, identity: &FileIdentity) -> bool {
+    crate::inventory::observe_folder_identity(path)
+        .is_ok_and(|observed| same_identity(&observed, identity))
+}
+
+/// The identity of the folder at `path`, read from the handle that opened
+/// it as itself (review r3 finding 1; [`Pin::identity`]).
+///
+/// # Errors
+/// As [`crate::inventory::observe_folder_identity`].
+pub fn opened_folder_identity(path: &Path) -> Result<FileIdentity, crate::LibraryError> {
+    #[cfg(unix)]
+    {
+        let folder = Folder::open(path).map_err(|_| {
+            crate::LibraryError::InvalidInput(format!("{} is not a folder", path.display()))
+        })?;
+        crate::inventory::observe_held_folder_identity(path, folder.handle())
+    }
+    #[cfg(not(unix))]
+    {
+        crate::inventory::observe_folder_identity(path)
+    }
+}
+
+/// How a View folder rename bound to the identity of what it moves ended
+/// ([`rename_held`]).
+#[derive(Debug)]
+#[must_use = "a rename that moved the wrong folder must stop Apply"]
+pub enum HeldRename {
+    /// The folder expected is at its new name.
+    Renamed,
+    /// `from` is not the folder expected: nothing was renamed.
+    NotHeld,
+    /// The OS refused the rename: nothing was renamed.
+    Refused(io::Error),
+    /// What moved was not the folder expected; it is back under `from`.
+    PutBack,
+    /// What moved was not the folder expected, and it couldn't go back
+    /// because `from` was taken meanwhile: it is kept at `to`.
+    Stranded(io::Error),
+}
+
+/// Rename the folder `from` to `to`, replacing nothing, only while it is
+/// the folder `expected` (PREP-FR-06, review r3 finding 2): it must be
+/// before the rename, and the folder at `to` must be it after; else it goes
+/// back under `from`, replacing nothing. Every path is below the pin.
+pub fn rename_held(rename: Rename, from: &Path, to: &Path, expected: &FileIdentity) -> HeldRename {
+    if !is_folder(from, expected) {
+        return HeldRename::NotHeld;
+    }
+    if let Err(error) = rename(from, to) {
+        return HeldRename::Refused(error);
+    }
+    confirm_held(rename, from, to, expected)
+}
+
+/// After `from` was renamed to `to`: [`rename_held`]'s check that the
+/// folder at `to` is `expected`, and its move back when it isn't.
+pub fn confirm_held(rename: Rename, from: &Path, to: &Path, expected: &FileIdentity) -> HeldRename {
+    if is_folder(to, expected) {
+        return HeldRename::Renamed;
+    }
+    match rename(to, from) {
+        Ok(()) => HeldRename::PutBack,
+        Err(error) => HeldRename::Stranded(error),
+    }
+}
+
 /// Whether a rename failed only because a tool holds a file open in the
 /// folder: on Windows a sharing, lock or access violation; elsewhere a busy
 /// resource.
@@ -1513,6 +1765,12 @@ pub enum Aside {
     Canceled,
     /// The OS refused the move; the log has its error.
     Failed,
+    /// `View/` was not the old View Apply recorded, before the move or
+    /// after it ([`rename_held`]): nothing is aside.
+    Replaced,
+    /// What moved was not the old View, and it couldn't go back under
+    /// `View/`: it is kept at `View (previous)/`.
+    Stranded,
 }
 
 /// One attempt to move the old View aside.
@@ -1572,6 +1830,9 @@ fn aside_failed(from: &Path, error: &dyn std::fmt::Display) -> Aside {
 pub struct Retired {
     pub leftovers: Vec<PreviousItem>,
     pub gone: bool,
+    /// Entries found in place of removed ones that couldn't go back under
+    /// their name, kept under a hidden name, for the report.
+    pub obstructed: Vec<Obstruction>,
 }
 
 /// Retire the replaced View in `<Project>/View (previous)/` (STO-FR-10):
@@ -1580,31 +1841,29 @@ pub struct Retired {
 /// old link that is still the recorded one pointing at its original. A copy
 /// that changed, one whose original can't be verified, a link that fails
 /// the check and every file `PlateVault` didn't place stay, named.
-/// Emptied folders are removed, never anything recursively.
+/// Emptied folders are removed, never anything recursively. Every removal
+/// goes through the pinned Project folder and removes only the entry that
+/// was proven, by the identity of the handle it was proven through (review
+/// r3 finding 3); one found in its place that can't go back under its name
+/// is returned, for Apply to report.
 pub fn retire(
-    project: &Path,
+    pin: &Pin,
     entries: &[ManifestEntry],
     sources: &BTreeMap<Uuid, Original>,
+    mut hook: impl FnMut(Removal, &Path),
 ) -> Retired {
-    let previous = project.join(VIEW_PREVIOUS_FOLDER);
+    let previous = pin.path().join(VIEW_PREVIOUS_FOLDER);
     let mut reasons: BTreeMap<PathBuf, PreviousItemReason> = BTreeMap::new();
+    let mut obstructed = Vec::new();
     for entry in entries {
         let Ok(relative) = entry.path.relative_path() else { continue };
-        let path = previous.join(&relative);
-        if fs::symlink_metadata(&path).is_err() {
+        if fs::symlink_metadata(previous.join(&relative)).is_err() {
             continue;
         }
         let original = sources.get(&source_id(entry));
-        let verdict = match entry.placement {
-            EntryPlacement::Symlink => old_link(&path, entry, original),
-            EntryPlacement::Copy | EntryPlacement::Clone => old_copy(&path, entry, original),
-        };
-        match verdict {
-            Ok(()) => {
-                if fs::remove_file(&path).is_err() {
-                    reasons.insert(relative, unverified(entry));
-                }
-            }
+        match retire_one(pin, &relative, entry, original, &mut hook) {
+            Ok(None) => {}
+            Ok(Some(obstruction)) => obstructed.push(obstruction),
             Err(why) => {
                 reasons.insert(relative, why);
             }
@@ -1624,8 +1883,86 @@ pub fn retire(
             review: PreviousItemReview::Pending,
         });
     }
+    let cleared = clear_retired(pin, hook);
+    obstructed.extend(cleared.obstructed);
+    Retired { leftovers, gone: cleared.gone, obstructed }
+}
+
+/// Remove the old entry at `relative` in `View (previous)/` once it is
+/// proven still the one `entry` placed, through the handle it is removed by
+/// ([`held::placed_copy`], [`held::placed_link`], [`held::remove_if_held`]):
+/// a copy opened without following a link and re-read to its digest, its
+/// original verified too; a link by its inode and target. Why it stays when
+/// it does; what was found in its place when that couldn't go back.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn retire_one(
+    pin: &Pin,
+    relative: &Path,
+    entry: &ManifestEntry,
+    original: Option<&Original>,
+    hook: &mut impl FnMut(Removal, &Path),
+) -> Result<Option<Obstruction>, PreviousItemReason> {
+    let at = Path::new(VIEW_PREVIOUS_FOLDER).join(relative);
+    let (parent, name) =
+        held::parent_of(pin.folder.handle(), &at).ok_or_else(|| unverified(entry))?;
+    let held = match entry.placement {
+        EntryPlacement::Symlink => original
+            .and_then(|original| original.path.to_path_buf().ok())
+            .and_then(|target| held::placed_link(&parent, name, entry, &target))
+            .ok_or(PreviousItemReason::UnverifiedLink)?,
+        EntryPlacement::Copy | EntryPlacement::Clone => {
+            let copy =
+                held::placed_copy(&parent, name, entry).ok_or(PreviousItemReason::ChangedCopy)?;
+            if original.is_none_or(|original| verify_source(&original.as_placed_by(entry)).is_err())
+            {
+                return Err(PreviousItemReason::UnverifiedCopy);
+            }
+            copy
+        }
+    };
+    let folder = at.parent().unwrap_or_else(|| Path::new(""));
+    match held::remove_if_held(&parent, folder, name, &held, hook) {
+        held::Outcome::Removed => Ok(None),
+        held::Outcome::Kept => Err(unverified(entry)),
+        held::Outcome::Obstructed(obstruction) => Ok(Some(obstruction)),
+    }
+}
+
+/// [`retire_one`] where no folder handle binds a removal.
+// shortcut: Windows removes a proven old entry by its name, guarded only by
+// the pin's handle on the Project folder (held without `FILE_SHARE_DELETE`);
+// bind it to the entry's own handle (delete on close) once a native Windows
+// check can verify it (`design-g881x-3zacf.md` Z3).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn retire_one(
+    pin: &Pin,
+    relative: &Path,
+    entry: &ManifestEntry,
+    original: Option<&Original>,
+    _hook: &mut impl FnMut(Removal, &Path),
+) -> Result<Option<Obstruction>, PreviousItemReason> {
+    let path = pin.path().join(VIEW_PREVIOUS_FOLDER).join(relative);
+    match entry.placement {
+        EntryPlacement::Symlink => old_link(&path, entry, original)?,
+        EntryPlacement::Copy | EntryPlacement::Clone => old_copy(&path, entry, original)?,
+    }
+    fs::remove_file(&path).map(|()| None).map_err(|_| unverified(entry))
+}
+
+/// Remove the emptied folders of `View (previous)/` through the pin
+/// ([`remove_empty_folders_in_with`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn clear_retired(pin: &Pin, hook: impl FnMut(Removal, &Path)) -> Cleared {
+    remove_empty_folders_in_with(pin, VIEW_PREVIOUS_FOLDER, hook)
+}
+
+/// [`clear_retired`] where no folder handle binds a removal: by path, as
+/// [`retire_one`] there.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn clear_retired(pin: &Pin, _hook: impl FnMut(Removal, &Path)) -> Cleared {
+    let previous = pin.path().join(VIEW_PREVIOUS_FOLDER);
     remove_empty_folders(&previous);
-    Retired { leftovers, gone: fs::symlink_metadata(&previous).is_err() }
+    Cleared { gone: fs::symlink_metadata(&previous).is_err(), obstructed: Vec::new() }
 }
 
 /// Where a placed entry's original is now: its path below its location's
@@ -1711,6 +2048,7 @@ pub fn old_link(
 /// link, is still the file its snapshot recorded with those bytes
 /// (astro-plan-9w4qm): the copy is deleted outright, so its original must
 /// be proven where the catalog keeps it.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn old_copy(
     path: &Path,
     entry: &ManifestEntry,

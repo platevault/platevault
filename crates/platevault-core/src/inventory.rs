@@ -124,6 +124,29 @@ pub fn observe_folder_identity(root: &Path) -> Result<FileIdentity, LibraryError
     Ok(FileIdentity { volume, file_id })
 }
 
+/// [`observe_folder_identity`] of the folder `handle` holds open, `path`
+/// naming it for the volume probe and errors: its device, inode and kernel
+/// file handle are read from `handle` itself (`fstat`), never from a second
+/// lookup of `path`, so the identity is of the folder held, whatever `path`
+/// names now (review r3 finding 1).
+///
+/// # Errors
+/// As [`observe_folder_identity`].
+#[cfg(unix)]
+pub(crate) fn observe_held_folder_identity(
+    path: &Path,
+    handle: &fs::File,
+) -> Result<FileIdentity, LibraryError> {
+    let meta = handle.metadata().map_err(|error| LibraryError::from_io(path, &error))?;
+    if !meta.is_dir() {
+        return Err(identity::scoped(LibraryError::InvalidInput("not a folder".into()), path));
+    }
+    let volume = identity::volume_of(path, &meta, &OsVolumes)?;
+    let file_id = identity::file_id_of_handle(handle, &meta, &volume)
+        .map_err(|error| LibraryError::from_io(path, &error))?;
+    Ok(FileIdentity { volume, file_id })
+}
+
 /// Re-observe a registered root and refuse it unless it is the registered
 /// volume and folder. Intended inside final reconciliation transactions.
 ///

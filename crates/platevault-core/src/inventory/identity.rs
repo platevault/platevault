@@ -387,6 +387,28 @@ pub fn file_id(
 /// signal interrupts reports it too, and is observed again the same way.
 const CHANGED_WHILE_READ: std::io::ErrorKind = std::io::ErrorKind::Interrupted;
 
+/// [`file_id`] of the entry the open `handle` holds, `meta` its `fstat`:
+/// the inode number and, on Linux, the kernel file handle read through it,
+/// never by a lookup of a path, so the ID is of that entry whatever any path
+/// names now.
+#[cfg(unix)]
+pub fn file_id_of_handle(
+    handle: &std::fs::File,
+    meta: &Metadata,
+    volume: &VolumeIdentity,
+) -> std::io::Result<Option<String>> {
+    use std::os::unix::fs::MetadataExt;
+    if !volume.file_ids_stable {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    if inode_only::reads_inode_only() {
+        return Ok(Some(FileIdentity::unix_file_id(1, None)));
+    }
+    let kernel = fs_file_handle_linux::of_file(handle)?;
+    Ok(Some(FileIdentity::unix_file_id(meta.ino(), kernel.as_deref())))
+}
+
 /// Refuse a handle that reports another length than the metadata it was
 /// opened after: the file changed in between, typically because it is still
 /// being written.
