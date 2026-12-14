@@ -785,6 +785,7 @@
   "home_scan": "Escanear",
   "home_everything_imported": "Tudo foi importado.",
   "home_ready_for": "Pronta para adicionar a {name}",
+  "home_import_to_start": "Nenhuma captura importada ainda",
   "home_nothing_to_sort": "Nada para organizar ou revisar.",
   "home_column_name": "Nome",
   "home_column_progress": "Progresso",

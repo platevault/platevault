@@ -265,7 +265,7 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
         onRowClick={(w) => follow(sessionLink(w.sessionId))}
         loading={unreadEmpty && calibration.isPending}
         error={unreadEmpty && calibrationError ? calibrationError : undefined}
-        empty={firstRun ? <EmptyState icon={Import} title={m.home_nothing_to_sort()} action={<ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />} /> : m.home_nothing_to_sort()}
+        empty={firstRun ? <EmptyState icon={Import} title={m.home_import_to_start()} action={<ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />} /> : m.home_nothing_to_sort()}
       />
       {/* Readable rows from the other lists stay; this list's own failure shows beside them. */}
       {calibrationError && calibrationUnread && !unreadEmpty ? <ActionError message={calibrationError.message} onRetry={calibrationError.onRetry} /> : null}

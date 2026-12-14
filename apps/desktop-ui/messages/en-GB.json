@@ -737,6 +737,7 @@
   "home_scan": "Scan",
   "home_everything_imported": "Everything is imported.",
   "home_ready_for": "Ready to add to {name}",
+  "home_import_to_start": "No captures imported yet",
   "home_nothing_to_sort": "Nothing to sort or review.",
   "home_column_name": "Name",
   "home_column_progress": "Progress",
