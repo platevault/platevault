@@ -11,16 +11,15 @@
  * - Open in Planner opens Targets on this Project, its rigs and the site.
  *
  * The library computes every value (`planning.ts`); the box only words them.
- * Without a site or Home's criteria it names the gap and the way to close
- * it; each failed read (the site list, the planning, Home's criteria) shows
- * the library's reason with its own Retry.
+ * Without a site it names the gap; each failed read (the site list, the
+ * planning) shows the library's reason with its own Retry.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { MapPin, SlidersHorizontal, Telescope } from "lucide-react"
-import { useEffect, useState } from "react"
-import { failureOf, type GoalGap, library, type NoWindowReason, type ObservingWindow_Serialize, type PlanningUnknownReason, type SubjectPlanning_Serialize } from "@/api/ipc"
-import { libraryKey, libraryQuery } from "@/api/query"
+import { MapPin, Telescope } from "lucide-react"
+import { useEffect } from "react"
+import { failureOf, type GoalGap, type NoWindowReason, type ObservingWindow_Serialize, type SubjectPlanning_Serialize } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable, Box } from "@/components/app/box"
@@ -29,9 +28,7 @@ import { KeyValueList } from "@/components/app/data"
 import { ActionError, EmptyState, TableSkeleton } from "@/components/app/feedback"
 import { SitePicker } from "@/components/app/pickers"
 import { failureMessage } from "@/components/app/run-result"
-import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
-import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { DarkLine, MoonLine, moonOf, siteTimeRange } from "@/components/domain/sky-lines"
 import type { DetailSection } from "@/components/templates/detail-page"
 import { formatHours, formatNight } from "@/lib/format"
@@ -129,7 +126,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
       ) : state.state === "failed" ? (
         <ActionError message={readFailure(m, state.error)} onRetry={state.retry} />
       ) : state.state === "unavailable" ? (
-        <Unavailable reason={state.reason} hasSites={(sites.data?.sites.length ?? 0) > 0} />
+        <Unavailable hasSites={(sites.data?.sites.length ?? 0) > 0} />
       ) : ready && timeZone ? (
         <SubjectsTable name={header.name} tonight={ready.basis.night} subjects={ready.planning.subjects} timeZone={timeZone} />
       ) : null}
@@ -143,39 +140,9 @@ function readFailure(m: Messages, error: unknown): string {
 }
 
 /** What the library could not plan without: a site (picked in the site row, or added from it), then Home's criteria with the way to set them. */
-function Unavailable({ reason, hasSites }: { reason: PlanningUnknownReason; hasSites: boolean }) {
+function Unavailable({ hasSites }: { hasSites: boolean }) {
   const m = useMessages()
-  const client = useQueryClient()
-  const criteria = useQuery(homeCriteriaQuery())
-  const [editing, setEditing] = useState(false)
-  if (reason !== "no_criteria") return <EmptyState icon={MapPin} title={hasSites ? m.project_planning_pick_site() : m.home_no_site_yet()} action={null} />
-  const label = m.home_set_criteria()
-  const setCriteria: Action = {
-    id: "planning-set-criteria",
-    label,
-    opensDialog: true,
-    unavailable: criteria.data ? undefined : { action: m.actions_blocked({ action: label }), reason: criteria.error ? m.project_planning_criteria_failed() : m.common_loading(), blockers: [] },
-    run: () => setEditing(true),
-  }
-  return (
-    <>
-      <EmptyState icon={SlidersHorizontal} title={m.home_no_criteria_yet()} action={<ActionButton action={setCriteria} />} />
-      {criteria.error ? <ActionError message={readFailure(m, criteria.error)} onRetry={() => void criteria.refetch()} /> : null}
-      {criteria.data ? (
-        <PlanCriteriaDialog
-          record={criteria.data}
-          open={editing}
-          onOpenChange={setEditing}
-          save={async (next, expectedRevision) => {
-            const result = await library.planningSaveHomeCriteria(next, expectedRevision)
-            if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict"))
-              await Promise.all(["planningHomeCriteria", "planningTargetRows", "planningProjectWindows"].map((c) => client.invalidateQueries({ queryKey: libraryKey(c as "planningHomeCriteria") })))
-            return result
-          }}
-        />
-      ) : null}
-    </>
-  )
+  return <EmptyState icon={MapPin} title={hasSites ? m.project_planning_pick_site() : m.home_no_site_yet()} action={null} />
 }
 
 interface SubjectRow {
