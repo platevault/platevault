@@ -9008,15 +9008,12 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 
 export type ProjectOperationState = "active" | "settled";
 
-<<<<<<< HEAD
-=======
 /**  The picker: rows in order, suggestions first. */
 export type ProjectPicker = {
 	projectId: string,
 	rows: PickerRow[],
 };
 
->>>>>>> origin/main
 /**  A Project's stored override and the criteria it plans under. */
 export type ProjectPlanCriteria = {
 	projectId: string,
