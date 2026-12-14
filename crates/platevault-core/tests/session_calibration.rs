@@ -1553,7 +1553,10 @@ impl platevault_core::custody::trash::OsTrash for CountingTrash {
             return HeldMove::Refused(error.to_string());
         }
         if self.refuse_after_move {
-            return HeldMove::Stranded("moved something it cannot account for".into());
+            return HeldMove::Stranded {
+                at: PathBuf::from("/stranded/here"),
+                detail: "moved something it cannot account for".into(),
+            };
         }
         HeldMove::Moved
     }
@@ -1581,6 +1584,7 @@ async fn a_leftover_goes_to_the_real_trash_as_the_held_file() {
 }
 
 #[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct Leftover {
     source: AdoptionSource,
     source_path: PathBuf,
@@ -1644,13 +1648,13 @@ async fn failed_after_install(world: &World) -> Leftover {
     Leftover { source, source_path, destination, copy, first }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn masters_registered(world: &World) -> usize {
     let done = world.library.calibration_list_adoptions(Some(AdoptionState::Completed), 0, 0).await;
     done.unwrap().iter().filter(|operation| operation.master_id.is_some()).count()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_leftover_copy_is_reviewed_trashed_once_and_adoption_retries() {
     let world = world(false).await;
@@ -1679,7 +1683,7 @@ async fn a_leftover_copy_is_reviewed_trashed_once_and_adoption_retries() {
     assert_eq!(masters_registered(&world).await, 1);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_leftover_whose_retained_source_is_gone_is_not_trashed() {
     let world = world(false).await;
@@ -1695,7 +1699,7 @@ async fn a_leftover_whose_retained_source_is_gone_is_not_trashed() {
     assert!(left.copy.exists());
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_leftover_registered_after_its_review_is_not_trashed() {
     let world = world(false).await;
@@ -1713,7 +1717,7 @@ async fn a_leftover_registered_after_its_review_is_not_trashed() {
     assert!(left.copy.exists());
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn evidence_without_the_registered_root_is_not_trashed() {
     let world = world(false).await;
@@ -1728,9 +1732,9 @@ async fn evidence_without_the_registered_root_is_not_trashed() {
     assert_eq!(trash.moves(), 0);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_move_the_os_cannot_prove_is_uncertain_not_kept() {
+async fn a_move_the_os_cannot_prove_is_stranded_at_its_place_not_kept() {
     let world = world(false).await;
     let left = failed_after_install(&world).await;
     let (_, evidence) =
@@ -1738,5 +1742,35 @@ async fn a_move_the_os_cannot_prove_is_uncertain_not_kept() {
     let trash = CountingTrash::new(true);
     let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
     let outcome = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
-    assert!(matches!(outcome.unwrap(), LeftoverTrash::Uncertain { .. }));
+    let LeftoverTrash::Stranded { at, .. } = outcome.unwrap() else { panic!("not stranded") };
+    assert_eq!(at, NativePath::from_path(Path::new("/stranded/here")), "the exact place");
+}
+
+/// Where no file ID proves a generation (every OS but Linux), the copy left
+/// by a failed confirmation is not told from a user's file: the ordinary
+/// occupied refusal stands, no leftover is offered and Trash moves nothing.
+#[cfg(all(unix, not(target_os = "linux")))]
+#[tokio::test]
+async fn without_generation_proof_a_leftover_is_neither_offered_nor_trashed() {
+    let world = world(false).await;
+    let left = failed_after_install(&world).await;
+    let refused = world.library.calibration_review_adoption(&left.source, &left.destination).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+    assert!(!refused.to_string().contains("own unregistered copy"), "{refused}");
+    let offered = world.library.calibration_review_leftover(&left.destination).await.unwrap();
+    assert!(offered.is_none(), "no leftover is offered");
+    let evidence = EntryEvidence {
+        path: NativePath::from_path(&left.copy),
+        root: Some(NativePath::from_path(&world.calibration.1)),
+        kind: EntryKind::File,
+        fingerprint: platevault_core::inventory::probe_fingerprint(&left.copy).unwrap(),
+        sha256: None,
+    };
+    let trash = CountingTrash::new(false);
+    let os: Arc<dyn platevault_core::custody::trash::OsTrash> = trash.clone();
+    let refused = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
+    assert_eq!(refused.unwrap_err().code(), LibraryErrorCode::IdentityConflict);
+    assert_eq!(trash.moves(), 0);
+    assert!(left.copy.exists());
 }

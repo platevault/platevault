@@ -1678,6 +1678,7 @@ mod tests {
     /// STO-FR-12: a second review that meets `PlateVault`'s own recorded,
     /// unregistered copy names it; once the copy is moved away after review,
     /// adoption retries and registers.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_own_leftover_copy_is_named_and_adoption_retries_after_it_is_trashed() {
         let lib = library(16).await;
@@ -1757,6 +1758,48 @@ mod tests {
         assert!(lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().is_none());
     }
 
+    /// Where no file ID proves a generation, PlateVault's own copy is not
+    /// told from a user's file: no leftover is offered, the ordinary occupied
+    /// refusal stands and a Trash confirmation moves nothing.
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn without_generation_proof_no_leftover_is_offered_or_retired() {
+        let lib = library(16).await;
+        let destination = into(&lib, "master_flat_Ha.fit");
+        let first = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap();
+        set_hook(Hook::InterruptAfterInstalled);
+        lib.catalog.adopt_master(first.id, first.revision, Probe).await.unwrap_err();
+        let lib = reopen(lib).await;
+        let copy = lib.calibration_root.join("masters/master_flat_Ha.fit");
+
+        assert!(lib.catalog.adoption_leftover(&destination, Probe).await.unwrap().is_none());
+        let refused = lib
+            .catalog
+            .review_adoption(&source(&lib.master), &destination, &Rules, Probe)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+        assert!(!refused.to_string().contains("own unregistered copy"), "{refused}");
+        let evidence = EntryEvidence {
+            path: NativePath::from_path(&copy),
+            root: Some(lib.calibration.path.clone()),
+            kind: EntryKind::File,
+            fingerprint: Probe.fingerprint(&copy).unwrap(),
+            sha256: Some(sha_of(&copy)),
+        };
+        let refused = lib
+            .catalog
+            .retire_adoption_leftover(&destination, &evidence, Probe, |_| unreachable!())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::IdentityConflict, "{refused}");
+        assert!(copy.exists(), "nothing moved");
+    }
+
     /// A file that is not the recorded copy is not ours to name: the ordinary
     /// occupied refusal stands and no leftover is offered.
     #[tokio::test]
@@ -1789,6 +1832,7 @@ mod tests {
     }
 
     /// Reviewed evidence of the leftover, read from its registered root.
+    #[cfg(target_os = "linux")]
     fn reviewed(leftover: &super::AdoptionLeftover) -> EntryEvidence {
         EntryEvidence {
             path: leftover.path.clone(),
@@ -1801,6 +1845,7 @@ mod tests {
 
     /// The same review resumes and registers the copy a Trash confirmation
     /// reviewed: the copy is then a registered master and never retired.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_copy_registered_after_review_is_never_retired() {
         let lib = library(16).await;
@@ -1832,6 +1877,7 @@ mod tests {
 
     /// Registration of the very file under a Trash move waits for the move,
     /// then copies again instead of registering a file that is leaving.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn retiring_a_leftover_holds_off_its_registration() {
         let lib = library(16).await;
@@ -1879,6 +1925,7 @@ mod tests {
     /// A Trash confirmation whose caller gives up while the move runs still
     /// holds registration off until the move is done: cancelling the future
     /// never lets registration claim a file that is leaving.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_cancelled_retirement_holds_registration_until_its_move_ends() {
         let lib = library(16).await;

@@ -462,11 +462,44 @@ pub(crate) struct Held {
     pub(crate) entry: File,
     below: rooted::Below,
     pub(crate) path: PathBuf,
+    size_bytes: u64,
+    modified_ns: i128,
+    sha256: String,
 }
 
 impl Held {
     pub(crate) fn folder(&self) -> &File {
         self.below.folder()
+    }
+
+    /// Whether the held file still has its reviewed size, modification time
+    /// and SHA-256, all read through its handle, whatever its name now is.
+    ///
+    /// # Errors
+    /// What differs, or why the handle cannot be read.
+    pub(crate) fn unchanged(&self) -> Result<(), String> {
+        use std::io::Seek as _;
+        let changed = || format!("{} changed since its review", self.path.display());
+        let stats = |file: &File| file.metadata().map_err(|error| error.to_string());
+        let before = stats(&self.entry)?;
+        if before.len() != self.size_bytes || modified_nanos(&before) != Some(self.modified_ns) {
+            return Err(changed());
+        }
+        let mut file = &self.entry;
+        file.seek(std::io::SeekFrom::Start(0)).map_err(|error| error.to_string())?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; HASH_BUFFER];
+        loop {
+            let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        if hex::encode(hasher.finalize()) != self.sha256 || !same_stats(&before, &stats(file)?) {
+            return Err(changed());
+        }
+        Ok(())
     }
 }
 
@@ -504,7 +537,14 @@ pub(crate) fn hold(
             path.display()
         )));
     }
-    Ok(Held { entry: file, below, path })
+    Ok(Held {
+        entry: file,
+        below,
+        path,
+        size_bytes: source.fingerprint.size_bytes,
+        modified_ns: source.fingerprint.modified_ns,
+        sha256: digest,
+    })
 }
 
 fn same_stats(left: &Metadata, right: &Metadata) -> bool {

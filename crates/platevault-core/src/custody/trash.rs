@@ -56,6 +56,10 @@ pub struct HeldEntry<'a> {
     pub entry: &'a std::fs::File,
     /// The entry's full path, to find the Trash on its volume.
     pub path: &'a Path,
+    /// Whether the held entry still holds the reviewed bytes, re-read through
+    /// its handle; the adapter calls it once the entry can no longer be
+    /// opened by its name, right before the entry enters the Trash.
+    pub unchanged: &'a dyn Fn() -> Result<(), String>,
 }
 
 /// How [`OsTrash::move_held`] ended.
@@ -65,10 +69,11 @@ pub enum HeldMove {
     Moved,
     /// Nothing moved.
     Refused(String),
-    /// Another entry had taken the name; it was moved and put back.
+    /// Nothing moved: the entry was set aside, failed its proof and is back
+    /// at its name.
     PutBack(String),
-    /// Another entry was moved and could not be put back.
-    Stranded(String),
+    /// An entry could not be returned to its name and is at `at`.
+    Stranded { at: std::path::PathBuf, detail: String },
     /// This Trash cannot prove which entry it moves; nothing moved.
     Unsupported(String),
 }
@@ -182,61 +187,75 @@ pub(crate) fn retire(
     }
 }
 
+/// How retiring one held file ended ([`retire_held`]).
+#[derive(Debug)]
+pub(crate) enum HeldRetirement {
+    /// The reviewed file is in the OS Trash.
+    Moved,
+    /// Nothing moved; the reason says why.
+    Kept(ItemReason),
+    /// An entry is away from its name, at `at`.
+    Stranded { at: std::path::PathBuf, reason: ItemReason },
+}
+
 /// Retire one reviewed file bound to its registered root (STO-FR-12): every
 /// kept copy is re-verified, then the file is held open below the folder
 /// whose open handle is the registered root ([`super::hold`]) and moved
 /// through [`OsTrash::move_held`], which acts on the held folder and proves
-/// the entry that left it is the held file.
-///
-/// Design (move boundary): no OS renames by handle, so the proof comes after
-/// the rename. The source name is renamed relative to the held folder, never
-/// re-resolved from the root path, to a fresh no-replace name in the Trash;
-/// the entry there must have the held file's device and inode, which no
-/// other file can have while the handle is open. Any other entry is renamed
-/// back and reported; one that cannot be put back is `Uncertain`. An adapter
-/// without that proof refuses and nothing moves.
+/// the entry it moves is the held file with the reviewed bytes before it
+/// enters the Trash (see the Linux adapter). An adapter without that proof
+/// refuses and nothing moves.
 pub(crate) fn retire_held(
     trash: &dyn OsTrash,
     source: &EntryEvidence,
     registered_root: &crate::FileIdentity,
     relied_on: &[KeptCopy],
-) -> Retirement {
+) -> HeldRetirement {
     let path = match super::path_of(&source.path) {
         Ok(path) => path,
-        Err(reason) => return Retirement::Blocked(reason),
+        Err(reason) => return HeldRetirement::Kept(reason),
     };
     if let TrashSupport::Unsupported { reason, detail } =
         trash.support(&path, source.fingerprint.size_bytes)
     {
-        return Retirement::Unsupported(ItemReason::new(
+        return HeldRetirement::Kept(ItemReason::new(
             ReasonCode::TrashUnsupported,
             format!("{detail} ({reason:?}); {} stays in place", path.display()),
         ));
     }
     for kept in relied_on {
         if let Err(reason) = super::verify_kept(kept) {
-            return Retirement::Blocked(reason);
+            return HeldRetirement::Kept(reason);
         }
     }
     let held = match super::hold(source, registered_root) {
         Ok(held) => held,
-        Err(reason) => return Retirement::Blocked(reason),
+        Err(reason) => return HeldRetirement::Kept(reason),
     };
     let Some(name) = held.path.file_name() else {
-        return Retirement::Blocked(ItemReason::new(ReasonCode::SourceDrift, "no entry name"));
+        return HeldRetirement::Kept(ItemReason::new(ReasonCode::SourceDrift, "no entry name"));
     };
-    let entry = HeldEntry { folder: held.folder(), name, entry: &held.entry, path: &held.path };
+    let unchanged = || held.unchanged();
+    let entry = HeldEntry {
+        folder: held.folder(),
+        name,
+        entry: &held.entry,
+        path: &held.path,
+        unchanged: &unchanged,
+    };
     let failed = |detail: String| ItemReason::new(ReasonCode::TrashFailed, detail);
     match trash.move_held(&entry) {
-        HeldMove::Moved => Retirement::Moved,
-        HeldMove::Unsupported(detail) => Retirement::Unsupported(ItemReason::new(
+        HeldMove::Moved => HeldRetirement::Moved,
+        HeldMove::Unsupported(detail) => HeldRetirement::Kept(ItemReason::new(
             ReasonCode::TrashUnsupported,
             format!("{detail}; {} stays in place", path.display()),
         )),
         HeldMove::Refused(detail) | HeldMove::PutBack(detail) => {
-            Retirement::Blocked(failed(detail))
+            HeldRetirement::Kept(failed(detail))
         }
-        HeldMove::Stranded(detail) => Retirement::Uncertain(failed(detail)),
+        HeldMove::Stranded { at, detail } => {
+            HeldRetirement::Stranded { at, reason: failed(detail) }
+        }
     }
 }
 
@@ -369,53 +388,147 @@ mod platform {
         })
     }
 
-    /// [`OsTrash::move_held`](super::OsTrash::move_held): the name is renamed
-    /// out of the held folder into the Trash folder's handle, then the entry
-    /// that arrived must be the held file (same device and inode; the open
-    /// handle keeps that inode from being reused). Another entry is renamed
-    /// back with no-replace.
+    /// [`OsTrash::move_held`](super::OsTrash::move_held).
+    ///
+    /// Design (put-back, content): no entry reaches the OS Trash before it is
+    /// proven. The name is first renamed, relative to the held folder and
+    /// with no-replace, to a hidden staging name in that same folder, so no
+    /// one can open or save it by its name. The staged entry must then be the
+    /// held file (same device and inode; the open handle keeps that inode from
+    /// being reused) and hold the reviewed bytes ([`HeldEntry::unchanged`]:
+    /// size, modification time and SHA-256 re-read through the handle). Only
+    /// then is the Trash record written and the staged entry renamed into the
+    /// Trash, where it must arrive as the held file with the bytes just
+    /// proven. Anything else is renamed back to its original name, and that
+    /// name must then hold the very entry that was moved aside. An entry that
+    /// cannot be put back is `Stranded` at its exact path, logged, never
+    /// reported as moved or kept.
+    /// shortcut: a writer that already had the file open can still change it
+    /// after the last check; a lease would close that, at the cost of a
+    /// signal handler.
     pub(super) fn move_held(system: &SystemTrash, held: &HeldEntry<'_>) -> HeldMove {
-        use rustix::fs::{
-            fstat, openat, renameat_with, statat, AtFlags, Mode, OFlags, RenameFlags,
-        };
+        use rustix::fs::{fstat, openat, renameat_with, Mode, OFlags, RenameFlags};
         let Ok(own) = fstat(held.entry) else {
             return HeldMove::Refused("the held entry cannot be read".into());
+        };
+        let Some(staging) = stage(held) else {
+            return HeldMove::Refused(format!("{} could not be set aside", held.path.display()));
+        };
+        let staged_at = held.path.with_file_name(&staging);
+        let staged = id_at(held.folder, &staging);
+        let proof = if staged == Some(id(&own)) {
+            (held.unchanged)()
+        } else {
+            Err(format!("another entry had taken the place of {}", held.path.display()))
+        };
+        if let Err(detail) = proof {
+            return put_back(held, held.folder, &staging, &staged_at, staged, &detail);
+        }
+        let Ok(proven) = fstat(held.entry) else {
+            let detail = "the held entry cannot be read";
+            return put_back(held, held.folder, &staging, &staged_at, staged, detail);
         };
         let mut outcome = None;
         let placed = place(system, held.path, |_, files, stem, info| {
             let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let files = openat(rustix::fs::CWD, files, flags, Mode::empty())?;
-            renameat_with(held.folder, held.name, &files, stem, RenameFlags::NOREPLACE)?;
-            let arrived = statat(&files, stem, AtFlags::SYMLINK_NOFOLLOW);
-            if arrived
-                .is_ok_and(|arrived| arrived.st_dev == own.st_dev && arrived.st_ino == own.st_ino)
-            {
-                outcome = Some(HeldMove::Moved);
-                return Ok(());
-            }
-            outcome = Some(
-                match renameat_with(&files, stem, held.folder, held.name, RenameFlags::NOREPLACE) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(info);
-                        HeldMove::PutBack(format!(
-                            "another entry had taken the place of {}; it was put back",
-                            held.path.display()
-                        ))
-                    }
-                    Err(error) => HeldMove::Stranded(format!(
-                        "another entry had taken the place of {} and could not be put back from \
-                         the Trash: {error}",
-                        held.path.display()
-                    )),
-                },
-            );
+            let folder = openat(rustix::fs::CWD, files, flags, Mode::empty())?;
+            let folder = fs::File::from(folder);
+            renameat_with(held.folder, &staging, &folder, stem, RenameFlags::NOREPLACE)?;
+            let now = fstat(held.entry).ok();
+            let same_bytes = now.is_some_and(|now| {
+                now.st_size == proven.st_size
+                    && (now.st_mtime, now.st_mtime_nsec) == (proven.st_mtime, proven.st_mtime_nsec)
+            });
+            let trashed_at = files.join(stem);
+            let arrived = id_at(&folder, stem);
+            outcome = Some(if arrived == Some(id(&own)) && same_bytes {
+                HeldMove::Moved
+            } else {
+                let detail = format!("{} changed as it was moved", held.path.display());
+                let back = put_back(held, &folder, stem, &trashed_at, arrived, &detail);
+                if matches!(back, HeldMove::PutBack(_)) {
+                    let _ = fs::remove_file(info);
+                }
+                back
+            });
             Ok(())
         });
         match (placed, outcome) {
             (Ok(()), Some(outcome)) => outcome,
-            (Ok(()), None) => HeldMove::Refused("no Trash folder".into()),
-            (Err(detail), _) => HeldMove::Refused(detail),
+            (Ok(()), None) => {
+                put_back(held, held.folder, &staging, &staged_at, staged, "no Trash folder")
+            }
+            (Err(detail), _) => put_back(held, held.folder, &staging, &staged_at, staged, &detail),
         }
+    }
+
+    /// Device and inode of an open entry.
+    #[allow(clippy::useless_conversion)]
+    fn id(stat: &rustix::fs::Stat) -> (u64, u64) {
+        (u64::from(stat.st_dev), u64::from(stat.st_ino))
+    }
+
+    /// Device and inode of `name` in `folder`, not following a link.
+    fn id_at(folder: &fs::File, name: &OsStr) -> Option<(u64, u64)> {
+        rustix::fs::statat(folder, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+            .ok()
+            .map(|stat| id(&stat))
+    }
+
+    /// Rename the held name, with no-replace, to a fresh hidden name in the
+    /// same folder.
+    fn stage(held: &HeldEntry<'_>) -> Option<OsString> {
+        use rustix::fs::{renameat_with, RenameFlags};
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        for attempt in 0_u32..16 {
+            let mut name = OsString::from(".");
+            name.push(held.name);
+            name.push(format!(".platevault-{}-{nanos}-{attempt}", std::process::id()));
+            match renameat_with(held.folder, held.name, held.folder, &name, RenameFlags::NOREPLACE)
+            {
+                Ok(()) => return Some(name),
+                Err(rustix::io::Errno::EXIST) => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// Rename `name` in `from` back to the held name, with no-replace, and
+    /// prove that name now holds the entry `moved` that was set aside. An
+    /// entry that cannot be put back stays at `at`, which is reported and
+    /// logged.
+    fn put_back(
+        held: &HeldEntry<'_>,
+        from: &fs::File,
+        name: &OsStr,
+        at: &Path,
+        moved: Option<(u64, u64)>,
+        why: &str,
+    ) -> HeldMove {
+        use rustix::fs::{renameat_with, RenameFlags};
+        let returned = renameat_with(from, name, held.folder, held.name, RenameFlags::NOREPLACE);
+        let proven = returned.is_ok() && moved.is_some() && id_at(held.folder, held.name) == moved;
+        if proven {
+            return HeldMove::PutBack(format!("{why}; it was put back"));
+        }
+        let (at, detail) = match returned {
+            Err(error) => (
+                at.to_path_buf(),
+                format!("{why}; it could not be put back ({error}) and is at {}", at.display()),
+            ),
+            Ok(()) => (
+                held.path.to_path_buf(),
+                format!(
+                    "{why}; the entry put back at {} is not the one set aside",
+                    held.path.display()
+                ),
+            ),
+        };
+        tracing::error!(path = %at.display(), %detail, "leftover Trash left an entry away from its place");
+        HeldMove::Stranded { at, detail }
     }
 
     /// Find the Trash on the entry's volume, write a fresh `.trashinfo`
@@ -1043,9 +1156,16 @@ mod tests {
         assert!(record.starts_with(&format!("[Trash Info]\nPath={path}\n")), "{record}");
     }
 
-    /// STO-FR-12: another entry that takes the held file's name before the
-    /// rename is moved back out of the Trash, never left there as if it were
-    /// the reviewed file.
+    /// Entries in `folder`, or none when it does not exist.
+    #[cfg(target_os = "linux")]
+    fn listed(folder: &std::path::Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(folder)
+            .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+            .unwrap_or_default()
+    }
+
+    /// STO-FR-12: another entry that takes the held file's name is set aside
+    /// in its own folder, never moved into the Trash, and put back.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_held_move_puts_back_an_entry_that_took_the_files_place() {
@@ -1061,19 +1181,21 @@ mod tests {
         std::fs::rename(&entry, folder.join("moved-away.fits")).unwrap();
         std::fs::write(&entry, b"master").unwrap();
         let trash = SystemTrash::with_data_home(root.join("data"));
+        let unchanged = || Ok(());
         let held = HeldEntry {
             folder: &held_folder,
             name: entry.file_name().unwrap(),
             entry: &held_entry,
             path: &entry,
+            unchanged: &unchanged,
         };
         let outcome = trash.move_held(&held);
         assert!(matches!(outcome, HeldMove::PutBack(_)), "{outcome:?}");
         assert_eq!(std::fs::read(&entry).unwrap(), b"master", "the user's file is back");
         let files = root.join("data/Trash/files");
-        assert_eq!(std::fs::read_dir(&files).unwrap().count(), 0, "nothing stays in the Trash");
-        let info = root.join("data/Trash/info");
-        assert_eq!(std::fs::read_dir(&info).unwrap().count(), 0, "no stale record");
+        assert!(listed(&files).is_empty(), "nothing entered the Trash");
+        assert!(listed(&root.join("data/Trash/info")).is_empty(), "no record");
+        assert_eq!(listed(&folder).len(), 2, "no staging name is left");
 
         // Unswapped, the held file itself moves.
         std::fs::remove_file(&entry).unwrap();
@@ -1081,6 +1203,88 @@ mod tests {
         assert_eq!(trash.move_held(&held), HeldMove::Moved);
         assert!(std::fs::symlink_metadata(&entry).is_err());
         assert_eq!(std::fs::read(files.join("MasterFlat.fits")).unwrap(), b"master");
+    }
+
+    /// STO-FR-12: an entry whose proof fails and whose name is taken by then
+    /// is never left in the Trash: it stays set aside in its own folder and
+    /// the outcome names that exact place.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_held_move_that_cannot_put_back_names_where_the_file_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let folder = root.join("masters");
+        std::fs::create_dir(&folder).unwrap();
+        let entry = folder.join("MasterFlat.fits");
+        std::fs::write(&entry, b"master").unwrap();
+        let held_folder = std::fs::File::open(&folder).unwrap();
+        let held_entry = std::fs::File::open(&entry).unwrap();
+        let trash = SystemTrash::with_data_home(root.join("data"));
+        // While the file is set aside, its bytes fail their proof and a new
+        // file is saved under its name.
+        let unchanged = || {
+            std::fs::write(&entry, b"new file").unwrap();
+            Err("changed since its review".to_owned())
+        };
+        let held = HeldEntry {
+            folder: &held_folder,
+            name: entry.file_name().unwrap(),
+            entry: &held_entry,
+            path: &entry,
+            unchanged: &unchanged,
+        };
+        let HeldMove::Stranded { at, .. } = trash.move_held(&held) else {
+            panic!("the file cannot go back to a taken name");
+        };
+        assert_eq!(at.parent(), Some(folder.as_path()), "set aside in its own folder");
+        assert_eq!(std::fs::read(&at).unwrap(), b"master", "the file is at the named place");
+        assert_eq!(std::fs::read(&entry).unwrap(), b"new file");
+        assert!(listed(&root.join("data/Trash/files")).is_empty(), "nothing entered the Trash");
+    }
+
+    /// STO-FR-04/12: a file saved in place after its review keeps its device
+    /// and inode but not its bytes; it is not moved and stays at its name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_changed_in_place_after_review_is_not_trashed() {
+        use std::io::Write as _;
+        use std::os::unix::fs::MetadataExt as _;
+        struct SavesFirst(SystemTrash, std::path::PathBuf);
+        impl OsTrash for SavesFirst {
+            fn support(&self, entry: &Path, size_bytes: u64) -> TrashSupport {
+                self.0.support(entry, size_bytes)
+            }
+            fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+                self.0.move_to_trash(entry)
+            }
+            fn move_held(&self, held: &HeldEntry<'_>) -> HeldMove {
+                let mut file = std::fs::OpenOptions::new().write(true).open(&self.1).unwrap();
+                file.write_all(b"MASTER").unwrap();
+                file.sync_all().unwrap();
+                self.0.move_held(held)
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let root = base.join("Calibration");
+        std::fs::create_dir_all(root.join("masters")).unwrap();
+        let entry = root.join("masters/MasterFlat.fits");
+        std::fs::write(&entry, b"master").unwrap();
+        let registered = crate::inventory::observe_root_identity(&root).unwrap();
+        if !registered.volume.file_ids_stable {
+            eprintln!("skipped: {} keeps no stable file IDs", registered.volume.filesystem);
+            return;
+        }
+        let evidence = super::super::observe_source(&root, &entry).unwrap();
+        let inode = std::fs::metadata(&entry).unwrap().ino();
+        let trash = SavesFirst(SystemTrash::with_data_home(base.join("data")), entry.clone());
+
+        let retired = retire_held(&trash, &evidence, &registered, &[]);
+        assert!(matches!(retired, HeldRetirement::Kept(_)), "{retired:?}");
+        assert_eq!(std::fs::read(&entry).unwrap(), b"MASTER", "the saved file stays");
+        assert_eq!(std::fs::metadata(&entry).unwrap().ino(), inode, "at its own name");
+        assert!(listed(&base.join("data/Trash/files")).is_empty(), "nothing entered the Trash");
+        assert_eq!(listed(&root.join("masters")).len(), 1, "no staging name is left");
     }
 
     /// STO-FR-12: a different real folder put at the registered root's path,
@@ -1106,7 +1310,7 @@ mod tests {
         let trash = SystemTrash::with_data_home(base.join("data"));
 
         let retired = retire_held(&trash, &evidence, &registered, &[]);
-        assert!(matches!(retired, Retirement::Blocked(_)), "refused");
+        assert!(matches!(retired, HeldRetirement::Kept(_)), "refused");
         assert!(entry.exists() && base.join("Calibration.old/masters/MasterFlat.fits").exists());
         let files = base.join("data/Trash/files");
         assert!(std::fs::read_dir(&files).map_or(true, |mut listed| listed.next().is_none()));

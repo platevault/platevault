@@ -15,12 +15,12 @@ use uuid::Uuid;
 
 use crate::calibration::Rules;
 use crate::custody::observe_source;
-use crate::custody::trash::{retire_held, OsTrash, Retirement};
+use crate::custody::trash::{retire_held, HeldRetirement, OsTrash};
 use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
     BetterMatch, CandidateRef, CustodyFact, EntryEvidence, InputKind, InputRef, ItemReason,
-    LibraryError, Revision, SessionCalibration,
+    LibraryError, NativePath, Revision, SessionCalibration,
 };
 
 /// How a reviewed Move to Trash of a leftover copy ended (STO-FR-12).
@@ -30,9 +30,10 @@ pub enum LeftoverTrash {
     Trashed,
     /// This operation moved nothing; `reason` says why.
     Kept { reason: ItemReason },
-    /// The outcome cannot be proven from the path: the copy may be gone or
-    /// another entry may sit there. Review the destination again before retrying.
-    Uncertain { reason: ItemReason },
+    /// An entry could not be returned to its name and is at `at`, which may
+    /// be in the OS Trash; nothing is reported as moved or kept. Review the
+    /// destination again before retrying.
+    Stranded { at: NativePath, reason: ItemReason },
 }
 
 impl Library {
@@ -132,11 +133,11 @@ impl Library {
                     &leftover.root_identity,
                     std::slice::from_ref(&leftover.source),
                 ) {
-                    Retirement::Moved => LeftoverTrash::Trashed,
-                    Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
-                        LeftoverTrash::Kept { reason }
+                    HeldRetirement::Moved => LeftoverTrash::Trashed,
+                    HeldRetirement::Kept(reason) => LeftoverTrash::Kept { reason },
+                    HeldRetirement::Stranded { at, reason } => {
+                        LeftoverTrash::Stranded { at: NativePath::from_path(&at), reason }
                     }
-                    Retirement::Uncertain(reason) => LeftoverTrash::Uncertain { reason },
                 },
             )
             .await
