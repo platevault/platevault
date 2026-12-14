@@ -288,6 +288,7 @@ fn project_inputs_family_takes_its_arguments() {
             "sessions": [{
                 "sessionId": session,
                 "expected": { "groupingRevision": 1, "calibrationGeneration": 1 },
+                "targetId": Uuid::new_v4(),
             }],
             "groupId": null,
         }),
@@ -427,7 +428,13 @@ fn project_get_reports_a_closed_project_lifecycle() {
         }
         library
             .catalog()
-            .close_project(project, revision, &MeasurementMethod::new("platevault.stars", 1), &[])
+            .close_project(
+                project,
+                revision,
+                &MeasurementMethod::new("platevault.stars", 1),
+                &[],
+                platevault_core::ArchiveOriginals::Trash,
+            )
             .await
             .expect("close Project without an archive");
     });
@@ -678,12 +685,11 @@ fn project_group_removal_and_view_settings_take_their_arguments() {
         })
     };
     shell.refuses("project_set_view_settings", &settings("GROUP", "PANEL"), NOT_FOUND, project);
-    // Keywords arrive through their validating constructor: two that read the
-    // same never reach the handler.
-    let same = shell
-        .invoke("project_set_view_settings", &settings("PANEL", "panel"))
-        .expect_err("same keywords");
-    assert!(same.is_string(), "Tauri refuses the keywords itself: {same}");
+    // Keywords decode as any string (STO-IMP-FR-09): two that read the same
+    // reach the handler, which checks them on save, after it finds the
+    // Project. The WBPP refusal is tested against the stored Project in
+    // `persistence-library`'s `workflow_settings` tests.
+    shell.refuses("project_set_view_settings", &settings("PANEL", "panel"), NOT_FOUND, project);
 }
 
 #[test]
