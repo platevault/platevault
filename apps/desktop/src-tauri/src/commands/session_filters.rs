@@ -70,9 +70,12 @@ pub async fn project_create_from_session(
     library: State<'_, Arc<Library>>,
     session: ExpectedSession,
     input: ProjectInput,
+    // The Target the prefill resolved, apart from the editable subjects: the
+    // write refuses with `StalePrefill` when the session no longer resolves to it.
+    target_id: Uuid,
 ) -> Reply<Project> {
     library
-        .create_project_from_session(&input, &session)
+        .create_project_from_session(&input, target_id, &session)
         .await
         .map_err(fail(Some(session.session_id)))
 }
@@ -113,9 +116,13 @@ pub async fn project_add_session(
     session: ExpectedSession,
     project_id: Uuid,
     expected_revision: Revision,
+    // The preview's Target and whether it added it as a subject: the write
+    // refuses with `StalePrefill` when either no longer holds.
+    target_id: Uuid,
+    adds_subject: bool,
 ) -> Reply<ProjectAdded> {
     library
-        .add_session_to_project(&session, project_id, expected_revision)
+        .add_session_to_project(&session, project_id, expected_revision, target_id, adds_subject)
         .await
         .map_err(fail(Some(project_id)))
 }

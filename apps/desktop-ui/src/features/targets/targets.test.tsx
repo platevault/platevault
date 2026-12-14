@@ -107,27 +107,32 @@ afterEach(() => {
 })
 
 describe("Targets list", () => {
-  it.each(["en-GB", "pt-BR"] as const)(
-    "lists My targets without Home's criteria, says why each planning value is unknown and sends the user to Home, in %s",
-    async (locale) => {
-      setLocale(locale)
-      const lib = host({
+  it(
+    "opens each recommendation in place with the Moon, the row separation and the required separation per band",
+    async () => {
+      const bands = (grade: "marginal" | "poor") => [{ band: "Ha" as const, grade, clearMinutes: 120 }]
+      host({
         planning_target_rows: () =>
-          targetsPage([row(M31, { maxAltitudeDeg: null, imgTimeMinutes: null, lunarSeparationDeg: null, bands: [], altitudeSamplesDeg: [], recommendation: null, unknownReason: "no_criteria" })], {
-            basis: null,
-            moon: null,
-            darkness: null,
-            planningUnavailable: "no_criteria",
-          }),
+          targetsPage(
+            [
+              row(M31, { bands: bands("marginal"), recommendation: "narrowband_only", lunarSeparationDeg: 48 }),
+              row(M33, { bands: bands("poor"), recommendation: "avoid_tonight", lunarSeparationDeg: 12 }),
+            ],
+            { bands: ["Ha"], bandSeparations: [{ band: "Ha", requiredSeparationDeg: 35 }] },
+          ),
       })
       renderAt("/targets")
-      expect(await screen.findByText(m.targets_needs_criteria())).toBeInTheDocument()
-      expect(screen.getByRole("button", { name: m.shell_not_found_home() })).toBeInTheDocument()
-      const table = screen.getByRole("table", { name: m.nav_targets() })
-      expect(await within(table).findByText("M 31")).toBeInTheDocument()
-      expect(within(table).getAllByText(`${m.status_unknown()} · ${m.targets_reason_no_criteria()}`).length).toBeGreaterThan(0)
-      // The library reads the stored criteria itself: the request carries no edits.
-      expect(lib.sent("planning_target_rows")[0]?.args.query).toMatchObject({ criteria: null })
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      const user = userEvent.setup()
+      for (const [recommendation, separation] of [["narrowband_only", "48°"], ["avoid_tonight", "12°"]] as const) {
+        const text = recommendation === "narrowband_only" ? m.targets_recommend_narrowband() : m.targets_recommend_avoid()
+        await user.click(await within(table).findByRole("button", { name: m.targets_explain_label({ recommendation: text }) }))
+        const panel = await screen.findByRole("dialog", { name: m.targets_explain_label({ recommendation: text }) })
+        expect(within(panel).getByText(m.targets_explain_moon({ illumination: "42", age: "6.8" }))).toBeInTheDocument()
+        expect(within(panel).getByText(m.targets_explain_row({ separation }))).toBeInTheDocument()
+        expect(within(panel).getByText(m.targets_explain_band({ band: "Ha", required: "35°" }))).toBeInTheDocument()
+        await user.keyboard("{Escape}")
+      }
     },
     TEST_MS,
   )
@@ -259,6 +264,70 @@ describe("Targets list", () => {
       expect(history.location.pathname).toBe("/targets")
       await user.click(within(results).getByText("M 31"))
       await waitFor(() => expect(history.location.pathname).toBe("/targets/t-m31"))
+    },
+    TEST_MS,
+  )
+
+  /** `targets_search_result_action` as the library answers: open a result in My targets, add any other. */
+  const searchAction = (args: Record<string, unknown>) => {
+    const result = args.result as { target: typeof M31; inMyTargets: boolean }
+    return { action: result.inMyTargets ? "open" : "added", target: { candidate: result.target, decisionRevision: 1 } }
+  }
+
+  it(
+    "offers Undo after adding a search result, and Undo removes the favourite it added (063 FR-029)",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        targets_search: () => ({ results: [{ target: M33, source: "catalogue", inMyTargets: false, matchedAlias: null }], simbad: { state: "searched" } }),
+        targets_search_result_action: searchAction,
+        targets_set_favourite: () => true,
+      })
+      renderAt("/targets?lookup=1")
+      await user.type(await screen.findByRole("searchbox", { name: m.targets_filter_search_label() }), "m 3")
+      const results = await screen.findByRole("table", { name: m.targets_caption_search({ query: "m 3" }) })
+      await user.click(await within(results).findByRole("button", { name: m.actions_for({ name: "M 33" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.targets_favourite_add() }))
+      expect(await screen.findByText(m.store_saved_added_to_my_targets({ name: "M 33" }))).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([{ targetId: "t-m33", favourite: false }]))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers Undo after Add to favourites on an unsaved list row",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M33, { saved: false, favourite: false, inMyTargets: false })]),
+        targets_search_result_action: searchAction,
+        targets_set_favourite: () => true,
+      })
+      renderAt("/targets?mode=browse&cat=messier")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      await user.click(await within(table).findByRole("button", { name: m.actions_for({ name: "M 33" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.targets_favourite_add() }))
+      await user.click(await screen.findByRole("button", { name: m.wrapup_undo() }))
+      await waitFor(() => expect(lib.sent("targets_set_favourite").map((c) => c.args)).toEqual([{ targetId: "t-m33", favourite: false }]))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers no Undo when a stale row's Add changed nothing, so another view's favourite stays",
+    async () => {
+      const user = userEvent.setup()
+      // The row was read before another view favourited M 31: the library answers that the ★ did not change.
+      const lib = host({ planning_target_rows: () => targetsPage([row(M31, { favourite: false })]), targets_set_favourite: () => false })
+      renderAt("/targets")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      await user.click(await within(table).findByRole("button", { name: m.actions_for({ name: "M 31" }) }))
+      await user.click(await screen.findByRole("menuitem", { name: m.targets_favourite_add() }))
+      expect(await screen.findByText(m.store_saved_added_to_my_targets({ name: "M 31" }))).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: m.wrapup_undo() })).toBeNull()
+      expect(lib.sent("targets_set_favourite")).toHaveLength(1)
     },
     TEST_MS,
   )

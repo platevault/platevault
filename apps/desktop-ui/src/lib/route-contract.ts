@@ -142,7 +142,7 @@ export const ROUTE_SEARCH = {
   "/settings/appearance": {},
   "/settings/help": {},
   "/settings/locations": { locationId: text, issues, add: oneOf(["captures"]) },
-  "/settings/equipment": {},
+  "/settings/equipment": { rigId: text },
   "/settings/matching": {},
   "/settings/naming": {},
   "/settings/sites": {},
