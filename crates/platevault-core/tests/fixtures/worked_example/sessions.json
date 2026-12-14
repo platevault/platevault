@@ -1,0 +1,17 @@
+{
+  "source": "docs/reviews/2026-10-03-product-flow-and-journeys.md, Worked example (illustrative, not measurements)",
+  "exposureSeconds": 300,
+  "sessions": [
+    { "label": "0918", "date": "2026-09-18", "channel": "Ha", "frames": 55, "included": 55 },
+    { "label": "0928", "date": "2026-09-28", "channel": "Ha", "frames": 56, "included": 56 },
+    { "label": "0924", "date": "2026-09-24", "channel": "OIII", "frames": 20, "included": 20 },
+    { "label": "0926", "date": "2026-09-26", "channel": "OIII", "frames": 35, "included": 35 },
+    { "label": "0930", "date": "2026-09-30", "channel": "OIII", "frames": 48, "included": 42 }
+  ],
+  "expected": {
+    "lights": 208,
+    "integrationSeconds": 62400,
+    "ha": { "frames": 111, "seconds": 33300 },
+    "oiii": { "frames": 97, "seconds": 29100 }
+  }
+}

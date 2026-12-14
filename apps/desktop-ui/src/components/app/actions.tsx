@@ -176,17 +176,25 @@ function inQuickMode(action: Action, mode: QuickActionMode, effects: QuickEffect
   return { ...declared, confirm: undefined, unavailable: undefined, run: () => effects.follow(page.link) }
 }
 
-/** The Undo notice: a toast with the outcome and Undo. An Undo that is refused or fails says why in a toast of its own. */
-function offerUndo(m: Messages, undo: QuickUndo): void {
-  const report = (result: Settled) => {
-    if (!result.ok) toast({ message: failureMessage(m, result.failure) })
+/**
+ * The Undo notice: a toast with the outcome and Undo, or the outcome alone when
+ * the write changed nothing (`offered`). An Undo that does not succeed re-reads
+ * what it touched first (`reread`), then says why in a toast of its own. A
+ * failure that might have committed (a lost reply) offers no Retry: the Undo
+ * button is gone, and the page now shows the library's state.
+ */
+export function offerUndo(m: Messages, undo: QuickUndo): void {
+  const report = async (result: Settled) => {
+    if (result.ok) return
+    await undo.reread?.()
+    toast({ message: failureRoute(result.failure) === "retry" ? m.action_undo_unconfirmed() : failureMessage(m, result.failure) })
   }
   const revert = () => {
     const outcome = undo.run()
-    if (isPromise(outcome)) void settlePending(outcome).then(report)
-    else report(settled(outcome))
+    void (isPromise(outcome) ? settlePending(outcome) : Promise.resolve(settled(outcome))).then(report)
   }
-  toast({ message: undo.message, action: { id: "undo", label: m.wrapup_undo(), run: revert } })
+  if (undo.offered?.() === false) toast({ message: undo.message })
+  else toast({ message: undo.message, action: { id: "undo", label: m.wrapup_undo(), run: revert } })
 }
 
 // ---------------------------------------------------------------------------
