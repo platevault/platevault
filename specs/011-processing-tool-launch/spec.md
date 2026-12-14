@@ -1,5 +1,7 @@
 # Feature Specification: Processing Tool Launch
 
+> **Status: Superseded** by spec 063 D-W94 and D-W83, restated as spec 069 PREP-FR-01/02/10 (2026-12-11). See specs/069-application-handoff/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 > **See Spec 032**: UI implementation of this feature must follow
 > [Spec 032 — Design V4](../032-design-v4-implementation/spec.md), the current UI
 > truth, for layout, navigation, and component patterns. Spec 030 (UI Audit &

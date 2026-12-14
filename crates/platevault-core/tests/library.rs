@@ -106,7 +106,7 @@ async fn real_composed_library_preserves_sources_quality_and_restart() {
     let m31 = targets.iter().find(|hit| hit.candidate.designation == "M 31").unwrap();
     assert_eq!(
         m31.candidate.provenance,
-        Provenance::Seed { dataset: "bundled-seed/v2/sha256:7e53eb625231e678".into() }
+        Provenance::Seed { dataset: "bundled-seed/v2/sha256:4dfb7d44437ef076".into() }
     );
     assert!(matches!(
         library.resolve_target("M31").await,

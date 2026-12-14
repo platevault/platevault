@@ -1,5 +1,7 @@
 # Feature Specification: Desktop Prototype Design System
 
+> **Status: Superseded** by spec 027, then specs 031 and 032 (2026-12-11). See specs/027-frontend-implementation/spec.md.
+
 > **UI Revised**: The UI design in this spec was revised by
 > [Spec 030 — UI Audit & Revision](../030-ui-audit-revision/spec.md), which is
 > superseded as of 2026-06-11. UI implementation of this feature must follow

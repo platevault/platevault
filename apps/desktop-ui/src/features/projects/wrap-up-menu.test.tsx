@@ -38,7 +38,7 @@ const INPUTS: ProjectInputs_Serialize = {
   heldFrames: [],
 }
 const recorded = (step: "clean_up" | "trash") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
-let status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive" }
+let status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive", transitions: [] }
 const atStep = (current: "clean_up" | "trash" | "archive") => {
   const order = ["clean_up", "trash"] as const
   status = { ...status, current, records: order.slice(0, ["clean_up", "trash", "archive"].indexOf(current)).map(recorded) }
@@ -47,7 +47,7 @@ const dest = (id: string, name: string, isDefault: boolean, availability = "avai
 const file = (assetId: string, root: string) => ({ assetId, from: path(`/Astro-T7/Captures/${assetId}.fit`), to: path(`/${root}/${assetId}.fit`), sizeBytes: 5 })
 
 function review(destination: string, over: Partial<ArchiveReview> = {}): ArchiveReview {
-  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], destinationCheck: { volume: { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, case: "sensitive", normalization: "sensitive" }, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }, destinationRefusal: null, digest: "d", ...over }
+  return { projectId: P, destination, sessions: [{ sessionId: S1, files: [file("a1", destination)], keptBy: [], hold: null }], links: [], destinationCheck: { volume: { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, case: "sensitive", normalization: "sensitive" }, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }, destinationRefusal: null, digest: "d", emptyReason: null, ...over }
 }
 
 type Answer = (args: Record<string, unknown>) => unknown
@@ -239,6 +239,21 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
     expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: ["rejected_frames"] })
+  })
+
+  it("skips Move to Trash with nothing ticked and reports no move (PRJ-AC-31)", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    const unticked: TrashReview = { ...trashReview, groups: trashReview.groups.map((g) => ({ ...g, preselected: false })) }
+    const { sent } = host({ project_trash_review: () => unticked, project_wrap_up_trash: () => ({ moved: [], refused: [] }) })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    expect(await within(dialog).findByText(m.wrapup_files_to_trash({ count: "0" }))).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_wrap_up_trash")).toHaveLength(1))
+    expect(sent("project_wrap_up_trash")[0]!.args.request).toEqual({ projectId: P, digest: "t", ticked: [] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText(m.wrapup_trash_done({ moved: 0, refused: 0 }))).toBeNull()
   })
 
   it("opens Finish with the Default destination preselected and the originals' fate, and archives there", async () => {

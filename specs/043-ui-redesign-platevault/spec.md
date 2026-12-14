@@ -1,5 +1,7 @@
 # Spec 043 — PlateVault UI Redesign (theming + consistency)
 
+> **Status: Partly superseded** by spec 063 FR-023..FR-031 (sections 1-6); section 7 stands (2026-12-11). See specs/063-clean-rebuild-contract/spec.md.
+
 Status: in progress (foundation landed; per-page work ongoing)
 Branch: `redesign-ui-platevault` (Windows checkout `/mnt/c/dev/astro-plan`, the
 running dev app). Validated live via the Tauri MCP across light + dark.
