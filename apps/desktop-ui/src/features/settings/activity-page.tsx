@@ -14,6 +14,7 @@
  * read its rows come from has settled with success, a refresh included (J13 S5, S6, S10, S11).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
 import { type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
@@ -27,8 +28,9 @@ import { StatusBadge, type StatusValue, statusMeta } from "@/components/app/stat
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { jobId, workTitle } from "@/components/domain/running-work"
 import { readError } from "./parts"
-import { activityFeedQuery, adoptionsQuery, locationsQuery, measurementRunsQuery, reminderDeliveriesQuery, runningActivityQuery, scansQuery } from "./queries"
+import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, dashboardQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
 
 type Outcome = StatusValue<"operation">
 
@@ -44,7 +46,7 @@ interface Entry {
   entity?: string
   /** Who performed an Activity store row. */
   actor?: string
-  startedAt: string
+  startedAt: string | null
   finishedAt: string | null
 }
 
@@ -136,7 +138,7 @@ export function activityEntries(
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
     ...adoptions.map((a) => ({ id: `adopt:${a.id}`, what: m.activity_adopt_master(), outcome: ADOPTION_OUTCOME[a.state], startedAt: a.startedAt, finishedAt: a.finishedAt })),
   ]
-  return entries.sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+  return entries.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
 }
 
 const PAGE_ROWS = 50
@@ -176,7 +178,7 @@ function columns(m: Messages): Column<Entry>[] {
     { id: "detail", header: m.activity_detail(), truncate: true, sortValue: (e) => e.detail ?? null, cell: (e) => e.detail ?? "–" },
     { id: "entity", header: m.activity_entity(), truncate: true, hideable: true, sortValue: (e) => e.entity ?? null, cell: (e) => e.entity ?? "–" },
     { id: "actor", header: m.activity_actor(), sortValue: (e) => e.actor ?? null, cell: (e) => e.actor ?? "–" },
-    { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => <DateText at={e.startedAt} /> },
+    { id: "when", header: m.activity_when(), truncateMin: "date", sortValue: (e) => e.startedAt, cell: (e) => (e.startedAt ? <DateText at={e.startedAt} /> : "–") },
     { id: "finished", header: m.status_finished(), truncateMin: "date", sortValue: (e) => e.finishedAt, cell: (e) => (e.finishedAt ? <DateText at={e.finishedAt} /> : "–") },
   ]
 }
@@ -201,23 +203,20 @@ export function ActivityPage() {
   const reminders = useQuery(reminderDeliveriesQuery())
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
-  const reads = [scans, runs, adoptions, locations, feed, running, reminders]
+  // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
+  const runningOnly = String((useSearch({ strict: false }) as { running?: unknown }).running) === "1"
+  const dashboard = useQuery({ ...dashboardQuery(), enabled: runningOnly })
+  const reads = runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, running, reminders]
   const failed = reads.find((read) => read.isError)
   // Export writes every row the filters match, so it waits until every read its rows come from has settled with success:
   // a refresh still in flight could still fail, and the CSV would mix fresh rows with stale ones. The running poll adds no rows.
   const complete = [scans, runs, adoptions, locations, feed, reminders].every((read) => read.isSuccess && !read.isFetching)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
-  const rows = scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data) : []
-  const [query, setQuery] = useState("")
-  const [from, setFrom] = useState("")
-  const [to, setTo] = useState("")
-  const [page, setPage] = useState(0)
-  const shown = useMemo(() => filterEntries(rows, query, from, to), [rows, query, from, to])
-  const pages = Math.max(1, Math.ceil(shown.length / PAGE_ROWS))
-  const at = Math.min(page, pages - 1)
-  const first = at * PAGE_ROWS
-  const pageRange = m.activity_page_range({ from: formatCount(Math.min(first + 1, shown.length)), to: formatCount(Math.min(first + PAGE_ROWS, shown.length)), total: formatCount(shown.length) })
-  const exportBlocked = failed ? readError(m, failed.error) : !complete ? m.common_loading() : shown.length === 0 ? m.activity_empty_operations() : null
+  const rows: Entry[] = runningOnly
+    ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
+    : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
+  const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
+  // astro-plan-wre19.24: the library records no refusals or failed saves yet.
   return (
     <ListPage
       title={m.nav_activity()}

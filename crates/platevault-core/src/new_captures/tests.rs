@@ -649,7 +649,8 @@ async fn archive_in_flight(
             destination: Some(TransferDestination { root: archive.path.clone(), relative }),
         },
     };
-    let storage = catalog.begin_sessions_archive(&[draft]).await.unwrap();
+    let storage =
+        catalog.begin_sessions_archive(&[draft], crate::ArchiveOriginals::Trash).await.unwrap();
     let copy = ObservationFingerprint { content_sha256: Some(sha256), ..asset.fingerprint };
     catalog.record_archive_repoint(storage, 0, &copy).await.unwrap();
     storage
@@ -734,7 +735,7 @@ async fn a_settled_archive_counts_the_original_it_kept_and_not_one_it_retired() 
             (ArchiveMoveOutcome::SourceRetained, Some(kept))
         };
         let catalog = fx.library.catalog();
-        catalog.settle_archive_move(storage, 0, outcome, reason.as_ref()).await.unwrap();
+        catalog.settle_archive_move(storage, 0, outcome, reason.as_ref(), None).await.unwrap();
         let before = recounts();
         fx.library.recorded_paths_changed(location.id);
         if retired {

@@ -166,6 +166,7 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_developer_mode,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,
+            crate::commands::sessions_browse::library_sessions_browse,
             crate::commands::session_filters::project_prefill_from_session,
             crate::commands::session_filters::project_create_from_session,
             crate::commands::session_filters::project_preview_session_addition,
@@ -184,6 +185,12 @@ macro_rules! library_commands {
             crate::commands::project_goals::goal_template_list,
             crate::commands::project_goals::goal_template_save,
             crate::commands::project_goals::goal_template_delete,
+            // plan criteria (D-W175)
+            crate::commands::plan_criteria::planning_library_criteria,
+            crate::commands::plan_criteria::planning_save_library_criteria,
+            crate::commands::plan_criteria::planning_reset_library_criteria,
+            crate::commands::plan_criteria::project_plan_criteria,
+            crate::commands::plan_criteria::project_save_plan_criteria,
             crate::commands::project_progress::project_progress,
             // project inputs (065 PRJ-FR-07/08/27/29/31, 066 VSEL-FR-02/10/15)
             crate::commands::project_inputs::project_inputs,
@@ -316,6 +323,7 @@ macro_rules! library_commands {
             crate::commands::import::import_split_preview,
             crate::commands::import::import_set_split_limits,
             crate::commands::import::import_choose_target,
+            crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)
             crate::commands::import_devices::import_devices_list,
             // planning
