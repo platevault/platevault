@@ -12,6 +12,7 @@
 //! provenance and its confidence (FR-010). `dark_flat` is never suggested
 //! (FR-013): [`SuggestedFrameType`] has no such variant.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use metadata_core::FrameType;
 use platevault_pixels::level::{sample_level, LevelSample, SampleGrid, MIN_VALID_SAMPLES};
 use platevault_pixels::{Container, PixelError};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::library::{blocking, Library};
+use crate::{Asset, Availability, ImageTypeEvidence, LibraryError};
 
 /// The classification provenance of an accepted suggestion (FR-010), distinct
 /// from `imagetyp_header`, `xisf_property` and `manual_override`.
@@ -46,7 +52,9 @@ pub const NORMALIZED_MIN: f64 = -0.5;
 const FLOAT_RAW_FULL_SCALE: f64 = 65535.0;
 
 /// A type the heuristic may suggest. No `dark_flat` (FR-013).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum SuggestedFrameType {
     Light,
     Dark,
@@ -72,7 +80,9 @@ impl SuggestedFrameType {
 }
 
 /// How sure the suggestion is (Constitution §II).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum Confidence {
     Low,
     Medium,
@@ -153,6 +163,16 @@ impl Suggestion {
             Verdict::OneOf(kinds) => kinds.clone(),
             Verdict::MasterOrProcessed => Vec::new(),
         }
+    }
+
+    /// Whether the frame's recorded `labeled` type contradicts this
+    /// measurement strongly enough to flag (FR-008): a high-confidence
+    /// verdict whose candidates exclude it. A flag only asks for review; no
+    /// caller re-types the frame.
+    #[must_use]
+    pub fn contradicts(&self, labeled: FrameType) -> bool {
+        self.confidence == Confidence::High
+            && !self.candidates().iter().any(|kind| kind.frame_type() == labeled)
     }
 
     /// Only a high-confidence single type may be pre-selected for batch
@@ -362,6 +382,171 @@ fn measure(
     // would refill on every seek (FR-011).
     let mut file = File::open(path)?;
     sample_level(container, &mut file, grid, canceled)
+}
+
+/// The `IMAGETYP` a frame records, as the shared normalization table reads
+/// it: what the user would call unknown, unmapped or labeled (FR-001).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum RecordedImageType {
+    Absent,
+    Blank,
+    /// A normalized type: `light`, `dark`, `bias`, `flat` or `dark_flat`.
+    Known {
+        frame_type: String,
+    },
+    /// Text that names no recognised type.
+    Unrecognised {
+        text: String,
+    },
+}
+
+/// What the pass made of one frame, for the review surface.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum FrameSuggestion {
+    Suggested {
+        /// The proposed types; empty for a master or processed frame.
+        candidates: Vec<SuggestedFrameType>,
+        master_or_processed: bool,
+        confidence: Confidence,
+        /// The value persisted if the user accepts (FR-010), in [0, 1].
+        confidence_score: f64,
+        reason: String,
+        /// Median as a fraction of full scale; `None` for normalized data.
+        median_fraction: Option<f64>,
+        /// Eligible for batch acceptance (FR-009).
+        preselect: bool,
+        /// The recorded `IMAGETYP` contradicts a strong measurement (FR-008).
+        disagrees_with_imagetyp: bool,
+    },
+    /// Unreadable, unsupported, missing, too small or canceled: never a
+    /// fabricated type.
+    CouldNotMeasure { reason: String },
+}
+
+/// One frame of a session with its recorded `IMAGETYP` and its suggestion.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct FrameSuggestionRow {
+    pub asset_id: Uuid,
+    pub imagetyp: RecordedImageType,
+    pub suggestion: FrameSuggestion,
+}
+
+/// A session's deep-classify result, in the session's asset order.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct SessionFrameSuggestions {
+    pub session_id: Uuid,
+    pub frames: Vec<FrameSuggestionRow>,
+}
+
+/// Runs the opt-in deep classify over one session's recorded frames (FR-001,
+/// FR-011) and pairs each suggestion with the frame's recorded `IMAGETYP`
+/// (FR-008). Read-only: the catalog and the files are only read, and nothing
+/// is applied (FR-007, FR-012).
+///
+/// shortcut: measures every recorded asset, so a copy of one capture in two
+/// locations is measured twice, and passes no camera minimum exposure, so bias
+/// uses the default limit; upgrade when the review shows copies twice or a
+/// rig records its camera minimum.
+///
+/// # Errors
+/// `NotFound` for an unknown session and the catalog's read failures. A frame
+/// that cannot be measured is a [`FrameSuggestion::CouldNotMeasure`] row, not
+/// an error.
+pub async fn suggest_for_session(
+    library: &Library,
+    session_id: Uuid,
+) -> Result<SessionFrameSuggestions, LibraryError> {
+    let catalog = library.catalog();
+    let detail = catalog.session(session_id).await?;
+    let mut roots: HashMap<Uuid, PathBuf> = HashMap::new();
+    let mut paths: Vec<Result<PathBuf, String>> = Vec::with_capacity(detail.assets.len());
+    for asset in &detail.assets {
+        if let std::collections::hash_map::Entry::Vacant(slot) = roots.entry(asset.location_id) {
+            slot.insert(catalog.location(asset.location_id).await?.path.to_path_buf()?);
+        }
+        paths.push(match (asset.availability, asset.relative_path.relative_path()) {
+            (Availability::Available, Ok(relative)) => Ok(roots[&asset.location_id].join(relative)),
+            (Availability::Available, Err(error)) => Err(error.to_string()),
+            (availability, _) => Err(format!("the frame is {availability:?}")),
+        });
+    }
+    let frames: Vec<FrameToMeasure> = detail
+        .assets
+        .iter()
+        .zip(&paths)
+        .filter_map(|(asset, path)| {
+            path.as_ref().ok().map(|path| FrameToMeasure {
+                path: path.clone(),
+                exposure_s: asset.effective.exposure_seconds,
+            })
+        })
+        .collect();
+    let request = DeepClassifyRequest {
+        session_id: session_id.to_string(),
+        grid: SampleGrid::DEFAULT,
+        camera_min_exposure_s: None,
+    };
+    let report =
+        blocking(move || Ok(deep_classify(&request, &frames, &AtomicBool::new(false)))).await?;
+    let mut outcomes = report.outcomes.into_iter();
+    let rows = detail
+        .assets
+        .iter()
+        .zip(paths)
+        .map(|(asset, path)| {
+            let outcome = match path {
+                Ok(_) => outcomes.next().unwrap_or(FrameOutcome::Skipped),
+                Err(reason) => FrameOutcome::CouldNotMeasure(reason),
+            };
+            row(asset, outcome)
+        })
+        .collect();
+    Ok(SessionFrameSuggestions { session_id, frames: rows })
+}
+
+fn row(asset: &Asset, outcome: FrameOutcome) -> FrameSuggestionRow {
+    let evidence = asset.effective.image_type_evidence();
+    let labeled = match &evidence {
+        ImageTypeEvidence::Known(frame) => Some(*frame),
+        ImageTypeEvidence::Absent
+        | ImageTypeEvidence::Blank
+        | ImageTypeEvidence::Unclassified(_) => None,
+    };
+    let imagetyp = match evidence {
+        ImageTypeEvidence::Absent => RecordedImageType::Absent,
+        ImageTypeEvidence::Blank => RecordedImageType::Blank,
+        ImageTypeEvidence::Known(frame) => {
+            RecordedImageType::Known { frame_type: frame.as_str().to_owned() }
+        }
+        ImageTypeEvidence::Unclassified(text) => {
+            RecordedImageType::Unrecognised { text: text.into_owned() }
+        }
+    };
+    let suggestion = match outcome {
+        FrameOutcome::Suggested(suggestion) => FrameSuggestion::Suggested {
+            candidates: suggestion.candidates(),
+            master_or_processed: suggestion.verdict == Verdict::MasterOrProcessed,
+            confidence: suggestion.confidence,
+            confidence_score: suggestion.confidence.score(),
+            preselect: suggestion.preselect(),
+            disagrees_with_imagetyp: labeled.is_some_and(|frame| suggestion.contradicts(frame)),
+            median_fraction: suggestion.median_fraction,
+            reason: suggestion.reason,
+        },
+        FrameOutcome::CouldNotMeasure(reason) => FrameSuggestion::CouldNotMeasure { reason },
+        FrameOutcome::Skipped => {
+            FrameSuggestion::CouldNotMeasure { reason: "the pass was canceled".to_owned() }
+        }
+    };
+    FrameSuggestionRow { asset_id: asset.id, imagetyp, suggestion }
 }
 
 #[cfg(test)]
@@ -643,6 +828,25 @@ mod tests {
         let dark = either.accept(SuggestedFrameType::Dark).unwrap();
         assert_eq!(dark.frame_type, FrameType::Dark);
         assert!((dark.confidence - 0.3).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn only_a_high_confidence_measurement_contradicts_a_recorded_type() {
+        let flat = suggested(raw(0.5 * 65535.0, Some(1.0)));
+        assert!(flat.contradicts(FrameType::Light));
+        assert!(flat.contradicts(FrameType::Dark));
+        assert!(!flat.contradicts(FrameType::Flat));
+        // Medium and low confidence never flag: bias, light-or-dark, master.
+        let bias = suggested(raw(0.002 * 65535.0, Some(0.0)));
+        assert!(!bias.contradicts(FrameType::Light));
+        let either = suggested(raw(0.005 * 65535.0, Some(120.0)));
+        assert!(!either.contradicts(FrameType::Flat));
+        let master = suggested(Measured {
+            level: level(0.035, 0.9, None),
+            exposure_s: Some(2.0),
+            camera_min_exposure_s: None,
+        });
+        assert!(!master.contradicts(FrameType::Light));
     }
 
     mod pass {
