@@ -1094,6 +1094,11 @@ impl Catalog {
     /// begun after a scan of the whole location ended the run reads every frame
     /// afresh. The mark lives only for this operation.
     ///
+    /// The frames it will read are marked pending, and the run begun, in the
+    /// transaction that follows the begin, before any file is read: a scan lost
+    /// before its first batch commits still leaves them owed to the next one. A
+    /// location that is not available is armed by its first readable pass instead.
+    ///
     /// # Errors
     /// As [`Self::begin_scan`].
     pub async fn begin_content_verify_scan(
@@ -1103,7 +1108,29 @@ impl Catalog {
     ) -> Result<ScanOperation> {
         let operation = self.begin_scan(location_id, scope).await?;
         self.marks().entry(operation.id).or_default().verify_content = true;
-        Ok(operation)
+        match self.arm_verify_scan(operation.id, location_id).await {
+            Ok(armed) => Ok(armed),
+            Err(error) => {
+                let _ = self.abort_scan(operation.id, ScanState::Failed, &error.to_string()).await;
+                self.end_scan_marks(operation.id);
+                Err(error)
+            }
+        }
+    }
+
+    async fn arm_verify_scan(
+        &self,
+        operation_id: Uuid,
+        location_id: Uuid,
+    ) -> Result<ScanOperation> {
+        Ok(write_txn!(self, |conn| {
+            let location = load_location(conn, location_id).await?;
+            if location.availability == Availability::Available {
+                let op = load_operation_row(conn, operation_id).await?;
+                arm_verification(conn, &op, true).await?;
+            }
+            load_operation(conn, operation_id).await?
+        }))
     }
 
     /// Let the operation's content hashing stop between files once `canceled` is

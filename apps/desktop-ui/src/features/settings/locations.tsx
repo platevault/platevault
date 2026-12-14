@@ -124,8 +124,14 @@ const scanStatusQuery = (operationId: string) => ({ ...libraryQuery("libraryScan
 /** A scan as one line: its progress while it runs, else how it settled. */
 function scanStatusText(m: Messages, name: string, scan: ScanOperation): string {
   switch (scan.state) {
-    case "running":
-      return m.location_scan_status_running({ name, found: formatCount(scan.progress.discovered), read: formatCount(scan.progress.metadataRead) })
+    case "running": {
+      const found = formatCount(scan.progress.discovered)
+      const read = formatCount(scan.progress.metadataRead)
+      // Hashing is the slow part of a verification: its own count, beside the reads of the walk.
+      const total = scan.progress.rehashTotal ?? 0
+      if (total > 0) return m.location_scan_status_hashing({ name, found, read, hashed: formatCount(scan.progress.rehashed ?? 0), total: formatCount(total) })
+      return m.location_scan_status_running({ name, found, read })
+    }
     case "completed":
       return m.location_scan_status_completed({ name })
     case "partial": {

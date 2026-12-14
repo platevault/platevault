@@ -2464,6 +2464,7 @@
   "location_unread_folders_since": "Folders no scan has read since they failed",
   "location_scan_history_capped": "Older scan results not checked: only the newest {n} scans were read, so a folder that failed earlier may be missing here. A finished Rescan checks every folder.",
   "location_scan_status_running": "Scanning {name}: {found} found, {read} read",
+  "location_scan_status_hashing": "Scanning {name}: {found} found, {read} read, {hashed} of {total} hashed",
   "location_scan_status_completed": "{name}: scan complete",
   "location_scan_status_partial": [
     {

@@ -2642,6 +2642,7 @@
   "location_unread_folders_since": "Pastas que nenhuma varredura leu desde que falharam",
   "location_scan_history_capped": "Resultados de varreduras mais antigas não verificados: só as {n} varreduras mais recentes foram lidas, então uma pasta que falhou antes pode não aparecer aqui. Um Reescanear concluído verifica todas as pastas.",
   "location_scan_status_running": "Escaneando {name}: {found} encontrados, {read} lidos",
+  "location_scan_status_hashing": "Escaneando {name}: {found} encontrados, {read} lidos, {hashed} de {total} verificados",
   "location_scan_status_completed": "{name}: varredura concluída",
   "location_scan_status_partial": [
     {

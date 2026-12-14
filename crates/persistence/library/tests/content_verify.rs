@@ -315,3 +315,27 @@ async fn a_file_swapped_in_with_the_same_stats_after_the_walk_is_not_verified() 
         "{status:?}"
     );
 }
+
+#[tokio::test]
+async fn a_verification_lost_before_its_first_batch_leaves_its_frames_owed_after_a_reopen() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    rewrite_same_stat(&fx.root.join("Ha_001.fits"), b"rewritten bytesA");
+    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
+    // The share goes away before the first batch commits.
+    let failed =
+        catalog.abort_scan(operation.id, ScanState::Failed, "share went away").await.unwrap();
+    assert_eq!((failed.progress.rehash_total, failed.progress.rehashed), (3, 0));
+    catalog.close().await.unwrap();
+
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let owed = asset_named(&catalog, &location, "Ha_001.fits").await;
+    assert!(owed.verification_pending);
+    let ordinary = scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_eq!(
+        (ordinary.progress.rehash_total, ordinary.progress.rehashed, ordinary.progress.rehash_kept),
+        (3, 3, 0)
+    );
+    let first = asset_named(&catalog, &location, "Ha_001.fits").await;
+    assert_eq!(digest(&first), Some(sha_of(&fx.root.join("Ha_001.fits")).as_str()));
+}
