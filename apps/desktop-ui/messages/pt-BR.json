@@ -8005,7 +8005,7 @@
   "session_edit_value": "Editar valor",
   "session_correct_metadata_of": "Corrigir metadados de {name}",
   "import_reason_trash_unsupported": "O volume não tem Lixeira; a origem foi mantida",
-  "import_reason_trash_failed": "O sistema recusou mover para a Lixeira; a origem continua no lugar",
+  "import_reason_trash_failed": "O sistema recusou mover para a Lixeira",
   "import_reason_source_drift": "A origem mudou desde a verificação",
   "import_reason_source_unavailable": "A origem está ausente ou não pode ser lida",
   "import_reason_kept_copy_unproven": "Uma cópia mantida não tem mais os bytes verificados",

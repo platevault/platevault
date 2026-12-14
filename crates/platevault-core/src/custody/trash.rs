@@ -365,7 +365,7 @@ enum Observed {
 /// path held afterwards. `rejected` is why the adapter's check answered no,
 /// if it did: only a check that read another entry is drift, and one whose
 /// read failed never reads as one. `in_place` is whether the reviewed entry
-/// is at the path. Each reason states only what was observed.
+/// is at the path, observed at most once. Each reason states only what was observed.
 fn settle(
     path: &Path,
     refused: Option<String>,
@@ -388,23 +388,46 @@ fn settle(
                 format!("{check}; {refusal}"),
             ))
         }
-        (Some(refusal), Observed::Present, Some(Rejected::Unread(check))) if in_place() => {
-            Retirement::Blocked(ItemReason::new(
-                ReasonCode::SourceUnavailable,
-                format!("{check}; {refusal}"),
-            ))
+        (refused, Observed::Present, rejected) => {
+            // The one observation of the path this call makes: a second one
+            // could answer differently and drop the cause of the first.
+            let in_place = in_place();
+            let unread = match rejected {
+                Some(Rejected::Unread(check)) => Some(check),
+                _ => None,
+            };
+            match (in_place, unread) {
+                (true, Some(check)) => Retirement::Blocked(ItemReason::new(
+                    ReasonCode::SourceUnavailable,
+                    match refused {
+                        Some(refusal) => format!("{check}; {refusal}"),
+                        None => format!(
+                            "{check}; the OS Trash reported the move but the entry is still in place"
+                        ),
+                    },
+                )),
+                (true, None) => Retirement::Blocked(ItemReason::new(
+                    ReasonCode::TrashFailed,
+                    match refused {
+                        Some(refusal) => format!("the OS Trash refused: {refusal}"),
+                        None => {
+                            "the OS Trash reported the move but the entry is still in place".into()
+                        }
+                    },
+                )),
+                (false, Some(check)) => Retirement::Uncertain(ItemReason::new(
+                    ReasonCode::SourceUnavailable,
+                    format!(
+                        "{check}; {}; the entry at {shown} is not proven to be the checked one",
+                        asked(&refused)
+                    ),
+                )),
+                (false, None) => uncertain(format!(
+                    "{}; the entry at {shown} is not proven to be the checked one",
+                    asked(&refused)
+                )),
+            }
         }
-        (refused, Observed::Present, _) if in_place() => Retirement::Blocked(ItemReason::new(
-            ReasonCode::TrashFailed,
-            match refused {
-                Some(refusal) => format!("the OS Trash refused: {refusal}"),
-                None => "the OS Trash reported the move but the entry is still in place".into(),
-            },
-        )),
-        (refused, Observed::Present, _) => uncertain(format!(
-            "{}; the entry at {shown} is not proven to be the checked one",
-            asked(&refused)
-        )),
         (refused, Observed::Empty, _) => {
             uncertain(format!("{}; nothing is at {shown}", asked(&refused)))
         }
@@ -678,8 +701,8 @@ mod platform {
         // above and this rename is not prevented. The entry in the Trash is
         // compared with the held object once, right after the rename: the
         // held object found there is a move of the checked entry; another
-        // entry, or one that cannot be compared, is reported as such and stays
-        // in the Trash with its record. A program that moves entries inside
+        // entry, or one that cannot be compared, is reported as such and the
+        // adapter does not move it back. A program that moves entries inside
         // the Trash folder before that comparison can turn a real move into
         // either report; it cannot make another entry read as the checked one.
         let outcome = match into_trash(&rename, &staged, &files, &info, &name, &encoded, &date) {
@@ -2217,10 +2240,61 @@ mod tests {
         else {
             panic!("an entry not proven in place must stay uncertain");
         };
-        assert_eq!(unproven.code, ReasonCode::TrashFailed, "{}", unproven.detail);
+        assert_eq!(unproven.code, ReasonCode::SourceUnavailable, "{}", unproven.detail);
         let different = Some(Rejected::Different("another entry".into()));
         let drift = blocked(settle(path, refused(), Observed::Present, different, || true));
         assert_eq!(drift.code, ReasonCode::SourceDrift, "{}", drift.detail);
+    }
+
+    /// `settle` observes whether the entry is in place once, so one answer
+    /// decides the whole outcome and the held read's cause survives every
+    /// answer: a second observation could disagree with the first and
+    /// replace the cause with the generic refusal.
+    #[test]
+    fn settle_observes_the_entry_once_and_keeps_the_held_reads_cause() {
+        let path = Path::new("/library/light_001.fits");
+        let unread = || Some(Rejected::Unread("metadata (Permission denied)".into()));
+        let observed = |refused: Option<&str>, rejected: Option<Rejected>, answer: bool| {
+            let calls = std::cell::Cell::new(0_u32);
+            let outcome =
+                settle(path, refused.map(str::to_owned), Observed::Present, rejected, || {
+                    calls.set(calls.get() + 1);
+                    answer
+                });
+            // Whether the entry was blocked in place (not uncertain), its
+            // reason, and how many times `settle` observed it.
+            match outcome {
+                Retirement::Blocked(reason) => (true, reason, calls.get()),
+                Retirement::Uncertain(reason) => (false, reason, calls.get()),
+                _ => panic!("a refusal does not move or support"),
+            }
+        };
+
+        for refusal in [Some("it was put back"), None] {
+            let (blocked, reason, calls) = observed(refusal, unread(), true);
+            assert_eq!((blocked, calls), (true, 1), "unread, in place");
+            assert_eq!(reason.code, ReasonCode::SourceUnavailable, "{}", reason.detail);
+            assert!(reason.detail.contains("Permission denied"), "{}", reason.detail);
+
+            let (blocked, reason, calls) = observed(refusal, unread(), false);
+            assert_eq!((blocked, calls), (false, 1), "unread, not in place");
+            assert_eq!(reason.code, ReasonCode::SourceUnavailable, "{}", reason.detail);
+            assert!(reason.detail.contains("Permission denied"), "{}", reason.detail);
+            assert!(
+                reason.detail.contains("not proven to be the checked one"),
+                "{}",
+                reason.detail
+            );
+            assert_eq!(reason.now_at, None, "{}", reason.detail);
+
+            let (blocked, reason, calls) = observed(refusal, None, true);
+            assert_eq!((blocked, calls), (true, 1), "read, in place");
+            assert_eq!(reason.code, ReasonCode::TrashFailed, "{}", reason.detail);
+
+            let (blocked, reason, calls) = observed(refusal, None, false);
+            assert_eq!((blocked, calls), (false, 1), "read, not in place");
+            assert_eq!(reason.code, ReasonCode::TrashFailed, "{}", reason.detail);
+        }
     }
 
     /// The reviewer's case (round 5): an unchanged file whose held metadata
@@ -2458,7 +2532,8 @@ mod tests {
 
     /// A reviewed entry that cannot be returned from its staging folder is
     /// uncertain: its reason names the staging path as last known and claims
-    /// no current location, though the entry is still there.
+    /// no current location. The fake rename that fails here is what leaves
+    /// the entry in staging; the reason does not say so.
     #[cfg(target_os = "linux")]
     #[test]
     fn retire_names_the_staging_path_as_last_known_when_unstaging_fails() {
