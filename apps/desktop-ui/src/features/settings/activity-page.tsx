@@ -9,9 +9,10 @@
  * The Activity store's refusals, failed saves and committed settings edits
  * (`activity_list_operations`, kinds `refusal`, `failed_save`,
  * `settings_edit`) list beside them with their outcome, subject id and
- * actor. Every read is paged to its end, so the list searches, narrows to a
- * date range, pages and exports the whole history; Export waits until every
- * read its rows come from has settled with success, a refresh included (J13 S5, S6, S10, S11).
+ * actor. Each read asks for its newest ACTIVITY_PAGE rows; the list searches,
+ * narrows to a date range, pages and exports those rows, and names the cut
+ * when a read came back full. Export waits until every read its rows come
+ * from has settled with success, a refresh included (J13 S5, S6, S10, S11).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSearch } from "@tanstack/react-router"
@@ -157,7 +158,8 @@ export function filterEntries(rows: Entry[], query: string, from: string, to: st
   const since = from ? dayStart(from) : null
   const until = to ? dayStart(to, 1) : null
   return rows.filter((e) => {
-    const at = Date.parse(e.startedAt)
+    const at = e.startedAt ? Date.parse(e.startedAt) : Number.NaN
+    if ((since !== null || until !== null) && Number.isNaN(at)) return false
     if ((since !== null && at < since) || (until !== null && at >= until)) return false
     return needle === "" || [e.what, outcomeLabel(e), e.detail ?? "", e.entity ?? "", e.actor ?? ""].some((text) => text.toLowerCase().includes(needle))
   })
@@ -167,7 +169,7 @@ const csvCell = (text: string) => `"${text.replaceAll('"', '""')}"`
 
 /** The rows as CSV, one line per entry, headers first. */
 export function entriesCsv(m: Messages, rows: Entry[]): string {
-  const lines = [[m.activity_what(), m.activity_outcome(), m.activity_detail(), m.activity_entity(), m.activity_actor(), m.activity_when()], ...rows.map((e) => [e.what, outcomeLabel(e), e.detail ?? "", e.entity ?? "", e.actor ?? "", e.startedAt])]
+  const lines = [[m.activity_what(), m.activity_outcome(), m.activity_detail(), m.activity_entity(), m.activity_actor(), m.activity_when()], ...rows.map((e) => [e.what, outcomeLabel(e), e.detail ?? "", e.entity ?? "", e.actor ?? "", e.startedAt ?? ""])]
   return `${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`
 }
 
@@ -200,7 +202,7 @@ export function ActivityPage() {
     seen.current = runningIds
     void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
   }, [client, runningIds])
-  const reminders = useQuery(reminderDeliveriesQuery())
+  const reminders = useQuery(reminderStatusQuery())
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
   // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
@@ -210,17 +212,28 @@ export function ActivityPage() {
   const failed = reads.find((read) => read.isError)
   // Export writes every row the filters match, so it waits until every read its rows come from has settled with success:
   // a refresh still in flight could still fail, and the CSV would mix fresh rows with stale ones. The running poll adds no rows.
-  const complete = [scans, runs, adoptions, locations, feed, reminders].every((read) => read.isSuccess && !read.isFetching)
+  const complete = (runningOnly ? [dashboard] : [scans, runs, adoptions, locations, feed, reminders]).every((read) => read.isSuccess && !read.isFetching)
   const names = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
   const rows: Entry[] = runningOnly
     ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
     : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
-  const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
-  // astro-plan-wre19.24: the library records no refusals or failed saves yet.
+  // A read that came back full holds only its newest rows: the list says so rather than passing them off as the whole history.
+  const full = !runningOnly && [scans.data, runs.data, adoptions.data, feed.data, reminders.data?.deliveries].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
+  const [query, setQuery] = useState("")
+  const [from, setFrom] = useState("")
+  const [to, setTo] = useState("")
+  const [page, setPage] = useState(0)
+  const shown = useMemo(() => filterEntries(rows, query, from, to), [rows, query, from, to])
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_ROWS))
+  const at = Math.min(page, pages - 1)
+  const first = at * PAGE_ROWS
+  const pageRange = m.activity_page_range({ from: formatCount(Math.min(first + 1, shown.length)), to: formatCount(Math.min(first + PAGE_ROWS, shown.length)), total: formatCount(shown.length) })
+  const exportBlocked = failed ? readError(m, failed.error) : !complete ? m.common_loading() : shown.length === 0 ? m.activity_empty_operations() : null
   return (
     <ListPage
       title={m.nav_activity()}
       summary={m.activity_entry_count({ count: shown.length, n: formatCount(shown.length) })}
+      notice={full ? { tone: "info", title: m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) } : undefined}
       context={
         <>
           <DateField label={m.activity_range_from()} value={from} onChange={(value) => { setFrom(value); setPage(0) }} />

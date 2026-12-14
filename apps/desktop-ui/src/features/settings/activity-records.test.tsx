@@ -152,23 +152,19 @@ describe("Activity audit records", () => {
   )
 
   it(
-    "finds, counts and exports a sole match the library lists after its first 200 rows (finding 1)",
+    "reads the feed's newest 200 rows once and names the cut when the feed came back full (ruled paged read)",
     async () => {
       const many = Array.from({ length: 450 }, (_, i) => row({ id: `e${i}`, kind: "settings_edit", action: "naming_save", subject: { kind: "settings", id: null, label: `S${i}` }, change: { before: "1", after: "2" }, startedAt: new Date(Date.UTC(2026, 11, 11, 12) - i * 60_000).toISOString() }))
       many[420] = row({ id: "deep", kind: "refusal", status: "failed", action: "project_close", subject: { kind: "project", id: "p-deep", label: "Deep sky" }, reasons: ["conflict"], startedAt: many[420]!.startedAt })
       const host = serve(many)
       const user = renderAt("/activity")
       await screen.findByText(/· S0$/)
+      expect(screen.getByText("Newest 200 of each kind")).toBeInTheDocument()
       await user.type(screen.getByRole("searchbox", { name: "Search activity" }), "deep sky")
-      expect(await screen.findByText(/· Deep sky$/)).toBeInTheDocument()
-      expect(screen.getByText("1 entry")).toBeInTheDocument()
-      await user.click(screen.getByRole("button", { name: "Export" }))
-      await waitFor(() => expect(host.calls.some((c) => c.command === "activity_export")).toBe(true))
-      const csv = host.calls.find((c) => c.command === "activity_export")?.args.csv as string
-      expect(csv.trim().split("\r\n")).toHaveLength(2)
-      expect(csv).toContain('"Close project · Deep sky","Refused"')
+      await waitFor(() => expect(screen.queryByText(/· S0$/)).toBeNull())
+      expect(screen.queryByText(/· Deep sky$/)).toBeNull()
       const offsets = host.calls.filter((c) => c.command === "activity_list_operations").map((c) => c.args.offset)
-      expect(offsets).toEqual([0, 200, 400])
+      expect(offsets).toEqual([0])
     },
     TEST_MS,
   )
