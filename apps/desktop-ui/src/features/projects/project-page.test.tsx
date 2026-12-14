@@ -1228,11 +1228,14 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     })
     renderAt(`/projects/${P}`)
     expect(await screen.findByText("The goal progress couldn't be read")).toBeInTheDocument()
+    expect(screen.queryByText(m.projects_no_goals())).toBeNull()
+    expect(screen.queryByRole("table", { name: /goals/i })).toBeNull()
     fail = false
     const before = sent("project_progress").length
     fireEvent.click(screen.getAllByRole("button", { name: /retry/i })[0]!)
     await waitFor(() => expect(sent("project_progress").length).toBeGreaterThan(before))
     await waitFor(() => expect(screen.queryByText("The goal progress couldn't be read")).toBeNull())
+    expect((await screen.findAllByText(m.projects_no_goals())).length).toBeGreaterThan(0)
   })
 
   it("prefills a split with the rig's name and the next number", async () => {

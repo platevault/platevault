@@ -131,7 +131,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     groupsSection(ctx, inputs),
     heldSection(ctx),
     suggestionsSection(ctx, inputs.suggestions, subjectName),
-    goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes),
+    goalsSection(ctx, progress.data?.goals ?? [], subjectName, progressNotes, Boolean(progress.error)),
     subjectsSection(ctx),
   ]
   if (record.state === "ready" && record.project.notes?.trim()) sections.unshift({ id: "notes", title: m.newproject_notes(), content: record.project.notes })
@@ -508,7 +508,7 @@ function goalLine(m: Messages, progress: GoalProgress): { goal: string; inProjec
   return { goal: formatCount(goal.goalFrames) + limit, inProject: formatCount(progress.inProject.frames), captured: formatCount(progress.captured.frames) }
 }
 
-function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string, notes: ReactNode): DetailSection {
+function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (id: string) => string, notes: ReactNode, readFailed: boolean): DetailSection {
   const { m } = ctx
   const rows = goals.map((g, i) => ({ ...g, id: g.goal.id ?? String(i), line: goalLine(m, g) }))
   const columns: Column<(typeof rows)[number]>[] = [
@@ -525,7 +525,8 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (
   return {
     id: "goals",
     title: m.project_goals_title(),
-    count: goals.length,
+    // A failed read says nothing about the goals, so it shows neither a zero count nor the empty table.
+    count: readFailed ? undefined : goals.length,
     // Goals are replaced whole against the Project record's revision, so the edit waits for that read.
     actions: [
       {
@@ -541,7 +542,7 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjectName: (
     content: (
       <>
         {notes}
-        <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />
+        {readFailed ? null : <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />}
       </>
     ),
   }
