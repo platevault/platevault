@@ -142,15 +142,15 @@ const SCHEMA: &str = schema_modules![
 /// adds `associations.recorded`, the association the library had recorded
 /// before a user's confirmation replaced it; a version 33 catalog is upgraded
 /// to it.
-/// Version 34 adds the editable session name and notes (`sessions.name`,
-/// `sessions.notes`, LIB-FR-28): a version 33 catalog is upgraded to it
-/// (`session_edit::upgrade_from_33`), every name and note unset. Every schema
+/// Version 35 adds the editable session name and notes (`sessions.name`,
+/// `sessions.notes`, LIB-FR-28): a version 34 catalog is upgraded to it
+/// (`session_edit::upgrade_from_34`), every name and note unset. Every schema
 /// change takes the next version, and an older/// catalog is upgraded one version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 34;
+pub const SCHEMA_VERSION: i64 = 35;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2913,7 +2913,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
                 .execute(&mut *conn)
                 .await?;
         }
-        34 => session_edit::upgrade_from_33(conn).await?,
+        34 => session_edit::upgrade_from_34(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
