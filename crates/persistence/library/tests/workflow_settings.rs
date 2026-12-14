@@ -10,8 +10,8 @@
 
 use persistence_library::{Catalog, WORKFLOW_SETTINGS_ID};
 use platevault_model::{
-    Band, CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, GroupKeywords, LibraryError,
-    LibraryErrorCode, MoonAvoidanceCurve, Revision, StorageSettings, ViewMode, WorkflowSettings,
+    CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, GroupKeywords, LibraryError,
+    LibraryErrorCode, Revision, StorageSettings, ViewMode, WorkflowSettings,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;

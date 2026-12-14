@@ -68,7 +68,7 @@ impl Catalog {
     ) -> Result<Revision> {
         settings.validate()?;
         let saved = write_txn!(self, |conn| {
-            let (_, current) = read_workflow_settings(conn).await?;
+            let (before, current) = read_workflow_settings(conn).await?;
             if current != expected {
                 return Err(conflict(WORKFLOW_SETTINGS_ID, current));
             }
