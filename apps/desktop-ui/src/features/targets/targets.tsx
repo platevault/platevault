@@ -174,7 +174,7 @@ export function TargetsPage() {
   const rowActions = (v: RowView): MenuItem[] => {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
-    const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
+    const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite, row.target.designation) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
     // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
     const plan: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
     return [...open, fav, plan]
@@ -253,7 +253,6 @@ export function TargetsPage() {
     page: data,
     simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
-    onSetCriteria: () => void navigate({ to: "/" }),
   }) ?? planNotice
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
@@ -514,7 +513,6 @@ function pageNotice(
     page: TargetsPage_Serialize | undefined
     simbadSkipped: boolean
     onAddSite: () => void
-    onSetCriteria: () => void
   },
 ): PageNotice | null {
   const { result } = input
@@ -542,8 +540,6 @@ function pageNotice(
     }
   if (input.page?.planningUnavailable === "no_site")
     return { tone: "info", title: m.home_no_site_yet(), actions: <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
-  if (input.page?.planningUnavailable === "no_criteria")
-    return { tone: "info", title: m.targets_needs_criteria(), actions: <ActionButton action={{ id: "set-criteria", label: m.shell_not_found_home(), run: input.onSetCriteria }} /> }
   if (input.simbadSkipped) return { tone: "offline", title: m.targets_lookup_not_searched() }
   return null
 }

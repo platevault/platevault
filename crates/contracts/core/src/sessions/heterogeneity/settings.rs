@@ -180,30 +180,62 @@ pub struct SettingsValidation {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GeometryThresholdPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage_min_percent: Option<FiniteDecimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center_separation_max_percent: Option<FiniteDecimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_max_deg: Option<FiniteDecimal>,
+}
+
+/// A sparse mosaic patch: omitted fields keep the base value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicThresholdPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_min_percent: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_max_percent: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual_sky_rotation_cap_deg: Option<FiniteDecimal>,
+}
+
+/// A sparse dark-thermal patch: omitted fields keep the base value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DarkThermalPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moderate_deg: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severe_deg: Option<FiniteDecimal>,
+}
+
+/// A sparse flat-orientation patch: omitted fields keep the base value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlatOrientationPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_through_deg: Option<FiniteDecimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_above_deg: Option<FiniteDecimal>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchingSettingsPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_session: Option<GeometryThresholdPatch>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sibling: Option<GeometryThresholdPatch>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mosaic: Option<MosaicThresholds>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dark_thermal: Option<DarkThermalThresholds>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mosaic: Option<MosaicThresholdPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_thermal: Option<DarkThermalPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration_age: Option<BoundedList<CalibrationAgePolicy, 500>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub flat_orientation: Option<FlatOrientationThresholds>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flat_orientation: Option<FlatOrientationPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_age: Option<FlatAgeThresholds>,
 }
 
@@ -218,16 +250,21 @@ impl MatchingSettings {
             apply_geometry_patch(&mut effective.sibling, value);
         }
         if let Some(value) = &patch.mosaic {
-            effective.mosaic = value.clone();
+            let target = &mut effective.mosaic;
+            set(&mut target.overlap_min_percent, value.overlap_min_percent);
+            set(&mut target.overlap_max_percent, value.overlap_max_percent);
+            set(&mut target.residual_sky_rotation_cap_deg, value.residual_sky_rotation_cap_deg);
         }
         if let Some(value) = &patch.dark_thermal {
-            effective.dark_thermal = value.clone();
+            set(&mut effective.dark_thermal.moderate_deg, value.moderate_deg);
+            set(&mut effective.dark_thermal.severe_deg, value.severe_deg);
         }
         if let Some(value) = &patch.calibration_age {
             effective.calibration_age = value.clone();
         }
         if let Some(value) = &patch.flat_orientation {
-            effective.flat_orientation = value.clone();
+            set(&mut effective.flat_orientation.normal_through_deg, value.normal_through_deg);
+            set(&mut effective.flat_orientation.red_above_deg, value.red_above_deg);
         }
         if let Some(value) = &patch.flat_age {
             effective.flat_age = value.clone();
@@ -235,12 +272,35 @@ impl MatchingSettings {
         effective
     }
 
+    /// The twelve threshold decimals in their stored integer units, in
+    /// `validate` index order.
+    fn stored_units(&self) -> [i64; 12] {
+        [
+            stored(self.same_session.coverage_min_percent, 10_000.0),
+            stored(self.same_session.center_separation_max_percent, 10_000.0),
+            stored(self.same_session.rotation_max_deg, 1e6),
+            stored(self.sibling.coverage_min_percent, 10_000.0),
+            stored(self.sibling.center_separation_max_percent, 10_000.0),
+            stored(self.sibling.rotation_max_deg, 1e6),
+            stored(self.mosaic.overlap_min_percent, 10_000.0),
+            stored(self.mosaic.overlap_max_percent, 10_000.0),
+            stored(self.dark_thermal.moderate_deg, 1_000.0),
+            stored(self.dark_thermal.severe_deg, 1_000.0),
+            stored(self.flat_orientation.normal_through_deg, 1e6),
+            stored(self.flat_orientation.red_above_deg, 1e6),
+        ]
+    }
+
+    /// Every red and yellow issue. Identical issues are reported once, so
+    /// the list stays far below its bound even for 500 overrides; if it
+    /// ever overflowed, the list is cut and `valid` still reports the reds.
     #[must_use]
-    /// # Panics
-    ///
-    /// Panics only if the fixed set of validation rules produces more than 500 issues.
     pub fn validate(&self) -> SettingsValidation {
-        /// (`field_path`, value index, min, max, optional warning boundary + direction)
+        /// (`field_path`, value index, min, max, optional warning boundary + direction).
+        /// The bounds are inclusive on the given decimal and are checked on
+        /// the value as decoded, before any rounding. The cross-field checks
+        /// below run on the stored integer units, matching the
+        /// `matching_settings_revision` SQL checks.
         const RANGE_CHECKS: &[(&str, usize, f64, f64, Option<(f64, bool)>)] = &[
             ("sameSession.coverageMinPercent", 0, 90.0, 99.5, Some((93.0, false))),
             ("sameSession.centerSeparationMaxPercent", 1, 0.5, 5.0, Some((3.0, true))),
@@ -272,8 +332,9 @@ impl MatchingSettings {
         ];
 
         let mut issues = Vec::new();
+        let mut in_range = [true; 12];
         for &(field, idx, min, max, warning) in RANGE_CHECKS {
-            check_range(&mut issues, field, values[idx], min, max, warning);
+            in_range[idx] = check_range(&mut issues, field, values[idx], min, max, warning);
         }
         if (self.mosaic.residual_sky_rotation_cap_deg.get() - 10.0).abs() > f64::EPSILON {
             issues.push(issue(
@@ -295,8 +356,18 @@ impl MatchingSettings {
                 "flatAge.redAfterNights",
             ));
         }
-        for policy in &self.calibration_age {
-            if policy.fresh_through_days > 1_795 || !(30..=1_825).contains(&policy.red_after_days) {
+        // The stored limits: fresh 1..=1795 and red 31..=1825 days.
+        for (index, policy) in self.calibration_age.as_slice().iter().enumerate() {
+            if is_duplicate(self.calibration_age.as_slice(), index) {
+                issues.push(issue(
+                    "settings.calibration_age_duplicate",
+                    SettingsSeverity::Red,
+                    "calibrationAge",
+                ));
+            }
+            if !(1..=1_795).contains(&policy.fresh_through_days)
+                || !(31..=1_825).contains(&policy.red_after_days)
+            {
                 issues.push(issue(
                     "settings.out_of_bounds",
                     SettingsSeverity::Red,
@@ -320,13 +391,34 @@ impl MatchingSettings {
         if self.fixed_rules != FixedMatchingRules::default() {
             issues.push(issue("settings.fixed_rule_changed", SettingsSeverity::Red, "fixedRules"));
         }
-        cross_constraints(self, &mut issues);
+        cross_constraints(&self.stored_units(), &in_range, &mut issues);
         let valid = !issues.iter().any(|item| item.severity == SettingsSeverity::Red);
-        SettingsValidation {
-            valid,
-            issues: BoundedList::try_new(issues).expect("settings checks are bounded"),
-            effective: self.clone(),
+        SettingsValidation { valid, issues: bounded(issues), effective: self.clone() }
+    }
+}
+
+/// Identical issues once each, cut to the list bound.
+fn bounded(issues: Vec<SettingsIssue>) -> BoundedList<SettingsIssue, 500> {
+    let mut unique: Vec<SettingsIssue> = Vec::new();
+    for item in issues {
+        if !unique.contains(&item) {
+            unique.push(item);
         }
+    }
+    unique.truncate(500);
+    BoundedList::try_new(unique).unwrap_or_default()
+}
+
+/// Whether an earlier override has the same camera and kind (the stored key).
+fn is_duplicate(policies: &[CalibrationAgePolicy], index: usize) -> bool {
+    policies[..index]
+        .iter()
+        .any(|p| p.camera_id == policies[index].camera_id && p.kind == policies[index].kind)
+}
+
+fn set(target: &mut FiniteDecimal, value: Option<FiniteDecimal>) {
+    if let Some(value) = value {
+        *target = value;
     }
 }
 
@@ -356,6 +448,7 @@ fn issue(code: &str, severity: SettingsSeverity, field_path: &str) -> SettingsIs
     }
 }
 
+/// Records the range issue; returns whether the value is within its hard bounds.
 fn check_range(
     issues: &mut Vec<SettingsIssue>,
     field: &str,
@@ -363,76 +456,86 @@ fn check_range(
     min: f64,
     max: f64,
     warning: Option<(f64, bool)>,
-) {
+) -> bool {
     if !(min..=max).contains(&value.get()) {
         issues.push(issue("settings.out_of_bounds", SettingsSeverity::Red, field));
-    } else if let Some((boundary, warn_above)) = warning {
+        return false;
+    }
+    if let Some((boundary, warn_above)) = warning {
         if (warn_above && value.get() > boundary) || (!warn_above && value.get() < boundary) {
             issues.push(issue("settings.warning.risky_value", SettingsSeverity::Yellow, field));
         }
     }
+    true
 }
 
-fn cross_constraints(settings: &MatchingSettings, issues: &mut Vec<SettingsIssue>) {
-    if settings.sibling.coverage_min_percent > settings.same_session.coverage_min_percent {
-        issues.push(issue(
+/// A decimal in its stored integer unit, rounded as storage rounds it.
+#[allow(clippy::cast_possible_truncation)]
+fn stored(value: FiniteDecimal, scale: f64) -> i64 {
+    (value.get() * scale).round() as i64
+}
+
+/// The SQL cross checks of `matching_settings_revision`, on the stored
+/// integer units, so a sum such as `0.189 + 0.5` cannot drift past `0.689`.
+/// A check whose operand failed its range check is skipped (that field is
+/// already red); arithmetic is checked, and an overflow is an out-of-bounds
+/// issue, never a panic or a wrapped comparison.
+fn cross_constraints(v: &[i64; 12], in_range: &[bool; 12], issues: &mut Vec<SettingsIssue>) {
+    let checks: [(usize, usize, Option<bool>, &str, &str); 7] = [
+        (
+            3,
+            0,
+            Some(v[3] > v[0]),
             "settings.sibling_coverage_stricter",
-            SettingsSeverity::Red,
             "sibling.coverageMinPercent",
-        ));
-    }
-    if settings.sibling.center_separation_max_percent
-        < settings.same_session.center_separation_max_percent
-    {
-        issues.push(issue(
+        ),
+        (
+            4,
+            1,
+            Some(v[4] < v[1]),
             "settings.sibling_center_stricter",
-            SettingsSeverity::Red,
             "sibling.centerSeparationMaxPercent",
-        ));
-    }
-    if settings.sibling.rotation_max_deg < settings.same_session.rotation_max_deg {
-        issues.push(issue(
-            "settings.sibling_rotation_stricter",
-            SettingsSeverity::Red,
-            "sibling.rotationMaxDeg",
-        ));
-    }
-    if settings.mosaic.overlap_min_percent >= settings.mosaic.overlap_max_percent {
-        issues.push(issue(
-            "settings.mosaic_overlap_order",
-            SettingsSeverity::Red,
-            "mosaic.overlapMinPercent",
-        ));
-    }
-    if settings.mosaic.overlap_max_percent.get()
-        > settings.sibling.coverage_min_percent.get() - 10.0
-    {
-        issues.push(issue(
+        ),
+        (5, 2, Some(v[5] < v[2]), "settings.sibling_rotation_stricter", "sibling.rotationMaxDeg"),
+        (6, 7, Some(v[6] >= v[7]), "settings.mosaic_overlap_order", "mosaic.overlapMinPercent"),
+        (
+            7,
+            3,
+            v[3].checked_sub(100_000).map(|gap| v[7] > gap),
             "settings.mosaic_sibling_gap",
-            SettingsSeverity::Red,
             "mosaic.overlapMaxPercent",
-        ));
-    }
-    if settings.dark_thermal.severe_deg.get() < settings.dark_thermal.moderate_deg.get() + 0.5 {
-        issues.push(issue(
+        ),
+        (
+            9,
+            8,
+            v[8].checked_add(500).map(|gap| v[9] < gap),
             "settings.dark_thermal_gap",
-            SettingsSeverity::Red,
             "darkThermal.severeDeg",
-        ));
-    }
-    if settings.flat_orientation.red_above_deg <= settings.flat_orientation.normal_through_deg {
-        issues.push(issue(
+        ),
+        (
+            11,
+            10,
+            Some(v[11] <= v[10]),
             "settings.flat_orientation_order",
-            SettingsSeverity::Red,
             "flatOrientation.redAboveDeg",
-        ));
+        ),
+    ];
+    for (a, b, failed, code, field) in checks {
+        if !(in_range[a] && in_range[b]) {
+            continue;
+        }
+        match failed {
+            Some(true) => issues.push(issue(code, SettingsSeverity::Red, field)),
+            Some(false) => {}
+            None => issues.push(issue("settings.out_of_bounds", SettingsSeverity::Red, field)),
+        }
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchingSettingsGetRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
 }
 
@@ -478,6 +581,7 @@ pub enum MatchingSettingsEvent {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(tag = "operation")]
+#[allow(clippy::large_enum_variant)] // a wire enum: boxing would change no shape but adds noise
 pub enum MatchingSettingsQuery {
     #[serde(rename = "matching_settings.get")]
     Get(MatchingSettingsGetRequest),

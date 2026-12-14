@@ -269,27 +269,81 @@ pub async fn upsert_inbox_sub_item_conn(
 /// one statement. Ordered by group key, then id. A rescan's fence reads the
 /// children's revision and the plan links from this one read.
 ///
+/// The same statement also returns the stored text of every master item the
+/// scan wrote under the group's folder (any depth) that is not an item of the
+/// group: a classify leaves a master-named file out of the children only
+/// when the scan gave it a row of its own (astro_plan-cdth7).
+///
 /// # Errors
 /// Returns `persistence_core::DbError::Database` on connection failure.
 pub async fn list_group_items_with_plan_links_conn(
     conn: &mut SqliteConnection,
     source_group_id: &str,
-) -> DbResult<Vec<(InboxItemRow, bool)>> {
+) -> DbResult<GroupItemsRead> {
     use sqlx::{FromRow, Row};
     let rows = sqlx::query(
         "SELECT i.*,
                 EXISTS (SELECT 1 FROM inbox_plan_links l WHERE l.inbox_item_id = i.id)
-                    AS plan_linked
+                    AS plan_linked,
+                1 AS in_group
          FROM inbox_items i
-         WHERE i.source_group_id = ?
-         ORDER BY i.group_key, i.id",
+         WHERE i.source_group_id = ?1
+         UNION ALL
+         SELECT i.*, 0, 0
+         FROM inbox_items i JOIN inbox_source_groups g ON g.id = ?1
+         WHERE i.root_id = g.root_id AND i.is_master_item = 1
+           AND (i.source_group_id IS NULL OR i.source_group_id <> ?1)
+           AND (g.relative_path = ''
+                OR substr(i.relative_path, 1, length(g.relative_path) + 1)
+                   = g.relative_path || '/')
+         ORDER BY group_key, id",
     )
     .bind(source_group_id)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
-        .map(|r| Ok((InboxItemRow::from_row(r)?, r.try_get::<bool, _>("plan_linked")?)))
-        .collect()
+    let mut read = GroupItemsRead::default();
+    for r in &rows {
+        let row = InboxItemRow::from_row(r)?;
+        if r.try_get::<bool, _>("in_group")? {
+            read.items.push((row, r.try_get::<bool, _>("plan_linked")?));
+        } else {
+            read.folder_masters.push(row.relative_path);
+        }
+    }
+    Ok(read)
+}
+
+/// What [`list_group_items_with_plan_links_conn`] reads.
+#[derive(Debug, Default)]
+pub struct GroupItemsRead {
+    /// Every item of the group, with whether a plan links it.
+    pub items: Vec<(InboxItemRow, bool)>,
+    /// The stored text of the master items under the group's folder that
+    /// are not items of the group.
+    pub folder_masters: Vec<String>,
+}
+
+/// The stored text of every master item of `root_id` under the folder
+/// `relative_path` (any depth; `''` is the root): for an item without a
+/// source group, the masters [`list_group_items_with_plan_links_conn`] reads
+/// for a group.
+///
+/// # Errors
+/// Returns `persistence_core::DbError::Database` on connection failure.
+pub async fn list_folder_master_paths_conn(
+    conn: &mut SqliteConnection,
+    root_id: &str,
+    relative_path: &str,
+) -> DbResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT relative_path FROM inbox_items
+         WHERE root_id = ?1 AND is_master_item = 1
+           AND (?2 = '' OR substr(relative_path, 1, length(?2) + 1) = ?2 || '/')",
+    )
+    .bind(root_id)
+    .bind(relative_path)
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// Connection-level variant of `delete_sub_item_if_unlinked`. Returns
