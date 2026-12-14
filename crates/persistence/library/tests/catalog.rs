@@ -370,6 +370,12 @@ async fn a_correction_preview_names_the_carry_into_an_open_project() {
     let carried: BTreeSet<Uuid> = done.successor_session_ids.iter().copied().collect();
     assert_eq!(carried, confirmed.iter().copied().collect(), "the confirmed split is carried");
     assert_eq!(held_sessions(&catalog, reference.id).await, carried);
+    let confirmed_desired = catalog.project_desired(reference.id).await.unwrap();
+    for member in &confirmed_desired.sessions {
+        assert_eq!(member.group_id, group_id, "both halves land in the same group");
+        assert_eq!(member.placement, platevault_model::SessionPlacement::FramingUnknown);
+    }
+    assert_eq!(confirmed_desired.sessions.len(), 2);
     let old = catalog.session(held.id).await.unwrap();
     assert_eq!(old.summary.successors, confirmed, "the predecessor stays queryable, superseded");
 }
@@ -387,7 +393,7 @@ async fn confirm_refuses_a_preview_whose_project_consequences_changed() {
 
     let error =
         catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
-    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_conflict_on(&catalog, &error, reference.id).await;
     assert_unconfirmed(&catalog, preview.id, &corrected).await;
 }
 
@@ -449,14 +455,23 @@ async fn confirm_refuses_a_preview_whose_placement_changed_in_the_same_group() {
 }
 
 /// Review r2 finding 3: a Project that starts holding the session after the
-/// preview is the one named, though the reviewed holder sorts after it.
+/// preview is the one named, though the reviewed holder sorts after it. Two
+/// holders are made once and their roles follow their sorted ids, so the added
+/// holder always sorts before the reviewed one.
 #[tokio::test]
 async fn a_new_holder_is_the_project_a_stale_confirm_names() {
     let (_fx, catalog, held, reference, corrected, correction) = held_split().await;
+    let other = hold_in_second_project(&catalog, reference.id, held.id).await;
+    let (added, reviewed) =
+        if other < reference.id { (other, reference.id) } else { (reference.id, other) };
+    let revision = catalog.project_desired(added).await.unwrap().revision;
+    catalog.remove_project_sessions(added, revision, &[held.id]).await.unwrap();
     let preview =
         catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
-    let added = hold_in_second_project(&catalog, reference.id, held.id, Some(reference.id)).await;
-    assert!(added < reference.id);
+    let rows = &preview.proposal.project_consequences;
+    assert_eq!(rows.iter().map(|row| row.project_id).collect::<Vec<_>>(), vec![reviewed]);
+    hold_session(&catalog, added, held.id, "Again").await;
+    assert!(added < reviewed);
 
     let error =
         catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap_err();
@@ -494,13 +509,13 @@ fn swapped(assets: &[Asset]) -> GroupingResult {
 /// frames is a different consequence; confirm refuses it and writes nothing.
 #[tokio::test]
 async fn confirm_refuses_a_repartition_with_the_same_number_of_sessions() {
-    let (_fx, catalog, _held, _reference, corrected, correction) = held_split().await;
+    let (_fx, catalog, _held, reference, corrected, correction) = held_split().await;
     let preview =
         catalog.preview_correction(&[expected(&corrected)], &correction, group).await.unwrap();
 
     let error =
         catalog.confirm_correction(preview.id, &[expected(&corrected)], swapped).await.unwrap_err();
-    assert_eq!(kind(&error), "conflict", "{error}");
+    assert_conflict_on(&catalog, &error, reference.id).await;
     assert_unconfirmed(&catalog, preview.id, &corrected).await;
 }
 
@@ -557,6 +572,12 @@ async fn reversing_a_split_across_groups_names_each_source_group() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(sources.len(), 2, "each half names its own group: {rows:?}");
     assert!(rows.iter().all(|row| row.outcome == persistence_library::ProjectOutcome::Carried));
+    assert_eq!(rows[0].successor_session_ids.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].successor_session_ids, rows[1].successor_session_ids, "one merged session");
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    let merged = outcome.lineage.unwrap().successors;
+    assert_eq!(held_sessions(&catalog, reference.id).await, merged.iter().copied().collect());
 }
 
 /// Review r1 finding 2: reversing a split merges two held halves into one
@@ -585,9 +606,12 @@ async fn reversing_a_split_carries_both_predecessors_into_the_merged_session() {
         assert_eq!(row.successor_session_ids.len(), 1, "{row:?}");
     }
     assert_eq!(rows[0].successor_session_ids, rows[1].successor_session_ids);
-    let outcome = catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await;
-    outcome.unwrap();
-    assert_eq!(held_sessions(&catalog, reference.id).await.len(), 1, "the merged session");
+    let outcome =
+        catalog.confirm_correction(preview.id, &[expected(&corrected)], group).await.unwrap();
+    let merged = outcome.lineage.unwrap().successors;
+    assert_eq!(merged.len(), 1, "one merged session");
+    assert_eq!(rows[0].successor_session_ids.len(), 1);
+    assert_eq!(held_sessions(&catalog, reference.id).await, merged.iter().copied().collect());
     let original = catalog.session(held.id).await.unwrap();
     assert!(!original.summary.successors.is_empty(), "the first session stays superseded");
 }
@@ -638,36 +662,32 @@ async fn freeze_project(fx: &Fixture, catalog: Catalog, project: Uuid, archived:
 }
 
 /// A second open Project on the first one's Target and rig that holds `session`.
-/// With `below`, empty Projects are created until one sorts before it.
-async fn hold_in_second_project(
-    catalog: &Catalog,
-    first: Uuid,
-    session: Uuid,
-    below: Option<Uuid>,
-) -> Uuid {
+async fn hold_in_second_project(catalog: &Catalog, first: Uuid, session: Uuid) -> Uuid {
     let first = catalog.project(first).await.unwrap();
-    let target = first.subjects[0].target_id;
-    let rig = first.rig_ids[0];
-    let mut second = None;
-    for n in 0..64 {
-        let created = catalog
-            .create_project(&platevault_model::ProjectInput {
-                name: format!("Second {n}"),
-                notes: None,
-                subjects: vec![platevault_model::SubjectInput { target_id: target, name: None }],
-                rig_ids: vec![rig],
-                goals: Vec::new(),
-            })
-            .await
-            .unwrap();
-        if below.is_none_or(|limit| created.id < limit) {
-            second = Some(created);
-            break;
-        }
-    }
-    let second = second.expect("a Project id sorting first");
+    let second = catalog
+        .create_project(&platevault_model::ProjectInput {
+            name: "Second".into(),
+            notes: None,
+            subjects: vec![platevault_model::SubjectInput {
+                target_id: first.subjects[0].target_id,
+                name: None,
+            }],
+            rig_ids: vec![first.rig_ids[0]],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    hold_session(catalog, second.id, session, "Second").await;
+    second.id
+}
+
+/// `project` holds `session` in a new group of its first rig.
+async fn hold_session(catalog: &Catalog, project: Uuid, session: Uuid, group_name: &str) {
+    let found = catalog.project(project).await.unwrap();
+    let target = found.subjects[0].target_id;
+    let rig = found.rig_ids[0];
     membership_support::admit(catalog, session, Quality::Usable).await;
-    let revision = catalog.project_desired(second.id).await.unwrap().revision;
+    let revision = catalog.project_desired(project).await.unwrap().revision;
     let adds = [persistence_library::SessionAdd {
         session_id: session,
         group_id: Uuid::new_v4(),
@@ -678,13 +698,12 @@ async fn hold_in_second_project(
     let groups = [persistence_library::NewGroup {
         id: adds[0].group_id,
         rig_id: rig,
-        name: platevault_model::GroupName::new("Second").unwrap(),
+        name: platevault_model::GroupName::new(group_name).unwrap(),
         origin: platevault_model::GroupOrigin::Framing,
         optics: platevault_model::OpticsSignature::new(None, None, Some(250.0), None).unwrap(),
         framing: None,
     }];
-    catalog.add_project_sessions(second.id, revision, &groups, &adds).await.unwrap();
-    second.id
+    catalog.add_project_sessions(project, revision, &groups, &adds).await.unwrap();
 }
 
 /// D-W100: a Closed Project keeps the replaced session; the preview says so and
@@ -717,7 +736,7 @@ async fn a_correction_preview_says_a_closed_project_keeps_the_replaced_session()
 #[tokio::test]
 async fn a_preview_names_an_open_and_an_archived_project_apart() {
     let (fx, catalog, held, reference, corrected, correction) = held_split().await;
-    let second = hold_in_second_project(&catalog, reference.id, held.id, None).await;
+    let second = hold_in_second_project(&catalog, reference.id, held.id).await;
     let catalog = freeze_project(&fx, catalog, reference.id, true).await;
 
     let preview =
