@@ -1294,7 +1294,10 @@ impl Library {
                 item.omitted = omitted;
                 return Ok(Some(Hold::Block(ImportBlock::Naming { detail })));
             }
-            Err(LibraryError::InvalidInput(detail)) => {
+            Err(
+                LibraryError::InvalidInput(detail)
+                | LibraryError::InvalidField { message: detail, .. },
+            ) => {
                 return Ok(Some(Hold::Block(ImportBlock::Naming { detail })));
             }
             Err(error) => return Err(error),

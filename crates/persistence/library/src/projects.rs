@@ -12,10 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use platevault_model::{
-    builtin_goal_templates, counts_as_confirmed, validate_goals, validate_project_name,
-    validate_rigs, validate_subjects, ApplicableQuality, Asset, AssetReference, Availability,
-    CaptureInclusion, CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity,
-    GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
+    builtin_goal_templates, validate_goals, validate_project_name, validate_rigs,
+    validate_subjects, ApplicableQuality, Asset, AssetReference, Availability, CaptureInclusion,
+    CaptureMetadata, DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity, GoalInput,
+    GoalProgress, GoalSpec, GoalTally, GoalTemplate, GoalTemplateInput, InclusionBasis,
     LibraryError, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState,
     MetricValue, Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal,
     ProjectInput, ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary,
@@ -413,14 +413,17 @@ pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -
     input.validate()?;
     let id = Uuid::new_v4();
     let at = now()?;
+    // A new Project starts in the Settings default View mode.
+    let (settings, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(
-        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
     )
     .bind(id.to_string())
     .bind(input.name.trim())
     .bind(notes(input.notes.as_deref()))
     .bind(&at)
+    .bind(to_text(&settings.view_mode)?)
     .execute(&mut *conn)
     .await?;
     write_subjects(conn, id, &input.subjects).await?;
@@ -1001,8 +1004,9 @@ async fn goal_inputs(conn: &mut SqliteConnection, project: Uuid) -> Result<Vec<G
         .collect())
 }
 
-/// The Project's candidates on `conn`'s snapshot: current sessions with a
-/// confirmed-or-evidence-qualified subject Target and a confirmed Project rig
+/// The Project's candidates on `conn`'s snapshot: current sessions whose
+/// current Target ([`crate::admission::current_target_association`]) is a
+/// subject and with a confirmed Project rig
 /// that hold a frame outside the Trash, each with only those frames.
 pub async fn candidates(
     conn: &mut SqliteConnection,
@@ -1010,11 +1014,10 @@ pub async fn candidates(
 ) -> Result<Vec<ProjectCandidate>> {
     let rows = sqlx::query(
         "SELECT s.id AS session_id, s.grouping_revision, s.decision_revision, s.date_basis, \
-         ps.id AS subject_id, ea.equipment_id AS rig_id, ta.state AS target_state, \
-         ta.evidence AS target_evidence, (SELECT json_group_array(a.id) FROM live_assets a WHERE a.session_id = s.id) AS asset_ids \
+         ps.id AS subject_id, ps.target_id AS subject_target, ea.equipment_id AS rig_id, \
+         (SELECT json_group_array(a.id) FROM live_assets a WHERE a.session_id = s.id) AS asset_ids \
          FROM project_subjects ps \
-         JOIN associations ta ON ta.kind = 'target' AND ta.target_id = ps.target_id \
-         JOIN sessions s ON s.id = ta.session_id AND s.superseded_by IS NULL \
+         JOIN sessions s ON s.superseded_by IS NULL \
          JOIN associations ea ON ea.session_id = s.id AND ea.kind = 'equipment' \
          AND ea.state = 'confirmed' \
          JOIN project_rigs pr ON pr.project_id = ps.project_id AND pr.equipment_id = ea.equipment_id \
@@ -1024,13 +1027,21 @@ pub async fn candidates(
     .bind(project.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    let targets = admission::CurrentTargets::read(conn).await?;
+    let mut resolved: std::collections::HashMap<Uuid, Option<Uuid>> =
+        std::collections::HashMap::new();
     let mut candidates = Vec::with_capacity(rows.len());
     for row in &rows {
-        let state: platevault_model::AssociationState =
-            from_text(&row.try_get::<String, _>("target_state")?)?;
-        let evidence: Vec<platevault_model::EvidenceItem> =
-            from_json(&row.try_get::<String, _>("target_evidence")?)?;
-        if !counts_as_confirmed(&state, &evidence) {
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let target = if let Some(target) = resolved.get(&session) {
+            *target
+        } else {
+            let target = admission::session_target(conn, session, &targets).await?.target();
+            resolved.insert(session, target);
+            target
+        };
+        let subject_target = parse_uuid(&row.try_get::<String, _>("subject_target")?)?;
+        if target != Some(subject_target) {
             continue;
         }
         let ids: Vec<String> = from_json(&row.try_get::<String, _>("asset_ids")?)?;
@@ -1042,6 +1053,7 @@ pub async fn candidates(
             decision_revision: revision(row.try_get("decision_revision")?)?,
             date_basis: row.try_get("date_basis")?,
             subject_id: parse_uuid(&row.try_get::<String, _>("subject_id")?)?,
+            target_id: subject_target,
             rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
             asset_ids,
         });
@@ -1411,17 +1423,7 @@ impl Catalog {
                 )));
             }
             let id = Uuid::new_v4();
-            let at = now()?;
-            sqlx::query(
-                "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
-            )
-            .bind(id.to_string())
-            .bind(request.name.trim())
-            .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
+            insert_duplicate_row(conn, id, request, &source).await?;
             if request.settings {
                 copy_view_settings(conn, id, &desired.settings).await?;
             }
@@ -1445,6 +1447,30 @@ impl Catalog {
         });
         Ok(project)
     }
+}
+
+/// The duplicate's own row. Without "View settings" it starts in the Settings
+/// default mode, as a new Project does; with them the source's mode is copied after.
+async fn insert_duplicate_row(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    request: &DuplicateRequest,
+    source: &Project,
+) -> Result<()> {
+    let at = now()?;
+    let (defaults, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
+    sqlx::query(
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
+    )
+    .bind(id.to_string())
+    .bind(request.name.trim())
+    .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
+    .bind(&at)
+    .bind(to_text(&defaults.view_mode)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Copy the source's groups that hold a chosen session or carry a goal the
@@ -1767,6 +1793,56 @@ mod tests {
             decision_revision: 0,
             state: AssociationState::Confirmed,
             provenance: Provenance::User,
+        }
+    }
+
+    /// The applied OSC broadband built-in counts an OSC light with no FILTER;
+    /// the Dual-band built-in and a named-filter goal do not.
+    #[test]
+    fn the_osc_broadband_goal_counts_an_unfiltered_light_and_no_other_channel_does() {
+        use platevault_model::{
+            builtin_goal_templates, ApplicableQuality, GoalSpec, Microseconds, ProjectGoal,
+            QualityCriterion,
+        };
+        use std::collections::BTreeSet;
+
+        let subject = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let frames = [super::Frame {
+            light: Some(true),
+            channel: None,
+            exposure: Microseconds::from_seconds(300.0),
+            quality: ApplicableQuality::Usable,
+            fwhm_arcsec: None,
+            candidate_of: BTreeSet::new(),
+            holdings: vec![super::Holding {
+                subject_id: Some(subject),
+                group_id: group,
+                counts: true,
+            }],
+        }];
+        let progress = |goal: GoalSpec| {
+            let goal =
+                ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
+            super::goal_progress(&goal, &frames)
+        };
+        let builtin = |name: &str| {
+            builtin_goal_templates()
+                .into_iter()
+                .find(|template| template.name == name)
+                .map(|template| template.goals[0].clone())
+                .expect("a built-in")
+        };
+        let osc = progress(builtin("OSC broadband"));
+        assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
+        let ha = GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 3600,
+            quality_bars: vec![QualityCriterion::UsableOnly],
+        };
+        for (name, other) in [("dual-band", builtin("OSC dual-band")), ("Ha", ha)] {
+            let none = progress(other);
+            assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "{name}");
         }
     }
 
