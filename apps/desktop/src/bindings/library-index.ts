@@ -2532,6 +2532,11 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "refusal" | 
 /**  A save that did not commit. */
 "failed_save" | 
+/**
+ *  The kept-View links of one Closed or Archived Project that an archive
+ *  repointed to its verified copies (STO-FR-06).
+ */
+"view_repoint" | 
 /**  A settings save that committed a changed value. */
 "settings_edit";
 
