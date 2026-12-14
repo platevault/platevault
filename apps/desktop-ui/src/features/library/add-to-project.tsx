@@ -108,13 +108,18 @@ const PROJECT_GONE: LibraryFailure = {
   error: { code: "not_found", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null },
 }
 
+/** A selected session and the Target the Sessions page read for it; null where it has none. */
+export type SessionTarget = { sessionId: string; targetId: string | null }
+
 /**
  * Add to Project for the selected sessions (VSEL-AC-16): the user picks an
  * open Project or New Project…; the sessions are added only once that
- * Project exists, in one `project_add_sessions` call at its revision.
- * Cancelling at either step adds nothing.
+ * Project exists, in one `project_add_sessions` call at its revision, each
+ * session on the Target the Sessions page read for it (a session without one
+ * cannot be added, so Add stays unavailable). Cancelling at either step adds
+ * nothing.
  */
-export function AddSessionsToProjectDialog({ sessionIds, newProject: NewProject, onClose }: { sessionIds: string[]; newProject: NewProjectSheet; onClose: () => void }) {
+export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewProject, onClose }: { sessions: SessionTarget[]; unread?: string; newProject: NewProjectSheet; onClose: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const projects = useQuery(openProjectsQuery())
@@ -126,11 +131,12 @@ export function AddSessionsToProjectDialog({ sessionIds, newProject: NewProject,
   const projectId = values.projectId || openProjects[0]?.id || NEW_PROJECT
   const isNew = projectId === NEW_PROJECT
   const addTo = async (id: string, revision: number, name: string) => {
-    const result = await homeWrite(client, () => library.projectAddSessions(id, revision, sessionIds.map((sessionId) => ({ sessionId, expected: null })), null))
-    if (result.ok) toast({ message: m.sessions_added_to_project({ count: sessionIds.length, project: name }) })
+    const added = sessions.flatMap((s) => (s.targetId === null ? [] : [{ sessionId: s.sessionId, expected: null, targetId: s.targetId }]))
+    const result = await homeWrite(client, () => library.projectAddSessions(id, revision, added, null))
+    if (result.ok) toast({ message: m.sessions_added_to_project({ count: added.length, project: name }) })
     return result
   }
-  const label = isNew ? m.newproject_title() : m.sessions_add_count({ count: sessionIds.length })
+  const label = isNew ? m.newproject_title() : m.sessions_add_count({ count: sessions.length })
   const project = openProjects.find((p) => p.id === projectId)
   // The chosen Project left the list (it closed). It stays shown but cannot be added to, so the choice is made again.
   const gone = !isNew && !project && values.projectId !== "" ? [{ value: values.projectId, label: values.projectName, disabled: true }] : []
@@ -156,11 +162,15 @@ export function AddSessionsToProjectDialog({ sessionIds, newProject: NewProject,
         label,
         kind: "primary",
         opensDialog: isNew,
-        unavailable: projects.isError
-          ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
-          : projects.isPending
-            ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
-            : undefined,
+        unavailable: unread !== undefined
+          ? { action: m.actions_blocked({ action: label }), reason: unread, blockers: [] }
+          : sessions.some((s) => s.targetId === null)
+            ? { action: m.actions_blocked({ action: label }), reason: m.session_no_target(), blockers: [] }
+            : projects.isError
+              ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
+              : projects.isPending
+                ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
+                : undefined,
         run: async () => {
           if (isNew) {
             handingOver.current = true

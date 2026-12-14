@@ -14,7 +14,7 @@
  * is the one.
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
 import type { ArchiveProgress, SessionSummary } from "@/api/ipc"
@@ -30,9 +30,10 @@ import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
 import { AddSessionsToProjectDialog, type NewProjectSheet } from "./add-to-project"
+import { confirmedTarget } from "./session-intake"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
-import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionsQuery } from "./queries"
+import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, SESSION_PAGE, type SessionFilter, sessionQuery, sessionsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -91,6 +92,10 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const [selected, setSelected] = useState<string[]>([])
   const [archiving, setArchiving] = useState<string[] | null>(null)
   const [adding, setAdding] = useState<string[] | null>(null)
+  // Add to Project names each session's Target, so the selected sessions are read once for it.
+  const addReads = useQueries({ queries: (adding ?? []).map((id) => sessionQuery(id)) })
+  const addFailed = addReads.find((r) => r.error)
+  const addUnread = addFailed ? readError(m, addFailed.error) : addReads.some((r) => r.isPending) ? m.home_reading() : undefined
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
@@ -205,7 +210,10 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
         empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
       }}
     />
-    {adding ? <AddSessionsToProjectDialog sessionIds={adding} newProject={newProject} onClose={() => setAdding(null)} /> : null}
+    {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
+      const read = addReads[i]?.data
+      return { sessionId, targetId: (read ? confirmedTarget(read)?.id : null) ?? null }
+    })} unread={addUnread} newProject={newProject} onClose={() => setAdding(null)} /> : null}
     {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
     </>
   )
