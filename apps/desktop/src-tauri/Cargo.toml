@@ -67,6 +67,9 @@ tauri-plugin-mcp-bridge = { workspace = true, optional = true }
 # Client the dev bridge uses to prove which port it serves (`mcp_bridge_endpoint`).
 # The same version the plugin already pulls in, so no new crate is added.
 tungstenite = { version = "0.28", optional = true }
+# The dev-tools FR-006 check exports the Rust bindings into a private
+# temporary directory (`commands::dev::rust_bindings`).
+tempfile = { workspace = true, optional = true }
 # Spec 051 shell integration plugins.
 tauri-plugin-single-instance = { workspace = true }
 tauri-plugin-window-state = { workspace = true }
@@ -118,6 +121,10 @@ winreg = "0.56.0"
 # helpers). Only dev-dependencies pull it in so release builds stay clean.
 tauri = { workspace = true, features = ["test"] }
 tempfile = { workspace = true }
+# `tests/library_updates.rs` runs a real check against a feed it serves on
+# the loopback address (`Updater::for_local_feed`). Dev-only, so no shipping
+# build reads a plain-HTTP feed.
+desktop_services = { path = "../../../crates/desktop/services", features = ["wire", "local-feed"] }
 # `tests/backend_journeys.rs` diverts OS trash through the executor's
 # headless double (`FakeTrashGuard`): the Shell trash blocks forever on a CI
 # runner with no interactive desktop. Dev-only, so no shipping build can reach
@@ -141,7 +148,7 @@ fits_fixtures = { path = "../../../crates/testing/fits-fixtures" }
 # glob to `capabilities/dev/`, which is where the plugin's permission grant
 # lives. With the feature off the plugin's ACL manifest does not exist, so an
 # ungated grant would fail the build.
-dev-tools = ["app_core/dev-tools", "dep:tauri-plugin-mcp-bridge", "dep:tungstenite"]
+dev-tools = ["app_core/dev-tools", "dep:tauri-plugin-mcp-bridge", "dep:tungstenite", "dep:tempfile"]
 # E2E automation gate (spec 037). Embeds tauri-plugin-webdriver so the app
 # binary accepts W3C WebDriver sessions from the tauri-webdriver CLI proxy.
 # The embedded server listens on 127.0.0.1:4445; the tauri-webdriver CLI

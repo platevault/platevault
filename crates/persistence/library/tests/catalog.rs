@@ -544,7 +544,7 @@ async fn a_remap_onto_a_candidate_replaced_with_equal_stats_after_hashing_moves_
 }
 
 #[tokio::test]
-async fn seed_facts_are_recorded_without_adoption_and_qualified_suggestions_count() {
+async fn seed_facts_are_recorded_without_adoption_and_suggestions_credit_no_coverage() {
     let fx = Fixture::new();
     fx.write("Ha_001.fits", b"frame one");
     fx.write("Ha_002.fits", b"frame two");
@@ -566,6 +566,7 @@ async fn seed_facts_are_recorded_without_adoption_and_qualified_suggestions_coun
     let assessed = assessment(&catalog, session.id).await;
     let alias = EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true };
     let suggestion = |evidence: Vec<EvidenceItem>| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -580,13 +581,13 @@ async fn seed_facts_are_recorded_without_adoption_and_qualified_suggestions_coun
     catalog.record_suggestions(&[suggestion(vec![alias.clone()])]).await.unwrap();
     let label_only = catalog.target_coverage(seed.id).await.unwrap();
     assert!(label_only.contributions.is_empty(), "an agreeing label alone does not count");
-    let coordinates = EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true };
+    let coordinates = EvidenceItem::Footprint { overlap: 1.0, qualified: true };
     catalog.record_suggestions(&[suggestion(vec![alias, coordinates])]).await.unwrap();
+    // D-W124: coverage follows the session's current Target, not the stored
+    // row. These frames have no pointing, so no Target holds them.
     let coverage = catalog.target_coverage(seed.id).await.unwrap();
-    let captured: f64 = coverage.contributions.iter().map(|c| c.captured_seconds).sum();
-    let unreviewed: f64 = coverage.contributions.iter().map(|c| c.unreviewed_seconds).sum();
-    assert!((captured - 600.0).abs() < 1e-9 && (unreviewed - 600.0).abs() < 1e-9);
-    assert_eq!(coverage.covered_location_ids, vec![location.id]);
+    assert!(coverage.contributions.is_empty(), "a stored suggestion never credits coverage");
+    let _ = &location;
     let associations = catalog.associations(session.id).await.unwrap();
     assert_eq!(associations[0].state, AssociationState::Suggested, "never auto-confirmed");
     catalog.close().await.unwrap();
@@ -660,9 +661,10 @@ async fn stale_assessment_of_same_grouping_revision_is_refused_and_confirmation_
     let assessed = assessment(&catalog, session.id).await;
     let qualified = vec![
         EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-        EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+        EvidenceItem::Footprint { overlap: 1.0, qualified: true },
     ];
     let suggest = |kind, subject, basis: &Assessed| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind,
@@ -724,15 +726,9 @@ async fn stale_assessment_of_same_grouping_revision_is_refused_and_confirmation_
         .unwrap();
     assert_eq!(recorded[0].observation_basis, fresh.observations);
     assert_eq!(recorded[0].state, AssociationState::Suggested);
-    let counted: f64 = catalog
-        .target_coverage(seed.id)
-        .await
-        .unwrap()
-        .contributions
-        .iter()
-        .map(|contribution| contribution.captured_seconds)
-        .sum();
-    assert!((counted - 600.0).abs() < 1e-9);
+    // D-W124: a stored suggestion never credits coverage; these frames have
+    // no pointing, so the session has no current Target.
+    assert!(catalog.target_coverage(seed.id).await.unwrap().contributions.is_empty());
 
     let current = catalog.session(session.id).await.unwrap().summary.session;
     let confirmed = catalog.associate_target(&[expected_session(&current)], seed.id).await.unwrap();
@@ -764,6 +760,7 @@ async fn stale_assessment_after_correction_or_metadata_only_observation_is_refus
     catalog.record_seed_target(&seed).await.unwrap();
     let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
     let suggest = |basis: &Assessed| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -771,7 +768,7 @@ async fn stale_assessment_after_correction_or_metadata_only_observation_is_refus
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: basis.observations.clone(),
@@ -835,6 +832,7 @@ async fn catalog_correction_invalidates_inferred_suggestions_but_keeps_confirmat
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -842,7 +840,7 @@ async fn catalog_correction_invalidates_inferred_suggestions_but_keeps_confirmat
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations.clone(),
@@ -853,7 +851,8 @@ async fn catalog_correction_invalidates_inferred_suggestions_but_keeps_confirmat
     let counted = |coverage: platevault_model::TargetCoverage| -> f64 {
         coverage.contributions.iter().map(|c| c.captured_seconds).sum()
     };
-    assert!((counted(catalog.target_coverage(seed.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    // D-W124: a stored suggestion never credits coverage (no pointing here).
+    assert!(counted(catalog.target_coverage(seed.id).await.unwrap()).abs() < 1e-9);
 
     // OBJECT is outside capture identity: same session, same grouping revision.
     let asset = catalog.session(session.id).await.unwrap().assets[0].clone();
@@ -902,6 +901,7 @@ async fn changed_observation_in_scan_batch_invalidates_inferred_suggestions_atom
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -909,7 +909,7 @@ async fn changed_observation_in_scan_batch_invalidates_inferred_suggestions_atom
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations,
@@ -920,7 +920,8 @@ async fn changed_observation_in_scan_batch_invalidates_inferred_suggestions_atom
     let total = |coverage: platevault_model::TargetCoverage| -> f64 {
         coverage.contributions.iter().map(|c| c.captured_seconds).sum()
     };
-    assert!((total(catalog.target_coverage(seed.id).await.unwrap()) - 600.0).abs() < 1e-9);
+    // D-W124: a stored suggestion never credits coverage (no pointing here).
+    assert!(total(catalog.target_coverage(seed.id).await.unwrap()).abs() < 1e-9);
 
     // An unchanged rescan batch keeps the assessment.
     let operation = catalog.begin_scan(location.id, None).await.unwrap();
@@ -968,6 +969,7 @@ async fn new_member_joining_assessed_session_invalidates_inferred_suggestion() {
     let session = catalog.session(session.id).await.unwrap().summary.session;
     let assessed = assessment(&catalog, session.id).await;
     let suggestion = SuggestedAssociation {
+        expected_target_generation: None,
         session_id: session.id,
         grouping_revision: session.grouping_revision,
         kind: AssociationKind::Target,
@@ -975,7 +977,7 @@ async fn new_member_joining_assessed_session_invalidates_inferred_suggestion() {
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations,
@@ -1388,6 +1390,7 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
     let current = catalog.session(merged).await.unwrap().summary.session;
     let assessed = assessment(&catalog, merged).await;
     let suggest = |kind, subject| SuggestedAssociation {
+        expected_target_generation: None,
         session_id: merged,
         grouping_revision: current.grouping_revision,
         kind,
@@ -1395,7 +1398,7 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
         state: AssociationState::Suggested,
         evidence: vec![
             EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
-            EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+            EvidenceItem::Footprint { overlap: 1.0, qualified: true },
         ],
         provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
         expected_observations: assessed.observations.clone(),
@@ -1430,6 +1433,62 @@ async fn inherited_confirmation_conflicts_survive_automatic_rescans_and_regroups
         assert!(associations.iter().all(inheritance_conflict), "{associations:?}");
     }
     assert_eq!(tree(&fx.root), before, "headers unchanged");
+}
+
+/// Regroup keeps a shared confirmation but inherits the recorded snapshot only
+/// when every predecessor recorded the same one; otherwise history is unknown.
+#[tokio::test]
+async fn regroup_inherits_the_recorded_association_only_when_predecessors_agree() {
+    let fx = Fixture::new();
+    let names = ["Ha_001.fits", "Ha_002.fits", "OIII_001.fits"];
+    for name in names {
+        fx.write(name, name.as_bytes());
+    }
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &names).await;
+    let sessions = catalog.list_sessions(&SessionQuery::default()).await.unwrap();
+    let ha = sessions.iter().find(|s| s.session.asset_ids.len() == 2).unwrap().session.clone();
+    let oiii = sessions.iter().find(|s| s.session.asset_ids.len() == 1).unwrap().session.clone();
+    let ngc = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let ic = catalog.save_target(&target("IC 5070", "ic 5070"), None).await.unwrap();
+
+    // The Ha session had recorded IC 5070; the OIII session recorded nothing.
+    let assessed = assessment(&catalog, ha.id).await;
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: ha.id,
+            grouping_revision: ha.grouping_revision,
+            kind: AssociationKind::Target,
+            subject_id: Some(ic.candidate.id),
+            state: AssociationState::Suggested,
+            evidence: vec![EvidenceItem::Alias { normalized: "ic 5070".into(), agrees: true }],
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+            expected_target_generation: None,
+        }])
+        .await
+        .unwrap();
+    let ha = catalog.session(ha.id).await.unwrap().summary.session;
+    catalog.associate_target(&[expected_session(&ha)], ngc.candidate.id).await.unwrap();
+    catalog.associate_target(&[expected_session(&oiii)], ngc.candidate.id).await.unwrap();
+
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    let moved = by_name(&assets, "OIII_001.fits").clone();
+    let correction =
+        vec![CorrectionInput { asset_id: moved.id, field: "filter".into(), value: "Ha".into() }];
+    let outcome = catalog
+        .apply_correction_and_regroup(&[expected(&moved)], &correction, group)
+        .await
+        .unwrap();
+    let merged = catalog.session(outcome.sessions[0].id).await.unwrap();
+    let target_row =
+        merged.associations.iter().find(|a| a.kind == AssociationKind::Target).unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(ngc.candidate.id));
+    assert!(target_row.recorded.is_none(), "mixed history is not inherited: {target_row:?}");
 }
 
 fn registration_at(path: &Path) -> LocationRegistration {
@@ -1873,6 +1932,7 @@ async fn create_project_reference(
         group_id: Uuid::new_v4(),
         placement: platevault_model::SessionPlacement::FramingUnknown,
         expected: None,
+        target_id: target.candidate.id,
     }];
     let groups = [persistence_library::NewGroup {
         id: adds[0].group_id,
@@ -3475,4 +3535,89 @@ async fn activity_running_scan_reads_running_with_its_failure() {
     assert_eq!(row.status, OperationStatus::Running);
     assert_eq!(row.settled_at, None);
     assert_eq!(item_reasons(&row), one_denied(&location));
+}
+
+/// J19 S10 / LIB-FR-20: a confirmation keeps the association the library had
+/// recorded before it, apart from the current one: unresolved → confirmed,
+/// same detected rig → confirmed, and changed rig → confirmed.
+#[tokio::test]
+async fn confirmation_keeps_the_recorded_association_apart_from_the_current_one() {
+    let fx = Fixture::new();
+    fx.write("Ha_001.fits", b"OBJECT = 'NGC 7000'");
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    scan(&catalog, &fx, &location, &["Ha_001.fits"]).await;
+    let mut seed = target("NGC 7000", "ngc 7000");
+    seed.provenance = Provenance::Seed { dataset: "bundled-seed".into() };
+    catalog.record_seed_target(&seed).await.unwrap();
+    let detected = saved_equipment(&catalog).await;
+    let other = {
+        let mut rig = detected.clone();
+        rig.id = Uuid::new_v4();
+        rig.name = "ASI2600MM on EdgeHD".into();
+        catalog.save_equipment(&rig, None).await.unwrap()
+    };
+    let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
+    let assessed = assessment(&catalog, session.id).await;
+    let qualified = vec![
+        EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
+        EvidenceItem::Coordinates { ra_deg: 314.75, dec_deg: 44.33, qualified: true },
+    ];
+    catalog
+        .record_suggestions(&[SuggestedAssociation {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            kind: AssociationKind::Equipment,
+            subject_id: Some(detected.id),
+            state: AssociationState::Suggested,
+            evidence: qualified.clone(),
+            provenance: Provenance::Inferred { rule: "alias-and-coordinates".into() },
+            expected_observations: assessed.observations.clone(),
+            expected_decisions: assessed.decisions.clone(),
+            expected_observation_revisions: assessed.sequences.clone(),
+            expected_target_generation: None,
+        }])
+        .await
+        .unwrap();
+    let current = |kind| {
+        let catalog = &catalog;
+        async move {
+            catalog
+                .session(session.id)
+                .await
+                .unwrap()
+                .associations
+                .into_iter()
+                .find(|a| a.kind == kind)
+        }
+    };
+    let live = || async { catalog.session(session.id).await.unwrap().summary.session };
+
+    // Detected, not yet confirmed: the record is the association itself.
+    let before = current(AssociationKind::Equipment).await.unwrap();
+    assert!(before.recorded.is_none());
+
+    // Unresolved → confirmed.
+    catalog.associate_target(&[expected_session(&live().await)], seed.id).await.unwrap();
+    let target_row = current(AssociationKind::Target).await.unwrap();
+    assert_eq!(target_row.state, AssociationState::Confirmed);
+    assert_eq!(target_row.subject_id, Some(seed.id));
+    let recorded = target_row.recorded.expect("recorded kept");
+    assert_eq!((recorded.state, recorded.subject_id), (AssociationState::Unresolved, None));
+
+    // Same detected rig → confirmed: recorded and current subject agree.
+    catalog.confirm_equipment(&[expected_session(&live().await)], detected.id).await.unwrap();
+    let same = current(AssociationKind::Equipment).await.unwrap();
+    let recorded = same.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, same.subject_id);
+    assert_eq!(recorded.state, AssociationState::Suggested);
+    assert_eq!(recorded.evidence, qualified);
+
+    // Changed rig → confirmed; the first record survives the second confirmation.
+    catalog.confirm_equipment(&[expected_session(&live().await)], other.id).await.unwrap();
+    let changed = current(AssociationKind::Equipment).await.unwrap();
+    assert_eq!(changed.subject_id, Some(other.id));
+    let recorded = changed.recorded.expect("recorded kept");
+    assert_eq!(recorded.subject_id, Some(detected.id));
+    assert_eq!(recorded.state, AssociationState::Suggested);
 }
