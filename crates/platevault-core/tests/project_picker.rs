@@ -109,7 +109,11 @@ async fn suggestions_come_first_and_a_session_without_pointing_has_no_distance()
     assert!(other.joins.framing_unknown);
 
     let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
-    let add = [SessionToAdd { session_id: ha.id, expected: Some(suggested.basis), target_id: suggested.target_id }];
+    let add = [SessionToAdd {
+        session_id: ha.id,
+        expected: Some(suggested.basis),
+        target_id: suggested.target_id,
+    }];
     world.library.add_project_sessions(world.project, revision, &add, None).await.unwrap();
     let after = world.library.project_session_picker(world.project).await.unwrap();
     let listed: Vec<Uuid> = after.rows.iter().map(|row| row.session_id).collect();
