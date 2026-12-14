@@ -774,7 +774,11 @@ async fn clean_up_refuses_a_review_once_another_project_references_a_copy() {
         .await
         .unwrap();
     let expected = catalog.project_desired(other.id).await.unwrap().revision;
-    let adds = [SessionToAdd { session_id: ha, expected: None }];
+    let adds = [SessionToAdd {
+        session_id: ha,
+        expected: None,
+        target_id: world.library.catalog().session_current_target(ha).await.unwrap().unwrap(),
+    }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
 
     let request = CleanUpRequest {
