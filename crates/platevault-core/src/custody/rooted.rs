@@ -106,6 +106,12 @@ impl Below {
         &self.folder
     }
 
+    /// The root folder this walk began at ([`Self::root_is`]).
+    #[cfg(unix)]
+    pub(super) fn root(&self) -> &File {
+        &self.root
+    }
+
     /// Open the entry itself for reading, never following a link.
     ///
     /// # Errors

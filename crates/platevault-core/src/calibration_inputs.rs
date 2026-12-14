@@ -36,6 +36,57 @@ pub enum LeftoverTrash {
     Stranded { at: NativePath, reason: ItemReason },
 }
 
+/// An entry a stopped Move to Trash left in its slot that startup recovery
+/// could not put back ([`Library::recover_leftover_trash`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedLeftover {
+    pub at: NativePath,
+    pub detail: String,
+}
+
+impl Library {
+    /// Startup recovery of Move to Trash slots (STO-FR-12,
+    /// `g881x-crash-states.md`): every entry a stop left set aside below a
+    /// Calibration location root goes back to its destination name when that
+    /// name is free and the root is the registered folder. Nothing is deleted,
+    /// overwritten or moved to the Trash; an entry that cannot go back stays
+    /// and is returned. The shell calls it at start.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn recover_leftover_trash(&self) -> Result<Vec<StagedLeftover>, LibraryError> {
+        self.catalog()
+            .settle_adoption_slots(|sites| {
+                let mut left = Vec::new();
+                for site in sites {
+                    left.extend(settle_site(&site));
+                }
+                left
+            })
+            .await
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn settle_site(site: &persistence_library::AdoptionSlots) -> Vec<StagedLeftover> {
+    let Ok(root) = site.root.to_path_buf() else { return Vec::new() };
+    let slots: Vec<_> = site
+        .slots
+        .iter()
+        .filter_map(|(slot, path)| Some((slot.clone(), path.relative_path().ok()?)))
+        .collect();
+    crate::custody::staging::settle(&root, &site.root_identity, &slots)
+        .into_iter()
+        .map(|left| StagedLeftover { at: NativePath::from_path(&left.at), detail: left.detail })
+        .collect()
+}
+
+/// Nothing is ever set aside off Linux.
+#[cfg(not(target_os = "linux"))]
+const fn settle_site(_site: &persistence_library::AdoptionSlots) -> Vec<StagedLeftover> {
+    Vec::new()
+}
+
 impl Library {
     /// Raw sets, adopted masters and detected candidates in group order.
     ///
@@ -132,6 +183,7 @@ impl Library {
                     &evidence,
                     &leftover.root_identity,
                     std::slice::from_ref(&leftover.source),
+                    &leftover.operation_id.to_string(),
                 ) {
                     HeldRetirement::Moved => LeftoverTrash::Trashed,
                     HeldRetirement::Kept(reason) => LeftoverTrash::Kept { reason },

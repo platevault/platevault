@@ -15,6 +15,8 @@
 
 pub mod journal;
 pub(crate) mod rooted;
+#[cfg(target_os = "linux")]
+pub(crate) mod staging;
 pub mod transfer;
 pub mod trash;
 
@@ -472,8 +474,17 @@ impl Held {
         self.below.folder()
     }
 
+    /// The registered root the file was reached from, its handle proven.
+    #[cfg(unix)]
+    pub(crate) fn root(&self) -> &File {
+        self.below.root()
+    }
+
     /// Whether the held file still has its reviewed size, modification time
     /// and SHA-256, all read through its handle, whatever its name now is.
+    /// The two observations around the hash read must agree, ctime included,
+    /// so a write through an already open handle during the read is caught.
+    /// Nothing observed before this call is used as its baseline.
     ///
     /// # Errors
     /// What differs, or why the handle cannot be read.
@@ -496,11 +507,27 @@ impl Held {
             }
             hasher.update(&buffer[..read]);
         }
-        if hex::encode(hasher.finalize()) != self.sha256 || !same_stats(&before, &stats(file)?) {
+        let after = stats(file)?;
+        if hex::encode(hasher.finalize()) != self.sha256
+            || !same_stats(&before, &after)
+            || changed_ns(&before) != changed_ns(&after)
+        {
             return Err(changed());
         }
         Ok(())
     }
+}
+
+/// The status-change time, which every write and metadata change moves.
+#[cfg(unix)]
+fn changed_ns(metadata: &Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.ctime(), metadata.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+const fn changed_ns(_metadata: &Metadata) -> (i64, i64) {
+    (0, 0)
 }
 
 /// Open and hold the reviewed file below its registered root (D19, STO-FR-07).

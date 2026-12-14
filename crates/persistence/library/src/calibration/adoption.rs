@@ -285,6 +285,62 @@ impl Catalog {
         .await
     }
 
+    /// Run `settle`, the startup recovery of Move to Trash slots, under the
+    /// gate confirmation and Trash moves hold, with every Calibration location
+    /// that an adoption installed a copy into and, per location, each such
+    /// operation's id and destination below the root.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn settle_adoption_slots<T>(
+        &self,
+        settle: impl FnOnce(Vec<AdoptionSlots>) -> T + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+    {
+        let gate = Arc::clone(&GATE).lock_owned().await;
+        let sites = {
+            let mut conn = self.reader().await?;
+            let mut snapshot = conn.begin().await?;
+            let rows = sqlx::query(
+                "SELECT o.id, r.destination_location_id, r.destination_path_key \
+                 FROM adoption_operations o JOIN adoption_reviews r ON r.id = o.review_id \
+                 WHERE o.installed IS NOT NULL ORDER BY r.destination_location_id",
+            )
+            .fetch_all(&mut *snapshot)
+            .await?;
+            let mut sites: Vec<AdoptionSlots> = Vec::new();
+            for row in rows {
+                let location_id =
+                    parse_uuid(&row.try_get::<String, _>("destination_location_id")?)?;
+                let slot = row.try_get::<String, _>("id")?;
+                let destination =
+                    path_from_key(&row.try_get::<Vec<u8>, _>("destination_path_key")?)?;
+                if sites.last().is_none_or(|site| site.location_id != location_id) {
+                    let location = load_location(&mut snapshot, location_id).await?;
+                    sites.push(AdoptionSlots {
+                        location_id,
+                        root: location.path,
+                        root_identity: location.identity,
+                        slots: Vec::new(),
+                    });
+                }
+                if let Some(site) = sites.last_mut() {
+                    site.slots.push((slot, destination));
+                }
+            }
+            snapshot.rollback().await?;
+            sites
+        };
+        blocking(move || {
+            let settled = settle(sites);
+            drop(gate);
+            Ok(settled)
+        })
+        .await
+    }
+
     /// Durable adoption operations in start order, Interrupted ones included.
     ///
     /// # Errors
@@ -783,6 +839,17 @@ async fn require_unregistered(
             Some(destination.location_id),
         )),
     }
+}
+
+/// One Calibration location's Move to Trash slots for startup recovery
+/// ([`Catalog::settle_adoption_slots`]): each adoption operation that
+/// installed a copy there, by id, with its destination below the root.
+#[derive(Clone, Debug)]
+pub struct AdoptionSlots {
+    pub location_id: Uuid,
+    pub root: NativePath,
+    pub root_identity: FileIdentity,
+    pub slots: Vec<(String, NativePath)>,
 }
 
 /// `PlateVault`'s own unregistered copy at an adoption destination (STO-FR-12):

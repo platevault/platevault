@@ -537,6 +537,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // STO-FR-12: put back what a stopped Move to Trash of an adoption
+    // leftover left set aside; an entry that cannot go back stays and is logged.
+    tauri::async_runtime::spawn({
+        let library = Arc::clone(&library);
+        async move {
+            match library.recover_leftover_trash().await {
+                Ok(left) => {
+                    for entry in left {
+                        tracing::error!(path = %entry.at.display(), detail = %entry.detail, "a set-aside leftover stays");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "leftover Trash recovery stopped; the next start resumes it");
+                }
+            }
+        }
+    });
     // J36 P-CAL3: resume calibration processes a stop left and watch each
     // stacking output folder while the app runs.
     tauri::async_runtime::spawn(crate::commands::calibration_process::watch(Arc::clone(&library)));

@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use persistence_library::{InputQuery, SessionQuery, SourceProbe};
+#[cfg(target_os = "linux")]
 use platevault_core::calibration_inputs::LeftoverTrash;
+#[cfg(unix)]
 use platevault_core::custody::trash::HeldMove;
 use platevault_core::grouping::Intake;
 use platevault_core::library::{InventoryProbe, Library};
@@ -1549,7 +1551,7 @@ impl platevault_core::custody::trash::OsTrash for CountingTrash {
 
     fn move_held(&self, held: &platevault_core::custody::trash::HeldEntry<'_>) -> HeldMove {
         self.moves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if let Err(error) = std::fs::remove_file(held.path) {
+        if let Err(error) = std::fs::remove_file(held.at) {
             return HeldMove::Refused(error.to_string());
         }
         if self.refuse_after_move {
@@ -1744,6 +1746,36 @@ async fn a_move_the_os_cannot_prove_is_stranded_at_its_place_not_kept() {
     let outcome = world.library.calibration_trash_leftover(&left.destination, &evidence, &os).await;
     let LeftoverTrash::Stranded { at, .. } = outcome.unwrap() else { panic!("not stranded") };
     assert_eq!(at, NativePath::from_path(Path::new("/stranded/here")), "the exact place");
+}
+
+/// STO-FR-12 recovery: a stop right after the copy was set aside leaves it
+/// in its slot below the Calibration root; the next start puts it back at its
+/// destination, where it is offered again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_copy_left_set_aside_by_a_stop_is_put_back_at_start() {
+    let world = world(false).await;
+    let left = failed_after_install(&world).await;
+    let (leftover, _) =
+        world.library.calibration_review_leftover(&left.destination).await.unwrap().unwrap();
+    let staging = world.calibration.1.join(".platevault-staging");
+    std::fs::create_dir(&staging).unwrap();
+    let slot = staging.join(leftover.operation_id.to_string());
+    std::fs::rename(&left.copy, &slot).unwrap();
+
+    let stays = world.library.recover_leftover_trash().await.unwrap();
+    assert!(stays.is_empty(), "{stays:?}");
+    assert!(left.copy.exists() && !slot.exists(), "back at its destination");
+    let offered = world.library.calibration_review_leftover(&left.destination).await.unwrap();
+    assert!(offered.is_some(), "offered again");
+
+    std::fs::rename(&left.copy, &slot).unwrap();
+    std::fs::write(&left.copy, b"a user's file").unwrap();
+    let stays = world.library.recover_leftover_trash().await.unwrap();
+    assert_eq!(stays.len(), 1, "a taken name is never overwritten");
+    assert_eq!(stays[0].at, NativePath::from_path(&slot));
+    assert_eq!(std::fs::read(&left.copy).unwrap(), b"a user's file");
+    assert!(slot.exists());
 }
 
 /// Where no file ID proves a generation (every OS but Linux), the copy left
