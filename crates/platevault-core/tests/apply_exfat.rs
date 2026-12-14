@@ -168,7 +168,7 @@ impl platevault_core::custody::trash::OsTrash for NoTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&Path) -> bool,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         Err(format!("{} isn't trashed by keeping it", entry.display()))
     }

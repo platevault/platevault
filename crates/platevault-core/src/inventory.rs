@@ -59,6 +59,8 @@ use crate::{
 
 #[cfg(unix)]
 pub(crate) use identity::file_id;
+#[cfg(target_os = "linux")]
+pub(crate) use identity::held_file_id;
 #[cfg(windows)]
 pub(crate) use identity::link_count;
 #[cfg(target_os = "macos")]
@@ -215,6 +217,37 @@ pub(crate) fn probe_fingerprint_in(
         )
     })?;
     Ok(fingerprint(file_id, &meta, &volume, modified_ns))
+}
+
+/// [`probe_fingerprint`] of the entry `held` keeps open, with its metadata
+/// and file ID read through `held` itself, never by a path: the answer is
+/// about that object whatever `path` names by then. `path` only names it,
+/// for the volume probe and errors. Returns the metadata it read as well.
+///
+/// # Errors
+/// As [`probe_fingerprint`].
+#[cfg(target_os = "linux")]
+pub(crate) fn held_fingerprint(
+    path: &Path,
+    held: &fs::File,
+) -> Result<(ObservationFingerprint, Metadata), LibraryError> {
+    let meta = held.metadata().map_err(|error| LibraryError::from_io(path, &error))?;
+    if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_file() {
+        return Err(identity::scoped(
+            LibraryError::InvalidInput("not a regular file; links are not followed".into()),
+            path,
+        ));
+    }
+    let volume = identity::volume_of(path, &meta, &OsVolumes)?;
+    let file_id = identity::held_file_id(held, &meta, &volume)
+        .map_err(|error| identity::file_id_error(path, &error))?;
+    let modified_ns = meta.modified().ok().and_then(nanos_since_epoch).ok_or_else(|| {
+        identity::scoped(
+            LibraryError::SourceUnavailable("modification time unavailable".into()),
+            path,
+        )
+    })?;
+    Ok((fingerprint(file_id, &meta, &volume, modified_ns), meta))
 }
 
 /// A location root's same-session continuity evidence, taken when new-capture

@@ -43,7 +43,7 @@ impl OsTrash for BinTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&Path) -> bool,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), MoveRefused> {
         let name = entry.file_name().ok_or("an entry has a name")?;
         fs::rename(entry, self.bin.join(name)).map_err(|error| error.to_string().into())

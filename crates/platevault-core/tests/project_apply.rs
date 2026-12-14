@@ -420,7 +420,7 @@ impl OsTrash for FolderTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&Path) -> bool,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), MoveRefused> {
         fs::create_dir_all(&self.0).map_err(|error| error.to_string())?;
         fs::rename(entry, self.0.join(entry.file_name().unwrap()))

@@ -77,7 +77,7 @@ impl OsTrash for FakeTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&Path) -> bool,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), MoveRefused> {
         let count = {
             let mut moved = self.log();

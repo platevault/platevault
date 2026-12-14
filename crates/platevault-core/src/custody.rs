@@ -510,16 +510,98 @@ pub(crate) fn in_place(source: &EntryEvidence) -> bool {
     rooted_check(source.root.as_ref(), &path, || identity_holds(source, &path)).is_ok()
 }
 
-/// Whether the entry at `path`, wherever it now lies, is the reviewed one:
-/// its no-follow identity and, for a link, its target. On a volume without
-/// stable file IDs, identity alone cannot tell a same-sized replacement
-/// apart, so a file's reviewed SHA-256 is read again as well.
-pub(crate) fn reviewed_at(source: &EntryEvidence, path: &Path) -> bool {
-    identity_holds(source, path).is_ok()
-        && (source.fingerprint.identity.volume.file_ids_stable
-            || !matches!(source.kind, EntryKind::File)
-            || read_unchanged(path, &Expect::recorded(&source.fingerprint), |_| Ok(()))
-                .is_ok_and(|digest| Some(digest.as_str()) == source.sha256.as_deref()))
+/// Whether the entry `held` keeps open is the reviewed one: its no-follow
+/// identity and, for a link, its target, each read through `held` itself,
+/// never by a path, so the answer is about that object whatever its path
+/// names by then. On a volume without stable file IDs, identity alone cannot
+/// tell a same-sized replacement apart, so a file's reviewed SHA-256 is read
+/// again as well, through `held`. Any read that fails answers no.
+pub(crate) fn reviewed_held(source: &EntryEvidence, held: &trash::HeldEntry) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        held_is_reviewed(source, held.path(), held.reference())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // No adapter holds an entry here: every move refuses before a check.
+        let _ = (source, held);
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn held_is_reviewed(source: &EntryEvidence, path: &Path, held: &File) -> bool {
+    match &source.kind {
+        EntryKind::File => inventory::held_fingerprint(path, held).is_ok_and(|(observed, meta)| {
+            observed.equivalent(&source.fingerprint)
+                && (source.fingerprint.identity.volume.file_ids_stable
+                    || held_digest(held, &meta)
+                        .is_some_and(|digest| Some(digest.as_str()) == source.sha256.as_deref()))
+        }),
+        EntryKind::Link { target } => held_link_holds(path, held, &source.fingerprint, target),
+    }
+}
+
+/// The SHA-256 of the regular file `held` keeps open, read through a handle
+/// reopened from `held` itself (`/proc/self/fd`, which never walks a path
+/// again) and proven to be the same object, unchanged while it was read.
+#[cfg(target_os = "linux")]
+fn held_digest(held: &File, meta: &Metadata) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let mut file = File::open(format!("/proc/self/fd/{}", held.as_raw_fd())).ok()?;
+    let opened = file.metadata().ok()?;
+    if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) || !same_stats(meta, &opened) {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; HASH_BUFFER];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let after = file.metadata().ok()?;
+    same_stats(meta, &after).then(|| hex::encode(hasher.finalize()))
+}
+
+/// [`link_holds`] for the link `held` keeps open: its metadata, target text
+/// and file ID are read through `held`; only the volume comes from the
+/// folder `path` names, as [`link_fingerprint`]'s does.
+#[cfg(target_os = "linux")]
+fn held_link_holds(
+    path: &Path,
+    held: &File,
+    recorded: &ObservationFingerprint,
+    target: &NativePath,
+) -> bool {
+    let Ok(meta) = held.metadata() else { return false };
+    if !is_link(&meta) {
+        return false;
+    }
+    let Ok(read) = rustix::fs::readlinkat(held, "", Vec::new()) else { return false };
+    let read = {
+        use std::os::unix::ffi::OsStringExt as _;
+        std::ffi::OsString::from_vec(read.into_bytes())
+    };
+    if NativePath::from_path(Path::new(&read)) != *target {
+        return false;
+    }
+    let Some(folder) = path.parent() else { return false };
+    let Ok(volume) = inventory::observe_root_identity(folder).map(|root| root.volume) else {
+        return false;
+    };
+    let Ok(file_id) = inventory::held_file_id(held, &meta, &volume) else { return false };
+    let Some(modified_ns) = modified_nanos(&meta) else { return false };
+    let observed = ObservationFingerprint {
+        identity: FileIdentity { volume, file_id },
+        size_bytes: meta.len(),
+        modified_ns,
+        content_sha256: None,
+    };
+    observed.equivalent(recorded)
 }
 
 fn identity_holds(source: &EntryEvidence, path: &Path) -> Result<(), Check> {
@@ -694,6 +776,45 @@ mod tests {
         assert!(
             matches!(open_unchanged(&path, &expect), Err(Check::Changed(_))),
             "custody refuses it as another entry"
+        );
+    }
+
+    /// The held check reads the object a [`trash::HeldEntry`] holds, not
+    /// what its path names: once another link or file takes the path, the
+    /// held link still judges as reviewed and a fresh hold of the newcomer
+    /// does not, and a held file's bytes are read through the hold.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_held_check_reads_the_held_object_not_its_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let link = root.join("light.lnk");
+        std::os::unix::fs::symlink("target.fits", &link).unwrap();
+        let reviewed = observe_entry(&link).unwrap();
+        let held = trash::HeldEntry::open(&link).unwrap();
+        assert!(reviewed_held(&reviewed, &held), "the held link is the reviewed one");
+        fs::rename(&link, root.join("aside.lnk")).unwrap();
+        std::os::unix::fs::symlink("target.fits", &link).unwrap();
+        assert!(reviewed_held(&reviewed, &held), "its path names another link now");
+        let newcomer = trash::HeldEntry::open(&link).unwrap();
+        if reviewed.fingerprint.identity.volume.file_ids_stable {
+            assert!(!reviewed_held(&reviewed, &newcomer), "another link is not the reviewed one");
+        }
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("elsewhere.fits", &link).unwrap();
+        let retargeted = trash::HeldEntry::open(&link).unwrap();
+        assert!(!reviewed_held(&reviewed, &retargeted), "a link to another target");
+
+        let file = root.join("frame.fits");
+        fs::write(&file, b"frame").unwrap();
+        let held = trash::HeldEntry::open(&file).unwrap();
+        fs::rename(&file, root.join("aside.fits")).unwrap();
+        fs::write(&file, b"other").unwrap();
+        let meta = held.reference().metadata().unwrap();
+        assert_eq!(
+            held_digest(held.reference(), &meta),
+            Some(hex::encode(Sha256::digest(b"frame"))),
+            "the bytes are the held file's"
         );
     }
 }

@@ -240,7 +240,7 @@ async fn a_copy_with_no_usable_trash_is_listed_refused() {
         fn move_to_trash(
             &self,
             _entry: &Path,
-            _reviewed: &dyn Fn(&Path) -> bool,
+            _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
         ) -> Result<(), MoveRefused> {
             Err("never".into())
         }
@@ -388,7 +388,7 @@ impl OsTrash for HookTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        reviewed: &dyn Fn(&Path) -> bool,
+        reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), MoveRefused> {
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n == self.hook_at {
@@ -459,7 +459,7 @@ impl OsTrash for StrandingTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&Path) -> bool,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), MoveRefused> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::fs::write(&self.stranded, b"stranger").unwrap();
@@ -532,12 +532,12 @@ impl OsTrash for OccupyingTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        reviewed: &dyn Fn(&Path) -> bool,
+        reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
     ) -> Result<(), MoveRefused> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         fs::rename(entry, &self.aside).unwrap();
         fs::rename(&self.stranger, entry).unwrap();
-        let occupying = |at: &Path| {
+        let occupying = |at: &platevault_core::custody::trash::HeldEntry| {
             let holds = reviewed(at);
             if !holds {
                 fs::write(entry, b"third").unwrap();
