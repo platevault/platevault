@@ -1,5 +1,7 @@
 # Feature Specification: Targets Planner — Ephemeris & Observer-Location Engine (Track B)
 
+> **Status: Superseded** by ADR-0003, spec 063 FR-044/D-W175 and spec 072 PLAN-FR-* (2026-12-11). See specs/072-observing-plans/spec.md and specs/063-clean-rebuild-contract/workflow-decisions.md.
+
 **Feature Branch**: `044-targets-planner-track-b`
 
 **Created**: 2026-07-04

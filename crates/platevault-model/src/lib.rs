@@ -100,6 +100,8 @@ mod session_framing;
 pub use session_framing::*;
 mod project_inputs;
 pub use project_inputs::*;
+mod project_picker;
+pub use project_picker::*;
 mod project_view;
 pub use project_view::*;
 mod project_lifecycle;
@@ -120,21 +122,26 @@ pub(crate) fn comparison_key(value: &str) -> String {
     value.trim().nfc().collect::<String>().to_lowercase()
 }
 
-/// Refuse a `field` that is not a SHA-256 digest in lowercase hex.
+/// Refuse a `field` that is not a SHA-256 digest in lowercase hex. `field`
+/// is the value's path on the validated value (see [`FieldPath`]).
 pub(crate) fn require_sha256(field: &str, value: &str) -> Result<(), LibraryError> {
     let hex =
         value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     if hex {
         Ok(())
     } else {
-        Err(LibraryError::InvalidInput(format!("{field} is not a lowercase SHA-256 digest")))
+        Err(LibraryError::invalid_field(
+            field,
+            format!("{field} is not a lowercase SHA-256 digest"),
+        ))
     }
 }
 
 /// The parts of a path relative to a folder `PlateVault` owns, refusing an
-/// empty path, an absolute one and parent traversal.
+/// empty path, an absolute one and parent traversal as a refusal of `field`,
+/// the path's place on the validated value.
 pub(crate) fn relative_parts(field: &str, path: &NativePath) -> Result<Vec<String>, LibraryError> {
-    let relative = path.relative_path()?;
+    let relative = path.relative_path().map_err(|error| error.within_field(field))?;
     let parts: Vec<String> = relative
         .components()
         .filter_map(|part| match part {
@@ -143,23 +150,25 @@ pub(crate) fn relative_parts(field: &str, path: &NativePath) -> Result<Vec<Strin
         })
         .collect();
     if parts.is_empty() {
-        return Err(LibraryError::InvalidInput(format!("{field} is empty")));
+        return Err(LibraryError::invalid_field(field, format!("{field} is empty")));
     }
     Ok(parts)
 }
 
 /// A logical capture's key and copies (D16): at least one copy, each once in
-/// asset id order, the key the smallest.
+/// asset id order, the key the smallest. A refusal names `copies`, the
+/// copy out of order, or `captureKey`.
 pub(crate) fn validate_copies(key: Uuid, copies: &[CopyBasis]) -> Result<(), LibraryError> {
-    let invalid = |message: String| Err(LibraryError::InvalidInput(message));
+    let invalid = |field: &str, message: String| Err(LibraryError::invalid_field(field, message));
     let Some(first) = copies.first() else {
-        return invalid(format!("capture {key} names no copy"));
+        return invalid("copies", format!("capture {key} names no copy"));
     };
     if first.asset_id != key {
-        return invalid(format!("capture {key} is keyed by its smallest copy"));
+        return invalid("captureKey", format!("capture {key} is keyed by its smallest copy"));
     }
-    if copies.windows(2).any(|pair| pair[0].asset_id >= pair[1].asset_id) {
-        return invalid(format!("capture {key} lists its copies once, in order"));
+    if let Some(index) = copies.windows(2).position(|pair| pair[0].asset_id >= pair[1].asset_id) {
+        let field = format!("copies.{}.assetId", index + 1);
+        return invalid(&field, format!("capture {key} lists its copies once, in order"));
     }
     Ok(())
 }
@@ -189,6 +198,14 @@ pub enum LibraryError {
         .key.target_id()
     )]
     WindowConflict { key: WindowKey, site: String, current: Revision },
+    /// Create Project from a session row was submitted for subjects that no
+    /// longer hold the session's Target: a Target edit moved the session's
+    /// current association (a user confirmation or the one current Target
+    /// holding its lights) since the prefill, to `current` or to none. Nothing
+    /// is written. The wire code is `conflict`; the response's identity names
+    /// the session.
+    #[error("session {session_id} no longer resolves to a submitted Target; current {current:?}")]
+    StalePrefill { session_id: Uuid, current: Option<Uuid> },
     #[error("filesystem identity conflict: {0}")]
     IdentityConflict(String),
     /// An `identity_conflict` refusing Open: View entries the application
@@ -508,6 +525,7 @@ impl LibraryError {
             error @ (Self::Context { .. }
             | Self::Conflict { .. }
             | Self::WindowConflict { .. }
+            | Self::StalePrefill { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
             error => {
                 Self::Context { error: Box::new(error), scope: None, identity: Some(identity) }
@@ -522,7 +540,9 @@ impl LibraryError {
         match self {
             Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
             Self::NotFound(_) => LibraryErrorCode::NotFound,
-            Self::Conflict { .. } | Self::WindowConflict { .. } => LibraryErrorCode::Conflict,
+            Self::Conflict { .. } | Self::WindowConflict { .. } | Self::StalePrefill { .. } => {
+                LibraryErrorCode::Conflict
+            }
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
@@ -571,6 +591,7 @@ impl LibraryError {
                 response.current_revision = Some(*current);
                 response.successors.clone_from(successors);
             }
+            Self::StalePrefill { session_id, .. } => response.identity = Some(*session_id),
             Self::WindowConflict { key, current, .. } => {
                 response.identity = Some(key.target_id());
                 response.current_revision = Some(*current);
@@ -1413,35 +1434,6 @@ pub enum EvidenceItem {
     Conflict { field: String, values: Vec<String> },
 }
 
-/// Whether an association in `state` with `evidence` counts as confirmed for
-/// Needs a Target, Not in any Project, Ready and coverage (LIB-FR-05,
-/// LIB-FR-17, LIB-FR-20, D-W124): confirmed by the user, or associated by
-/// agreeing evidence, a Suggested row with an agreeing `OBJECT` alias and
-/// qualified pointing geometry and no conflict. The admission trigger
-/// `project_sessions_admit_ready` restates this rule in SQL.
-#[must_use]
-pub fn counts_as_confirmed(state: &AssociationState, evidence: &[EvidenceItem]) -> bool {
-    match state {
-        AssociationState::Confirmed => true,
-        AssociationState::Suggested => {
-            let alias = evidence
-                .iter()
-                .any(|item| matches!(item, EvidenceItem::Alias { agrees: true, .. }));
-            let geometry = evidence.iter().any(|item| {
-                matches!(
-                    item,
-                    EvidenceItem::Coordinates { qualified: true, .. }
-                        | EvidenceItem::Footprint { qualified: true, .. }
-                )
-            });
-            let conflicting =
-                evidence.iter().any(|item| matches!(item, EvidenceItem::Conflict { .. }));
-            alias && geometry && !conflicting
-        }
-        AssociationState::Unresolved | AssociationState::NeedsReview => false,
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -1454,6 +1446,26 @@ pub struct Association {
     pub provenance: Provenance,
     pub observation_basis: BTreeMap<Uuid, ObservationFingerprint>,
     pub decision_revision: Revision,
+    /// What the library had recorded before the user's confirmation replaced
+    /// it: the automatic subject and state, or Unresolved with no subject when
+    /// nothing was recorded. `None` while the row is still the automatic
+    /// record, and for a confirmation made before this was kept. The first
+    /// confirmation's snapshot stays through later ones. A regrouped session
+    /// inherits it only when every predecessor recorded the same one; mixed
+    /// history leaves it `None`.
+    #[serde(default)]
+    pub recorded: Option<RecordedAssociation>,
+}
+
+/// An association as it was recorded before the user confirmed one (LIB-FR-20).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RecordedAssociation {
+    pub subject_id: Option<Uuid>,
+    pub state: AssociationState,
+    pub evidence: Vec<EvidenceItem>,
+    pub provenance: Provenance,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

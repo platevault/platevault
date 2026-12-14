@@ -42,8 +42,9 @@ pub struct ReconcileReport {
     pub healed: usize,
     /// Items that never started and stay `pending` for resume.
     pub left_for_resume: usize,
-    /// Ids of plans holding at least one item recovery marked interrupted.
-    /// Each needs the user to inspect the affected files before acting.
+    /// Ids of plans holding at least one item recovery marked interrupted, or
+    /// a divergence marker from a run that could not save an outcome. Each
+    /// needs the user to inspect the affected files before acting.
     pub ambiguous_plan_ids: Vec<String>,
 }
 
@@ -146,6 +147,13 @@ pub async fn reconcile_crashed_plans(
             report.ambiguous_plan_ids.push(plan_id);
         }
     }
+    // A run that lost an outcome it observed left a divergence marker (GF-15):
+    // its saved states may not match the disk, even with no item interrupted.
+    for plan_id in apply_repo::plans_with_divergence(pool, plan_ids).await? {
+        if !report.ambiguous_plan_ids.contains(&plan_id) {
+            report.ambiguous_plan_ids.push(plan_id);
+        }
+    }
     Ok(report)
 }
 
@@ -171,6 +179,18 @@ pub(super) mod test_hook {
         BeforeWrite,
         /// Recovery committed, owner entry not yet dropped.
         AfterCommit,
+        /// `skip_plan_item`: reservation made, skip row not yet written.
+        SkipReserved,
+        /// `retry_plan_item`: item state checked `failed`, nothing else read.
+        RetryChecked,
+        /// `retry_plan_item`: item read `failed`, retry UPDATE not yet run.
+        RetryRead,
+        /// `retry_plan_item`: the close barrier held and the queue seen open,
+        /// the retry UPDATE not yet run.
+        RetryOpen,
+        /// `retry_plan_item`: the `retry_queued` event committed, the id not
+        /// yet pushed to the in-memory queue.
+        RetryQueued,
     }
 
     type Key = (String, Stage);
@@ -224,6 +244,14 @@ pub(super) mod test_hook {
 
         pub(in crate::plan_apply) fn release(&self) {
             self.hold.release.add_permits(1);
+        }
+
+        /// Stop holding new arrivals; a caller already held stays held until
+        /// `release`.
+        pub(in crate::plan_apply) fn disarm(&self) {
+            if let Some(map) = HOLDS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                map.remove(&self.key);
+            }
         }
     }
 

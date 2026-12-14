@@ -324,7 +324,8 @@ async fn input_holding(lib: &Lib, asset: Uuid) -> InputRef {
 /// Pin `kind` of `session` to `input` at its current calibration generation.
 async fn pin(lib: &Lib, session: Uuid, kind: InputKind, input: InputRef) -> u64 {
     let catalog = &lib.catalog;
-    let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
+    let generation =
+        catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     let rules = rules();
     let pinned = catalog.reassign_calibration(session, kind, input, generation, &rules, DiskProbe);
     pinned.await.unwrap().generation
@@ -426,7 +427,8 @@ async fn references_name_sessions_whose_pins_bind_the_files() {
 
 async fn assert_location_pin_refused(world: &Lib, location: &Location, session: Uuid, file: Uuid) {
     let catalog = &world.catalog;
-    let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
+    let generation =
+        catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     catalog
         .reassign_calibration(
             session,
@@ -478,7 +480,8 @@ async fn retire_review_lists_projects_holding_pinned_sessions_at_all_lifecycles(
     let catalog = &world.catalog;
     let session = light_session(&world).await;
     let dark = asset_at(catalog, &world.calibration, "darks/Dark_300s_001.fits").await.id;
-    let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
+    let generation =
+        catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     catalog
         .reassign_calibration(
             session,
@@ -503,7 +506,8 @@ async fn retire_review_lists_projects_holding_pinned_sessions_at_all_lifecycles(
     let current = catalog.session(session).await.unwrap().summary.session;
     catalog.confirm_equipment(&[support::expected_session(&current)], rig.id).await.unwrap();
     for kind in [InputKind::Bias, InputKind::Flat] {
-        let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
+        let generation =
+            catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
         catalog.decline_calibration(&[(session, generation)], kind).await.unwrap();
     }
     let current = catalog.session(session).await.unwrap().summary.session;
@@ -532,7 +536,8 @@ async fn assert_pin_change_after_review_conflicts() {
     let review = catalog.review_retire_location(lib.calibration.id, &references).await.unwrap();
     assert_eq!(review.blocked, []);
     let session = light_session(&lib).await;
-    let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
+    let generation =
+        catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     catalog
         .reassign_calibration(
             session,
@@ -579,7 +584,8 @@ async fn retirement_block_reports_capture_key_not_session_display_name() {
     let lib = library().await;
     let session = light_session(&lib).await;
     let file = asset_at(&lib.catalog, &lib.calibration, "darks/Dark_300s_001.fits").await.id;
-    let generation = lib.catalog.session_calibration(session).await.unwrap().calibration.generation;
+    let generation =
+        lib.catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
     lib.catalog
         .reassign_calibration(
             session,
@@ -777,11 +783,11 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     let page = catalog.calibration_inputs(&first_page, &rules()).await.unwrap();
     assert_eq!(page.len(), 1, "the page fills with the next visible row, not an empty cut");
     assert!(page.iter().all(|row| !row.state.hidden), "hidden rows leave before the page is cut");
-    let released = catalog.session_calibration(light).await.unwrap().calibration;
+    let released = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
     assert_eq!(released.flat, platevault_model::PinState::Unresolved);
     assert!(released.matching_pending);
     catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
-    let after_match = catalog.session_calibration(light).await.unwrap().calibration;
+    let after_match = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
     assert_eq!(
         after_match.flat,
         platevault_model::PinState::Unresolved,
@@ -796,9 +802,11 @@ async fn hiding_a_master_keeps_its_file_releases_sessions_and_restore_matches_ag
     catalog.restore_master(master.id).await.unwrap();
     assert_eq!(listed(false).await, Some(false));
     assert_eq!(sources(lib.fx.temp.path()), before);
-    assert!(catalog.session_calibration(light).await.unwrap().calibration.matching_pending);
+    assert!(
+        catalog.session_calibration(light, DiskProbe).await.unwrap().calibration.matching_pending
+    );
     catalog.match_pending_calibration(&rules(), DiskProbe).await.unwrap();
-    let rematched = catalog.session_calibration(light).await.unwrap().calibration;
+    let rematched = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
     assert_ne!(rematched.flat, platevault_model::PinState::Unresolved, "offered again");
     let twice = catalog.restore_master(master.id).await.unwrap_err();
     assert_eq!(kind(&twice), "invalid_input", "{twice}");
@@ -869,13 +877,92 @@ async fn hide_and_restore_match_the_waiting_sessions_themselves() {
         catalog.hide_master_and_match(master.id, &rules(), DiskProbe).await.unwrap();
     assert_eq!(released, [light]);
     matched.expect("matching ran");
-    let after_hide = catalog.session_calibration(light).await.unwrap().calibration;
+    let after_hide = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
     assert_eq!(after_hide.flat, platevault_model::PinState::Unresolved, "not while hidden");
 
     let ((), matched) =
         catalog.restore_master_and_match(master.id, &rules(), DiskProbe).await.unwrap();
     assert_eq!(matched.expect("matching ran"), [light]);
-    let after = catalog.session_calibration(light).await.unwrap().calibration;
+    let after = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
     assert_ne!(after.flat, platevault_model::PinState::Unresolved, "offered again");
     assert!(!after.matching_pending, "nothing is left pending");
+}
+
+/// CAL-AC-18: Hide on a master that sessions of an open, a Closed and an
+/// Archived Project pin is refused, names those Projects, and changes nothing.
+#[tokio::test]
+async fn hiding_a_master_a_projects_session_pins_is_refused_and_names_the_projects() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    let light = light_session(&lib).await;
+    let flat = input_holding(&lib, destination.id).await;
+    pin(&lib, light, InputKind::Flat, flat).await;
+    let target = catalog.save_target(&support::target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let rig = catalog.save_equipment(&test_rig(), None).await.unwrap();
+    let assets = catalog.session(light).await.unwrap().assets;
+    let marks: Vec<_> = assets.iter().map(support::expected).collect();
+    catalog.set_quality(&marks, platevault_model::Quality::Usable, DiskProbe).await.unwrap();
+    let current = catalog.session(light).await.unwrap().summary.session;
+    catalog
+        .associate_target(&[support::expected_session(&current)], target.candidate.id)
+        .await
+        .unwrap();
+    let current = catalog.session(light).await.unwrap().summary.session;
+    catalog.confirm_equipment(&[support::expected_session(&current)], rig.id).await.unwrap();
+    for kind in [InputKind::Bias, InputKind::Dark] {
+        let generation =
+            catalog.session_calibration(light, DiskProbe).await.unwrap().calibration.generation;
+        catalog.decline_calibration(&[(light, generation)], kind).await.unwrap();
+    }
+    let current = catalog.session(light).await.unwrap().summary.session;
+    catalog.finish_session_review(light, current.grouping_revision).await.unwrap();
+    let holders = project_holders_for_lifecycles(&lib, light, target.candidate.id, rig.id).await;
+    let before = catalog.session_calibration(light, DiskProbe).await.unwrap().calibration;
+
+    let refused = catalog.hide_master(master.id).await.unwrap_err();
+    assert_eq!(kind(&refused), "invalid_input", "{refused}");
+    for (_, lifecycle) in &holders {
+        assert!(refused.to_string().contains(&format!("{lifecycle} pin holder")), "{refused}");
+    }
+    assert_eq!(catalog.session_calibration(light, DiskProbe).await.unwrap().calibration, before);
+    let query = InputQuery::default();
+    let rows = catalog.calibration_inputs(&query, &rules()).await.unwrap();
+    let row = rows.iter().find(|row| row.member_assets.contains(&destination.id)).unwrap();
+    assert!(!row.state.hidden, "the master stays listed");
+}
+
+/// CAL-FR-15: a flat master never carries the Old badge, however old; a dark
+/// master of the same age does.
+#[tokio::test]
+async fn a_flat_master_never_carries_the_old_badge() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let (settings, revision) = catalog.workflow_settings().await.unwrap();
+    let settings = platevault_model::WorkflowSettings {
+        calibration: platevault_model::CalibrationSettings {
+            old_master_after_days: 1,
+            ..settings.calibration
+        },
+        ..settings
+    };
+    catalog.save_workflow_settings(revision, &settings).await.unwrap();
+    let badge = |asset: Uuid| async move {
+        let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
+        let row = rows.into_iter().find(|row| row.member_assets.contains(&asset)).unwrap();
+        (row.kind, row.age_days.is_some(), row.old)
+    };
+    let dark = asset_at(catalog, &lib.calibration, MASTER_DARK).await.id;
+    assert_eq!(badge(dark).await, (InputKind::Dark, true, true), "taken 2026-09-20");
+    let flat = asset_at(catalog, &lib.results, SOURCE).await.id;
+    assert_eq!(badge(flat).await, (InputKind::Flat, false, false), "a candidate flat is exempt");
+
+    adopt(&lib).await;
+    let destination = index_destination(&lib).await;
+    assert_eq!(
+        badge(destination.id).await,
+        (InputKind::Flat, false, false),
+        "an adopted flat master is exempt"
+    );
 }

@@ -2,7 +2,7 @@
 id: J02
 title: Move newly-arrived frames from an inbox drop folder into the library
 version: 9
-status: draft
+status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
 surfaces: [inbox-confirm, plans, audit]

@@ -139,6 +139,9 @@ fn exports_typescript_bindings() {
         "mosaic_edge_list",
         "mosaic_panel_list",
         "mosaic_object_evidence_list",
+        "matching_settings_get",
+        "matching_settings_validate",
+        "matching_settings_update",
         // calibration
         "calibration_masters_list",
         "calibration_masters_get",
@@ -276,6 +279,8 @@ fn exports_typescript_bindings() {
         "note_get",
         "note_update",
         "manifest_reveal_in_os",
+        "manifest_export_copy",
+        "manifest_detect_existing",
         "preparedview_list",
         "preparedview_remove",
         "preparedview_regenerate",

@@ -39,10 +39,10 @@ use platevault_core::library::Library;
 use platevault_core::new_captures::CaptureWatch;
 use platevault_core::project_output::OutputWatch;
 use platevault_core::{
-    ApplyOutcome, ApplyPhase, ApplyReport, ApplyStop, ArchiveMoveOutcome, ArchiveSelection,
-    CleanUpRequest, CloseReport, CloseRequest, LibraryErrorCode, LocationRole, NativePath,
-    OutputKind, OutputObservation, ProjectLifecycle, Quality, TrashRequest, TrashSupport, ViewMode,
-    WrapUpStatus,
+    ApplyOutcome, ApplyPhase, ApplyReport, ApplyStop, ArchiveMoveOutcome, ArchiveOriginals,
+    ArchiveSelection, CleanUpRequest, CloseReport, CloseRequest, LibraryErrorCode, LocationRole,
+    NativePath, OutputKind, OutputObservation, ProjectLifecycle, Quality, TrashRequest,
+    TrashSupport, ViewMode, WrapUpStatus,
 };
 use serde_json::{json, Value};
 use support::{Ipc, NOT_FOUND};
@@ -307,6 +307,7 @@ async fn close_request(world: &World, trash: &Arc<ScopedTrash>) -> CloseRequest 
             destination: archive.id,
             sessions: review.sessions.iter().map(|offer| offer.session_id).collect(),
             digest: review.digest,
+            originals: ArchiveOriginals::Trash,
         }),
     }
 }
@@ -430,12 +431,13 @@ fn set_details_keeps_a_results_kind_and_channel() {
         );
         assert_eq!(serde_json::to_value(&set.kind).unwrap(), kind);
     }
-    shell.refuses(
+    let unknown = shell.refusal(
         "project_output_set_details",
         &args(json!({ "kind": "bogus" }), Value::Null),
         LibraryErrorCode::InvalidInput,
         world.project,
     );
+    assert_eq!(unknown["field"], json!("kind"), "{unknown}");
     shell.refuses(
         "project_output_set_details",
         &args(json!({ "kind": "other", "label": "  " }), Value::Null),

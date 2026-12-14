@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::goal_grades::HomePlanningUnavailable;
-use crate::library::Library;
+use crate::library::{InventoryProbe, Library};
 use crate::project_progress::progress_method;
 use crate::tonight::{Tonight, TonightQuery};
 use crate::ObservingSite;
@@ -112,16 +112,15 @@ fn count(items: usize) -> u64 {
 }
 
 impl Library {
-    /// Tonight when Home's recorded criteria are corrupt: nothing computed and
-    /// `NoCriteria` as the reason, so Home offers the criteria dialog, whose
-    /// save replaces the row. The other sections still render.
-    /// shortcut: reuses `NoCriteria` instead of a distinct wire reason, to
-    /// leave the shared bindings alone; add one when the UI must tell them apart.
+    /// Tonight when the library's recorded criteria are corrupt: nothing
+    /// computed, no seed fallback, and `CriteriaUnreadable` as the reason,
+    /// so Home offers the criteria dialog, whose save replaces the row. The
+    /// other sections still render.
     async fn criteria_unreadable_tonight(&self) -> Result<Tonight, LibraryError> {
         let catalog = self.catalog();
         let site = catalog.default_site().await?;
         let reason = if site.is_some() {
-            HomePlanningUnavailable::NoCriteria
+            HomePlanningUnavailable::CriteriaUnreadable
         } else {
             HomePlanningUnavailable::NoSite
         };
@@ -166,7 +165,7 @@ impl Library {
         Fut: std::future::Future<Output = ()>,
     {
         let catalog = self.catalog();
-        let top_line = catalog.session_filter_counts().await?;
+        let top_line = catalog.session_filter_counts(InventoryProbe::default()).await?;
         let needs_target =
             self.home_sessions(SessionFilter::NeedsTarget, &[SessionAction::ChooseTarget]).await?;
         let not_in_project = self

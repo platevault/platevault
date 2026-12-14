@@ -25,6 +25,7 @@ use apply_support::{
 use metadata_core::MetadataExtractor;
 use platevault_core::apply::{ApplyControl, Unattended};
 use platevault_core::custody::trash::OsTrash;
+use platevault_core::library::InventoryProbe;
 use platevault_core::*;
 use serde_json::{json, Value};
 
@@ -274,8 +275,13 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
     let flats = world.session_of(&world.calibration, FRESH[0]).await;
     let input =
         InputRef::RawSet { session_id: flats.id, grouping_revision: flats.grouping_revision };
-    let generation =
-        world.catalog().session_calibration(session).await.unwrap().calibration.generation;
+    let generation = world
+        .catalog()
+        .session_calibration(session, InventoryProbe::default())
+        .await
+        .unwrap()
+        .calibration
+        .generation;
     world.library.reassign_calibration(session, InputKind::Flat, input, generation).await.unwrap();
     let reassigned = world.preview().await;
     assert!(
@@ -287,6 +293,102 @@ async fn a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned()
         world.library.apply(&World::request(&reassigned), &Unattended).await.unwrap().outcome,
         Some(ApplyOutcome::Applied)
     );
+}
+
+/// LIB-AC-33, LIB-FR-23 (astro_plan-15mt2): a pinned flat's recorded bytes
+/// return as a new file with a new inode and mtime. Apply compares its bytes
+/// with the pin's digest and proceeds; other bytes of the same size in a new
+/// file still block it as changed.
+#[tokio::test]
+async fn a_pinned_flat_whose_recorded_bytes_return_as_a_new_file_lets_apply_proceed() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let flat = world.calibration_file(HA_FLATS[1]);
+    let recorded = fs::read(&flat).unwrap();
+    let modified = fs::metadata(&flat).unwrap().modified().unwrap();
+    let replace = |bytes: &[u8], seconds: u64| {
+        let copy = flat.with_extension("copy");
+        fs::write(&copy, bytes).unwrap();
+        let later = modified + std::time::Duration::from_secs(seconds);
+        fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+        fs::rename(&copy, &flat).unwrap();
+    };
+    let drifted = |blockers: &[ApplyBlocker]| {
+        blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { session_id, kind: InputKind::Flat, .. } if *session_id == session))
+    };
+
+    let other: Vec<u8> = recorded.iter().rev().copied().collect();
+    assert_ne!(other, recorded, "same length, other bytes");
+    replace(&other, 30);
+    let changed = world.preview().await;
+    assert!(
+        changed.blockers.contains(&ApplyBlocker::PinDrift {
+            session_id: session,
+            kind: InputKind::Flat,
+            path: Some(NativePath::from_path(&flat)),
+            health: PinHealth::Changed
+        }),
+        "{:#?}",
+        changed.blockers
+    );
+
+    replace(&recorded, 60);
+    let restored = world.preview().await;
+    assert!(!drifted(&restored.blockers), "{:#?}", restored.blockers);
+    // The re-index records the new file's observation, which Apply places.
+    let root = world.calibration.path.to_path_buf().unwrap();
+    scan(&world.library, &world.calibration, &root, &calibration_frames()).await;
+    let restored = world.preview().await;
+    assert!(!drifted(&restored.blockers), "{:#?}", restored.blockers);
+    let report = world.library.apply(&World::request(&restored), &Unattended).await.unwrap();
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+}
+
+/// LIB-AC-33, STO-FR-07: Apply preview reads a drifted pin's bytes from its
+/// location root without following a link, as the build does. The recorded
+/// bytes return as a new file in a folder that is then swapped for a link to
+/// a folder outside the root; the preview does not read through it and
+/// reports the pin changed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pinned_flat_reached_through_a_linked_folder_is_not_read() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let flat = world.calibration_file(HA_FLATS[1]);
+    let recorded = fs::read(&flat).unwrap();
+    let modified = fs::metadata(&flat).unwrap().modified().unwrap();
+    let copy = flat.with_extension("copy");
+    fs::write(&copy, &recorded).unwrap();
+    let later = modified + std::time::Duration::from_secs(60);
+    fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+    fs::rename(&copy, &flat).unwrap();
+    let drifted = |blockers: &[ApplyBlocker]| {
+        blockers.iter().any(|blocker| matches!(blocker, ApplyBlocker::PinDrift { session_id, kind: InputKind::Flat, .. } if *session_id == session))
+    };
+    let restored = world.preview().await;
+    assert!(
+        !drifted(&restored.blockers),
+        "the restored bytes hold the pin: {:#?}",
+        restored.blockers
+    );
+
+    let folder = flat.parent().unwrap().to_path_buf();
+    let root = world.calibration.path.to_path_buf().unwrap();
+    let outside = root.parent().unwrap().join("outside-Ha");
+    fs::rename(&folder, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+    let linked = world.preview().await;
+    assert!(
+        linked.blockers.contains(&ApplyBlocker::PinDrift {
+            session_id: session,
+            kind: InputKind::Flat,
+            path: Some(NativePath::from_path(&flat)),
+            health: PinHealth::Changed
+        }),
+        "a flat reached through a linked folder is not read: {:#?}",
+        linked.blockers
+    );
+    assert!(world.library.apply(&World::request(&linked), &Unattended).await.is_err());
 }
 
 #[tokio::test]
@@ -522,7 +624,35 @@ async fn a_kept_file_gone_from_disk_is_named_in_the_apply_outcome() {
     assert!(report.kept_missing.is_empty(), "{report:#?}");
 }
 
-/// The Project's manifests in `state`.
+#[tokio::test]
+async fn the_sheet_names_a_kept_file_gone_from_disk_and_moves_nothing() {
+    let world = world(ViewMode::Copies).await;
+    world.apply().await;
+    let (gone, stays) = (format!("{HA_DIR}notes.txt"), format!("{HA_DIR}todo.txt"));
+    keep(&world, &[(&gone, b"my notes"), (&stays, b"my todo")]).await;
+    world.bump().await;
+    let intact = world.preview().await;
+    assert!(intact.kept_missing.is_empty(), "both kept files are on disk");
+
+    fs::remove_file(world.previous().join(&gone)).unwrap();
+    let before = World::tree(&world.folder());
+    let sheet = world.preview().await;
+    assert_eq!(sheet.kept_missing, vec![native(&format!("View (previous)/{gone}"))]);
+    let again = world.preview().await;
+    assert_eq!(again.kept_missing, sheet.kept_missing);
+    assert_eq!(again.basis_digest, sheet.basis_digest, "a gone file is not a plan change");
+    assert_eq!(intact.basis_digest, sheet.basis_digest, "losing a kept file changes no digest");
+    // Opening the sheet moves no file (J25 S7e).
+    assert_eq!(World::tree(&world.folder()), before);
+    assert_eq!(fs::read(world.previous().join(&stays)).unwrap(), b"my todo");
+    assert!(fs::symlink_metadata(kept_folder(&world)).is_err());
+
+    // Apply names the same file the sheet showed.
+    let report = world.apply().await;
+    assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
+    assert_eq!(report.kept_missing, sheet.kept_missing);
+}
+
 async fn manifests_in(world: &World, state: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM view_manifests WHERE project_id = ?1 AND state = ?2")
         .bind(world.project.to_string())
@@ -2229,4 +2359,133 @@ async fn a_started_apply_that_breaks_off_reads_stopped_with_its_error() {
         panic!("the restart settles it");
     };
     assert_eq!(report.outcome, Some(ApplyOutcome::Failed), "{report:#?}");
+}
+
+/// A Siril master flat in a Results folder, adopted into Calibration.
+#[cfg(unix)]
+async fn adopted_siril_master_flat(world: &World) -> AdoptedMaster {
+    let source_root = world.temp.path().join("Work/Siril");
+    fs::create_dir_all(source_root.join("master")).unwrap();
+    let source_root = fs::canonicalize(source_root).unwrap();
+    let relative = "master/masterFlat_Ha.fit";
+    let mut metadata = meta("FLAT", Some("Ha"), 2.0, 100.0, "2026-10-12");
+    metadata.stack_count = Some(30);
+    let bytes = frame(
+        relative,
+        true,
+        &["IMAGETYP= 'FLAT    '", "FILTER  = 'Ha      '", "STACKCNT=                   30"],
+    );
+    fs::write(source_root.join(relative), &bytes).unwrap();
+    let results = world
+        .library
+        .register_location(
+            NativePath::from_path(&source_root),
+            "Siril".into(),
+            LocationRole::Results,
+        )
+        .await
+        .unwrap();
+    apply_support::scan_files(
+        &world.library,
+        &results,
+        &source_root,
+        &[(relative.into(), metadata, bytes)],
+    )
+    .await;
+    let asset = world.asset_at(&results, relative).await;
+    fs::create_dir_all(world.calibration.path.to_path_buf().unwrap().join("masters")).unwrap();
+    let review = world
+        .library
+        .calibration_review_adoption(
+            &AdoptionSource::Asset {
+                asset_id: asset.id,
+                expected: ExpectedAsset {
+                    asset_id: asset.id,
+                    decision_revision: asset.decision_revision,
+                    fingerprint: asset.fingerprint.clone(),
+                },
+            },
+            &AdoptionDestination {
+                location_id: world.calibration.id,
+                relative_path: native("masters/masterFlat_Ha.fit"),
+            },
+        )
+        .await
+        .unwrap();
+    let adopted = world.library.calibration_adopt(review.id, review.revision).await.unwrap();
+    adopted.master.expect("the adoption completed")
+}
+
+/// CAL-AC-21: a session the user switched from its master flat to its raw
+/// flats gets the raw flats in the next Apply, and the master no longer.
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_a_session_from_its_master_flat_to_raw_flats_places_the_raw_flats_next() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let session = world.hold(HA[0]).await;
+    let master = Box::pin(adopted_siril_master_flat(&world)).await;
+    let reassign = |input: InputRef| {
+        let world = &world;
+        async move {
+            let generation = world
+                .catalog()
+                .session_calibration(session, InventoryProbe::default())
+                .await
+                .unwrap()
+                .calibration
+                .generation;
+            world.library.reassign_calibration(session, InputKind::Flat, input, generation).await
+        }
+    };
+    reassign(InputRef::Master { master_id: master.id, revision: master.revision }).await.unwrap();
+    world.bump().await;
+    let flats = |preview: &ApplyPreview| -> Vec<EntrySource> {
+        preview
+            .entries
+            .iter()
+            .filter(|entry| entry.source.calibration_kind() == Some(InputKind::Flat))
+            .map(|entry| entry.source)
+            .collect()
+    };
+    let with_master = world.preview().await;
+    assert_eq!(
+        flats(&with_master),
+        [EntrySource::Master {
+            kind: InputKind::Flat,
+            master_id: master.id,
+            revision: master.revision
+        }],
+        "the master flat"
+    );
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+
+    let raw = world.session_of(&world.calibration, HA_FLATS[0]).await;
+    reassign(InputRef::RawSet { session_id: raw.id, grouping_revision: raw.grouping_revision })
+        .await
+        .unwrap();
+    world.bump().await;
+    let with_raw = world.preview().await;
+    let placed = flats(&with_raw);
+    assert_eq!(placed.len(), HA_FLATS.len(), "{placed:#?}");
+    assert!(
+        placed.iter().all(|source| matches!(source,
+            EntrySource::CalibrationFrame { kind: InputKind::Flat, session_id, .. }
+                if *session_id == raw.id)),
+        "the raw flats, never the master: {placed:#?}"
+    );
+    assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));
+    let tree = World::tree(&world.view());
+    assert!(!tree.iter().any(|path| path.contains("masterFlat")), "{tree:#?}");
+    // Apply placed both raw flats: each is in the View and reads its HA_FLATS source.
+    let view = world.view();
+    let mut placed_nodes: Vec<_> = tree
+        .iter()
+        .filter(|path| path.to_lowercase().contains("flat"))
+        .map(|path| file_node(&view.join(path)))
+        .collect();
+    let mut source_nodes: Vec<_> =
+        HA_FLATS.iter().map(|path| file_node(&world.calibration_file(path))).collect();
+    placed_nodes.sort_unstable();
+    source_nodes.sort_unstable();
+    assert_eq!(placed_nodes, source_nodes, "both raw flats, each from its source: {tree:#?}");
 }

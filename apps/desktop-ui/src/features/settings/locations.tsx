@@ -568,7 +568,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
     review.isError ? m.home_read_failed() : "–"
   ) : !reviewed.consulted.includes("view") ? (
     // A review read without Views says so rather than implying none are affected.
-    m.location_retire_view_entries_unchecked()
+    m.status_not_checked()
   ) : viewEntries.length === 0 ? (
     m.location_retire_view_entries_none()
   ) : (

@@ -143,6 +143,30 @@ export const commands = {
 	 */
 	mosaicObjectEvidenceList: (request: MosaicRevisionPageRequest_Deserialize) => typedError<MosaicObjectEvidenceListPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("mosaic_object_evidence_list", { request })),
 	/**
+	 *  `matching_settings.get`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_get`].
+	 */
+	matchingSettingsGet: (request: MatchingSettingsGetRequest_Deserialize) => typedError<MatchingSettings, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_get", { request })),
+	/**
+	 *  `matching_settings.validate`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_validate`].
+	 */
+	matchingSettingsValidate: (request: MatchingSettingsValidateRequest_Deserialize) => typedError<SettingsValidation, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_validate", { request })),
+	/**
+	 *  `matching_settings.update`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`ms::matching_settings_update`].
+	 */
+	matchingSettingsUpdate: (request: MatchingSettingsUpdateRequest_Deserialize) => typedError<MatchingSettingsUpdateResponse, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_update", { request })),
+	/**
 	 *  `calibration.masters.list` — returns all calibration masters from real DB rows.
 	 * 
 	 *  Backed by `calibration_master_view` (migration 0033) which joins
@@ -2114,6 +2138,28 @@ export const commands = {
 	 */
 	manifestRevealInOs: (request: ManifestRevealRequest) => typedError<null, string>(__TAURI_INVOKE("manifest_reveal_in_os", { request })),
 	/**
+	 *  `project.manifest.export_copy` — copy a manifest file into a folder.
+	 * 
+	 *  Every attempt records one `manifest.export.copy` audit event with
+	 *  `outcome` `success` or `failure` (FR-005). Never overwrites.
+	 * 
+	 *  # Errors
+	 *  `"manifest.not_found"`, `"manifest.export_exists"`,
+	 *  `"manifest.export_failed"` or `"internal"`.
+	 */
+	manifestExportCopy: (request: ManifestExportRequest) => typedError<ManifestExportResponse, ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_export_copy", { request })),
+	/**
+	 *  `project.manifest.detect_existing` — list manifest files already in the
+	 *  folder a new project will use, as `notes/manifest-*.md` paths (FR-006).
+	 *  A matching file whose name is not valid UTF-8 is reported in `skipped`.
+	 * 
+	 *  # Errors
+	 *  `"path.invalid"` when the path cannot be anchored; `"internal"` when the
+	 *  folder lookup fails in the database; `"manifest.scan_failed"` when the
+	 *  `notes/` folder or a matching entry cannot be read.
+	 */
+	manifestDetectExisting: (request: ManifestDetectRequest) => typedError<ManifestDetectResponse, ManifestOpError_Serialize>(__TAURI_INVOKE("manifest_detect_existing", { request })),
+	/**
 	 *  `preparedview.list` — list all prepared source views for a project.
 	 * 
 	 *  # Errors
@@ -2934,6 +2980,15 @@ export type CalendarSessionStub = {
 	filter: string,
 };
 
+export type CalibrationAgeKind = "dark" | "bias";
+
+export type CalibrationAgePolicy = {
+	cameraId: CanonicalId,
+	kind: CalibrationAgeKind,
+	freshThroughDays: number,
+	redAfterDays: number,
+};
+
 /**
  *  Sensor/optical fingerprint that determines calibration compatibility.
  * 
@@ -3323,6 +3378,8 @@ export type Camera = {
 };
 
 export type CanonicalId = string;
+
+export type CanonicalUuid = string;
 
 /**  Channel drift state embedded in project.get (FR-010). */
 export type ChannelDriftDto = {
@@ -3765,6 +3822,26 @@ export type CreateTelescope = {
 
 export type Cursor = string;
 
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch = DarkThermalPatch_Serialize | DarkThermalPatch_Deserialize;
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Deserialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse dark-thermal patch: omitted fields keep the base value. */
+export type DarkThermalPatch_Serialize = {
+	moderateDeg?: FiniteDecimal | null,
+	severeDeg?: FiniteDecimal | null,
+};
+
+export type DarkThermalThresholds = {
+	moderateDeg: FiniteDecimal,
+	severeDeg: FiniteDecimal,
+};
+
 export type DataSourceState = "active" | "missing" | "disabled" | "reconnect_required";
 
 export type DataSourceTransitionRequest = DataSourceTransitionRequest_Serialize | DataSourceTransitionRequest_Deserialize;
@@ -3960,6 +4037,8 @@ export type DevSchemaGetResponse_Serialize = {
 	/**  Pretty-printed JSON Schema content (two-space indent). Absent when `found` is false. */
 	content?: string | null,
 };
+
+export type Digest = string;
 
 /**  Request payload for `native.directory.pick`. */
 export type DirectoryPickRequest = DirectoryPickRequest_Serialize | DirectoryPickRequest_Deserialize;
@@ -4210,6 +4289,36 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  */
 "mosaic.revision_not_found" | 
 /**
+ *  A requested matching-settings revision does not exist
+ *  (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
+ */
+"matching_settings.revision_not_found" | 
+/**
+ *  A settings value violates its hard bounds
+ *  (062 contracts/matching-settings.md `matching_settings.out_of_bounds`).
+ */
+"matching_settings.out_of_bounds" | 
+/**
+ *  A settings cross-field constraint fails
+ *  (062 contracts/matching-settings.md `matching_settings.cross_constraint`).
+ */
+"matching_settings.cross_constraint" | 
+/**
+ *  A valid risky settings value lacks acknowledgement
+ *  (062 contracts/matching-settings.md `matching_settings.warning_unacknowledged`).
+ */
+"matching_settings.warning_unacknowledged" | 
+/**
+ *  An expected revision differs from the accepted revision
+ *  (062 contracts/README.md `concurrency.stale_revision`).
+ */
+"concurrency.stale_revision" | 
+/**
+ *  A command ID was used with a different canonical payload
+ *  (062 contracts/README.md `idempotency.payload_mismatch`).
+ */
+"idempotency.payload_mismatch" | 
+/**
  *  A cursor does not match the query or cannot be decoded
  *  (062 contracts/README.md `pagination.cursor_invalid`).
  */
@@ -4246,11 +4355,32 @@ export type FieldError = {
 };
 
 /**  A file-type filter row for the OS file picker. */
-export type FileFilter = {
+export type FileFilter = FileFilter_Serialize | FileFilter_Deserialize;
+
+/**  A file-type filter row for the OS file picker. */
+export type FileFilter_Deserialize = {
 	/**  Display name for the filter (e.g. "FITS files"). */
 	name: string,
 	/**  Extensions without leading dot (e.g. `["fits", "fit"]`). */
 	extensions: string[],
+	/**
+	 *  Marks the All files row, the only row whose extensions may be `["*"]`
+	 *  (D-004-1). A flag, not the name: the client translates the name.
+	 */
+	allFiles?: boolean,
+};
+
+/**  A file-type filter row for the OS file picker. */
+export type FileFilter_Serialize = {
+	/**  Display name for the filter (e.g. "FITS files"). */
+	name: string,
+	/**  Extensions without leading dot (e.g. `["fits", "fit"]`). */
+	extensions: string[],
+	/**
+	 *  Marks the All files row, the only row whose extensions may be `["*"]`
+	 *  (D-004-1). A flag, not the name: the client translates the name.
+	 */
+	allFiles?: boolean,
 };
 
 /**  Request payload for `native.file.pick`. */
@@ -4260,7 +4390,7 @@ export type FilePickRequest = FilePickRequest_Serialize | FilePickRequest_Deseri
 export type FilePickRequest_Deserialize = {
 	requestId: string,
 	/**  Ordered list of file-type filters. The first filter is the default. */
-	filters: FileFilter[],
+	filters: FileFilter_Deserialize[],
 	defaultPath: string | null,
 };
 
@@ -4268,7 +4398,7 @@ export type FilePickRequest_Deserialize = {
 export type FilePickRequest_Serialize = {
 	requestId: string,
 	/**  Ordered list of file-type filters. The first filter is the default. */
-	filters: FileFilter[],
+	filters: FileFilter_Serialize[],
 	defaultPath?: string | null,
 };
 
@@ -4360,6 +4490,38 @@ export type FirstRunStateResponse_Deserialize = {
 export type FirstRunStateResponse_Serialize = {
 	completedAt?: string | null,
 	lastStep: string,
+};
+
+export type FixedMatchingRules = {
+	opticalProfileSameMaxPercent: number,
+	opticalProfileReviewMaxPercent: number,
+	opticalProfileEvidenceConflictPercent: number,
+	flatSameNightFreshMaxNights: number,
+	flatYellowStartsNights: number,
+};
+
+export type FlatAgeThresholds = {
+	redAfterNights: number,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch = FlatOrientationPatch_Serialize | FlatOrientationPatch_Deserialize;
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Deserialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse flat-orientation patch: omitted fields keep the base value. */
+export type FlatOrientationPatch_Serialize = {
+	normalThroughDeg?: FiniteDecimal | null,
+	redAboveDeg?: FiniteDecimal | null,
+};
+
+export type FlatOrientationThresholds = {
+	normalThroughDeg: FiniteDecimal,
+	redAboveDeg: FiniteDecimal,
 };
 
 /**
@@ -4717,6 +4879,26 @@ export type GenerationWarningCode =
 "capability_drift" | 
 /**  A destination path exceeds the Windows 260-char limit (FR-018). */
 "long_path";
+
+export type GeometryThresholdPatch = GeometryThresholdPatch_Serialize | GeometryThresholdPatch_Deserialize;
+
+export type GeometryThresholdPatch_Deserialize = {
+	coverageMinPercent?: FiniteDecimal | null,
+	centerSeparationMaxPercent?: FiniteDecimal | null,
+	rotationMaxDeg?: FiniteDecimal | null,
+};
+
+export type GeometryThresholdPatch_Serialize = {
+	coverageMinPercent?: FiniteDecimal | null,
+	centerSeparationMaxPercent?: FiniteDecimal | null,
+	rotationMaxDeg?: FiniteDecimal | null,
+};
+
+export type GeometryThresholds = {
+	coverageMinPercent: FiniteDecimal,
+	centerSeparationMaxPercent: FiniteDecimal,
+	rotationMaxDeg: FiniteDecimal,
+};
 
 /**  Response from `inbox.plan.apply_all` (spec 041, FR-003a). */
 export type InboxApplyAllResponse = {
@@ -6925,6 +7107,20 @@ export type ManifestBodyDto_Serialize = {
 	notes?: string | null,
 };
 
+/**  Request for `project.manifest.detect_existing`. */
+export type ManifestDetectRequest = {
+	/**  The project path exactly as the wizard sends it to `projects.create`. */
+	path: string,
+};
+
+/**  Result of `project.manifest.detect_existing`. */
+export type ManifestDetectResponse = {
+	/**  `notes/manifest-*.md` paths, sorted by name. */
+	files: string[],
+	/**  Files that look like manifests but are not in `files`, and why. */
+	skipped: ManifestScanWarning[],
+};
+
 /**  Full manifest including structured body. */
 export type ManifestDto = ManifestDto_Serialize | ManifestDto_Deserialize;
 
@@ -6948,6 +7144,19 @@ export type ManifestDto_Serialize = {
 	path: string,
 	version: number,
 	body: ManifestBodyDto_Serialize,
+};
+
+/**  Request for `project.manifest.export_copy`. */
+export type ManifestExportRequest = {
+	manifestId: string,
+	/**  Absolute folder the copy is written into, keeping the manifest's name. */
+	destinationDir: string,
+};
+
+/**  Result of `project.manifest.export_copy`. */
+export type ManifestExportResponse = {
+	/**  Absolute path of the written copy. */
+	path: string,
 };
 
 /**  Thin request wrapper for `project.manifest.get`. */
@@ -7025,6 +7234,24 @@ export type ManifestRevealRequest = {
 	/**  Absolute path of the manifest file to reveal. */
 	path: string,
 };
+
+/**  A file the manifest scan left out of the list. */
+export type ManifestScanWarning = {
+	/**  Why the file was left out. */
+	code: ManifestScanWarningCode,
+	/**  The file name for display only; it may not match the name on disk. */
+	name: string,
+	/**
+	 *  Opaque stable key for the entry: the hex of its raw OS name. Two
+	 *  entries that display the same have different ids.
+	 */
+	id: string,
+};
+
+/**  Why the manifest scan left a file out. */
+export type ManifestScanWarningCode = 
+/**  The file name is not valid UTF-8, so it has no exact text name. */
+"name_not_utf8";
 
 /**  Lightweight summary for the manifest list drawer accordion. */
 export type ManifestSummaryDto = {
@@ -7132,6 +7359,86 @@ export type MatchedDimDto_Serialize = {
 	/**  Reference value from the matching rule. */
 	reference?: unknown | null,
 	delta?: number | null,
+};
+
+export type MatchingSettings = {
+	revision: number,
+	sameSession: GeometryThresholds,
+	sibling: GeometryThresholds,
+	mosaic: MosaicThresholds,
+	darkThermal: DarkThermalThresholds,
+	calibrationAge: BoundedList<CalibrationAgePolicy>,
+	flatOrientation: FlatOrientationThresholds,
+	flatAge: FlatAgeThresholds,
+	fixedRules: FixedMatchingRules,
+	updatedAt: Rfc3339Timestamp,
+	updatedBy: CanonicalId,
+};
+
+export type MatchingSettingsGetRequest = MatchingSettingsGetRequest_Serialize | MatchingSettingsGetRequest_Deserialize;
+
+export type MatchingSettingsGetRequest_Deserialize = {
+	revision?: number | null,
+};
+
+export type MatchingSettingsGetRequest_Serialize = {
+	revision?: number | null,
+};
+
+export type MatchingSettingsPatch = MatchingSettingsPatch_Serialize | MatchingSettingsPatch_Deserialize;
+
+export type MatchingSettingsPatch_Deserialize = {
+	sameSession?: GeometryThresholdPatch_Deserialize | null,
+	sibling?: GeometryThresholdPatch_Deserialize | null,
+	mosaic?: MosaicThresholdPatch_Deserialize | null,
+	darkThermal?: DarkThermalPatch_Deserialize | null,
+	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
+	flatOrientation?: FlatOrientationPatch_Deserialize | null,
+	flatAge?: FlatAgeThresholds | null,
+};
+
+export type MatchingSettingsPatch_Serialize = {
+	sameSession?: GeometryThresholdPatch_Serialize | null,
+	sibling?: GeometryThresholdPatch_Serialize | null,
+	mosaic?: MosaicThresholdPatch_Serialize | null,
+	darkThermal?: DarkThermalPatch_Serialize | null,
+	calibrationAge?: BoundedList<CalibrationAgePolicy> | null,
+	flatOrientation?: FlatOrientationPatch_Serialize | null,
+	flatAge?: FlatAgeThresholds | null,
+};
+
+export type MatchingSettingsUpdateRequest = MatchingSettingsUpdateRequest_Serialize | MatchingSettingsUpdateRequest_Deserialize;
+
+export type MatchingSettingsUpdateRequest_Deserialize = {
+	expectedRevision: number,
+	patch: MatchingSettingsPatch_Deserialize,
+	acknowledgedWarningCodes: BoundedList<SafeText>,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type MatchingSettingsUpdateRequest_Serialize = {
+	expectedRevision: number,
+	patch: MatchingSettingsPatch_Serialize,
+	acknowledgedWarningCodes: BoundedList<SafeText>,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type MatchingSettingsUpdateResponse = {
+	settings: MatchingSettings,
+	warnings: BoundedList<SettingsIssue>,
+	auditId: CanonicalId,
+};
+
+export type MatchingSettingsValidateRequest = MatchingSettingsValidateRequest_Serialize | MatchingSettingsValidateRequest_Deserialize;
+
+export type MatchingSettingsValidateRequest_Deserialize = {
+	baseRevision: number,
+	patch: MatchingSettingsPatch_Deserialize,
+};
+
+export type MatchingSettingsValidateRequest_Serialize = {
+	baseRevision: number,
+	patch: MatchingSettingsPatch_Serialize,
 };
 
 /**  A single metadata value with provenance and confidence tracking. */
@@ -7297,12 +7604,12 @@ export type MosaicEdgeRecord_Deserialize = {
 	rightPanelRevisionId: LegacyCanonicalId,
 	overlapPercent: FiniteDecimal,
 	residualSkyRotationDeg: FiniteDecimal,
-	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>> | null,
 	parityMatch: boolean,
 	/**
-	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
-	 *  result; absence is unknown, never compatible.
+	 *  Absent while no `relation_evidence` envelope is stored for the edge,
+	 *  or when its result is unknown; absence is never compatible.
 	 */
 	acquisitionGeometryCompatible: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
@@ -7322,12 +7629,12 @@ export type MosaicEdgeRecord_Serialize = {
 	rightPanelRevisionId: LegacyCanonicalId,
 	overlapPercent: FiniteDecimal,
 	residualSkyRotationDeg: FiniteDecimal,
-	/**  Absent while `mosaic_edge_evidence` stores no allowed interval. */
+	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	allowedResidualRotationRangesDeg?: BoundedList<ContractRange<FiniteDecimal>> | null,
 	parityMatch: boolean,
 	/**
-	 *  Absent while `mosaic_edge_evidence` stores no acquisition-geometry
-	 *  result; absence is unknown, never compatible.
+	 *  Absent while no `relation_evidence` envelope is stored for the edge,
+	 *  or when its result is unknown; absence is never compatible.
 	 */
 	acquisitionGeometryCompatible?: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
@@ -7460,6 +7767,43 @@ export type MosaicRevision_Serialize = {
 	decisionReason?: SafeText | null,
 	predecessorMosaicCount: number,
 	successorMosaicCount: number,
+};
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch = MosaicThresholdPatch_Serialize | MosaicThresholdPatch_Deserialize;
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Deserialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
+};
+
+/**  A sparse mosaic patch: omitted fields keep the base value. */
+export type MosaicThresholdPatch_Serialize = {
+	overlapMinPercent?: FiniteDecimal | null,
+	overlapMaxPercent?: FiniteDecimal | null,
+	residualSkyRotationCapDeg?: FiniteDecimal | null,
+};
+
+export type MosaicThresholds = {
+	overlapMinPercent: FiniteDecimal,
+	overlapMaxPercent: FiniteDecimal,
+	residualSkyRotationCapDeg: FiniteDecimal,
+};
+
+export type MutationContext = MutationContext_Serialize | MutationContext_Deserialize;
+
+export type MutationContext_Deserialize = {
+	commandId: CanonicalUuid,
+	reason?: SafeText | null,
+	approvalDigest?: Digest | null,
+};
+
+export type MutationContext_Serialize = {
+	commandId: CanonicalUuid,
+	reason?: SafeText | null,
+	approvalDigest?: Digest | null,
 };
 
 /**  The visible text of every native menu entry, in one locale. */
@@ -7895,10 +8239,10 @@ export type PanelGroupRevision_Deserialize = {
 	 */
 	representativeEvidenceId: CanonicalId | null,
 	/**
-	 *  Absent while the revision stores no `matching_settings_revision` link:
-	 *  migration 0001 keeps only the configuration version, which is a
-	 *  different number (data-model.md, "Settings revision against
-	 *  configuration version") and never stands in for it.
+	 *  Absent while the revision stores no `matching_settings_revision` link
+	 *  (one written before migration 0002, or with no settings head). The
+	 *  configuration version is a different number (data-model.md, "Settings
+	 *  revision against configuration version") and never stands in for it.
 	 */
 	matchingSettingsRevision: number | null,
 	acceptedAt: Rfc3339Timestamp,
@@ -7926,10 +8270,10 @@ export type PanelGroupRevision_Serialize = {
 	 */
 	representativeEvidenceId?: CanonicalId | null,
 	/**
-	 *  Absent while the revision stores no `matching_settings_revision` link:
-	 *  migration 0001 keeps only the configuration version, which is a
-	 *  different number (data-model.md, "Settings revision against
-	 *  configuration version") and never stands in for it.
+	 *  Absent while the revision stores no `matching_settings_revision` link
+	 *  (one written before migration 0002, or with no settings head). The
+	 *  configuration version is a different number (data-model.md, "Settings
+	 *  revision against configuration version") and never stands in for it.
 	 */
 	matchingSettingsRevision?: number | null,
 	acceptedAt: Rfc3339Timestamp,
@@ -10207,6 +10551,28 @@ export type SettingsData = {
 	scope: string,
 	values: unknown,
 };
+
+export type SettingsIssue = {
+	code: SafeText,
+	severity: SettingsSeverity,
+	fieldPaths: BoundedList<SafeText>,
+	values: BoundedList<SettingsValue>,
+	messageKey: SafeText,
+};
+
+export type SettingsScalar = { kind: "decimal"; value: FiniteDecimal } | { kind: "unsigned"; value: number };
+
+export type SettingsSeverity = "yellow" | "red";
+
+export type SettingsValidation = {
+	valid: boolean,
+	issues: BoundedList<SettingsIssue>,
+	effective: MatchingSettings,
+};
+
+export type SettingsValue = {
+	fieldPath: SafeText,
+} & SettingsScalar;
 
 /**  Visibility tier for the audit event (FR-008). */
 export type Severity = "workflow" | "diagnostic";

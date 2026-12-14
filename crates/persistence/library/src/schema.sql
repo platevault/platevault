@@ -251,6 +251,11 @@ CREATE TABLE IF NOT EXISTS targets (
     provider_id TEXT,
     decision_revision INTEGER NOT NULL CHECK (decision_revision > 0),
     updated_at TEXT NOT NULL,
+    -- Angular size (version 33): the major axis, then the optional minor axis
+    -- and position angle; all NULL when the extent is unknown.
+    size_major_arcmin REAL,
+    size_minor_arcmin REAL,
+    size_pa_deg REAL,
     CHECK ((ra_deg IS NULL) = (dec_deg IS NULL) AND (ra_deg IS NULL) = (frame IS NULL))
 ) STRICT;
 
@@ -296,6 +301,8 @@ CREATE TABLE IF NOT EXISTS associations (
     observation_basis TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
+    -- JSON of the automatic record a user confirmation replaced; NULL otherwise.
+    recorded TEXT,
     PRIMARY KEY (session_id, kind),
     CHECK (kind = 'target' OR target_id IS NULL),
     CHECK (kind = 'equipment' OR equipment_id IS NULL)

@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use platevault_core::library::Library;
+use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
     ExpectedSession, Project, ProjectAdded, ProjectAddition, ProjectInput, Revision,
     SessionFilterCounts,
@@ -36,7 +36,7 @@ use super::library::{fail, Reply};
 pub async fn library_session_filter_counts(
     library: State<'_, Arc<Library>>,
 ) -> Reply<SessionFilterCounts> {
-    library.catalog().session_filter_counts().await.map_err(fail(None))
+    library.catalog().session_filter_counts(InventoryProbe::default()).await.map_err(fail(None))
 }
 
 /// Create Project's prefill from a session: its confirmed Target as the one
@@ -70,9 +70,12 @@ pub async fn project_create_from_session(
     library: State<'_, Arc<Library>>,
     session: ExpectedSession,
     input: ProjectInput,
+    // The Target the prefill resolved, apart from the editable subjects: the
+    // write refuses with `StalePrefill` when the session no longer resolves to it.
+    target_id: Uuid,
 ) -> Reply<Project> {
     library
-        .create_project_from_session(&input, &session)
+        .create_project_from_session(&input, target_id, &session)
         .await
         .map_err(fail(Some(session.session_id)))
 }
@@ -113,9 +116,13 @@ pub async fn project_add_session(
     session: ExpectedSession,
     project_id: Uuid,
     expected_revision: Revision,
+    // The preview's Target and whether it added it as a subject: the write
+    // refuses with `StalePrefill` when either no longer holds.
+    target_id: Uuid,
+    adds_subject: bool,
 ) -> Reply<ProjectAdded> {
     library
-        .add_session_to_project(&session, project_id, expected_revision)
+        .add_session_to_project(&session, project_id, expected_revision, target_id, adds_subject)
         .await
         .map_err(fail(Some(project_id)))
 }

@@ -96,6 +96,15 @@ fn a_list_names_the_position_of_the_entry_that_fails() {
 }
 
 #[test]
+fn a_project_without_a_subject_or_rig_names_the_list() {
+    use platevault_model::require_subjects_and_rigs;
+    assert_eq!(field(require_subjects_and_rigs(0, 0)), "subjects");
+    assert_eq!(field(require_subjects_and_rigs(0, 1)), "subjects");
+    assert_eq!(field(require_subjects_and_rigs(1, 0)), "rigIds");
+    require_subjects_and_rigs(1, 1).expect("a subject and a rig");
+}
+
+#[test]
 fn reminder_lead_time_names_its_field() {
     let reminder = platevault_model::ReminderInput {
         target_id: Uuid::new_v4(),

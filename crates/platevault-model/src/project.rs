@@ -17,10 +17,6 @@ use uuid::Uuid;
 
 use crate::{LibraryError, ProjectLifecycle, Revision};
 
-fn invalid(message: String) -> LibraryError {
-    LibraryError::InvalidInput(message)
-}
-
 /// Exposure in whole microseconds. Each frame is rounded once and totals are
 /// integer sums, so whether a goal is met never depends on floating-point
 /// summation. The wire carries seconds.
@@ -163,12 +159,13 @@ pub fn validate_rigs(rig_ids: &[Uuid]) -> Result<(), LibraryError> {
 /// A Project needs a subject and a rig to Apply or to suggest sessions.
 ///
 /// # Errors
-/// `InvalidInput` naming what is missing.
+/// `InvalidInput` naming the empty list: `subjects` first, then `rigIds`.
 pub fn require_subjects_and_rigs(subjects: usize, rigs: usize) -> Result<(), LibraryError> {
+    let missing = |field: &str, message: &str| Err(LibraryError::invalid_field(field, message));
     match (subjects, rigs) {
-        (0, 0) => Err(invalid("the Project has no subject and no rig".into())),
-        (0, _) => Err(invalid("the Project has no subject".into())),
-        (_, 0) => Err(invalid("the Project has no rig".into())),
+        (0, 0) => missing("subjects", "the Project has no subject and no rig"),
+        (0, _) => missing("subjects", "the Project has no subject"),
+        (_, 0) => missing("rigIds", "the Project has no rig"),
         _ => Ok(()),
     }
 }
@@ -568,6 +565,8 @@ pub struct ProjectCandidate {
     pub decision_revision: Revision,
     pub date_basis: Option<String>,
     pub subject_id: Uuid,
+    /// The subject's Target, the session's current Target when read.
+    pub target_id: Uuid,
     pub rig_id: Uuid,
     /// The session's frames outside the Trash, in id order.
     pub asset_ids: Vec<Uuid>,
@@ -687,14 +686,24 @@ fn hours(channel: Option<&str>, count: u64) -> GoalSpec {
     GoalSpec::Integration {
         channel: channel.map(str::to_owned),
         goal_seconds: count * HOUR,
-        quality_bars: Vec::new(),
+        quality_bars: vec![QualityCriterion::UsableOnly],
     }
 }
 
+/// Luminance also carries the sharpness bar, FWHM at most 3 arcsec (D-W47).
+fn sharp_hours(channel: &str, count: u64) -> GoalSpec {
+    let mut goal = hours(Some(channel), count);
+    if let GoalSpec::Integration { quality_bars, .. } = &mut goal {
+        quality_bars.push(QualityCriterion::MaxFwhmMedian { max_arcsec: 3.0 });
+    }
+    goal
+}
+
 /// The built-in goal templates (D-W47), in display order. Their ids are fixed
-/// and they are never stored, edited or deleted. One-shot-colour frames record
-/// no FILTER, so both OSC templates set the no-filter channel; every copied value
-/// stays editable in the Project.
+/// and they are never stored, edited or deleted. Every goal carries the Usable
+/// bar and L adds FWHM <= 3 arcsec. One-shot-colour broadband lights record no
+/// FILTER, so OSC broadband keeps the no-filter channel (the UI labels it "OSC
+/// (broadband)"); OSC dual-band uses "Dual-band". Copied values stay editable.
 #[must_use]
 pub fn builtin_goal_templates() -> Vec<GoalTemplate> {
     let template = |id: u128, name: &str, goals: Vec<GoalSpec>| GoalTemplate {
@@ -719,13 +728,17 @@ pub fn builtin_goal_templates() -> Vec<GoalTemplate> {
             0x0650_7e00_0000_4000_8000_0000_0000_0003,
             "LRGB",
             vec![
-                hours(Some("L"), 6),
+                sharp_hours("L", 6),
                 hours(Some("R"), 2),
                 hours(Some("G"), 2),
                 hours(Some("B"), 2),
             ],
         ),
         template(0x0650_7e00_0000_4000_8000_0000_0000_0004, "OSC broadband", vec![hours(None, 10)]),
-        template(0x0650_7e00_0000_4000_8000_0000_0000_0005, "OSC dual-band", vec![hours(None, 15)]),
+        template(
+            0x0650_7e00_0000_4000_8000_0000_0000_0005,
+            "OSC dual-band",
+            vec![hours(Some("Dual-band"), 15)],
+        ),
     ]
 }

@@ -1,5 +1,7 @@
 # Feature Specification: Per-Frame Inventory with Live Session Membership
 
+> **Status: Superseded** by ADR-0003, spec 064 (LIB) and spec 063 D19 (2026-12-11). See specs/064-library-inventory/spec.md and specs/063-clean-rebuild-contract/decisions.md.
+
 **Feature Branch**: `048-per-frame-inventory`
 
 **Created**: 2026-07-04

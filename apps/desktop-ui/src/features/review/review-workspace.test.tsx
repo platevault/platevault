@@ -222,6 +222,41 @@ describe("Review frame names (STO-IMP-FR-07)", () => {
   })
 })
 
+describe("Review name presets (PIX-FR-16, PIX-AC-17)", () => {
+  it("labels each token preset by its real tokens and promises no frame number", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    for (const label of ["Filter, night", "Target, filter, exposure", "Night, camera, gain, temperature"]) {
+      expect(await screen.findByRole("menuitemradio", { name: label })).toBeInTheDocument()
+    }
+  })
+
+  it("re-reads the list with the chosen template, renames nothing, remembers it and shows the full path on hover", async () => {
+    const { view } = await renderReview()
+    const user = userEvent.setup()
+    const table = await screen.findByRole("table")
+    const path = (n: number) => `/Volumes/Captures/2026-10-12/${nameOf(n)}`
+    await user.hover(within(table).getByText(nameOf(1)))
+    expect(within(table).getByText(nameOf(1))).toHaveAttribute("title", path(1))
+    await user.click(screen.getByRole("button", { name: m.review_display() }))
+    await user.click(await screen.findByRole("menuitemradio", { name: m.review_name_target_filter() }))
+    const template = "{target}_{filter}_{exposure}"
+    await waitFor(() => expect(within(table).getAllByText(template)).toHaveLength(6))
+    // The library adds no frame number: every name is the template's, and each row keeps its own path.
+    const names = within(table).getAllByText(template)
+    await user.hover(names[1]!)
+    expect(names[1]).toHaveAttribute("title", path(2))
+    expect(host.calls.some((c) => c.command === "pix_session_review_list" && JSON.stringify((c.args as { names: unknown }).names) === JSON.stringify({ kind: "tokens", template }))).toBe(true)
+    expect(host.calls.filter((c) => /rename|mark/.test(c.command))).toEqual([])
+    expect(JSON.parse(localStorage.getItem("platevault.review")!).namePreset).toBe("target_filter")
+    view.unmount()
+    reloadReviewPrefs()
+    mountReview()
+    expect(await screen.findAllByText(template)).toHaveLength(6)
+  })
+})
+
 describe("Review filters (D-W14)", () => {
   it("filters to All, Picked, Rejected and Unreviewed with ⌥1 to ⌥4, and the filter reads its choice", async () => {
     await renderReview({ marked: 2 })
@@ -600,6 +635,26 @@ describe("Review read-only while intake's Review step is locked (astro-plan-ocyu
 })
 
 describe("Review marks in flight", () => {
+  it("keeps one queue when the Name preset changes between a mark and the next on one frame", async () => {
+    await renderReview()
+    act(() => setReviewPrefs({ autoAdvance: false }))
+    let release!: () => void
+    host.hold = new Promise((resolve) => {
+      release = resolve
+    })
+    press("p")
+    await waitFor(() => expect(marksSent()).toHaveLength(1))
+    act(() => setReviewPrefs({ namePreset: "target_filter" }))
+    expect(await screen.findAllByText("{target}_{filter}_{exposure}")).toHaveLength(6)
+    press("x")
+    act(() => release())
+    await waitFor(() => expect(revisionsSent()).toHaveLength(2))
+    expect(revisionsSent()).toEqual([
+      { assetId: "asset-1", decisionRevision: 1, quality: "usable" },
+      { assetId: "asset-1", decisionRevision: 2, quality: "unusable" },
+    ])
+  })
+
   it("names the revision the first mark recorded when U follows P on one frame at once", async () => {
     await renderReview()
     act(() => setReviewPrefs({ autoAdvance: false }))
@@ -727,6 +782,31 @@ describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
     await waitFor(() => expect(commandsSent(host, "pix_finish_review")).toHaveLength(1))
   })
 
+  // The reviewer's probe: one drifted frame (label Unreviewed, previous decision Unusable) and one never-reviewed frame.
+  const drift = (h: ReviewHost) => {
+    h.frames[0] = { ...h.frames[0]!, label: "unreviewed", quality: { changed_content: { previous: "unusable" } } } as ReviewHost["frames"][number]
+  }
+
+  it("marks only the never-reviewed frame, never a Changed content one (PIX-FR-14)", async () => {
+    await renderReview({ count: 2, prepare: drift })
+    const user = userEvent.setup()
+    const said = { count: 1, n: 1, quality: m.status_usable() }
+    await user.click(restButton())
+    const confirm = await screen.findByRole("alertdialog", { name: m.review_mark_rest_title(said) })
+    await user.click(within(confirm).getByRole("button", { name: m.store_label_mark_frames(said) }))
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-2", quality: "usable" }]))
+  })
+
+  it("Finish names Unreviewed and Changed content as separate counts (LIB-FR-09)", async () => {
+    await renderReview({ count: 2, prepare: drift })
+    const finish = screen.getByRole("button", { name: m.stepflow_finish_review() })
+    const description = finish.getAttribute("aria-describedby")
+    const text = (description ? document.getElementById(description)?.textContent : "") || finish.getAttribute("title") || ""
+    expect(text).toContain(m.flow_frames_unreviewed({ count: 1 }))
+    expect(text).toContain(m.flow_frames_changed_content({ count: 1 }))
+    expect(text).not.toContain(m.flow_frames_unreviewed({ count: 2 }))
+  })
+
   it("is unavailable when no frame is Unreviewed, in the status line and the palette", async () => {
     await renderReview({ marked: 6 })
     const label = m.review_mark_rest_usable()
@@ -798,6 +878,21 @@ describe("Review select by threshold (PIX-FR-15, J22 S7a)", () => {
     await user.click(within(confirm).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     expect(marksSent()).toEqual([])
+  })
+
+  it("a plain click then a Shift-click on the last row picks the range by hand: a mark never asks", async () => {
+    await renderReview()
+    const user = userEvent.setup()
+    const table = await screen.findByRole("table")
+    await user.click(within(table).getByText(nameOf(1)))
+    await user.keyboard("{Shift>}")
+    await user.click(within(table).getByText(nameOf(6)))
+    await user.keyboard("{/Shift}")
+    expect(statusLine()).toContain(m.status_bar_selected({ count: 6 }))
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    press("x")
+    await waitFor(() => expect(marksSent().length).toBeGreaterThan(0))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
   })
 
   it("marks only the one frame a threshold selects, not the current frame, and asks first", async () => {
@@ -1017,6 +1112,16 @@ describe("Review plot threshold and measurement priority (PIX-FR-15, PIX-FR-01)"
 describe("Review measurement (PIX-FR-01, J22 S1-S4)", () => {
   const measureButton = () => screen.getByRole("button", { name: m.measure_frames_action() })
   const cell = (n: number) => screen.getByRole("row", { name: new RegExp(nameOf(n)) }).textContent ?? ""
+
+  it("names no measurement state for a session with no frames, and the list names its empty state", async () => {
+    host = installReviewHost({ count: 0 })
+    mountReview()
+    expect(await screen.findByText(m.review_empty_none())).toBeInTheDocument()
+    // The disabled Measure frames still names why in its hover; the status line itself says nothing.
+    const line = screen.getByRole("group", { name: m.review_status_line() })
+    expect(within(line).queryByText(m.measure_all_have_value())).toBeNull()
+    expect(within(line).queryByText(m.measure_frames_not_measured({ count: 0 }))).toBeNull()
+  })
 
   it("opens idle: no run starts, the unmeasured frame reads Not measured and the status line counts it", async () => {
     await renderReview()
