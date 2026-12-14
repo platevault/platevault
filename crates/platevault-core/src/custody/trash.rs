@@ -233,8 +233,9 @@ pub(crate) fn retire_held(
             ReasonCode::TrashUnsupported,
             format!("{detail}; {} stays in place", path.display()),
         )),
-        HeldMove::Refused(detail) => Retirement::Blocked(failed(detail)),
-        HeldMove::PutBack(detail) => Retirement::Blocked(failed(detail)),
+        HeldMove::Refused(detail) | HeldMove::PutBack(detail) => {
+            Retirement::Blocked(failed(detail))
+        }
         HeldMove::Stranded(detail) => Retirement::Uncertain(failed(detail)),
     }
 }
@@ -362,7 +363,7 @@ mod platform {
                 rustix::fs::CWD,
                 source,
                 rustix::fs::CWD,
-                &files.join(stem),
+                files.join(stem),
                 rustix::fs::RenameFlags::NOREPLACE,
             )
         })
