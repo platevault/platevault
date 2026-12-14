@@ -3,11 +3,13 @@
  * open Project and any of this Target's sessions (Select all picks every
  * available one), the library says what each addition adds
  * (`project_preview_session_addition`), and Add commits exactly those
- * additions (`project_add_session`), one after another: the first at the
- * revision the preview read, each next one at the revision the last one
- * returned. A stale Project or session is refused as `conflict`: every
- * library read refreshes, the dialog stays open with the choice, and the
- * previews read again.
+ * additions (`project_add_session`), one after another, each on this page's
+ * Target: the first at the revision the preview read, each next one at the
+ * revision the last one returned. A preview on another Target, a session
+ * that moved since the coverage read, blocks Add and refreshes the reads.
+ * A stale Project or session is refused as `conflict`: every library read
+ * refreshes, the dialog stays open with the choice, and the previews read
+ * again.
  *
  * With no session picked, Add subject adds the Target alone as a Project
  * subject (`project_set_subjects`), and no session joins the Project.
@@ -16,6 +18,7 @@
  * dialog over the same commands Library's session Add to Project uses.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect } from "react"
 import { type ActionResult, library, type ProjectAdded, type ProjectAddition, type ProjectSummary, type TargetCoverage } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -41,19 +44,24 @@ export const openProjects = (projects: readonly ProjectSummary[] | null | undefi
  */
 async function addAll(
   client: ReturnType<typeof useQueryClient>,
+  targetId: string,
   additions: readonly ProjectAddition[],
   saved: (sessionIds: string[]) => void,
 ): Promise<ActionResult<ProjectAdded[]>> {
   const done: ProjectAdded[] = []
   let revision = additions[0]?.projectRevision ?? 0
   let failed: ActionResult<ProjectAdded[]> | undefined
+  // The page's Target is a subject once an earlier addition in this batch made it one.
+  let subject = false
   for (const addition of additions) {
-    const result = await library.projectAddSession(addition.session, addition.projectId, revision)
+    // Each write names the page's Target: the library refuses a session now on another.
+    const result = await library.projectAddSession(addition.session, addition.projectId, revision, targetId, addition.addsSubject && !subject)
     if (!result.ok) {
       failed = result
       break
     }
     done.push(result.data)
+    subject = true
     revision = result.data.project.revision
   }
   const conflict = failed !== undefined && !failed.ok && failed.failure.source === "library" && failed.failure.error.code === "conflict"
@@ -94,19 +102,35 @@ export function AddToProjectDialog({
   const isSubject = record.data?.subjects.some((s) => s.targetId === targetId) ?? false
   const additions = previews.flatMap((p) => (p.data ? [p.data] : []))
   const previewError = previews.find((p) => p.error)?.error
-  const ready = subjectOnly ? !!record.data && !!targetId && !isSubject : additions.length === picked.length
+  // A preview on another Target means a session moved since coverage was read.
+  const moved = targetId !== undefined && additions.some((a) => a.targetId !== targetId)
+  // Refresh the coverage so the moved session leaves the choices.
+  useEffect(() => {
+    if (moved) void client.invalidateQueries({ queryKey: ["library"] })
+  }, [moved, client])
+  const ready = subjectOnly ? !!record.data && !!targetId && !isSubject : additions.length === picked.length && !moved && targetId !== undefined
   const project = projects.find((p) => p.id === projectId)
   const label = subjectOnly ? m.store_label_add_subject() : picked.length > 1 ? m.target_add_sessions({ count: picked.length }) : m.session_add_session()
   const reason =
-    subjectOnly
-      ? record.error
-        ? readFailure(m, record.error)
-        : isSubject
-          ? m.target_select_session()
-          : m.home_reading()
-      : previewError
-        ? readFailure(m, previewError)
-        : m.home_reading()
+    choices.state === "failed"
+      ? readFailure(m, choices.error)
+      : choices.state === "reading"
+        ? m.home_reading()
+        : sessions.length === 0
+          ? m.target_no_sessions()
+          : offered.length === 0
+            ? m.target_no_available_session()
+            : subjectOnly
+              ? record.error
+                ? readFailure(m, record.error)
+                : isSubject
+                  ? m.target_select_session()
+                  : m.home_reading()
+              : previewError
+                ? readFailure(m, previewError)
+                : moved
+                  ? m.target_session_moved()
+                  : m.home_reading()
   const unavailable = !ready || !project ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
     <FormDialog
@@ -119,15 +143,15 @@ export function AddToProjectDialog({
         kind: "primary",
         unavailable,
         run: async () => {
-          if (!ready || !project) return
+          if (!ready || !project || targetId === undefined) return
           if (subjectOnly) {
-            const subjects = [...(record.data?.subjects ?? []).map((s) => ({ targetId: s.targetId, name: s.name })), { targetId: targetId! }]
+            const subjects = [...(record.data?.subjects ?? []).map((s) => ({ targetId: s.targetId, name: s.name })), { targetId }]
             const done = await library.projectSetSubjects(project.id, record.data!.revision, subjects)
             await client.invalidateQueries({ queryKey: ["library"] })
             if (done.ok) toast({ message: m.target_subject_added({ project: project.name }) })
             return done
           }
-          const result = await addAll(client, additions, (ids) => set({ saved: [...values.saved, ...ids] }))
+          const result = await addAll(client, targetId, additions, (ids) => set({ saved: [...values.saved, ...ids] }))
           if (result.ok) {
             const total = values.saved.length + picked.length
             toast({

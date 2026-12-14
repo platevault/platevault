@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
-//! Flat frame matching rule (spec 007 US2, FR-004, FR-008, FR-009).
+//! Flat frame matching rule.
 #![allow(
     clippy::collapsible_match,
     clippy::single_match_else,
@@ -11,7 +11,7 @@
 //!
 //! Hard dimensions: `filter`, `binning`, `optic_train`, `gain` (exact, 2026-05-23 decision).
 //! `binning` and `gain` become soft penalties when the user clears their
-//! Settings "match required" toggles; `filter` and `optic_train` stay exact.
+//! the "match required" flags; `filter` and `optic_train` stay exact.
 //! Soft dimensions: `rotation` ±0.5° (default), `observing_night_proximity` (±7 nights default).
 //!
 //! Selection reasons prioritize same_session > same_night > compatible_fallback.

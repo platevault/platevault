@@ -343,6 +343,15 @@ export const commands = {
 	 */
 	librarySessionFilterCounts: () => typedError<SessionFilterCounts, ErrorResponse>(__TAURI_INVOKE("library_session_filter_counts")),
 	/**
+	 *  One Sessions browse page: rows, matched-set total, group totals and facet
+	 *  counts, all from one snapshot, after the drifted pins it reads are hashed
+	 *  (LIB-AC-33). Writes only those digests.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog or the issue set cannot be read.
+	 */
+	librarySessionsBrowse: (query: SessionBrowseQuery) => typedError<SessionBrowse, ErrorResponse>(__TAURI_INVOKE("library_sessions_browse", { query })),
+	/**
 	 *  Create Project's prefill from a session: its confirmed Target as the one
 	 *  subject and its confirmed rig. Nothing is saved;
 	 *  `project_create_from_session` saves.
@@ -363,7 +372,7 @@ export const commands = {
 	 *  confirmed Target or rig; `Conflict` for a session changed since it was
 	 *  read; `NotFound` for an unknown session, Target or rig.
 	 */
-	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input })),
+	projectCreateFromSession: (session: ExpectedSession, input: ProjectInput, targetId: string) => typedError<Project, ErrorResponse>(__TAURI_INVOKE("project_create_from_session", { session, input, targetId })),
 	/**
 	 *  What Add to Project would add for the session, with the note naming a rig
 	 *  it adds. Nothing is saved.
@@ -384,7 +393,7 @@ export const commands = {
 	 *  blocker, such as the calibration kinds to choose first, or for a session
 	 *  with no confirmed Target or rig or one the Project already holds.
 	 */
-	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision })),
+	projectAddSession: (session: ExpectedSession, projectId: string, expectedRevision: number, targetId: string, addsSubject: boolean) => typedError<ProjectAdded, ErrorResponse>(__TAURI_INVOKE("project_add_session", { session, projectId, expectedRevision, targetId, addsSubject })),
 	/**
 	 *  Create an open Project at revision 1 with its subjects (the Target it was
 	 *  opened from first), rigs and goals. Writes only Project rows.
@@ -1667,6 +1676,15 @@ export const commands = {
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
 	/**
+	 *  Choose which of several cameras of one model the darks or bias `seqs`
+	 *  were taken with; once indexed, their sessions match by that camera.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item that asks no camera question or a camera it
+	 *  does not offer; `Conflict` for a stale revision.
+	 */
+	importChooseCamera: (id: string, expectedRevision: number, seqs: number[], cameraId: string) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_camera", { id, expectedRevision, seqs, cameraId })),
+	/**
 	 *  The connected removable devices, by name. A device whose layout no rule
 	 *  recognised has no `layout`: a generic device.
 	 */
@@ -2172,7 +2190,7 @@ export const commands = {
 	 */
 	targetsSearchResultAction: (result: TargetsSearchResult) => typedError<TargetsSearchAction, ErrorResponse>(__TAURI_INVOKE("targets_search_result_action", { result })),
 	/**
-	 *  Add or remove a saved Target's ★; returns the new state.
+	 *  Add or remove a saved Target's ★; returns whether this write changed it.
 	 * 
 	 *  # Errors
 	 *  `NotFound` for an unsaved Target.
@@ -2409,6 +2427,8 @@ export const commands = {
 };
 
 /* Constants */
+export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
+
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
@@ -2424,6 +2444,12 @@ export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
 /* Types */
+/**  A committed settings edit's value before and after, each as JSON text. */
+export type ActivityChange = {
+	before: string,
+	after: string,
+};
+
 export type ActivityItemOutcome = {
 	item: string,
 	path: NativePathWire,
@@ -2440,7 +2466,9 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 /**  An operation the app refused before any effect. */
 "refusal" | 
 /**  A save that did not commit. */
-"failed_save";
+"failed_save" | 
+/**  A settings save that committed a changed value. */
+"settings_edit";
 
 export type ActivityOperation = {
 	id: string,
@@ -2454,6 +2482,7 @@ export type ActivityOperation = {
 	action: string | null,
 	subject: ActivitySubject | null,
 	retry: ActivityRetry | null,
+	change: ActivityChange | null,
 };
 
 /**  A refusal or failed save to record. `operation` names what was attempted. */
@@ -2882,6 +2911,13 @@ export type ApplyPreview_Deserialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Deserialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
@@ -2935,6 +2971,13 @@ export type ApplyPreview_Serialize = {
 	changedCopies: NativePathWire[],
 	/**  What `View (previous)/` still holds, with its review. */
 	leftovers: PreviousItem_Serialize[],
+	/**
+	 *  The files the user kept in `View (previous)/`, relative to the
+	 *  Project folder, that are gone from disk now (D-W137, STO-AC-30): the
+	 *  sheet names them before Apply, which names them again in
+	 *  [`ApplyReport::kept_missing`]. Reading the sheet moves no file.
+	 */
+	keptMissing?: NativePathWire[],
 	/**  Each light session's dark settings key: darks match within one key. */
 	darkKeys: { [key in string]: string },
 	blockers: ApplyBlocker[],
@@ -3265,7 +3308,10 @@ export type ArchiveMove = {
 };
 
 export type ArchiveMoveOutcome = 
-/**  Copied, verified, every link repointed and the source retired. */
+/**
+ *  Copied, verified, every link repointed and the source retired, or
+ *  left in place when the archive keeps originals.
+ */
 "archived" | 
 /**
  *  The record and links moved to the verified copy, but the source stays:
@@ -3276,6 +3322,16 @@ export type ArchiveMoveOutcome =
 "blocked" | 
 /**  An interruption left a state the recorded evidence cannot prove. */
 "uncertain";
+
+/**
+ *  What an archive does with each original once its copy verifies
+ *  (D-W174). `Trash` is the default: the original goes to the OS Trash.
+ */
+export type ArchiveOriginals = 
+/**  Move each original to the OS Trash once its copy verifies. */
+"trash" | 
+/**  Leave each original where it is; the catalog record moves to the copy. */
+"keep";
 
 /**  An archive's durable progress. */
 export type ArchiveProgress = {
@@ -3321,6 +3377,8 @@ export type ArchiveSelection = {
 	destination: string,
 	sessions: string[],
 	digest: string,
+	/**  Keep or trash the originals; absent reads as `Trash`. */
+	originals?: ArchiveOriginals,
 };
 
 /**  One session row of an archive review. */
@@ -5581,6 +5639,12 @@ export type GroupName = string;
  */
 export type GroupOrigin = "framing" | "user";
 
+/**  One group's size over the whole matched set. */
+export type GroupTotal = {
+	key: string | null,
+	count: number,
+};
+
 /**  One copy a Project holds and whether it resolves to a live frame. */
 export type HeldFrame = {
 	captureKey: string,
@@ -5756,6 +5820,31 @@ export type ImportBlock =
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
 { kind: "duplicate_unproven"; assetId: string; detail: string };
 
+/**  A camera import review offers, named by its alias. */
+export type ImportCameraOption = {
+	cameraId: string,
+	/**  The camera's alias, else its model. */
+	name: string,
+};
+
+/**
+ *  Which of several cameras of one model a dark or bias was taken with
+ *  (LIB-AC-28). Nothing is preselected; unanswered, the frames match by
+ *  model, which several cameras of it leave ambiguous.
+ */
+export type ImportCameraQuestion = {
+	/**  The camera model the header names. */
+	model: string,
+	/**
+	 *  The cameras of that model, in id order. Empty when no camera of the
+	 *  rigs matches any more: the user adds a matching camera and rechecks,
+	 *  or excludes the file.
+	 */
+	choices: ImportCameraOption[],
+	/**  The camera the user chose, while it is still one of `choices`. */
+	chosen: string | null,
+};
+
 /**
  *  One cell of a mapped column: the raw text and the parsed number, or a
  *  parse reason.
@@ -5843,6 +5932,18 @@ export type ImportItem = {
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
 	 */
 	targetId?: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice?: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera?: ImportCameraQuestion | null,
 	excluded: boolean,
 	role: LocationRole | null,
 	destinationLocationId: string | null,
@@ -8460,6 +8561,8 @@ export type ProjectCandidate = {
 	decisionRevision: number,
 	dateBasis: string | null,
 	subjectId: string,
+	/**  The subject's Target, the session's current Target when read. */
+	targetId: string,
 	rigId: string,
 	/**  The session's frames outside the Trash, in id order. */
 	assetIds: string[],
@@ -8796,6 +8899,11 @@ export type ProjectSubject = {
 export type ProjectSuggestion = {
 	sessionId: string,
 	subjectId: string,
+	/**
+	 *  The subject's Target the session was suggested on; adding it names
+	 *  this Target, so a session that moved since is refused.
+	 */
+	targetId: string,
 	rigId: string,
 	basis: AdmissionBasis,
 	blockers: AdmissionBlocker[],
@@ -8966,7 +9074,14 @@ export type ReasonCode =
  *  A library frame, an original source, a file in `Output/` or a master
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
-"protected";
+"protected" | 
+/**
+ *  Import only: the raw set this calibration frame joins reads another
+ *  camera than the one Start saved for it. Found before the transfer,
+ *  nothing moved; found after indexing, the frame is in the library but
+ *  its set does not read that camera.
+ */
+"camera_mismatch";
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
@@ -9351,10 +9466,24 @@ export type ReviewCounts = {
 	picked: number,
 	rejected: number,
 	unreviewed: number,
+	/**
+	 *  Frames the `ChangedContent` filter admits. They count in no other
+	 *  bucket but `all`, though their label reads Unreviewed (LIB-FR-09).
+	 */
+	changedContent: number,
 };
 
-/**  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14). */
-export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed";
+/**
+ *  ⌥1–⌥4: All, Picked, Rejected or Unreviewed (D-W14), and `ChangedContent`:
+ *  only the frames whose bytes drifted from their review (LIB-FR-09).
+ */
+export type ReviewFilter = "all" | "picked" | "rejected" | "unreviewed" | 
+/**
+ *  Frames whose applicable quality is `ChangedContent`; each keeps its
+ *  historical decision in `quality.previous` and its Unreviewed label,
+ *  and the `Unreviewed` filter leaves it out.
+ */
+"changed_content";
 
 /**
  *  One listed frame: a logical capture (D16) shown, previewed and marked
@@ -9531,6 +9660,19 @@ export type Rig = {
 	bands: Band[],
 	/**  `None` when the sensor size, pixel size or focal length is unknown. */
 	fieldOfView: FieldOfView | null,
+};
+
+/**  One Rig facet option's count; `None` id is No rig. */
+export type RigCount = {
+	equipmentId: string | null,
+	name: string | null,
+	count: number,
+};
+
+/**  The Rig facet: any of these rigs, or No rig; an unknown id is ignored. */
+export type RigFacet = {
+	equipmentIds?: string[],
+	includeNoRig?: boolean,
 };
 
 /**  One filter on a rig's list. */
@@ -9889,6 +10031,31 @@ export type SessionAdmission_Serialize = {
 	blockers: AdmissionBlocker[],
 };
 
+/**  A Sessions browse page. */
+export type SessionBrowse = {
+	rows: SessionSummary[],
+	total: number,
+	groups: GroupTotal[],
+	facets: SessionFacets,
+};
+
+/**
+ *  One Sessions browse read. `status` `None` is All; `search` is trimmed,
+ *  case-insensitive and blank means none; `limit` 0 reads a full page.
+ */
+export type SessionBrowseQuery = {
+	locationId?: string | null,
+	includeSuperseded?: boolean,
+	status?: SessionFilter | null,
+	rig?: RigFacet | null,
+	withIssues?: boolean,
+	search?: string | null,
+	sort?: SessionSort,
+	group?: SessionGroup,
+	offset: number,
+	limit: number,
+};
+
 /**
  *  One light session's calibration. `generation` 0 means no record yet:
  *  every kind reads unresolved.
@@ -9947,6 +10114,13 @@ export type SessionDetail_Serialize = {
 	members: SessionMember[],
 	associations: Association_Serialize[],
 	lineage: SessionLineage[],
+};
+
+/**  Every facet count; each leaves out only its own narrowing (EQB-FR-04). */
+export type SessionFacets = {
+	status: StatusCounts,
+	rig: RigCount[],
+	withIssues: number,
 };
 
 /**  A Sessions filter (LIB-FR-17, LIB-FR-18). */
@@ -10025,6 +10199,9 @@ export type SessionFraming = {
 	 */
 	splitLimits: SplitLimits,
 };
+
+/**  How Sessions groups its rows. */
+export type SessionGroup = "none" | "night" | "rig";
 
 /**  The facts readiness is computed from, read in one catalog snapshot. */
 export type SessionIntake = {
@@ -10115,6 +10292,21 @@ export type SessionReviewList_Serialize = {
 	frames: ReviewFrame_Serialize[],
 };
 
+/**  A session's confirmed rig, named as it is now (EQB-FR-11). */
+export type SessionRig = {
+	equipmentId: string,
+	name: string,
+};
+
+/**  A Sessions sort: column and direction. */
+export type SessionSort = {
+	column: SessionSortColumn,
+	descending: boolean,
+};
+
+/**  A Sessions sort column; `rig` puts No rig last in both directions. */
+export type SessionSortColumn = "session" | "night" | "filter" | "exposure" | "frames" | "availability" | "provisional" | "rig";
+
 export type SessionSummary = {
 	session: Session,
 	locationIds: string[],
@@ -10127,15 +10319,19 @@ export type SessionSummary = {
 	provisional: boolean,
 	/**  Successor sessions when this record was superseded by a regroup. */
 	successors: string[],
+	/**  The confirmed rig as named now; `None` is No rig (EQB-FR-05). */
+	rig?: SessionRig | null,
 };
 
 /**
  *  One session to add, at the admission basis the user saw (`None` takes
- *  the current one).
+ *  the current one), on the Target the user saw it on: the add refuses it
+ *  with `StalePrefill` when the session's current Target is another.
  */
 export type SessionToAdd = {
 	sessionId: string,
 	expected?: AdmissionBasis | null,
+	targetId: string,
 };
 
 /**  `planning_open_notification_settings` result. */
@@ -10366,6 +10562,15 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  The Status facet's five options' counts. */
+export type StatusCounts = {
+	all: number,
+	needsTarget: number,
+	notInAnyProject: number,
+	needsCalibration: number,
+	trashed: number,
+};
 
 /**  One step's state, when it last read Done, and why it is not Done. */
 export type StepRecord = {
