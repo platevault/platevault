@@ -133,6 +133,7 @@ export const CATALOGUE: CatalogueEntry[] = [
       "ListRows",
       "ListOperationRow",
       "ListNotice",
+      "ListEmptyRow",
     ],
     Entry: StatusBarCatalogue,
   },

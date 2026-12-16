@@ -22,6 +22,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
+import { FolderPlus } from "lucide-react"
 import { useState } from "react"
 import { type ImportCameraOption, type ImportDestination, type ImportItem, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -38,7 +39,7 @@ import { fileName, formatBytes, formatCount, formatExposure, formatNight } from 
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
 import { SplitLimitsFields, useSplitDraft } from "./import-split-limits"
-import { blockText, duplicateText, frameTypeText, itemType, leftOutText, phaseText } from "./words"
+import { blockText, duplicateText, folderName, frameTypeText, itemType, leftOutText, phaseText } from "./words"
 
 /** A Ready dark or bias the library cannot tie to one camera: Start refuses it until the user picks (LIB-FR-26). */
 const needsCamera = (i: ImportItem) => !i.excluded && i.phase === "ready" && i.camera != null && i.camera.chosen === null
@@ -73,6 +74,22 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
   const write = (call: () => ReturnType<typeof library.importRecheck>) => importWrite(client, op.id, call)
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
+  // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
+  const needsCalibration = op.items.some((i) => i.block?.kind === "missing_role" && i.block.role === "calibration")
+  const addCalibration: Action = {
+    id: "add-calibration-location",
+    label: m.location_role_calibration_add(),
+    icon: FolderPlus,
+    opensDialog: true,
+    run: async () => {
+      const picked = await library.libraryPickFolder()
+      if (!picked.ok || !picked.data) return picked
+      const registered = await library.libraryRegisterLocation(picked.data, folderName(picked.data), "calibration")
+      if (!registered.ok) return registered
+      await client.invalidateQueries({ queryKey: ["library"] })
+      return write(() => library.importRecheck(op.id, op.revision))
+    },
+  }
   return (
     <>
       {op.sourceAvailability !== "available" ? <Notice tone="offline" title={m.import_source_disconnected({ name: op.sourcePath.display })} /> : null}
@@ -92,7 +109,7 @@ export function ReviewStep({ op, mode, onMode, editable }: { op: ImportOperation
           ]}
         />
       </Section>
-      <Section title={m.import_destinations()}>
+      <Section title={m.import_destinations()} actions={editable && needsCalibration ? <ActionBar actions={[addCalibration]} /> : undefined}>
         <Destinations op={op} editable={editable} write={write} />
       </Section>
       <Section title={m.import_review_sessions()}>
@@ -275,7 +292,7 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
     ]
   }
   // One answer for every selected dark or bias: the cameras all of them offer.
-  const batchActions = (ids: string[]): Action[] => {
+  const cameraBatch = (ids: string[]): Action[] => {
     const picked = op.items.filter((i) => ids.includes(String(i.seq)) && i.camera && i.camera.choices.length > 0)
     const common: ImportCameraOption[] = picked.length === 0 ? [] : picked[0]!.camera!.choices.filter((c) => picked.every((i) => i.camera!.choices.some((x) => x.cameraId === c.cameraId)))
     return common.map((c) => ({
@@ -288,6 +305,18 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
       },
     }))
   }
+  // One Type as for the selection: each write names the revision the last one returned, so the chain is not refused as stale.
+  const typeAll = async (ids: string[], type: NamingFrameType) => {
+    let revision = op.revision
+    let result: Awaited<ReturnType<Write>> | undefined
+    for (const id of ids) {
+      result = await write(() => library.importSetType(op.id, revision, Number(id), type))
+      if (!result.ok) return result
+      revision = (result.data as ImportOperation_Serialize).revision
+    }
+    setSelected([])
+    return result
+  }
   return (
     <DataTable
       label={m.import_column_files()}
@@ -297,7 +326,7 @@ function Items({ op, editable, write, locationName }: { op: ImportOperation_Seri
       rowLabel={(i) => fileName(i.relativePath.display)}
       rowActions={rowActions}
       selection={editable ? { selected, onChange: setSelected, rowLabel: (i) => fileName(i.relativePath.display) } : undefined}
-      batchActions={batchActions}
+      batchActions={(ids) => [{ submenu: m.import_type_as(), items: TYPES.map((t) => ({ id: `batch-type-${t}`, label: frameTypeText(m, t), run: () => typeAll(ids, t) })) }, ...cameraBatch(ids)]}
       scroll="frame"
       empty={m.import_nothing_to_import()}
     />
