@@ -30,8 +30,8 @@ fn bin(world: &World) -> Arc<ScopedTrash> {
 
 /// Proceed through Clean up with nothing ticked, so the Trash step opens.
 async fn past_clean_up(world: &World) {
-    let review =
-        world.library.clean_up_review(world.project, bin(world).dyn_trash()).await.unwrap();
+    let trash = bin(world);
+    let review = world.library.clean_up_review(world.project, trash.dyn_trash()).await.unwrap();
     let request = CleanUpRequest {
         project_id: world.project,
         desired_revision: review.desired_revision,
@@ -39,7 +39,7 @@ async fn past_clean_up(world: &World) {
         digest: review.digest.clone(),
         selected: Vec::new(),
     };
-    world.library.clean_up(&request, bin(world).dyn_trash()).await.unwrap();
+    world.library.clean_up(&request, trash.dyn_trash()).await.unwrap();
 }
 
 fn group(review: &TrashReview, group: TrashGroup) -> &TrashGroupOffer {

@@ -82,6 +82,7 @@ fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 parking_lot = "0.12.5"
 persistence_library = { path = "../persistence/library", features = ["test-counters"] }
 platevault_pixels = { path = "../platevault-pixels", features = ["fixtures"] }
+proptest.workspace = true
 
 [lints]
 workspace = true
