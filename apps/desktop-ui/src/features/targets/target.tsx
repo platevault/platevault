@@ -476,7 +476,7 @@ function SessionRowsTable({ m, rows, summaries }: { m: Messages; rows: SessionRo
     { id: "location", header: m.home_column_location(), sortValue: locationName, cell: locationName },
     {
       id: "observed",
-      header: m.target_column_last_observed(),
+      header: m.sessions_trashed_observed(),
       sortValue: (r) => (r.available ? "" : r.lastObservedAt),
       cell: (r) => (r.available ? "–" : formatDateTime(r.lastObservedAt)),
     },
