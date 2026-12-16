@@ -888,6 +888,8 @@
   "sessions_column_rig": "Setup",
   "sessions_rig_needs_review": "Setup precisa de revisão",
   "sessions_column_frames": "Frames",
+  "sessions_scope": "Em {locations}",
+  "sessions_provisional_count": "{count} Provisórias",
   "sessions_trashed_file": "Arquivo",
   "sessions_trashed_observed": "Última observação",
   "sessions_trashed_at": "Na Lixeira desde",
