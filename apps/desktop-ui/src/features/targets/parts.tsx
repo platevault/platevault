@@ -8,7 +8,7 @@ import { Star } from "lucide-react"
 import { failureOf, library, type ObservingWindow_Serialize, type PlanningUnknownReason, type Recommendation } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
-import { Notice, UnknownValue } from "@/components/app/feedback"
+import { UnknownValue } from "@/components/app/feedback"
 import { reversible } from "@/components/app/reversible"
 import { GradePill } from "@/components/domain/grade-badges"
 import { readFailureMessage } from "@/components/app/run-result"
@@ -44,17 +44,6 @@ export function favouriteAction(m: Messages, client: QueryClient, targetId: stri
 export function readFailure(m: Messages, error: unknown): string {
   const failure = failureOf(error)
   return failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()
-}
-
-/** A part whose library read or write does not exist yet; the caller's comment names the bead that adds it. */
-export function Unavailable({ what }: { what: string }) {
-  const m = useMessages()
-  return <Notice tone="info" title={m.home_unavailable({ what })} />
-}
-
-/** The `unavailable` of an action whose library command does not exist yet. */
-export function notYet(m: Messages, label: string): Action["unavailable"] {
-  return { action: m.actions_blocked({ action: label }), reason: m.home_unavailable({ what: label }), blockers: [] }
 }
 
 /** A planning value the library left out, with its reason as visible text. */
