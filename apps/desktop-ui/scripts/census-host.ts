@@ -98,7 +98,7 @@ const TONIGHT: Tonight_Serialize = {
   unavailableReason: null,
 }
 const DASHBOARD: HomeDashboard_Serialize = {
-  topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
   actions: ["import", "new_project", "plan_tonight"],
   projects: [],
   newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -167,7 +167,7 @@ const ANSWERS: LibraryAnswers = {
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
-  library_session_filter_counts: () => ({ needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }),
+  library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }),
   library_session: () => LIBRARY_SESSION,
   project_list: () => [PROJECT],
   project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }) satisfies Project,

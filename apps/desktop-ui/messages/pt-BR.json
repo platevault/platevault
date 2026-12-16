@@ -888,6 +888,8 @@
   "sessions_column_rig": "Setup",
   "sessions_rig_needs_review": "Setup precisa de revisão",
   "sessions_column_frames": "Frames",
+  "sessions_scope": "Em {locations}",
+  "sessions_provisional_count": "{count} Provisórias",
   "sessions_trashed_file": "Arquivo",
   "sessions_trashed_observed": "Última observação",
   "sessions_trashed_at": "Na Lixeira desde",
@@ -948,6 +950,12 @@
   "session_open_calibration": "Abrir Calibração",
   "session_step_failed": "{step} falhou",
   "session_in_os_trash": "Na Lixeira do sistema",
+  "session_basis_label": "Acesso à pasta",
+  "session_basis_verified": "A pasta está legível agora",
+  "session_basis_observed": "Última observação em {date}, não verificado",
+  "session_basis_observed_unknown": "Última observação, hora não registrada, não verificado",
+  "session_observed_notice_title": "Mostrando valores da última observação",
+  "session_observed_notice_detail": "A pasta não está legível agora, então metadados e decisões de qualidade ficam como na última observação. Não foram verificados.",
   "session_edit": "Editar",
   "session_edit_name": "Nome",
   "session_notes": "Notas",
@@ -1283,6 +1291,7 @@
   "projects_none": "Nenhuma",
   "wrapup_after": "Depois de {step}",
   "wrapup_originals": "Originais",
+  "wrapup_keep_originals": "Manter originais",
   "wrapup_files_to_trash": "Arquivos para a Lixeira: {count}",
   "wrapup_files_to_archive": "Arquivos para arquivar: {count}",
   "wrapup_entries_to_clean": "Entradas para limpar: {count}",
@@ -7760,6 +7769,7 @@
   "action_failure_metadata_unreadable": "Não é possível ler os metadados do arquivo.",
   "action_failure_provider_unavailable": "O serviço de consulta está indisponível. Tente de novo mais tarde.",
   "action_failure_persistence_failure": "O PlateVault não conseguiu salvar a alteração.",
+  "action_failure_read_persistence_failure": "O PlateVault não conseguiu ler isto da biblioteca.",
   "action_failure_no_byte_proof": "O PlateVault não conseguiu comprovar que a cópia é idêntica ao original byte a byte.",
   "action_failure_symlinks_unavailable": "Links simbólicos não estão disponíveis aqui. Use cópias.",
   "action_failure_links_unsupported": "Este volume não é compatível com links.",
@@ -7862,7 +7872,7 @@
   "review_announce_fullscreen_on": "Tela cheia ativada",
   "review_announce_fullscreen_off": "Tela cheia desativada",
   "review_announce_compare_off": "Comparação desativada",
-  "review_marked_before_refusal": "{marked} de {total} frames marcados antes da recusa.",
+  "review_mark_refused": "Não foi possível marcar {name}. {saved} de {total} frames estão marcados.",
   "import_no_results_location": "Sem local de Resultados",
   "import_layout_asiair": "ASIAIR",
   "import_layout_nina": "N.I.N.A.",
@@ -8436,6 +8446,34 @@
     }
   ],
   "project_use_unusable": "Usar quadros Inutilizáveis",
+  "project_held_last_observed": "Última observação: {count}",
+  "project_held_target_changed": "Alvo alterado: {target}",
+  "project_held_regrouped": "Reagrupada",
+  "project_held_status_unavailable": "Status indisponível",
+  "project_frames_open": "Quadros",
+  "project_frames_selected": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} quadros selecionados",
+        "count=*, countPlural=one": "{count} quadro selecionado",
+        "count=*, countPlural=*": "{count} quadros selecionados"
+      }
+    }
+  ],
+  "project_frames_title": "Quadros de {name}",
+  "project_frames_col_frame": "Quadro",
+  "project_frames_partial": "Salvos: {saved}. Não salvos: {remaining}.",
+  "project_frame_state_included": "Incluído",
+  "project_frame_state_unusable": "Inutilizável",
+  "project_frame_state_other": "Excluído",
   "view_open_unavailable": "O PlateVault ainda não abre a View em um aplicativo",
   "wrapup_closing_state": "Encerrando: o arquivamento termina ou é retomado na próxima abertura do PlateVault",
   "wrapup_close_title": "Encerrar",
@@ -8580,6 +8618,9 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
   "wrapup_destination_not_online": "não está conectado",
+  "wrapup_empty_no_sessions": "O projeto não tem sessões",
+  "wrapup_empty_no_files": "Nenhuma sessão tem arquivos em um local registrado",
+  "wrapup_empty_none_movable": "{kept} usadas por outros projetos · {held} retidas",
   "wrapup_volume": "Volume",
   "wrapup_volume_identity": "Identidade do volume",
   "wrapup_identity_matches": "Confere",
