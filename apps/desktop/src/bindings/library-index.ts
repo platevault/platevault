@@ -6982,11 +6982,23 @@ export type LibrarySession = LibrarySession_Serialize | LibrarySession_Deseriali
 export type LibrarySession_Deserialize = {
 	detail: SessionDetail_Deserialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 export type LibrarySession_Serialize = {
 	detail: SessionDetail_Serialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 /**  One lifecycle move from a Project's current state. */
