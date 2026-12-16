@@ -8,13 +8,13 @@ import type { ReactNode } from "react"
 import { failureOf } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import type { Messages } from "@/lib/i18n"
 
 /** A failed read in the reader's language: the library's code from the catalogue, or the transport failure. */
 export function readError(m: Messages, error: unknown): string {
   const failure = failureOf(error)
-  return failure ? failureMessage(m, failure) : m.home_read_failed()
+  return failure ? readFailureMessage(m, failure) : m.home_read_failed()
 }
 
 /** `children` once `query` has data; until then its skeleton, or its failure with Retry. */
