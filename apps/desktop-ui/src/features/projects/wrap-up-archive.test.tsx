@@ -243,7 +243,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(screen.queryByText(new RegExp(m.wrapup_destination_refused({ name: "Archive/NGC7000", reason: "" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toBeNull()
     await user.click(archiveButton())
     await waitFor(() => expect(sent("project_close")).toHaveLength(1))
-    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-a", sessions: [OTHER], digest: "d" } })
+    expect(sent("project_close")[0]!.args.request).toEqual({ projectId: P, desiredRevision: 4, archive: { destination: "loc-a", sessions: [OTHER], digest: "d", originals: "trash" } })
   })
 
   it("says why the review is empty when the Project has no sessions", async () => {
