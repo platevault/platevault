@@ -132,6 +132,6 @@ function changedElsewhere(revision: number): LibraryFailure {
   return {
     source: "library",
     command: "planningSaveLibraryCriteria",
-    error: { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: revision, successors: [], window: null, correction: null, field: null, drift: null },
+    error: { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: revision, successors: [], window: null, correction: null, field: null, drift: null, refused: [] },
   }
 }
