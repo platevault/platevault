@@ -8,7 +8,7 @@
  * as waiting, never as pinned.
  */
 import type { ApplyPreview_Serialize, CriterionId, InputKind, InputRef, PinHealth as StoredHealth, PinState_Serialize, ProjectCapture_Serialize, ProjectInputs_Serialize, SessionAdmission_Serialize, ViewPlanEntry } from "@/api/ipc"
-import { formatDate } from "@/lib/format"
+import { formatDate, formatNight } from "@/lib/format"
 import { type MessageRef, msg, verbatim } from "@/lib/i18n"
 import { calibrationSourceLink } from "./calibration-choices"
 import type { DiagramCalibration, DiagramGroup, DiagramNight } from "./calibration-diagram"
@@ -30,7 +30,7 @@ const CRITERION: Record<CriterionId, MatchCriterionName> = {
   optical_train: "optical-train",
   rig_version: "rig-version",
   rotation: "rotation",
-  readout_mode: "camera",
+  readout_mode: "readout-mode",
 }
 
 export interface DiagramWords {
@@ -55,7 +55,7 @@ function folders(entry: ViewPlanEntry): { place: string | null; night: string | 
 }
 
 /** The library's health of a pinned file, in the diagram's words: intact reads ok. */
-const HEALTH: Record<StoredHealth, PinHealth> = { intact: "ok", changed: "changed", missing: "missing" }
+export const HEALTH: Record<StoredHealth, PinHealth> = { intact: "ok", changed: "changed", missing: "missing" }
 
 const dateOf = (stamp: string) => stamp.slice(0, 10)
 
@@ -64,12 +64,13 @@ function daysApart(a: string, b: string): number | null {
   return Number.isNaN(days) ? null : Math.abs(days)
 }
 
-
-function sourceOf(input: NonNullable<PinState_Serialize["target"]>["input"]): CalibrationSource {
+/** The place a pin or suggestion names: a master version, or a raw calibration session. */
+export function sourceOf(input: NonNullable<PinState_Serialize["target"]>["input"]): CalibrationSource {
   return input.form === "master" ? { type: "master", masterId: input.masterId, versionId: String(input.revision) } : { type: "raw", sessionId: input.sessionId }
 }
 
-function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: string | null): MatchEvidence {
+/** Why this match, as the library recorded it with the pin or suggestion; `night` is the lights' observing night. */
+export function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: string | null): MatchEvidence {
   const criteria: MatchCriterion[] = target.evaluation.criteria.map((c) => ({
     name: CRITERION[c.criterion],
     result: c.verdict,
@@ -79,6 +80,15 @@ function evidenceOf(target: NonNullable<PinState_Serialize["target"]>, night: st
   // A date the library doesn't record stays unknown: no interval is made up from it (068 CAL-FR-05).
   const captured = target.captured ?? null
   return { capturedAt: captured, apart: captured && night ? daysApart(night, captured) : null, rotationDeltaDeg: null, criteria }
+}
+
+/** A pinned or suggested source as a list names it: a master by its dated version, a raw set by its calibration session. */
+export function sourceName(target: NonNullable<PinState_Serialize["target"]>, rawSession: (sessionId: string) => MessageRef): MessageRef {
+  const { input, captured } = target
+  if (input.form !== "master") return rawSession(input.sessionId)
+  // The library records a calendar date: worded as that day, never moved by the time zone.
+  const date = captured && (/^\d{4}-\d{2}-\d{2}$/.test(captured) ? formatNight(captured, true) : formatDate(captured))
+  return date ? msg("calibrate_master_dated", { date, revision: input.revision }) : msg("calibrate_master_revision", { revision: input.revision })
 }
 
 function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, unreadable: boolean, night: string | null, mixed: boolean, words: DiagramWords): DiagramCalibration {
@@ -91,15 +101,7 @@ function cell(kind: PinKind, admission: SessionAdmission_Serialize | undefined, 
   if (pin.state === "declined") return { ...waiting, choice: { state: "none", by: pin.origin === "camera_default" ? "camera-default" : "user" }, health }
   const source = sourceOf(pin.target.input)
   const choice: DiagramCalibration["choice"] = pin.state === "pinned" ? { state: "pinned", by: pin.origin === "automatic" ? "matching" : "user" } : { state: "suggested" }
-  const input = pin.target.input
-  const captured = pin.target.captured
-  const name =
-    input.form === "master"
-      ? captured
-        ? msg("calibrate_master_dated", { date: formatDate(captured), revision: input.revision })
-        : msg("calibrate_master_revision", { revision: input.revision })
-      : words.session(input.sessionId)
-  return { kind, choice, source: name, link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
+  return { kind, choice, source: sourceName(pin.target, words.session), link: calibrationSourceLink(source), master: null, evidence: evidenceOf(pin.target, night), health, mixed }
 }
 
 /** One dark version a mixed settings key pins, and the sessions that pin it. */
