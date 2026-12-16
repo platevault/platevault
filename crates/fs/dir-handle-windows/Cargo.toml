@@ -6,15 +6,16 @@ license.workspace = true
 
 # astro_plan-9nzb3: Windows folder handles that make, open, create and rename
 # entries relative to themselves (`NtCreateFile` with `RootDirectory`,
-# `SetFileInformationByHandle` with `FileRenameInfoEx`), behind a safe API, so
-# a folder swapped at a path after it was opened receives no write. Those are
+# `NtSetInformationFile` `FileRenameInformation` with `RootDirectory`), behind
+# a safe API, so a folder swapped at a path after it was opened receives no
+# write. Those are
 # FFI calls, so this crate alone allows `unsafe` at their call sites and
 # `platevault_core` keeps the workspace `forbid`. Owner-approved crate
 # (2026-12-11). Empty on every other target.
 [target.'cfg(windows)'.dependencies]
-# `NtCreateFile` (`Wdk_Storage_FileSystem`, `Wdk_Foundation`,
-# `Win32_Security`, `Win32_System_IO`), `SetFileInformationByHandle`
-# (`Win32_Storage_FileSystem`) and `RtlNtStatusToDosError`
+# `NtCreateFile` and `NtSetInformationFile` (`Wdk_Storage_FileSystem`,
+# `Wdk_Foundation`, `Win32_Security`, `Win32_System_IO`), the file access
+# constants (`Win32_Storage_FileSystem`) and `RtlNtStatusToDosError`
 # (`Win32_Foundation`); the version `fs_noreplace_windows` already locks.
 windows-sys = { version = "0.61.2", features = [
   "Wdk_Foundation",
