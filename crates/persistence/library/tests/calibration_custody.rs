@@ -425,6 +425,32 @@ async fn references_name_sessions_whose_pins_bind_the_files() {
     assert_eq!(kind(&stale), "conflict", "the pins changed since the review: {stale}");
 }
 
+/// A pinned master whose drive goes offline before any scan indexed its copy
+/// reads offline from the location itself, not Pinned.
+#[tokio::test]
+async fn a_pinned_master_on_an_offline_drive_before_its_first_scan_is_offline() {
+    let lib = library().await;
+    let catalog = &lib.catalog;
+    let master = adopt(&lib).await;
+    let light = light_session(&lib).await;
+    let flat = InputRef::Master { master_id: master.id, revision: master.revision };
+    let rows = catalog.calibration_inputs(&InputQuery::default(), &rules()).await.unwrap();
+    assert!(
+        rows.iter().any(|row| row.input.input() == Some(flat)),
+        "the unindexed master is an input"
+    );
+    pin(&lib, light, InputKind::Flat, flat).await;
+    let before = catalog.session_admission(light).await.unwrap();
+    assert!(before.offline.is_empty(), "an online pin is not offline");
+    catalog
+        .mark_location_unavailable(lib.calibration.id, Availability::Offline, "unplugged")
+        .await
+        .unwrap();
+    let admission = catalog.session_admission(light).await.unwrap();
+    assert!(matches!(admission.calibration.flat, platevault_model::PinState::Pinned { .. }));
+    assert_eq!(admission.offline, vec![InputKind::Flat]);
+}
+
 async fn assert_location_pin_refused(world: &Lib, location: &Location, session: Uuid, file: Uuid) {
     let catalog = &world.catalog;
     let generation =

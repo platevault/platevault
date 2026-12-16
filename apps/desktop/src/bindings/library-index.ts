@@ -10314,6 +10314,11 @@ export type SessionAdmission_Deserialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Deserialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
 };
 
@@ -10325,6 +10330,11 @@ export type SessionAdmission_Serialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Serialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
 };
 
