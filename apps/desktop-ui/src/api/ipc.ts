@@ -54,11 +54,14 @@ export type * from "../../../desktop/src/bindings/library-index"
 export type ErrorResponse = GeneratedErrorResponse & { refused: TrashRefusal[] }
 export {
   APPLY_WAITING_EVENT,
+  BOOT_READY_EVENT,
   IMPORT_DEVICES_EVENT,
   MEASUREMENT_PROGRESS_EVENT,
   NATIVE_QUIT_CONFIRM_EVENT,
   NEW_CAPTURES_EVENT,
   SCAN_PROGRESS_EVENT,
+  STARTUP_STATUS_EVENT,
+  STARTUP_STATUS_REQUEST_EVENT,
 } from "../../../desktop/src/bindings/library-index"
 
 type Commands = typeof generated.commands
