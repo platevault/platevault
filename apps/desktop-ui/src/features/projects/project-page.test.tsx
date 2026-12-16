@@ -16,7 +16,7 @@ import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
 import { formatDateTime } from "@/lib/format"
-import { createShellRouter } from "@/routes"
+import { createAppRouter, createShellRouter } from "@/routes"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
@@ -304,8 +304,74 @@ describe("Apply", { timeout: TEST_MS }, () => {
       expect(screen.queryByText(m.view_apply_applied())).toBeNull()
     })
 
+  it("offers Retry on a failed Apply and re-sends the same request without the sheet", async () => {
+    const user = userEvent.setup()
+    let starts = 0
+    const { sent } = host({
+      project_apply: () => running(),
+      project_apply_status: () => {
+        starts += 1
+        return settled({ outcome: "failed", stop: { code: "originals_unverified", count: 1 } })
+      },
+    })
+    const { client } = renderAt(`/projects/${P}?stage=view`)
+    await screen.findByText(m.project_view_settings())
+    act(() => startApply(client, { projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] }))
+    await user.click(await screen.findByRole("button", { name: m.verb_retry() }, POLLED))
+    await waitFor(() => expect(sent("project_apply")).toHaveLength(2))
+    expect(sent("project_apply")[1]!.args.request).toEqual({ projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [] })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(starts).toBeGreaterThan(0)
+  })
+
+  /** Tick `keep`, Apply from the sheet and let the build fail; `after` is what the preview reads once the build ran. */
+  async function failedApplyWithTick(after: ApplyPreview_Serialize) {
+    const user = userEvent.setup()
+    const keep = path("notes/keep.txt")
+    let built = false
+    const { sent } = host({
+      project_apply_preview: () => (built ? after : preview({ foreign: [{ path: keep, evidence }] })),
+      project_apply: () => {
+        built = true
+        return running()
+      },
+      project_apply_status: () => settled({ outcome: "failed", stop: { code: "originals_unverified", count: 1 } }),
+    })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    const dialog = await screen.findByRole("dialog")
+    await user.click(await within(dialog).findByRole("checkbox", { name: /keep\.txt/ }))
+    await enabled(m.project_apply())
+    await user.click(screen.getByRole("button", { name: m.project_apply() }))
+    await waitFor(() => expect(sent("project_apply")).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await user.click(await screen.findByRole("button", { name: m.verb_retry() }, POLLED))
+    return { sent, keep }
+  }
+
+  it("retries in place a ticked file the build left as the user reviewed it", async () => {
+    const keep = path("notes/keep.txt")
+    const { sent } = await failedApplyWithTick(preview({ foreign: [{ path: keep, evidence }] }))
+    await waitFor(() => expect(sent("project_apply")).toHaveLength(2))
+    expect(sent("project_apply")[1]!.args.request).toEqual({ projectId: P, desiredRevision: 4, basisDigest: "digest-a", ticked: [keep] })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("asks for a fresh review, never a retry, when a ticked file changed since it was reviewed", async () => {
+    const keep = path("notes/keep.txt")
+    const { sent } = await failedApplyWithTick(preview({ foreign: [{ path: keep, evidence: { ...evidence, sha256: "cd" } }] }))
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    expect(sent("project_apply")).toHaveLength(1)
+  })
+
+  it("asks for a fresh review, never a stale retry, when the failed build moved the basis", async () => {
+    const keep = path("notes/keep.txt")
+    const { sent } = await failedApplyWithTick(preview({ basisDigest: "digest-b", foreign: [{ path: keep, evidence }] }))
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    expect(sent("project_apply")).toHaveLength(1)
+  })
+
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
-    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, refused: [] }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
@@ -702,15 +768,20 @@ describe("Subjects and rigs…", { timeout: TEST_MS }, () => {
 })
 
 describe("Planner", { timeout: TEST_MS }, () => {
-  it("opens Targets scoped to the Project and its rigs", async () => {
+  it("opens the Planned view of Targets scoped to the Project and its rigs", async () => {
     const user = userEvent.setup()
     host()
-    const { history } = renderAt(`/projects/${P}`)
+    // The app's own routes, so the click lands on the real Targets page.
+    const history = createMemoryHistory({ initialEntries: [`/projects/${P}`] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
-    await user.click(screen.getByRole("button", { name: m.project_planner() }))
+    await user.click(screen.getByRole("button", { name: "Planner" }))
     await waitFor(() => expect(history.location.pathname).toBe("/targets"))
-    expect(new URLSearchParams(history.location.search).get("project")).toBe(P)
-    expect(new URLSearchParams(history.location.search).get("rig")).toBe("project")
+    const search = new URLSearchParams(history.location.search)
+    expect(search.get("project")).toBe(P)
+    expect(search.get("rig")).toBe("project")
+    expect(search.get("view")).toBe("planned")
+    expect(await screen.findByRole("tab", { name: "Planned", selected: true })).toBeInTheDocument()
   })
 
   it("is not offered on a closed Project", async () => {
@@ -1203,5 +1274,91 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     await user.click(addAll)
     await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
     expect(sent("project_add_sessions")[0]!.args.sessions).toEqual([{ sessionId: S1, expected: suggestion.basis, targetId: "t-ngc7000" }])
+  })
+})
+
+describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: TEST_MS }, () => {
+  const rig = { project_inputs: () => INPUTS, rig_filters_get: () => ({ equipment: { name: "RedCat" }, filters: [] }) }
+
+  it("shows an exposure mismatch as a warning on the Project", async () => {
+    host({
+      ...rig,
+      project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [{ kind: "exposure_mismatch", subjectId: "t", rigId: "rig", channel: "Ha", lightExposures: ["300"], darkExposures: ["180", "600"] }] }),
+    })
+    renderAt(`/projects/${P}`)
+    expect(await screen.findByText("Exposure mismatch for NGC 7000 on RedCat, channel Ha: lights 300, darks 180, 600")).toBeInTheDocument()
+  })
+
+  it("says the progress could not be read, and retries", async () => {
+    let fail = true
+    const { sent } = host({
+      project_progress: () => {
+        if (fail) throw { kind: "unreachable" }
+        return { projectId: P, revision: 4, goals: [], warnings: [] }
+      },
+    })
+    renderAt(`/projects/${P}`)
+    expect(await screen.findByText("The goal progress couldn't be read")).toBeInTheDocument()
+    expect(screen.queryByText(m.projects_no_goals())).toBeNull()
+    expect(screen.queryByRole("table", { name: /goals/i })).toBeNull()
+    fail = false
+    const before = sent("project_progress").length
+    fireEvent.click(screen.getAllByRole("button", { name: /retry/i })[0]!)
+    await waitFor(() => expect(sent("project_progress").length).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.queryByText("The goal progress couldn't be read")).toBeNull())
+    expect((await screen.findAllByText(m.projects_no_goals())).length).toBeGreaterThan(0)
+  })
+
+  it("prefills a split with the rig's name and the next number", async () => {
+    host({ ...rig, project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: [{ captureKey: "c0", sessionId: S1, copies: [], inclusion: { state: "included", basis: "usable" }, qualityWhenAdded: "usable" }] } }), project_progress: () => ({ projectId: P, revision: 4, goals: [], warnings: [] }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select all 1 shown" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Split group/ }))
+    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("RedCat · 2")
+  })
+
+  const G2 = "55555555-5555-5555-5555-555555555555"
+  const G3 = "66666666-6666-6666-6666-666666666666"
+  const group = (id: string, name: string) => ({ ...INPUTS.desired.groups[0]!, id, name, position: 1 })
+  const withGroups = (...names: string[]) => () => ({
+    ...INPUTS,
+    desired: { ...INPUTS.desired, groups: [INPUTS.desired.groups[0]!, ...names.map((name, i) => group([G2, G3][i]!, name))], captures: [] },
+  })
+  const openSplit = async () => {
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select all 1 shown" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Split group/ }))
+    return screen.findByRole("textbox", { name: "Name" })
+  }
+
+  it("offers no name while the rig's name is unread, and saves the split unnamed", async () => {
+    const { sent } = host({ ...rig, rig_filters_get: () => new Promise(() => {}), project_split_group: () => INPUTS.desired })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
+    expect(await openSplit()).toHaveValue("")
+    fireEvent.click(await screen.findByRole("button", { name: "Split" }))
+    await waitFor(() => expect(sent("project_split_group")).toHaveLength(1))
+    expect(sent("project_split_group")[0]!.args.name).toBeNull()
+  })
+
+  it("offers the first split name no group uses, not the count plus one", async () => {
+    host({ ...rig, project_inputs: withGroups("RedCat", "RedCat · 3") })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "RedCat · 3" })
+    expect(await openSplit()).toHaveValue("RedCat · 2")
+  })
+
+  it("never offers a split name whose folder another group already has", async () => {
+    host({ ...rig, project_inputs: withGroups("redcat-2", "Other") })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "redcat-2" })
+    expect(await openSplit()).toHaveValue("RedCat · 3")
+  })
+
+  it("offers the split name the Library's folder rule leaves free: Red+Cat-2 takes the RedCat-2 folder", async () => {
+    host({ ...rig, project_inputs: withGroups("Red+Cat-2") })
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("rowheader", { name: "Red+Cat-2" })
+    expect(await openSplit()).toHaveValue("RedCat · 3")
   })
 })

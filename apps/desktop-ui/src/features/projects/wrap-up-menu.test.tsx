@@ -123,6 +123,8 @@ const cleanUpReview: CleanUpReview = {
   projectId: P,
   desiredRevision: 4,
   generation: 1,
+  digest: "c",
+  locations: [],
   entries: [
     {
       path: path("/p/Cygnus HOO/View/a.fit"),
@@ -131,6 +133,8 @@ const cleanUpReview: CleanUpReview = {
       preselected: true,
       otherProjects: [],
       retainedOriginal: { evidence: "on_record", root: path("/A"), path: path("/A/a.fit"), sizeBytes: 10, sha256: "ab".repeat(32) },
+      evidence: { identity: null, sha256: null, linkTarget: null },
+      action: { action: "trash" },
     },
   ],
 }
@@ -225,7 +229,7 @@ describe("Wrap up menu", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByText(m.wrapup_entries_to_clean({ count: "1" }))).toBeInTheDocument()
     await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
-    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ projectId: P, desiredRevision: 4, generation: 1, selected: [cleanUpReview.entries[0]!.path] })
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", selected: [cleanUpReview.entries[0]!.path] })
   })
 
   it("opens at Move to Trash with only what goes, and moves the ticked groups", async () => {
@@ -369,6 +373,15 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     expect(within(dialog).getByText(m.wrapup_keeps_copy({ name: "/A/keep.fit" }))).toBeInTheDocument()
   })
 
+  it("names each protected master in the Trash step so the user can adopt it first", async () => {
+    const user = userEvent.setup()
+    atStep("trash")
+    host({ project_trash_review: () => ({ ...trashReview, protectedMasters: [path("/p/Processing/masterDark_300s.xisf")] }) })
+    renderAt(`/projects/${P}`)
+    const dialog = await openItem(user)
+    expect(await within(dialog).findByText("/p/Processing/masterDark_300s.xisf")).toBeInTheDocument()
+  })
+
   it("keeps the files Clean up left in place, with why, after the dialog closes", async () => {
     const user = userEvent.setup()
     atStep("clean_up")
@@ -398,6 +411,8 @@ describe("Wrap up dialogs keep their review and results", { timeout: TEST_MS }, 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(await screen.findByText("/A/r2.fit")).toBeInTheDocument()
     expect(screen.getByText(m.project_reason_write_failed())).toBeInTheDocument()
+    expect(screen.getByText("/A/r1.fit")).toBeInTheDocument()
+    expect(screen.getByRole("table", { name: m.wrapup_moved_to_trash({ count: 1 }) })).toBeInTheDocument()
   })
 })
 
