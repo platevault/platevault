@@ -67,6 +67,12 @@ export const commands = {
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -578,6 +584,15 @@ export const commands = {
 	 */
 	projectInputs: (projectId: string) => typedError<ProjectInputs_Serialize, ErrorResponse>(__TAURI_INVOKE("project_inputs", { projectId })),
 	/**
+	 *  The Ready sessions the Project could take, its suggestions first, each
+	 *  with its match reason, blockers, field of view and provenance, separation,
+	 *  overlap and the group an add would put it in. Read-only.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt record.
+	 */
+	projectSessionPicker: (projectId: string) => typedError<ProjectPicker, ErrorResponse>(__TAURI_INVOKE("project_session_picker", { projectId })),
+	/**
 	 *  Add whole Ready sessions, each at the admission basis the user saw, into
 	 *  `group_id` when given, else into the framing group of its rig and optics.
 	 * 
@@ -907,7 +922,9 @@ export const commands = {
 	/**
 	 *  Clean up as it opens (STO-FR-01): every entry still in the installed
 	 *  View, Copies ticked and Symlinks unticked, and every file
-	 *  `View (previous)/` still holds, unticked. Read-only; it hashes nothing.
+	 *  `View (previous)/` still holds, unticked. Each row names its evidence
+	 *  and whether the OS Trash can take it, and each folder its Trash support
+	 *  with movable and blocked counts. Read-only; it hashes no file.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for a Project that is not open; `NotFound` for an unknown
@@ -916,14 +933,14 @@ export const commands = {
 	projectCleanUpReview: (projectId: string) => typedError<CleanUpReview, ErrorResponse>(__TAURI_INVOKE("project_clean_up_review", { projectId })),
 	/**
 	 *  Clean up the rows the user confirmed (STO-FR-04/05), echoing the
-	 *  review's revisions: a placed link is deleted, a copy or leftover goes to
+	 *  review's revisions and digest: a placed link is deleted, a copy or leftover goes to
 	 *  the OS Trash, each once it re-verifies, and anything else stays, named.
 	 *  Records the step: Finished, or Skipped when nothing was selected though
 	 *  something was offered.
 	 * 
 	 *  # Errors
-	 *  `Conflict` when the Project or its View moved since the review;
-	 *  `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
+	 *  `Conflict` when the Project, its View or the review moved since the
+	 *  user saw it; `InvalidInput` for a row the review doesn't offer, while Wrap up doesn't
 	 *  open or out of order; `NotFound` for an unknown Project.
 	 */
 	projectCleanUp: (request: CleanUpRequest) => typedError<CleanUpReport, ErrorResponse>(__TAURI_INVOKE("project_clean_up", { request })),
@@ -1381,6 +1398,23 @@ export const commands = {
 	 *  `NotFound` for an unknown master; `InvalidInput` for one that is not hidden.
 	 */
 	calibrationRestoreMaster: (masterId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("calibration_restore_master", { masterId })),
+	/**
+	 *  Add an adopted master as a dated version of a library master (CAL-FR-14,
+	 *  CAL-AC-16). No pin moves. Returns the record's versions in capture order.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master; `InvalidInput` naming why the file
+	 *  cannot be a version (kind, camera or settings differ, a duplicate, a
+	 *  hidden master, or one that already has or is a version).
+	 */
+	calibrationAddMasterVersion: (masterId: string, versionId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_add_master_version", { masterId, versionId })),
+	/**
+	 *  The dated versions of a library master, in capture order (CAL-FR-14).
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown master.
+	 */
+	calibrationMasterVersions: (masterId: string) => typedError<AdoptedMaster_Serialize[], ErrorResponse>(__TAURI_INVOKE("calibration_master_versions", { masterId })),
 	/**
 	 *  Every raw set's calibration process; one without a process gets one
 	 *  awaiting Stack.
@@ -2413,6 +2447,57 @@ export const commands = {
 	 *  The request was already answered or never made.
 	 */
 	libraryNativeQuitAnswer: (requestId: string, confirmed: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_native_quit_answer", { requestId, confirmed })),
+	/**
+	 *  `library_update_status` — the update status to show now; changes arrive as
+	 *  `update:status` events.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateStatus: () => typedError<UpdateStatus, ErrorResponse>(__TAURI_INVOKE("library_update_status")),
+	/**
+	 *  `library_update_offer` — where the offer for the release the last check found was
+	 *  made; changes arrive as `update:offer` events.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateOffer: () => typedError<UpdateOffer, ErrorResponse>(__TAURI_INVOKE("library_update_offer")),
+	/**
+	 *  `library_update_check_on_startup` — the check at app start, once per process, only
+	 *  when `automatic` is on.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateCheckOnStartup: (automatic: boolean, includeCandidates: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_check_on_startup", { automatic, includeCandidates })),
+	/**
+	 *  `library_update_check` — a manual check. Never downloads.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateCheck: (includeCandidates: boolean) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_check", { includeCandidates })),
+	/**
+	 *  `library_update_install_now` — download, verify, install, relaunch.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateInstallNow: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_install_now")),
+	/**
+	 *  `library_update_install_on_quit` — download and verify now, install at quit.
+	 * 
+	 *  # Errors
+	 * 
+	 *  `provider_unavailable` when the build has no usable updater configuration.
+	 */
+	libraryUpdateInstallOnQuit: () => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_update_install_on_quit")),
 };
 
 /* Constants */
@@ -2454,6 +2539,11 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "refusal" | 
 /**  A save that did not commit. */
 "failed_save" | 
+/**
+ *  The kept-View links of one Closed or Archived Project that an archive
+ *  repointed to its verified copies (STO-FR-06).
+ */
+"view_repoint" | 
 /**  A settings save that committed a changed value. */
 "settings_edit";
 
@@ -2552,6 +2642,12 @@ export type AdoptedMaster_Deserialize = {
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden?: boolean,
+	/**
+	 *  The library master this file is a dated version of (CAL-FR-14), or
+	 *  `None` for the master record itself. Hide and Restore act on a record
+	 *  with all its versions; each version is matched and pinned on its own.
+	 */
+	versionOf?: string | null,
 };
 
 /**
@@ -2575,6 +2671,12 @@ export type AdoptedMaster_Serialize = {
 	 *  matched, suggested or assigned until restored.
 	 */
 	hidden: boolean,
+	/**
+	 *  The library master this file is a dated version of (CAL-FR-14), or
+	 *  `None` for the master record itself. Hide and Restore act on a record
+	 *  with all its versions; each version is matched and pinned on its own.
+	 */
+	versionOf: string | null,
 };
 
 /**  A new file below a registered Calibration location. */
@@ -2699,6 +2801,16 @@ export type AppearancePreferences = {
 	 *  Shortcuts with a modifier, such as ⌘K, stay on.
 	 */
 	singleKeyShortcuts: boolean,
+	/**
+	 *  Check for an update at each start (spec 051 J17); a manual check
+	 *  works either way.
+	 */
+	automaticUpdateChecks: boolean,
+	/**
+	 *  Offer release candidates as well as stable releases
+	 *  (docs/release/release-candidates.md).
+	 */
+	releaseCandidates: boolean,
 };
 
 export type ApplicableQuality = "unreviewed" | "usable" | "unusable" | ({ changed_content: {
@@ -3463,6 +3575,16 @@ export type Association_Deserialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Deserialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
+	 */
+	recorded?: RecordedAssociation | null,
 };
 
 export type Association_Serialize = {
@@ -3474,6 +3596,16 @@ export type Association_Serialize = {
 	provenance: Provenance,
 	observationBasis: { [key in string]: ObservationFingerprint_Serialize },
 	decisionRevision: number,
+	/**
+	 *  What the library had recorded before the user's confirmation replaced
+	 *  it: the automatic subject and state, or Unresolved with no subject when
+	 *  nothing was recorded. `None` while the row is still the automatic
+	 *  record, and for a confirmation made before this was kept. The first
+	 *  confirmation's snapshot stays through later ones. A regrouped session
+	 *  inherits it only when every predecessor recorded the same one; mixed
+	 *  history leaves it `None`.
+	 */
+	recorded: RecordedAssociation | null,
 };
 
 export type Availability = "available" | "offline" | "missing" | "unreadable" | "identity_conflict" | 
@@ -4173,6 +4305,24 @@ export type Classification = {
 	master: MasterEvidence | null,
 };
 
+/**
+ *  What reviewed Clean up does with one row, decided before anything moves
+ *  (STO-FR-04/05). Execution still checks each row again.
+ */
+export type CleanUpAction = 
+/**
+ *  A link `PlateVault` placed: deleted after its no-follow check, never
+ *  sent to the Trash.
+ */
+{ action: "delete" } | 
+/**  Moved to the OS Trash. */
+{ action: "trash" } | 
+/**
+ *  Its location has no safe OS Trash, so it stays; Keep files or Reveal
+ *  location instead (STO-FR-05). There is no permanent-delete fallback.
+ */
+{ action: "blocked"; reason: ItemReason };
+
 /**  One Clean up row (STO-FR-01/02). */
 export type CleanUpEntry = {
 	/**  Relative to the Project folder: below `View/` or `View (previous)/`. */
@@ -4183,9 +4333,11 @@ export type CleanUpEntry = {
 	/**  Other open Projects that reference the entry's original, by name. */
 	otherProjects: CleanUpReference[],
 	retainedOriginal: RetainedOriginal,
+	evidence: CleanUpEvidence,
+	action: CleanUpAction,
 	/**
-	 *  Copies are ticked, unless another Project references them; Symlinks
-	 *  and leftovers are not.
+	 *  Copies are ticked, unless another Project references them or the OS
+	 *  Trash can't take them; Symlinks and leftovers are not.
 	 */
 	preselected: boolean,
 };
@@ -4196,6 +4348,36 @@ export type CleanUpEntryKind =
 { kind: "placed"; seq: number; placement: EntryPlacement } | 
 /**  A file `View (previous)/` still holds. */
 { kind: "leftover"; reason: PreviousItemReason };
+
+/**
+ *  What review recorded for a row and execution re-verifies before it
+ *  moves (STO-FR-04, D19).
+ */
+export type CleanUpEvidence = {
+	/**  The no-follow identity on record; `None` when none was recorded. */
+	identity: FileIdentity | null,
+	/**
+	 *  The SHA-256 a file must still hold: a copy's placed (or patched)
+	 *  bytes. `None` for a link, or when no digest is on record.
+	 */
+	sha256: string | null,
+	/**  A link's recorded target path, read without following it. */
+	linkTarget: NativePathWire | null,
+};
+
+/**
+ *  Trash support for one folder Clean up offers rows from (`View/` or
+ *  `View (previous)/`), with how many of its rows can go and how many stay.
+ */
+export type CleanUpLocation = {
+	/**  Relative to the Project folder. */
+	folder: NativePathWire,
+	support: TrashSupport,
+	/**  Rows Clean up can delete or move to the OS Trash. */
+	movable: number,
+	/**  Rows refused because the OS Trash can't take them. */
+	blocked: number,
+};
 
 export type CleanUpOutcome = 
 /**  A link `PlateVault` placed, deleted after its no-follow check. */
@@ -4228,6 +4410,8 @@ export type CleanUpRequest = {
 	projectId: string,
 	desiredRevision: number,
 	generation: number | null,
+	/**  The reviewed [`CleanUpReview::digest`]. */
+	digest: string,
 	selected: NativePathWire[],
 };
 
@@ -4245,6 +4429,13 @@ export type CleanUpReview = {
 	desiredRevision: number,
 	/**  The installed View's generation, if there is one. */
 	generation: number | null,
+	/**
+	 *  SHA-256 of this review; Clean up refuses a request that no longer
+	 *  matches it.
+	 */
+	digest: string,
+	/**  One per folder that has rows, in row order. */
+	locations: CleanUpLocation[],
 	entries: CleanUpEntry[],
 };
 
@@ -4912,6 +5103,7 @@ export type ErrorResponse = {
 	 *  `large-error-threshold`.
 	 */
 	drift: ViewDrift | null,
+	refused: TrashRefusal[],
 };
 
 /**
@@ -5205,6 +5397,13 @@ export type ForeignItem_Serialize = {
 	/**  Why a ticked file didn't move; set exactly when `Failed`. */
 	reason: ForeignItemFailure | null,
 };
+
+/**  Where a row's field of view comes from. */
+export type FovProvenance = 
+/**  The confirmed rig's sensor, pixel size and focal length. */
+"equipment" | 
+/**  The session's anchor frame header. */
+"header";
 
 /**  The basis summary shown with a frame state. */
 export type FrameBasis = FrameBasis_Serialize | FrameBasis_Deserialize;
@@ -7484,6 +7683,33 @@ export type ObservingWindow_Serialize = {
 };
 
 /**
+ *  Where the Install now and Install on quit offer for a release is made
+ *  (astro-plan-c72oo).
+ */
+export type OfferChannel = 
+/**
+ *  A system notification with both buttons is outstanding that stays on
+ *  screen until the user answers it, for a bounded time: on macOS, the
+ *  Alert notification style, unless it was presented while the app was
+ *  frontmost, which shows it as a banner. A Focus may send even an alert
+ *  unseen to Notification Center, which the app cannot read, so after
+ *  that time the in-app notice offers the update too. Elsewhere the
+ *  notification is only a heads-up beside the in-app notice.
+ */
+"system" | 
+/**
+ *  The in-app notice carries them: the notification is a heads-up that
+ *  may leave the screen unanswered (a macOS banner, including any
+ *  notification presented while the app is frontmost, a Windows toast, a
+ *  freedesktop notification), a notification that stays on screen went
+ *  unanswered for that bounded time, notification permission was
+ *  denied, the notification system shows no buttons, the notification
+ *  could not be shown or was not accepted in time, or the user answered
+ *  or closed it, or it was withdrawn.
+ */
+"in-app";
+
+/**
  *  One running, waiting or failed process for Home's Open work (PRJ-FR-17
  *  §3), with the Projects whose sessions are pinned to its raw session.
  */
@@ -7739,6 +7965,52 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  `granted` lets a reminder be submitted.
  */
 export type PermissionState = { state: "granted" } | { state: "denied" } | { state: "not_determined" } | { state: "unavailable"; reason: UnavailableReason };
+
+/**  A row's field of view with where it comes from (VSEL-FR-04). */
+export type PickerFov = {
+	field: FieldOfView,
+	provenance: FovProvenance,
+};
+
+/**  The group an add would put a session in: a dry run of placement. */
+export type PickerGroup = {
+	/**  `None` for a group the add would create. */
+	groupId: string | null,
+	name: GroupName,
+	/**  The session joins flagged "Framing unknown" (PRJ-FR-31). */
+	framingUnknown: boolean,
+};
+
+/**  One Ready session of the picker. */
+export type PickerRow = {
+	sessionId: string,
+	/**  The session's confirmed Target and rig: the match reason, never OBJECT. */
+	targetId: string,
+	targetDesignation: string,
+	rigId: string,
+	rigName: string,
+	/**  The Project's suggestion: its Target is a subject and its rig is on the list. */
+	suggested: boolean,
+	/**  An add puts the Target on the Project's subjects (VSEL-FR-03). */
+	addsTarget: boolean,
+	/**  An add puts the rig on the Project's rigs (VSEL-AC-18). */
+	addsRig: boolean,
+	basis: AdmissionBasis,
+	/**  What keeps it from being added for now, such as calibration not settled. */
+	blockers: AdmissionBlocker[],
+	fov: PickerFov | null,
+	/**
+	 *  Degrees from the session's pointing to the nearest subject; `None`
+	 *  when either position is unknown.
+	 */
+	separationDeg: number | null,
+	/**
+	 *  Percent of the footprint shared with the group it would join; `None`
+	 *  without a footprint on both sides.
+	 */
+	overlapPercent: number | null,
+	joins: PickerGroup,
+};
 
 /**
  *  Whether a pin's files still hold what it recorded (D-W113). Computed on
@@ -8157,7 +8429,7 @@ export type PreambleEntry = {
 };
 
 /**  One preference the user changed; the others keep their values. */
-export type PreferenceChange = { field: "theme"; choice: ThemeChoice } | { field: "systemThemes"; themes: SystemThemes } | { field: "language"; language: Language } | { field: "singleKeyShortcuts"; enabled: boolean };
+export type PreferenceChange = { field: "theme"; choice: ThemeChoice } | { field: "systemThemes"; themes: SystemThemes } | { field: "language"; language: Language } | { field: "singleKeyShortcuts"; enabled: boolean } | { field: "automaticUpdateChecks"; enabled: boolean } | { field: "releaseCandidates"; enabled: boolean };
 
 /**  A stored value the store read as its default, and why. */
 export type PreferenceFallback = {
@@ -8169,7 +8441,7 @@ export type PreferenceFallback = {
 };
 
 /**  A preference of [`AppearancePreferences`], as the store's file names it. */
-export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts";
+export type PreferenceField = "theme" | "systemThemes" | "language" | "singleKeyShortcuts" | "automaticUpdateChecks" | "releaseCandidates";
 
 /**
  *  The preferences in effect, with what the store read as a default when
@@ -8715,6 +8987,12 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 
 export type ProjectOperationState = "active" | "settled";
 
+/**  The picker: rows in order, suggestions first. */
+export type ProjectPicker = {
+	projectId: string,
+	rows: PickerRow[],
+};
+
 /**  A Project's stored override and the criteria it plans under. */
 export type ProjectPlanCriteria = {
 	projectId: string,
@@ -9042,6 +9320,14 @@ export type ReasonCode =
 
 /**  The Filters strip's recommendation label. */
 export type Recommendation = "broadband_ok" | "narrowband_only" | "avoid_tonight";
+
+/**  An association as it was recorded before the user confirmed one (LIB-FR-20). */
+export type RecordedAssociation = {
+	subjectId: string | null,
+	state: AssociationState,
+	evidence: EvidenceItem[],
+	provenance: Provenance,
+};
 
 /**  What a blocked subscription offers. */
 export type RecoveryAction = 
@@ -10088,6 +10374,12 @@ export type SessionFilter =
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -10100,11 +10392,16 @@ export type SessionFilter =
 "needs_calibration";
 
 /**
- *  The lengths of the "Needs a Target", "Not in any Project" and "Needs
- *  calibration" lists, which Home's top line and Pending work report.
+ *  The lengths of the "Needs a Target", "Needs review", "Not in any Project"
+ *  and "Needs calibration" lists, which Home's top line and Pending work report.
  */
 export type SessionFilterCounts = {
 	needsTarget: number,
+	/**
+	 *  The review queue: sessions with a confirmed Target and rig whose
+	 *  review is not finished (LIB-FR-17, LIB-FR-20).
+	 */
+	needsReview: number,
 	notInAnyProject: number,
 	/**
 	 *  Sessions whose calibration is not settled, or whose pinned file
@@ -10513,10 +10810,11 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
 
-/**  The Status facet's five options' counts. */
+/**  The Status facet's six options' counts. */
 export type StatusCounts = {
 	all: number,
 	needsTarget: number,
+	needsReview: number,
 	notInAnyProject: number,
 	needsCalibration: number,
 	trashed: number,
@@ -10896,8 +11194,8 @@ export type TargetsBasis_Serialize = {
 	method: string,
 };
 
-/**  A sortable column; ★ is not sortable. */
-export type TargetsColumn = "designation" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
+/**  A sortable column. */
+export type TargetsColumn = "designation" | "favourite" | "type" | "max_alt" | "lunar" | "img_time" | "filters" | "opposition" | "sessions" | "captured";
 
 /**
  *  One Targets list page. The Moon and the darkness window appear here once,
@@ -11532,6 +11830,20 @@ export type TrashReview = {
 	protectedMasters: NativePathWire[],
 };
 
+/**  Whether the OS Trash keeps an entry restorable, decided per location. */
+export type TrashSupport = { support: "supported" } | { support: "unsupported"; reason: TrashUnsupported; detail: string };
+
+/**  Why an entry's volume cannot take it to the OS Trash. */
+export type TrashUnsupported = 
+/**  The OS would delete the entry immediately instead of keeping it restorable. */
+"deletes_immediately" | 
+/**  The volume has no Trash this platform can use. */
+"no_trash" | 
+/**  The volume is read-only. */
+"read_only" | 
+/**  The volume's Trash behaviour could not be established. */
+"unqualified";
+
 /**  A Trashed frame as the Sessions "Trashed" filter lists it. */
 export type TrashedAsset = TrashedAsset_Serialize | TrashedAsset_Deserialize;
 
@@ -11654,6 +11966,83 @@ export type UpcomingReminder_Serialize = {
 	timeZone: string,
 	night: string,
 	leadMinutes: number,
+};
+
+/**
+ *  Why the last update step failed. The UI words it in the user's language;
+ *  the English detail goes to the log only.
+ */
+export type UpdateFailure = 
+/**
+ *  The update server could not be reached or answered with an error, or
+ *  the download stalled, ran out of time or was larger than an update can
+ *  be.
+ */
+{ code: "network" } | 
+/**
+ *  The update information is malformed, has nothing for this platform, or
+ *  points at a file that is not this platform's package.
+ */
+{ code: "manifest" } | 
+/**
+ *  The update's signature is missing, does not verify, or was made for
+ *  another version.
+ */
+{ code: "signature" } | 
+/**  The new macOS app is not signed by the identity of the installed one. */
+{ code: "identity" } | 
+/**
+ *  The macOS app was moved or replaced after it was launched, so nothing
+ *  was installed; a restart launches what is there now. What the install
+ *  found in the app's place and could not put back is kept at `kept_at`
+ *  instead of being deleted; empty when nothing was.
+ */
+{ code: "app-replaced"; keptAt: string[] } | 
+/**  Permission to install was refused or not given. */
+{ code: "permission" } | 
+/**  The install step failed. */
+{ code: "install" } | 
+/**  The update's files could not be written or read. */
+{ code: "file-system" } | 
+/**
+ *  This copy cannot update itself: no release package installed it, or
+ *  no update endpoint is configured.
+ */
+{ code: "unsupported" } | 
+/**
+ *  The install failed and the previous macOS app could not be put back.
+ *  It was kept at `kept_at` instead of being deleted.
+ */
+{ code: "previous-app-not-restored"; keptAt: string };
+
+/**  Where the offer for the release the last check found stands. */
+export type UpdateOffer = {
+	/**  The release offered; `None` until a check has found one. */
+	version: string | null,
+	channel: OfferChannel,
+};
+
+/**  Where the update flow stands. */
+export type UpdatePhase = 
+/**  No check has run in this session. */
+"idle" | "checking" | "up-to-date" | "check-failed" | 
+/**
+ *  A newer release exists. Nothing is installed until the user chooses
+ *  Install now or Install on quit.
+ */
+"available" | "downloading" | "download-failed" | "installing" | "install-failed" | 
+/**  Downloaded and signature-verified; installs when the app quits. */
+"install-on-quit";
+
+/**  The update state the UI shows. */
+export type UpdateStatus = {
+	phase: UpdatePhase,
+	/**  The release version, from the phase a check found it in onwards. */
+	version: string | null,
+	/**  The release notes, when the release has any. */
+	body: string | null,
+	/**  Why the last step failed, in the `*-failed` phases. */
+	error: UpdateFailure | null,
 };
 
 /**  Fields of an explicit user-defined target. */
