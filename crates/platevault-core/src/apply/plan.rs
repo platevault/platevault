@@ -1006,16 +1006,21 @@ mod tests {
         assert!(lights.contains("H_300s"));
     }
 
+    /// A View folder with `/` between its parts, so the expectations read
+    /// the same where the path separator is `\`.
+    fn slash(folder: &Path) -> String {
+        let parts: Vec<_> =
+            folder.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+        parts.join("/")
+    }
+
     fn sets(layout: &Layout) -> Vec<(String, Vec<(&'static str, String)>)> {
         siril_sets(&layout.basis, &layout.metadata)
             .unwrap()
             .into_iter()
             .map(|set| {
-                let links = set
-                    .links
-                    .into_iter()
-                    .map(|link| (link.kind, link.folder.to_string_lossy().into_owned()))
-                    .collect();
+                let links =
+                    set.links.into_iter().map(|link| (link.kind, slash(&link.folder))).collect();
                 (set.name, links)
             })
             .collect()
