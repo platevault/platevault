@@ -143,12 +143,17 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
                 : undefined,
     run: () => {
       if (!reviewed) return
-      startApply(client, {
-        projectId: reviewed.projectId,
-        desiredRevision: reviewed.desiredRevision,
-        basisDigest: reviewed.basisDigest,
-        ticked: reviewed.foreign.filter((f) => ticked.includes(pathText(f.path))).map((f) => f.path),
-      })
+      const chosen = reviewed.foreign.filter((f) => ticked.includes(pathText(f.path)))
+      startApply(
+        client,
+        {
+          projectId: reviewed.projectId,
+          desiredRevision: reviewed.desiredRevision,
+          basisDigest: reviewed.basisDigest,
+          ticked: chosen.map((f) => f.path),
+        },
+        chosen,
+      )
     },
   }
   // A read again becomes the reviewed basis only when it succeeded: a failed refetch still

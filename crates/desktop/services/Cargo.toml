@@ -75,6 +75,10 @@ tokio = { workspace = true, features = ["time", "net", "io-util", "test-util"] }
 # Exports the job-progress event payloads to the generated TypeScript client
 # (`desktop_shell::library_shell::library_specta_builder`).
 wire = ["dep:specta", "platevault_core/wire"]
+# `Updater::for_local_feed`: a check against a plain-HTTP feed on the
+# loopback address, for the desktop shell's host tests. No shipping build
+# enables it.
+local-feed = []
 
 [lints]
 workspace = true

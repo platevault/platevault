@@ -271,6 +271,7 @@
   "status_bar_working": "Trabalhando",
   "status_bar_idle": "Ocioso",
   "status_bar_notifications": "Notificações",
+  "status_bar_no_notifications": "Nenhuma notificação",
   "step_review": "Revisão",
   "status_online": "Online",
   "status_offline": "Offline",
@@ -887,6 +888,14 @@
   "sessions_column_rig": "Setup",
   "sessions_rig_needs_review": "Setup precisa de revisão",
   "sessions_column_frames": "Frames",
+  "sessions_trashed_file": "Arquivo",
+  "sessions_trashed_observed": "Última observação",
+  "sessions_trashed_at": "Na Lixeira desde",
+  "sessions_trashed_operation": "Operação que moveu",
+  "sessions_trashed_label": "Frames na Lixeira",
+  "sessions_trashed_count": "Frames na Lixeira: {count}",
+  "sessions_trashed_search": "Buscar frames na Lixeira",
+  "sessions_trashed_search_placeholder": "Caminho do arquivo",
   "sessions_no_project": "Sem Projeto",
   "sessions_light_count": [
     {
@@ -1278,6 +1287,8 @@
   "wrapup_files_to_archive": "Arquivos para arquivar: {count}",
   "wrapup_entries_to_clean": "Entradas para limpar: {count}",
   "wrapup_action": "Encerrar",
+  "wrapup_reopen": "Reabrir",
+  "wrapup_reopen_off": "Reabrir este projeto está desativado por enquanto.",
   "trash_title": "Lixeira",
   "projects_count": [
     {
@@ -1484,7 +1495,7 @@
   "project_reason_no_site": "Sem local",
   "project_no_groups": "Nenhum grupo ainda",
   "project_no_pending_changes": "Nenhuma alteração pendente",
-  "project_no_sessions": "Nenhuma sessão ainda · escolha nas Sugestões",
+  "project_no_sessions": "Nenhuma sessão ainda",
   "project_no_suggestions": "Nenhuma sessão correspondente para adicionar",
   "project_no_sessions_add": "Nenhuma sessão adicionada",
   "project_sessions_none": "Nenhuma sessão mantida",
@@ -2255,6 +2266,7 @@
   "site_error_latitude": "Latitude: informe graus no intervalo -90°-90°. Valores positivos indicam o norte.",
   "site_error_longitude": "Longitude: informe graus no intervalo -180°-180°. Valores positivos indicam o leste.",
   "site_error_elevation": "Altitude do local: informe metros como número, ou deixe vazio.",
+  "site_error_obstruction_floor": "Piso de obstrução: informe graus de 0 a 89, ou deixe vazio.",
   "site_error_min_altitude": "Altura mínima: informe graus de 0 a 90.",
   "site_error_time_zone_unknown": "Fuso horário: {zone} não é um fuso IANA. Escolha um da lista.",
   "site_error_time_zone_empty": "Fuso horário: escolha o fuso IANA do local, por exemplo America/Sao_Paulo.",
@@ -2715,6 +2727,7 @@
   "site_latitude_field": "Latitude (° N)",
   "site_longitude_field": "Longitude (° L)",
   "site_elevation_field": "Altitude (m)",
+  "site_obstruction_floor_field": "Piso de obstrução (°)",
   "site_optional": "Opcional",
   "site_time_zone": "Fuso horário",
   "site_darkness": "Escuridão",
@@ -4778,6 +4791,8 @@
   "review_note_samples_of": "{count} de {total}, região exibida",
   "review_mark_rest_changed": "Só {marked} de {count} quadros ainda estavam sem revisão, então só esses foram marcados como Utilizáveis.",
   "review_mark_rest_usable": "Marcar o resto como utilizável",
+  "review_finishing": "Concluindo a revisão",
+  "review_mark_saving": "Salvando",
   "review_mark_rest_none": "Nenhum frame não revisado",
   "review_mark_rest_title": [
     {
@@ -5603,6 +5618,8 @@
   "stepflow_close_project": "Fechar projeto",
   "stepflow_close_project_title": "Fechar {name}?",
   "stepflow_finish_review": "Concluir revisão",
+  "stepflow_reopen_review": "Reabrir revisão",
+  "session_reopen_review_first": "Reabra a revisão antes",
   "stepflow_import": "Importar",
   "stepflow_finished_on": "Concluído em {date}",
   "stepflow_finish_calibration": "Concluir calibração",
@@ -6075,6 +6092,7 @@
   "goal_edit_title": "Editar meta de {channel}",
   "project_all_rigs_added": "Todos os rigs estão no Projeto",
   "project_closed": "Projeto fechado",
+  "project_closed_edit_reason": "{closed} · {duplicate} ▸",
   "project_closed_notice": "Fechado em {date} · números das metas congelados",
   "project_col_below_bar": "Abaixo da barra",
   "project_col_channel_ratio": "Proporção de canais",
@@ -6314,6 +6332,7 @@
   "project_output_empty": "Nada em Output ainda",
   "project_output_hide_offer": "Ocultar",
   "project_output_masters": "Masters encontrados em Processing",
+  "project_output_masters_empty": "Nenhum master gerado encontrado em Processing",
   "project_output_of": "Output de {name}",
   "project_output_offer_again": "Oferecer de novo",
   "project_output_offline": "O volume da pasta Output não está conectado",
@@ -6546,8 +6565,6 @@
   "import_add_calibration_title": "Adicionar arquivos de calibração",
   "import_needs_calibration_count": "Calibração pendente · {count}",
   "session_associated_counts": "Pelo apontamento, conta como confirmado",
-  "calibration_summary_suggested": "{kind} sugerido",
-  "calibration_summary_waiting": "{kind} aguardando",
   "calibration_summary_not_found": "{kind} não encontrado",
   "session_rig_version_from": "Desde {night}",
   "sessions_filter_duplicates": "Duplicatas",
@@ -7179,6 +7196,7 @@
   "calibration_choices_col_lights": "Lights",
   "calibration_choices_col_calibration": "Calibração",
   "calibration_choices_captured": "Capturado",
+  "calibration_choices_lights_night": "Noite das lights",
   "calibration_choices_apart": "Diferença",
   "calibration_choices_rotation_delta": "Diferença de rotação",
   "calibration_choices_no_match": "Nenhuma correspondência encontrada ainda",
@@ -7708,6 +7726,7 @@
     }
   ],
   "project_add_none": "Nenhuma sessão pronta para adicionar",
+  "project_add_pending": "Adicionando sessões",
   "project_add_no_match": "Nenhuma sessão corresponde aos filtros",
   "project_duplicate_part_count": "{part} ({count})",
   "project_sessions_need_calibration": [
@@ -7749,6 +7768,7 @@
   "action_failure_correction_format_unpatchable": "Correções só podem ser gravadas em arquivos FITS ou XISF.",
   "action_failure_session_not_ready": "Uma sessão deste Projeto não está Pronta, então a aplicação aguarda.",
   "action_failure_input_write_risk": "Não há prova de que as entradas são somente leitura, então Links simbólicos foi recusado. Use Cópias.",
+  "action_failure_unknown": "O PlateVault não conseguiu concluir. Tente de novo.",
   "action_failure_unreachable": "O PlateVault não conseguiu acessar a biblioteca. Tente de novo.",
   "action_undo_unconfirmed": "O Desfazer não foi confirmado. A página agora mostra o estado atual.",
   "menu_about": "Sobre o PlateVault",
@@ -7843,8 +7863,6 @@
   "review_announce_fullscreen_off": "Tela cheia desativada",
   "review_announce_compare_off": "Comparação desativada",
   "review_marked_before_refusal": "{marked} de {total} frames marcados antes da recusa.",
-  "calibration_summary_pinned": "{kind} fixado",
-  "calibration_summary_declined": "Sem {kind}",
   "import_no_results_location": "Sem local de Resultados",
   "import_layout_asiair": "ASIAIR",
   "import_layout_nina": "N.I.N.A.",
@@ -7916,7 +7934,6 @@
   "home_wait_calibration": "Calibração necessária",
   "home_wait_apply": "Apply não concluído",
   "home_wait_view": "View antiga a conferir",
-  "home_deadlines_processes": "Prazos de metas e processos de calibração",
   "home_job_scan": "Escaneamento",
   "home_job_measurement": "Execução de medição",
   "home_job_project": "Operação de {name}",
@@ -8313,6 +8330,23 @@
       }
     }
   ],
+  "wrapup_moved_to_trash": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} arquivos movidos para a Lixeira",
+        "count=*, countPlural=one": "{count} arquivo movido para a Lixeira",
+        "count=*, countPlural=*": "{count} arquivos movidos para a Lixeira"
+      }
+    }
+  ],
   "wrapup_cleanup_done": "Limpeza feita: {deleted} links apagados, {trashed} arquivos movidos para a Lixeira, {kept} mantidos",
   "wrapup_trash_done": "{moved} arquivos movidos para a Lixeira · {refused} ficaram",
   "wrapup_protected_masters": [
@@ -8346,6 +8380,8 @@
   "project_blocker_rig_mismatch": "Outro equipamento",
   "project_in_project": "No projeto",
   "project_captured": "Capturado",
+  "project_goals_read_failed": "Não foi possível ler o progresso das metas",
+  "project_warning_exposure_mismatch": "Exposição incompatível para {subject} em {rig}, canal {channel}: lights {lights}, darks {darks}",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [
@@ -8413,6 +8449,12 @@
   "targets_recommend_broadband": "Banda larga OK",
   "targets_recommend_narrowband": "Apenas banda estreita",
   "targets_recommend_avoid": "Evitar esta noite",
+  "targets_explain_label": "Por quê: {recommendation}",
+  "targets_explain_moon": "Lua {illumination}% iluminada, {age} dias da cheia",
+  "targets_explain_row": "Este alvo está a {separation} da Lua",
+  "targets_explain_row_unknown": "Separação da Lua desconhecida",
+  "targets_explain_band": "{band} exige pelo menos {required}",
+  "targets_explain_band_unknown": "Separação de {band} desconhecida",
   "targets_curve_distance_range": "Insira um ângulo de 0° a 180°.",
   "targets_curve_width_range": "Insira uma largura de 0,5 a 30 dias.",
   "targets_rename_preset": "Renomear preset",
@@ -8672,6 +8714,7 @@
   "equipment_show": "Mostrar",
   "targets_planned_empty": "Nada planejado",
   "targets_planned_windows": "Janelas planejadas",
+  "targets_planned_none_in_project": "Nenhum objeto de {name} tem uma janela planejada nesta semana",
   "targets_export_plan_title": "Exportar o calendário do plano",
   "targets_plan_notifications_title": "Avisar sobre as janelas de todos os Alvos planejados",
   "targets_plan_notifications_targets": "Alvos",

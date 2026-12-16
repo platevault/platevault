@@ -8,7 +8,7 @@ async function launch(page: Page, singleKey = true) {
     const w = window as unknown as Record<string, unknown>
     w.isTauri = true
     w.__PLATEVAULT_PREFERENCES__ = {
-      preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: single },
+      preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: single, automaticUpdateChecks: true, releaseCandidates: false },
       fallbacks: [],
     }
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
