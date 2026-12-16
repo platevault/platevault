@@ -253,6 +253,7 @@
   "status_bar_working": "Working",
   "status_bar_idle": "Idle",
   "status_bar_notifications": "Notifications",
+  "status_bar_no_notifications": "No notifications",
   "step_review": "Review",
   "status_online": "Online",
   "status_offline": "Offline",
@@ -835,6 +836,14 @@
   "sessions_column_rig": "Rig",
   "sessions_rig_needs_review": "Rig needs review",
   "sessions_column_frames": "Frames",
+  "sessions_trashed_file": "File",
+  "sessions_trashed_observed": "Last observed",
+  "sessions_trashed_at": "Trashed",
+  "sessions_trashed_operation": "Trashing operation",
+  "sessions_trashed_label": "Trashed frames",
+  "sessions_trashed_count": "Trashed frames: {count}",
+  "sessions_trashed_search": "Search trashed frames",
+  "sessions_trashed_search_placeholder": "File path",
   "sessions_no_project": "No Project",
   "sessions_light_count": [
     {
@@ -1188,6 +1197,8 @@
   "wrapup_files_to_archive": "Files to archive: {count}",
   "wrapup_entries_to_clean": "Entries to clean up: {count}",
   "wrapup_action": "Wrap up",
+  "wrapup_reopen": "Reopen",
+  "wrapup_reopen_off": "Reopening this Project is off for now.",
   "trash_title": "Trash",
   "projects_count": [
     {
@@ -1376,7 +1387,7 @@
   "project_reason_no_site": "No site",
   "project_no_groups": "No groups yet",
   "project_no_pending_changes": "No pending changes",
-  "project_no_sessions": "No sessions yet · pick from Suggestions",
+  "project_no_sessions": "No sessions yet",
   "project_no_suggestions": "No matching sessions to add",
   "project_no_sessions_add": "No sessions added",
   "project_sessions_none": "No sessions held",
@@ -2105,6 +2116,7 @@
   "site_error_latitude": "Latitude: enter degrees in the range -90°-90°. North is positive.",
   "site_error_longitude": "Longitude: enter degrees in the range -180°-180°. East is positive.",
   "site_error_elevation": "Elevation: enter metres as a number, or leave it empty.",
+  "site_error_obstruction_floor": "Obstruction floor: enter degrees from 0 to 89, or leave it empty.",
   "site_error_min_altitude": "Minimum altitude: enter degrees from 0 to 90.",
   "site_error_time_zone_unknown": "Time zone: {zone} is not an IANA time zone. Choose one from the list.",
   "site_error_time_zone_empty": "Time zone: choose the site's IANA time zone, for example Europe/Amsterdam.",
@@ -2533,6 +2545,7 @@
   "site_latitude_field": "Latitude (° N)",
   "site_longitude_field": "Longitude (° E)",
   "site_elevation_field": "Elevation (m)",
+  "site_obstruction_floor_field": "Obstruction floor (°)",
   "site_optional": "Optional",
   "site_time_zone": "Time zone",
   "site_darkness": "Darkness",
@@ -4454,6 +4467,8 @@
   "review_note_samples_of": "{count} of {total}, region shown",
   "review_mark_rest_changed": "Only {marked} of {count} frames were still unreviewed, so only those were marked Usable.",
   "review_mark_rest_usable": "Mark rest usable",
+  "review_finishing": "Finishing the review",
+  "review_mark_saving": "Saving",
   "review_mark_rest_none": "No frame is unreviewed",
   "review_mark_rest_title": [
     {
@@ -5233,6 +5248,8 @@
   "stepflow_close_project": "Close project",
   "stepflow_close_project_title": "Close {name}?",
   "stepflow_finish_review": "Finish review",
+  "stepflow_reopen_review": "Reopen review",
+  "session_reopen_review_first": "Reopen review first",
   "stepflow_import": "Import",
   "stepflow_finished_on": "Finished {date}",
   "stepflow_finish_calibration": "Finish calibration",
@@ -5677,6 +5694,7 @@
   "goal_edit_title": "Edit {channel} goal",
   "project_all_rigs_added": "All rigs are in the Project",
   "project_closed": "Project closed",
+  "project_closed_edit_reason": "{closed} · {duplicate} ▸",
   "project_closed_notice": "Closed {date} · goal figures frozen",
   "project_col_below_bar": "Below bar",
   "project_col_channel_ratio": "Channel ratio",
@@ -5898,6 +5916,7 @@
   "project_output_empty": "Nothing in Output yet",
   "project_output_hide_offer": "Hide",
   "project_output_masters": "Masters found in Processing",
+  "project_output_masters_empty": "No generated masters found in Processing",
   "project_output_of": "Output of {name}",
   "project_output_offer_again": "Offer again",
   "project_output_offline": "The Output folder's volume isn't connected",
@@ -6118,8 +6137,6 @@
   "import_add_calibration_title": "Add calibration files",
   "import_needs_calibration_count": "Needs calibration · {count}",
   "session_associated_counts": "From pointing, counts as confirmed",
-  "calibration_summary_suggested": "{kind} suggested",
-  "calibration_summary_waiting": "{kind} waiting",
   "calibration_summary_not_found": "{kind} not found",
   "session_rig_version_from": "From {night}",
   "sessions_filter_duplicates": "Duplicates",
@@ -6711,6 +6728,7 @@
   "calibration_choices_col_lights": "Lights",
   "calibration_choices_col_calibration": "Calibration",
   "calibration_choices_captured": "Captured",
+  "calibration_choices_lights_night": "Lights' night",
   "calibration_choices_apart": "Apart",
   "calibration_choices_rotation_delta": "Rotation difference",
   "calibration_choices_no_match": "No match found yet",
@@ -7206,6 +7224,7 @@
     }
   ],
   "project_add_none": "No Ready sessions to add",
+  "project_add_pending": "Adding sessions",
   "project_add_no_match": "No sessions match the filters",
   "project_duplicate_part_count": "{part} ({count})",
   "project_sessions_need_calibration": [
@@ -7245,6 +7264,7 @@
   "action_failure_correction_format_unpatchable": "Corrections can be written only into FITS or XISF files.",
   "action_failure_session_not_ready": "A session in this Project isn't Ready, so Apply waits.",
   "action_failure_input_write_risk": "The inputs aren't proven read-only, so Symlinks is refused. Use Copies.",
+  "action_failure_unknown": "PlateVault couldn't finish that. Try again.",
   "action_failure_unreachable": "PlateVault couldn't reach the library. Retry.",
   "action_undo_unconfirmed": "Undo didn't confirm. The page now shows the current state.",
   "menu_about": "About PlateVault",
@@ -7333,8 +7353,6 @@
   "review_announce_fullscreen_off": "Fullscreen off",
   "review_announce_compare_off": "Compare off",
   "review_marked_before_refusal": "Marked {marked} of {total} frames before the refusal.",
-  "calibration_summary_pinned": "{kind} pinned",
-  "calibration_summary_declined": "No {kind}",
   "import_no_results_location": "No Results location",
   "import_layout_asiair": "ASIAIR",
   "import_layout_nina": "N.I.N.A.",
@@ -7406,7 +7424,6 @@
   "home_wait_calibration": "Calibration needed",
   "home_wait_apply": "Apply not finished",
   "home_wait_view": "Old View to check",
-  "home_deadlines_processes": "Goal deadlines and calibration processes",
   "home_job_scan": "Scan",
   "home_job_measurement": "Measurement run",
   "home_job_project": "{name} operation",
@@ -7779,6 +7796,21 @@
       }
     }
   ],
+  "wrapup_moved_to_trash": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} file moved to the Trash",
+        "countPlural=*": "{count} files moved to the Trash"
+      }
+    }
+  ],
   "wrapup_cleanup_done": "Cleaned up: {deleted} links deleted, {trashed} files moved to the Trash, {kept} kept",
   "wrapup_trash_done": "Moved {moved} files to the Trash · {refused} stayed",
   "wrapup_protected_masters": [
@@ -7810,6 +7842,8 @@
   "project_blocker_rig_mismatch": "Another rig",
   "project_in_project": "In project",
   "project_captured": "Captured",
+  "project_goals_read_failed": "The goal progress couldn't be read",
+  "project_warning_exposure_mismatch": "Exposure mismatch for {subject} on {rig}, channel {channel}: lights {lights}, darks {darks}",
   "project_goal_unknown_for_bar": [
     {
       "declarations": [
@@ -7861,6 +7895,12 @@
   "targets_recommend_broadband": "Broadband OK",
   "targets_recommend_narrowband": "Narrowband only",
   "targets_recommend_avoid": "Avoid tonight",
+  "targets_explain_label": "Why: {recommendation}",
+  "targets_explain_moon": "Moon {illumination}% lit, {age} days from full",
+  "targets_explain_row": "This Target is {separation} from the Moon",
+  "targets_explain_row_unknown": "Separation from the Moon unknown",
+  "targets_explain_band": "{band} needs at least {required}",
+  "targets_explain_band_unknown": "{band} separation unknown",
   "targets_curve_distance_range": "Enter an angle from 0° to 180°.",
   "targets_curve_width_range": "Enter a width from 0.5 to 30 days.",
   "targets_rename_preset": "Rename preset",
@@ -8118,6 +8158,7 @@
   "equipment_show": "Show",
   "targets_planned_empty": "Nothing planned",
   "targets_planned_windows": "Planned windows",
+  "targets_planned_none_in_project": "No {name} subject has a planned window this week",
   "targets_export_plan_title": "Export the plan's calendar",
   "targets_plan_notifications_title": "Notify me of every planned Target's windows",
   "targets_plan_notifications_targets": "Targets",

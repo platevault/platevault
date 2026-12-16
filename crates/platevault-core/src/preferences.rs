@@ -185,15 +185,25 @@ fn apply(
             preferences.single_key_shortcuts = enabled;
             &[PreferenceField::SingleKeyShortcuts]
         }
+        PreferenceChange::AutomaticUpdateChecks { enabled } => {
+            preferences.automatic_update_checks = enabled;
+            &[PreferenceField::AutomaticUpdateChecks]
+        }
+        PreferenceChange::ReleaseCandidates { enabled } => {
+            preferences.release_candidates = enabled;
+            &[PreferenceField::ReleaseCandidates]
+        }
     })
 }
 
 /// Every preference, in the file's order.
-const FIELDS: [PreferenceField; 4] = [
+const FIELDS: [PreferenceField; 6] = [
     PreferenceField::Theme,
     PreferenceField::SystemThemes,
     PreferenceField::Language,
     PreferenceField::SingleKeyShortcuts,
+    PreferenceField::AutomaticUpdateChecks,
+    PreferenceField::ReleaseCandidates,
 ];
 
 /// `field` of `preferences` as the file stores it.
@@ -203,6 +213,8 @@ fn stored_value(preferences: AppearancePreferences, field: PreferenceField) -> V
         PreferenceField::SystemThemes => serde_json::to_value(preferences.system_themes),
         PreferenceField::Language => serde_json::to_value(preferences.language),
         PreferenceField::SingleKeyShortcuts => Ok(preferences.single_key_shortcuts.into()),
+        PreferenceField::AutomaticUpdateChecks => Ok(preferences.automatic_update_checks.into()),
+        PreferenceField::ReleaseCandidates => Ok(preferences.release_candidates.into()),
     };
     value.expect("appearance preferences serialize to JSON")
 }
@@ -270,6 +282,12 @@ fn read(path: &Path) -> (PreferencesView, Map<String, Value>) {
     }
     if let Some(enabled) = known(&stored, PreferenceField::SingleKeyShortcuts, &mut fallbacks) {
         preferences.single_key_shortcuts = enabled;
+    }
+    if let Some(enabled) = known(&stored, PreferenceField::AutomaticUpdateChecks, &mut fallbacks) {
+        preferences.automatic_update_checks = enabled;
+    }
+    if let Some(enabled) = known(&stored, PreferenceField::ReleaseCandidates, &mut fallbacks) {
+        preferences.release_candidates = enabled;
     }
     (PreferencesView { preferences, fallbacks }, stored)
 }
