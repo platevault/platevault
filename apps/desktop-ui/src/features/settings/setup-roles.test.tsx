@@ -5,7 +5,7 @@
  */
 import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
@@ -56,6 +56,15 @@ describe("First-run setup roles", () => {
     const captures = await waitForSection("setup-captures")
     expect(await within(captures).findByText(m.setup_captures_needed())).toBeTruthy()
     expect(within(captures).getByText(m.setup_required())).toBeTruthy()
+  })
+
+  it("names each region once: the step region takes the page title, not the Scan section's", async () => {
+    await openSetup([])
+    await waitForSection("setup-scan")
+    const names = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label") ?? r.getAttribute("aria-labelledby") ?? "")
+    expect(screen.getByRole("region", { name: m.setup_welcome_title() })).toBeTruthy()
+    expect(screen.getAllByRole("region", { name: m.setup_scan_title() })).toHaveLength(1)
+    expect(new Set(names).size).toBe(names.length)
   })
 })
 

@@ -156,7 +156,7 @@ version = "0.1.0"
 dependencies = [
  "app_core_cache",
  "audit",
- "calibration_core",
+ "calibration-match",
  "contracts_core",
  "domain_core",
  "persistence_calibration",
@@ -857,7 +857,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "calibration_core"
+name = "calibration-match"
 version = "0.1.0"
 dependencies = [
  "proptest",
@@ -1093,7 +1093,7 @@ dependencies = [
 name = "contracts_core"
 version = "0.1.0"
 dependencies = [
- "calibration_core",
+ "calibration-match",
  "domain_core",
  "platevault_model",
  "schemars 1.2.1",
@@ -1551,6 +1551,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2 0.10.9",
  "simbad-resolver",
  "skymath 0.7.2",
@@ -4922,6 +4923,7 @@ dependencies = [
  "persistence_library",
  "platevault_model",
  "platevault_pixels",
+ "proptest",
  "rustix",
  "safe-filename",
  "schemars 1.2.1",

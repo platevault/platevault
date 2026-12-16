@@ -20,21 +20,7 @@ impl Catalog {
     /// frame type.
     pub async fn naming_overrides(&self) -> Result<Vec<(NamingFrameType, String)>> {
         let mut conn = self.reader().await?;
-        let rows = sqlx::query("SELECT frame_type, template FROM naming_templates")
-            .fetch_all(&mut *conn)
-            .await?;
-        let mut overrides = rows
-            .iter()
-            .map(|row| {
-                let name: String = row.try_get("frame_type")?;
-                let class = NamingFrameType::from_stored(&name).ok_or_else(|| {
-                    LibraryError::PersistenceFailure(format!("unknown naming frame type {name}"))
-                })?;
-                Ok((class, row.try_get("template")?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        overrides.sort_unstable_by_key(|(class, _)| *class);
-        Ok(overrides)
+        read_overrides(&mut conn).await
     }
 
     /// Store `template` as the frame type's override, or delete the override
@@ -48,24 +34,7 @@ impl Catalog {
         template: Option<&str>,
     ) -> Result<()> {
         write_txn!(self, |conn| {
-            match template {
-                Some(template) => {
-                    sqlx::query(
-                        "INSERT INTO naming_templates (frame_type, template) VALUES (?1, ?2) \
-                         ON CONFLICT (frame_type) DO UPDATE SET template = excluded.template",
-                    )
-                    .bind(frame_type.as_str())
-                    .bind(template)
-                    .execute(&mut *conn)
-                    .await?
-                }
-                None => {
-                    sqlx::query("DELETE FROM naming_templates WHERE frame_type = ?1")
-                        .bind(frame_type.as_str())
-                        .execute(&mut *conn)
-                        .await?
-                }
-            };
+            write_override(conn, frame_type, template).await?;
         });
         Ok(())
     }
@@ -80,4 +49,50 @@ impl Catalog {
         });
         Ok(())
     }
+}
+
+/// Every override, in frame-type order, as seen by `conn`.
+pub async fn read_overrides(conn: &mut SqliteConnection) -> Result<Vec<(NamingFrameType, String)>> {
+    let rows = sqlx::query("SELECT frame_type, template FROM naming_templates")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut overrides = rows
+        .iter()
+        .map(|row| {
+            let name: String = row.try_get("frame_type")?;
+            let class = NamingFrameType::from_stored(&name).ok_or_else(|| {
+                LibraryError::PersistenceFailure(format!("unknown naming frame type {name}"))
+            })?;
+            Ok((class, row.try_get("template")?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    overrides.sort_unstable_by_key(|(class, _)| *class);
+    Ok(overrides)
+}
+
+/// Store `template` as the frame type's override, or delete it when `None`.
+pub async fn write_override(
+    conn: &mut SqliteConnection,
+    frame_type: NamingFrameType,
+    template: Option<&str>,
+) -> Result<()> {
+    match template {
+        Some(template) => {
+            sqlx::query(
+                "INSERT INTO naming_templates (frame_type, template) VALUES (?1, ?2) \
+                 ON CONFLICT (frame_type) DO UPDATE SET template = excluded.template",
+            )
+            .bind(frame_type.as_str())
+            .bind(template)
+            .execute(&mut *conn)
+            .await?
+        }
+        None => {
+            sqlx::query("DELETE FROM naming_templates WHERE frame_type = ?1")
+                .bind(frame_type.as_str())
+                .execute(&mut *conn)
+                .await?
+        }
+    };
+    Ok(())
 }

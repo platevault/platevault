@@ -12,13 +12,16 @@ use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
+    // Before anything else, where this process was launched from: an update
+    // replaces that app or nothing (astro-plan-uyguq).
+    let launched = desktop_services::update::LaunchedApp::record();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .with_writer(std::io::stderr)
         .init();
-    match desktop_shell::library_shell::run() {
+    match desktop_shell::library_shell::run(launched) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "library shell failed to start");
