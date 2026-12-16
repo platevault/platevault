@@ -14,12 +14,11 @@
  * is the one.
  */
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
-import type { ArchiveProgress, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
+import type { ArchiveProgress, ExpectedSession, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
 import type { IssueKind } from "@/components/app/issue-copy"
-import { AddToProjectDialog } from "./add-to-project"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, Facet } from "@/components/app/contracts"
@@ -32,11 +31,12 @@ import { useRowIssues } from "@/app/row-issues"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatDateTime, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { AddToProjectDialog } from "./add-to-project"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
-import { allSessionsQuery, dashboardQuery, filterCountsQuery, SESSION_PAGE, type SessionFilter, sessionsQuery, trashedAssetsQuery } from "./queries"
+import { allSessionsQuery, dashboardQuery, filterCountsQuery, lastScanQuery, locationsQuery, SESSION_PAGE, type SessionFilter, sessionsQuery, trashedAssetsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -95,6 +95,7 @@ export function SessionsPage() {
   const query = search.q ?? ""
   const [selected, setSelected] = useState<string[]>([])
   const [archiving, setArchiving] = useState<string[] | null>(null)
+  const [adding, setAdding] = useState<{ session: ExpectedSession; name: string } | null>(null)
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
@@ -117,15 +118,20 @@ export function SessionsPage() {
   ] as const
   const memberOf = (s: SessionSummary): IssueKind[] => members.filter(([, rows]) => rows?.some((r) => r.session.id === s.session.id)).map(([kind]) => kind)
   const issuesOf = (s: SessionSummary) => issues.ofSession(s.session.id, memberOf(s))
-  const [adding, setAdding] = useState<SessionSummary | null>(null)
+  const addTo = (s: SessionSummary) => setAdding({ session: { sessionId: s.session.id, groupingRevision: s.session.groupingRevision, decisionRevision: s.session.decisionRevision }, name: sessionLabel(m, s.session) })
   const issueRun = (s: SessionSummary, kind: IssueKind) => {
     const to = "/sessions/$sessionId"
     const params = { sessionId: s.session.id }
-    if (kind === "not-in-project") return () => setAdding(s)
+    if (kind === "not-in-project") return () => addTo(s)
     if (kind === "needs-target") return () => follow({ to, params, search: { step: "target" } })
     if (kind === "drift") return () => follow({ to, params, search: { step: "review" } })
     return () => follow({ to, params })
   }
+  const locations = useQuery(locationsQuery())
+  // The scan scope: every active Captures location, read for its last scan, so a scan that has returned no rows yet still marks the total.
+  const captureLocations = (locations.data ?? []).map((state) => state.location).filter((l) => l.role === "captures" && l.lifecycle === "active")
+  const scans = useQueries({ queries: captureLocations.map((l) => lastScanQuery(l.id)) })
+  const scanning = scans.some((q) => q.data?.[0]?.state === "running")
   // `?pending=1`: exactly the sessions Home's Pending work counts (same function).
   const dashboard = useQuery({ ...dashboardQuery(), enabled: pending })
   const calibration = useQuery({ ...allSessionsQuery("needs_calibration"), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
@@ -153,6 +159,8 @@ export function SessionsPage() {
     },
     issuesFacet(m, (sessions.data ?? []).map(issuesOf), issueFilter),
   ]
+  const locationNames = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
+  const namesOf = (s: SessionSummary) => s.locationIds.flatMap((id) => locationNames.get(id) ?? [])
   const night = (s: SessionSummary) => keyParts(s.session.key).night
   const columns: Column<SessionSummary>[] = [
     { id: "session", header: m.session_label(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (s) => sessionLabel(m, s.session), cell: (s) => sessionLabel(m, s.session) },
@@ -160,6 +168,7 @@ export function SessionsPage() {
     { id: "filter", header: m.run_field_filter(), sortValue: (s) => keyParts(s.session.key).filter, cell: (s) => keyParts(s.session.key).filter ?? "–" },
     { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (s) => keyParts(s.session.key).exposure, cell: (s) => (keyParts(s.session.key).exposure !== null ? formatExposure(keyParts(s.session.key).exposure!) : "–") },
     { id: "frames", header: m.sessions_column_frames(), align: "right", sortValue: (s) => s.captureCount, cell: (s) => formatCount(s.captureCount) },
+    { id: "location", header: m.home_column_location(), truncate: true, sortValue: (s) => namesOf(s).join(", "), cell: (s) => namesOf(s).join(", ") || "–" },
     {
       id: "availability",
       header: m.session_column_availability(),
@@ -190,6 +199,7 @@ export function SessionsPage() {
         )
       },
     },
+    ...(filter === "not-in-project" ? [{ id: "project", header: m.nav_projects(), sortValue: () => 0, cell: () => m.sessions_no_project() } satisfies Column<SessionSummary>] : []),
     { id: "provisional", header: m.status_provisional(), hideable: true, defaultHidden: true, sortValue: (s) => (s.provisional ? 1 : 0), cell: (s) => (s.provisional ? m.status_provisional() : "") },
   ]
   const trashedRows = (trashed.data ?? []).filter((t) => needle === "" || t.asset.relativePath.display.toLowerCase().includes(needle))
@@ -204,6 +214,10 @@ export function SessionsPage() {
   const filtered = needle !== "" || filter !== "all" || withIssues || pending
   const emptyText = needle ? m.sessions_no_match_query({ query: query.trim() }) : withIssues ? m.issues_none() : emptyTitle(m, filter)
   const emptyAction = filtered ? null : <ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />
+  const shown = filter === "needs-review" ? queue.sessions : (sessions.data ?? [])
+  const covered = [...new Set(shown.flatMap(namesOf))]
+  const provisionalCount = shown.filter((s) => s.provisional).length
+  const scope = [covered.length > 0 ? m.sessions_scope({ locations: covered.join(", ") }) : "", provisionalCount > 0 ? m.sessions_provisional_count({ count: provisionalCount }) : scanning ? m.status_provisional() : ""].filter(Boolean)
   const listed = filter === "needs-review" ? queue.sessions.length : (sessions.data?.length ?? 0)
   if (filter === "trashed") {
     return (
@@ -234,7 +248,7 @@ export function SessionsPage() {
     <ListPage
       title={m.nav_sessions()}
       notice={reportNotice}
-      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? (!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed })) : undefined}
+      summary={(filter === "needs-review" ? !queue.pending : sessions.data) ? [!pending && listed >= SESSION_PAGE ? m.sessions_first_count({ count: listed }) : m.sessions_light_count({ count: listed }), ...scope].join(" · ") : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
         rows,
@@ -246,6 +260,8 @@ export function SessionsPage() {
           withIssueItems(
             m,
             [
+              ...(filter === "needs-target" ? [{ id: "choose-target", label: m.session_choose_target(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "target" } }) }] : []),
+              ...(filter === "not-in-project" ? [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => addTo(s) }] : []),
               { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
               { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
               { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
@@ -291,7 +307,7 @@ export function SessionsPage() {
         empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
       }}
     />
-    {adding ? <AddToProjectDialog session={{ sessionId: adding.session.id, groupingRevision: adding.session.groupingRevision, decisionRevision: adding.session.decisionRevision }} target={null} sessionName={sessionLabel(m, adding.session)} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
+    {adding ? <AddToProjectDialog session={adding.session} target={null} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
     {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
     </>
   )
