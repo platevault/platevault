@@ -116,7 +116,7 @@ export function useProjectHeader(projectId: string): { header: ProjectHeader | n
  * replace a whole list (goals, subjects, rigs) stay visibly unavailable
  * until their dialogs exist, whatever this returns.
  */
-export type ProjectRecord = { state: "unavailable" } | { state: "failed"; retry: () => Promise<unknown> } | { state: "ready"; project: Project }
+export type ProjectRecord = { state: "unavailable" } | { state: "failed"; retry: () => Promise<{ data?: unknown }> } | { state: "ready"; project: Project }
 
 export function useProjectRecord(projectId: string): ProjectRecord {
   const read = useQuery(libraryQuery("projectGet", projectId))

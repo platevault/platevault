@@ -422,6 +422,7 @@ impl Catalog {
             },
             asset_id: None,
             hidden: false,
+            version_of: None,
         };
         #[cfg(test)]
         match fire(&[Hook::FullBeforeRegister, Hook::ChangeSourceBeforeRegister]) {

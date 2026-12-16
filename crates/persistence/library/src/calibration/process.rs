@@ -254,11 +254,9 @@ impl Catalog {
         let mut check = Some(check);
         let id = write_txn!(self, |conn| {
             if let Some(check) = check.take() {
-                tokio::task::spawn_blocking(check).await.map_err(|error| {
-                    LibraryError::PersistenceFailure(format!(
-                        "the stored master check did not finish: {error}"
-                    ))
-                })??;
+                tokio::task::spawn_blocking(check)
+                    .await
+                    .map_err(|error| check_unfinished(&error))??;
             }
             let existing: Option<(String, Option<String>)> = sqlx::query_as(
                 "SELECT id, json_extract(provenance, '$.toolOutput.processId') FROM adopted_masters \
@@ -332,6 +330,7 @@ impl Catalog {
                     },
                     asset_id: None,
                     hidden: false,
+                    version_of: None,
                 };
                 register_stored(conn, &review, &master).await?;
                 master.id
@@ -397,4 +396,9 @@ async fn refuse_held_master(
         )));
     }
     Ok(())
+}
+
+/// The stored-master check's task failed before it finished.
+fn check_unfinished(error: &tokio::task::JoinError) -> LibraryError {
+    LibraryError::PersistenceFailure(format!("the stored master check did not finish: {error}"))
 }
