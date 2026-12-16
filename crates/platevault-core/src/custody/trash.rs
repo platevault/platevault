@@ -318,7 +318,16 @@ pub(crate) fn retire(
     };
     let refused = match trash.move_to_trash(&path, &reviewed) {
         Ok(()) => None,
-        Err(MoveRefused::NotPutBack { detail, .. }) => return not_put_back(detail),
+        Err(MoveRefused::NotPutBack { detail, .. }) => {
+            // The stop code stays `PutBackFailed`; the check that answered
+            // no, if any, keeps its detail.
+            return not_put_back(match rejected.into_inner() {
+                Some(Rejected::Different(check) | Rejected::Unread(check)) => {
+                    format!("{check}; {detail}")
+                }
+                None => detail,
+            });
+        }
         Err(MoveRefused::Unsupported(detail)) => {
             return Retirement::Unsupported(ItemReason::new(
                 ReasonCode::TrashUnsupported,
@@ -375,6 +384,15 @@ fn settle(
         Some(refusal) => format!("the OS Trash refused ({refusal})"),
         None => "the OS Trash reported the move".to_owned(),
     };
+    // An unproven outcome after a failed held read keeps that read's cause
+    // beside what the path showed afterwards.
+    let unproven = |rejected: Option<Rejected>, observed: String| match rejected {
+        Some(Rejected::Unread(check)) => Retirement::Uncertain(ItemReason::new(
+            ReasonCode::SourceUnavailable,
+            format!("{check}; {observed}"),
+        )),
+        _ => uncertain(observed),
+    };
     match (refused, now, rejected) {
         (None, Observed::Empty, _) => Retirement::Moved,
         (Some(refusal), Observed::Present, Some(Rejected::Different(check))) => {
@@ -423,13 +441,13 @@ fn settle(
                 )),
             }
         }
-        (refused, Observed::Empty, _) => {
-            uncertain(format!("{}; nothing is at {shown}", asked(&refused)))
+        (refused, Observed::Empty, rejected) => {
+            unproven(rejected, format!("{}; nothing is at {shown}", asked(&refused)))
         }
-        (refused, Observed::Unknown(error), _) => uncertain(format!(
-            "{}; {shown} could not be observed afterwards ({error})",
-            asked(&refused)
-        )),
+        (refused, Observed::Unknown(error), rejected) => unproven(
+            rejected,
+            format!("{}; {shown} could not be observed afterwards ({error})", asked(&refused)),
+        ),
     }
 }
 
@@ -1669,11 +1687,40 @@ mod tests {
         };
         assert_eq!(reason.code, ReasonCode::PutBackFailed, "{}", reason.detail);
         assert_eq!(reason.now_at, None, "{}", reason.detail);
+        assert!(reason.detail.contains("is not the reviewed entry"), "{}", reason.detail);
         let staged = last_known(&reason.detail);
         assert_in_staging_folder(&staged, &root);
         assert_eq!(std::fs::read(&staged).unwrap(), b"other", "{}", reason.detail);
         assert_eq!(std::fs::read(&entry).unwrap(), b"third");
         assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
+    }
+
+    /// A held read that failed, then a put-back that failed: the stop code
+    /// stays `PutBackFailed` and the failed read keeps its detail.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retire_keeps_a_failed_held_read_when_the_put_back_also_fails() {
+        let (temp, entry, stranger, source) = swap_fixture();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = SwappedFirst {
+            inner: SystemTrash::with_data_home(root.join("share")),
+            stranger,
+            occupy: true,
+        };
+
+        crate::inventory::HELD_METADATA_FAULT
+            .with(|fault| fault.set(Some(std::io::ErrorKind::PermissionDenied)));
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+        crate::inventory::HELD_METADATA_FAULT.with(|fault| fault.set(None));
+
+        let Retirement::Uncertain(reason) = outcome else {
+            panic!("a failed put-back must be uncertain");
+        };
+        assert_eq!(reason.code, ReasonCode::PutBackFailed, "{}", reason.detail);
+        assert_eq!(reason.now_at, None, "{}", reason.detail);
+        assert!(reason.detail.contains("metadata (permission denied)"), "{}", reason.detail);
+        assert_in_staging_folder(&last_known(&reason.detail), &root);
+        assert_eq!(std::fs::read(&entry).unwrap(), b"third");
     }
 
     /// The path a failed put-back's detail names as last known.
@@ -2301,6 +2348,37 @@ mod tests {
             let (blocked, reason, calls) = observed(refusal, None, false);
             assert_eq!((blocked, calls), (false, 1), "read, not in place");
             assert_eq!(reason.code, ReasonCode::TrashFailed, "{}", reason.detail);
+        }
+    }
+
+    /// A failed held read keeps its cause when the path afterwards holds
+    /// nothing or cannot be observed, and `settle` reports from what it has:
+    /// it never observes the entry again.
+    #[test]
+    fn settle_keeps_the_held_reads_cause_when_the_path_is_empty_or_unobserved() {
+        let path = Path::new("/library/light_001.fits");
+        let unread = || Some(Rejected::Unread("held metadata denied".into()));
+        let never = || -> bool { panic!("settle must not observe the entry again") };
+        let uncertain = |outcome: Retirement| match outcome {
+            Retirement::Uncertain(reason) => {
+                assert_eq!(reason.code, ReasonCode::SourceUnavailable, "{}", reason.detail);
+                assert_eq!(reason.now_at, None, "{}", reason.detail);
+                assert!(reason.detail.contains("held metadata denied"), "{}", reason.detail);
+                reason.detail
+            }
+            _ => panic!("an unproven outcome must be uncertain"),
+        };
+        let refused = || Some("returned".to_owned());
+
+        let empty = uncertain(settle(path, refused(), Observed::Empty, unread(), never));
+        assert!(empty.contains("nothing is at /library/light_001.fits"), "{empty}");
+        for refusal in [refused(), None] {
+            let unknown = Observed::Unknown("follow-up stat denied".into());
+            let unknown = uncertain(settle(path, refusal, unknown, unread(), never));
+            assert!(
+                unknown.contains("could not be observed afterwards (follow-up stat denied)"),
+                "{unknown}"
+            );
         }
     }
 

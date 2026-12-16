@@ -344,6 +344,10 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(row).toContain(m.library_cleanup_uncertain())
     expect(row).toContain(m.reason_put_back_failed())
     expect(row).toContain(`last known at ${lastKnown}`)
+    // An uncertain `trash_failed` is not a refusal: it reads as not confirmed, with its detail.
+    const unconfirmed = within(result).getByText("View/Ha/Light_001.fits").closest("tr")!.textContent
+    expect(unconfirmed).toContain("Location not proven · Trash outcome not confirmed · what entered the Trash is not known")
+    expect(unconfirmed).not.toContain(m.reason_trash_failed())
     expect(within(dialog).queryByRole("button", { name: m.ds_reveal_location() })).toBeNull()
     expect(sent("library_reveal")).toHaveLength(0)
   })

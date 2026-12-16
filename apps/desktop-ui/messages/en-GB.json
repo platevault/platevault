@@ -8198,5 +8198,6 @@
   "reason_pinned_by_calibration": "Pinned by a session's calibration",
   "reason_in_project_view": "In an open Project's View",
   "reason_put_back_failed": "Not put back",
-  "reason_stopped": "Stopped before it moved"
+  "reason_stopped": "Stopped before it moved",
+  "reason_trash_unconfirmed": "Trash outcome not confirmed"
 }

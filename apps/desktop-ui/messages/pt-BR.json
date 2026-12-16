@@ -8754,5 +8754,6 @@
   "reason_pinned_by_calibration": "Fixado pela calibração de uma sessão",
   "reason_in_project_view": "Na View de um Projeto aberto",
   "reason_put_back_failed": "Não devolvido",
-  "reason_stopped": "Parado antes de mover"
+  "reason_stopped": "Parado antes de mover",
+  "reason_trash_unconfirmed": "Resultado da Lixeira não confirmado"
 }

@@ -305,6 +305,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   if (!report || report.results.length === 0) return null
   const reveal: Action | null = noTrash && folder ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(keptFolder(folder, noTrash.path)) } : null
   // An entry whose place was not proven names where it was last known, in its reason's detail; nothing is revealed for it.
+  // An uncertain `trash_failed` is not a refusal: the move may have completed, so it reads as not confirmed.
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
     outcome:
@@ -313,7 +314,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
         : r.outcome.outcome === "trashed"
           ? m.wrapup_cleanup_outcome_trashed()
           : r.outcome.outcome === "uncertain"
-            ? `${m.library_cleanup_uncertain()} · ${reasonText(m, r.outcome.reason.code)} · ${r.outcome.reason.detail}`
+            ? `${m.library_cleanup_uncertain()} · ${r.outcome.reason.code === "trash_failed" ? m.reason_trash_unconfirmed() : reasonText(m, r.outcome.reason.code)} · ${r.outcome.reason.detail}`
             : reasonText(m, r.outcome.reason.code),
   }))
   const columns: Column<(typeof rows)[number]>[] = [

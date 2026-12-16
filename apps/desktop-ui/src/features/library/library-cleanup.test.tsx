@@ -221,6 +221,30 @@ describe("Clean up library (STO-FR-18)", () => {
     expect(screen.queryByRole("button", { name: "Reveal location" })).not.toBeInTheDocument()
   })
 
+  it("words an uncertain Trash move as not confirmed, never refused, and shows its detail", async () => {
+    const detail = "the move to the OS Trash completed; /home/u/.local/share/Trash/files/C-1.fit could not be read (Permission denied)"
+    mockIPC((command) => {
+      if (command === "library_cleanup_review") return REVIEW
+      if (command === "library_cleanup")
+        return {
+          moved: [],
+          refused: [],
+          partial: [],
+          uncertain: [{ id: "asset-c1", path: path("/Spare/C-1.fit"), reason: { code: "trash_failed", detail, nowAt: null } }],
+          unrecorded: [],
+        } satisfies LibraryCleanupReport
+      return null
+    })
+    const user = renderDialog()
+    const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
+    await user.click(within((await within(dialog).findByText("/Spare/C-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
+    const table = await screen.findByRole("table", { name: "Moved 0 files to the Trash · 0 stayed · 1 not proven" })
+    const row = within(table).getByText("/Spare/C-1.fit").closest("tr") as HTMLElement
+    expect(within(row).getByText(`Location not proven · Trash outcome not confirmed · ${detail}`)).toBeInTheDocument()
+    expect(row.textContent).not.toContain("refused")
+  })
+
   it("tells apart two moved files whose names display alike, and marks only the unrecorded one", async () => {
     const lossy = (byte: number): NativePathWire => ({ encoding: "unix-bytes", payload: [47, byte], display: "/\uFFFD" })
     mockIPC((command) => {

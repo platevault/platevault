@@ -183,11 +183,12 @@ export function useCleanupReport(report: LibraryCleanupReport | null, onDismiss:
   // A move whose record the catalog refused is still a move: one row, worded unrecorded.
   // Matched by native bytes: display text is lossy, so two files can display alike.
   const unrecorded = new Set(report.unrecorded.map((r) => pathKey(r.path)))
-  // An entry that could not be put back keeps its reason's detail: it names the path the entry was last known at.
+  // An unproven entry keeps its reason's detail (where it was last known, what was observed). An uncertain
+  // `trash_failed` is not a refusal: the move may have completed, so it reads as not confirmed.
   const uncertain = (r: TrashRefusal) => ({
     key: pathKey(r.path),
     path: r.path.display,
-    outcome: `${m.library_cleanup_uncertain()} · ${reasonText(m, r.reason.code)}${r.reason.code === "put_back_failed" ? ` · ${r.reason.detail}` : ""}`,
+    outcome: `${m.library_cleanup_uncertain()} · ${r.reason.code === "trash_failed" ? m.reason_trash_unconfirmed() : reasonText(m, r.reason.code)} · ${r.reason.detail}`,
   })
   const rows = [
     ...report.moved.map((p) => ({ key: pathKey(p), path: p.display, outcome: unrecorded.has(pathKey(p)) ? m.library_cleanup_unrecorded() : m.wrapup_cleanup_outcome_trashed() })),
