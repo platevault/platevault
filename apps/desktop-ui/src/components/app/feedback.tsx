@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils"
 import type { Action } from "./contracts"
 import { failureMessage, failureRoute, isPromise, type RunOutcome, type Settled, settled, settlePending } from "./run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "./status"
+import { recordNotification } from "./notification-history"
 
 let liveRegion: HTMLElement | null = null
 let pendingAnnouncement = 0
@@ -156,7 +157,8 @@ export function NoticeSlot({ notice }: { notice?: PageNotice | null }) {
  * archive, rescan, import), bottom trailing, announced politely. `action` is
  * the one follow-up (Undo, Show); the history lives in Activity.
  */
-export function toast({ message, action }: { message: string; action?: Action }): void {
+export function toast({ message, action, href }: { message: string; action?: Action; href?: string }): void {
+  recordNotification(message, new Date(), href)
   showToast({ title: message, action: action ? { label: action.label, onClick: () => void action.run() } : undefined })
 }
 

@@ -416,6 +416,17 @@ pub(crate) fn link_count(path: &Path) -> std::io::Result<u64> {
     windows_handle::information(path).map(|info| info.number_of_links())
 }
 
+/// The file at `path` on Windows, whatever its names: its volume serial,
+/// file index and link count, from one handle on the entry itself.
+///
+/// # Errors
+/// As [`link_count`].
+#[cfg(windows)]
+pub(crate) fn file_node(path: &Path) -> std::io::Result<(u64, u64, u64)> {
+    windows_handle::information(path)
+        .map(|info| (info.volume_serial_number(), info.file_index(), info.number_of_links()))
+}
+
 pub(super) fn file_id_error(path: &Path, error: &std::io::Error) -> LibraryError {
     match error.kind() {
         std::io::ErrorKind::InvalidInput => {
