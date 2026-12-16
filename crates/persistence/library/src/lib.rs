@@ -464,6 +464,10 @@ pub enum SessionFilter {
     /// none). A Target associated by agreeing evidence counts as confirmed
     /// (D-W124).
     NeedsTarget,
+    /// The review queue: sessions with a confirmed Target and rig whose
+    /// review is not finished, as their readiness reads (LIB-FR-17,
+    /// LIB-FR-20).
+    NeedsReview,
     /// Sessions with a confirmed Target, or one associated by agreeing
     /// evidence, that are neither a Project's candidate nor a member of any
     /// Project's run.
@@ -1505,6 +1509,7 @@ impl Members {
             None
             | Some(
                 SessionFilter::NeedsTarget
+                | SessionFilter::NeedsReview
                 | SessionFilter::NotInAnyProject
                 | SessionFilter::NeedsCalibration,
             ) => Self::Live,

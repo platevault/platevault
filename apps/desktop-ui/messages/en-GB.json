@@ -896,6 +896,12 @@
   "session_open_calibration": "Open Calibration",
   "session_step_failed": "{step} failed",
   "session_in_os_trash": "In the OS Trash",
+  "session_basis_label": "Folder access",
+  "session_basis_verified": "The folder is readable now",
+  "session_basis_observed": "Last observed {date}, not verified",
+  "session_basis_observed_unknown": "Last observed, time not recorded, not verified",
+  "session_observed_notice_title": "Showing last-observed values",
+  "session_observed_notice_detail": "The folder is not readable now, so metadata and quality decisions are kept as last observed. They are not verified.",
   "session_edit": "Edit",
   "session_edit_name": "Name",
   "session_notes": "Notes",
@@ -1195,6 +1201,7 @@
   "projects_none": "None",
   "wrapup_after": "After {step}",
   "wrapup_originals": "Originals",
+  "wrapup_keep_originals": "Keep originals",
   "wrapup_files_to_trash": "Files to Trash: {count}",
   "wrapup_files_to_archive": "Files to archive: {count}",
   "wrapup_entries_to_clean": "Entries to clean up: {count}",
@@ -7355,7 +7362,7 @@
   "review_announce_fullscreen_on": "Fullscreen on",
   "review_announce_fullscreen_off": "Fullscreen off",
   "review_announce_compare_off": "Compare off",
-  "review_marked_before_refusal": "Marked {marked} of {total} frames before the refusal.",
+  "review_mark_refused": "Could not mark {name}. {saved} of {total} frames are marked.",
   "import_no_results_location": "No Results location",
   "import_layout_asiair": "ASIAIR",
   "import_layout_nina": "N.I.N.A.",
@@ -7885,6 +7892,32 @@
   "project_leave_out_frames": "Leave out frames",
   "project_unusable_excluded": "{count} Unusable excluded",
   "project_use_unusable": "Use Unusable frames",
+  "project_held_last_observed": "Last observed: {count}",
+  "project_held_target_changed": "Target changed: {target}",
+  "project_held_regrouped": "Regrouped",
+  "project_held_status_unavailable": "Status unavailable",
+  "project_frames_open": "Frames",
+  "project_frames_selected": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} frame selected",
+        "countPlural=*": "{count} frames selected"
+      }
+    }
+  ],
+  "project_frames_title": "Frames of {name}",
+  "project_frames_col_frame": "Frame",
+  "project_frames_partial": "Saved: {saved}. Not saved: {remaining}.",
+  "project_frame_state_included": "Included",
+  "project_frame_state_unusable": "Unusable",
+  "project_frame_state_other": "Excluded",
   "view_open_unavailable": "PlateVault can't open the View in an application yet",
   "wrapup_closing_state": "Closing: the archive finishes, or resumes when PlateVault next starts",
   "wrapup_close_title": "Close",
@@ -8029,6 +8062,9 @@
   "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_destination_refused": "{name} can't take the archive: {reason}",
   "wrapup_destination_not_online": "it isn't connected",
+  "wrapup_empty_no_sessions": "The Project has no sessions",
+  "wrapup_empty_no_files": "No session has files at a registered location",
+  "wrapup_empty_none_movable": "{kept} used by other Projects · {held} held",
   "wrapup_volume": "Volume",
   "wrapup_volume_identity": "Volume identity",
   "wrapup_identity_matches": "Matches",
