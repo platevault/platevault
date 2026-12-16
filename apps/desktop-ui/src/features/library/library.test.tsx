@@ -493,9 +493,9 @@ describe("Import", () => {
     await user.click(await screen.findByRole("button", { name: m.import_move() }))
     await user.click(screen.getByRole("button", { name: new RegExp(`^${m.import_import_frames({ count: 2, frames: "2" })}`) }))
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: m.import_move() }))
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     // Retry sits beside the failed re-read (the dialog's refused start offers its own too).
-    expect(screen.getByText(m.action_failure_persistence_failure()).closest("[role=alert], div")?.parentElement).toContainElement(screen.getAllByRole("button", { name: m.verb_retry() })[0]!)
+    expect(screen.getByText("PlateVault couldn't read this from the library.").closest("[role=alert], div")?.parentElement).toContainElement(screen.getAllByRole("button", { name: m.verb_retry() })[0]!)
     expect(screen.getByRole("button", { name: m.import_move() })).toHaveAttribute("aria-pressed", "true")
     // The refused start stays the dialog's action, as Retry at the revision read again.
     expect(document.querySelector("[data-dialog-action]")).toHaveTextContent(m.verb_retry())
@@ -731,11 +731,11 @@ describe("Session intake", () => {
       return null
     })
     const { user } = renderAt(`/sessions/${SESSION_ID}?step=rig`)
-    expect(await screen.findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
+    expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
     expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
     await user.click(screen.getByRole("button", { name: m.verb_retry() }))
     await pickRig(user, "Esprit 100")
-    expect(screen.queryByText(m.action_failure_persistence_failure())).toBeNull()
+    expect(screen.queryByText("PlateVault couldn't read this from the library.")).toBeNull()
   })
 
   it("hosts the injected review body on Review and returns to Sessions once it reports Finish with nothing else queued", async () => {
@@ -1585,5 +1585,111 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     renderAt("/sessions?filter=needs-review")
     expect(await screen.findByRole("alert")).toBeInTheDocument()
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
+  })
+})
+
+describe("Sessions location scope and per-queue row action (J19 S6, S8, S9a)", () => {
+  const listed = (id: string, night: string, provisional: boolean) => ({
+    session: { id, key: `night=${night}|filter=Ha|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: null },
+    locationIds: ["loc-1"],
+    assetCount: 10,
+    captureCount: 10,
+    availability: "available",
+    lastObservedAt: null,
+    provisional,
+    successors: [],
+  })
+  const host = (list: unknown[], operations: unknown[] = []) =>
+    mockIPC((command) => {
+      if (command === "library_list_operations") return operations
+      if (command === "library_list_sessions") return list
+      if (command === "library_list_locations") return [{ location: { id: "loc-1", name: "Captures", path: encode("/Astro/Captures"), role: "captures", identity: FINGERPRINT.identity, decisionRevision: 1, availability: "available", freeBytes: null, usedBytes: null, lowSpace: null, lastObservedAt: null, lifecycle: "active", volumeKind: "local" }, failure: null }]
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      if (command === "project_list") return []
+      return null
+    })
+
+  it("names the locations the totals cover and reads Provisional", async () => {
+    host([listed("s-1", "2026-09-30", true), listed("s-2", "2026-09-24", false)])
+    renderAt("/sessions")
+    expect(await screen.findByText("2 light sessions · In Captures · 1 Provisional")).toBeInTheDocument()
+    expect(await within(await screen.findByRole("table")).findAllByText("Captures")).toHaveLength(2)
+  })
+
+  it("reads Provisional while a Captures location scans, before any of its rows return", async () => {
+    host([], [{ id: "op-1", state: "running", incompleteScopes: [] }])
+    renderAt("/sessions")
+    expect(await screen.findByText("0 light sessions · Provisional")).toBeInTheDocument()
+  })
+
+  it("reads No Project on a Not in any Project row and offers Create Project… with no open Project", async () => {
+    host([listed("s-1", "2026-09-12", false)])
+    const { user } = renderAt("/sessions?filter=not-in-project")
+    expect(await screen.findByRole("cell", { name: "No Project" })).toBeInTheDocument()
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    await user.click(await screen.findByRole("menuitem", { name: "Add to Project…" }))
+    expect(await screen.findByText("No open Project")).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Create Project…" })).toBeInTheDocument()
+  })
+
+  it("offers Choose Target on a Needs a Target row, not Add to Project", async () => {
+    host([listed("s-1", "2026-09-24", false)])
+    const { user } = renderAt("/sessions?filter=needs-target")
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    expect(await screen.findByRole("menuitem", { name: "Choose Target" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Add to Project…" })).toBeNull()
+  })
+
+  it("offers Add to Project on a Not in any Project row, not Choose Target", async () => {
+    host([listed("s-1", "2026-09-12", false)])
+    const { user } = renderAt("/sessions?filter=not-in-project")
+    await user.click(await screen.findByRole("button", { name: /^Actions for/ }))
+    expect(await screen.findByRole("menuitem", { name: "Add to Project…" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Choose Target" })).toBeNull()
+  })
+})
+
+describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
+  const trashedFrame = (id: string, operation: string) => ({
+    asset: { id, relativePath: { encoding: "unix-bytes", payload: [], display: `Lights/${id}.fits` }, observed: { filter: "Ha", exposureSeconds: 300 }, lastObservedAt: "2026-09-12T22:00:00Z" },
+    sessionId: null,
+    episode: { assetId: id, storageOperationId: operation, sha256: "ab", trashedAt: "2026-10-01T10:00:00Z", putBackAt: null },
+  })
+
+  it("lists the trashed frames with their last-observed metadata and the operation that trashed them", async () => {
+    mockIPC((command) => {
+      if (command === "library_trashed_assets") return [trashedFrame("f1", "op-clean-1"), trashedFrame("f2", "op-clean-2")]
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return []
+    })
+    renderAt("/sessions?filter=trashed")
+    const table = await screen.findByRole("table")
+    expect(await within(table).findByText("Lights/f1.fits")).toBeInTheDocument()
+    expect(within(table).getByText("Lights/f2.fits")).toBeInTheDocument()
+    expect(within(table).getByText("op-clean-1")).toBeInTheDocument()
+    expect(within(table).getByRole("columnheader", { name: new RegExp(m.sessions_trashed_observed()) })).toBeInTheDocument()
+    expect(within(table).getAllByText("Ha")).toHaveLength(2)
+  })
+
+  it("pages past the first 500 frames, so frame 501 is counted and searchable", async () => {
+    const all = Array.from({ length: 501 }, (_, i) => trashedFrame(`f${i + 1}`, `op-${i + 1}`))
+    mockIPC((command, payload) => {
+      if (command === "library_trashed_assets") {
+        const { offset, limit } = payload as { offset: number; limit: number }
+        return all.slice(offset, offset + limit)
+      }
+      if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
+      return []
+    })
+    const { user } = renderAt("/sessions?filter=trashed")
+    expect(await screen.findByText(m.sessions_trashed_count({ count: 501 }))).toBeInTheDocument()
+    await user.type(await screen.findByLabelText(m.sessions_trashed_search()), "f501.fits")
+    expect(await screen.findByText("Lights/f501.fits")).toBeInTheDocument()
+  })
+
+  it("names only the searched field in the search hint", async () => {
+    mockIPC((command) => (command === "library_session_filter_counts" ? { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 } : []))
+    renderAt("/sessions?filter=trashed")
+    expect(await screen.findByPlaceholderText(m.sessions_trashed_search_placeholder())).toBeInTheDocument()
   })
 })

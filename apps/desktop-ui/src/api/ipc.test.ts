@@ -18,6 +18,7 @@ const conflict: ErrorResponse = {
   correction: null,
   field: null,
   drift: null,
+  refused: [],
 }
 
 afterEach(() => {

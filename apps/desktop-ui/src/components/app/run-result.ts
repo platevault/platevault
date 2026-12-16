@@ -93,3 +93,12 @@ export function failureMessage(m: Messages, failure: RunFailure): string {
   const resolve = Object.hasOwn(LIBRARY_FAILURE, code) ? LIBRARY_FAILURE[code as LibraryErrorCode] : undefined
   return resolve ? resolve(m) : m.action_failure_unknown()
 }
+
+/**
+ * The failure of a read: like `failureMessage`, except that `persistence_failure` says the library could
+ * not be read. A read saves nothing, so "couldn't save" would send the reader to retry an action that never ran.
+ */
+export function readFailureMessage(m: Messages, failure: RunFailure): string {
+  if (failure.source === "library" && failure.error.code === "persistence_failure") return m.action_failure_read_persistence_failure()
+  return failureMessage(m, failure)
+}

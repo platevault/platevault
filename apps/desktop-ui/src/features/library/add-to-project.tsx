@@ -18,6 +18,8 @@ import { type ExpectedSession, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
+import { ActionButton } from "@/components/app/actions"
+import { useFollowLink } from "@/components/app/links"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { toast } from "@/components/app/feedback"
@@ -47,6 +49,7 @@ export function AddToProjectDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const m = useMessages()
+  const follow = useFollowLink()
   const client = useQueryClient()
   const projects = useQuery({ ...openProjectsQuery(), enabled: open })
   const openProjects = (projects.data ?? []).filter((p) => p.lifecycle === "open")
@@ -64,8 +67,10 @@ export function AddToProjectDialog({
   }, [changed, client])
   const project = openProjects.find((p) => p.id === projectId)
   const label = m.session_add_session()
+  // No open Project to add to: say so and offer to create the first one.
+  const noOpenProject = projects.isSuccess && openProjects.length === 0
   const ready = addition !== undefined && named !== null && !changed
-  const reason = preview.error ? readError(m, preview.error) : read.error ? readError(m, read.error) : changed ? m.session_target_changed() : m.home_reading()
+  const reason = noOpenProject ? m.target_no_open_project() : preview.error ? readError(m, preview.error) : read.error ? readError(m, read.error) : changed ? m.session_target_changed() : m.home_reading()
   const unavailable = !ready ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
     <FormDialog
@@ -85,7 +90,14 @@ export function AddToProjectDialog({
         },
       }}
     >
-      <SelectField label={m.nav_projects()} value={projectId} options={openProjects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set({ projectId: next })} />
+      {noOpenProject ? (
+        <>
+          <p>{m.target_no_open_project()}</p>
+          <ActionButton action={{ id: "create-project", label: m.newproject_create(), opensDialog: true, run: () => { onOpenChange(false); follow({ to: "/projects", search: { new: "open" } }) } }} />
+        </>
+      ) : (
+        <SelectField label={m.nav_projects()} value={projectId} options={openProjects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set({ projectId: next })} />
+      )}
       <KeyValueList
         items={[
           { label: m.sessions_column_target(), value: named ? named.designation : "–" },
