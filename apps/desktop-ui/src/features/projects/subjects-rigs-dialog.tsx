@@ -18,7 +18,7 @@ import type { Action } from "@/components/app/contracts"
 import { ChoiceListField } from "@/components/app/fields"
 import { ActionError, toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
@@ -67,7 +67,7 @@ export function SubjectsRigsDialog({ project, onClose }: { project: Project; onC
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_subjects_rigs_title()} size="md" confirm={save}>
       <SubjectsField subjects={subjects} onChange={setSubjects} />
       {rigs.error ? (
-        <ActionError message={rigsFailure ? failureMessage(m, rigsFailure) : m.action_failure_unreachable()} onRetry={() => void rigs.refetch()} />
+        <ActionError message={rigsFailure ? readFailureMessage(m, rigsFailure) : m.action_failure_unreachable()} onRetry={() => void rigs.refetch()} />
       ) : (
         <ChoiceListField
           label={m.project_rigs()}
