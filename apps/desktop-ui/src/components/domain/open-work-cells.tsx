@@ -2,7 +2,9 @@
  * The cells of Home's Open work table: stage pips, goal bar, project name and
  * waits. What they show is derived in `open-work.ts`; these only draw it.
  */
+import { useQuery } from "@tanstack/react-query"
 import { type CSSProperties, useId } from "react"
+import { libraryQuery } from "@/api/query"
 import type { HomeProject, ProjectWait } from "@/api/ipc"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatCount, formatHours, formatList } from "@/lib/format"
@@ -12,6 +14,33 @@ import { cn } from "@/lib/utils"
 import { barSplit, type GoalAmount, PIP_STATE_CLASS, pipStates, STAGE_COLOR, STAGES, type Stage, stageOf, summariseGoals } from "./open-work"
 
 const EMPTY = "–"
+
+/**
+ * The stored name of each of a Project's panel groups, read from its
+ * `project_inputs`: Home's goals carry group ids, not names. Read only when a
+ * goal has a group, and until it lands the goals show the channel alone.
+ */
+function usePanelNames(project: HomeProject): Map<string, { name: string; panel: boolean }> {
+  const grouped = project.goals.some((g) => g.goal.groupId)
+  const inputs = useQuery({ ...libraryQuery("projectInputs", project.project.id), enabled: grouped })
+  return new Map((inputs.data?.desired.groups ?? []).map((g) => [g.id, { name: g.name, panel: g.panel }]))
+}
+
+/**
+ * Each goal's label: its channel, led by the group's stored name when the goals
+ * belong to more than one group or to a panel, so a mosaic's panels do not read
+ * as repeats and never carry a number the Project does not.
+ */
+function goalLabels(m: Messages, project: HomeProject, groups: Map<string, { name: string; panel: boolean }>): Map<string, string> {
+  const ids = new Set(project.goals.flatMap((g) => (g.goal.groupId ? [g.goal.groupId] : [])))
+  return new Map(
+    project.goals.map((g) => {
+      const channel = g.goal.channel ?? m.palette_session_no_filter()
+      const group = g.goal.groupId ? groups.get(g.goal.groupId) : undefined
+      return [g.goal.id, group && (ids.size > 1 || group.panel) ? `${group.name} · ${channel}` : channel]
+    }),
+  )
+}
 
 export function stageName(m: Messages, stage: Stage): string {
   const names: Record<Stage, () => string> = { goals: m.home_stage_goals, review: m.home_stage_review, calibrate: m.home_stage_calibrate, apply: m.home_stage_apply, process: m.home_stage_process }
@@ -24,6 +53,7 @@ export function StageCell({ project }: { project: HomeProject }) {
   const stage = stageOf(project.goals.length, project.next)
   const name = stageName(m, stage)
   const { goals } = summariseGoals(project.goals)
+  const labels = goalLabels(m, project, usePanelNames(project))
   const descId = useId()
   const body = (
     <div className="flex flex-col gap-1" data-stage={stage}>
@@ -44,12 +74,12 @@ export function StageCell({ project }: { project: HomeProject }) {
       <Tooltip>
         <TooltipTrigger render={<div tabIndex={0} className={FOCUS_RING} aria-describedby={descId} />}>{body}</TooltipTrigger>
         <TooltipContent side="bottom">
-          <GoalsTip goals={goals} />
+          <GoalsTip goals={goals} labels={labels} />
         </TooltipContent>
       </Tooltip>
       {/* A sibling, not a child: inside the trigger the goals would join the accessible name. */}
       <span id={descId} className="sr-only">
-        {goals.map((g) => `${g.channel ?? m.palette_session_no_filter()}: ${m.home_goal_tip_target()} ${amountText(m, g.unit, g.target)}, ${m.home_goal_tip_done()} ${amountText(m, g.unit, g.inProject)}`).join("; ")}
+        {goals.map((g) => `${labels.get(g.id)}: ${m.home_goal_tip_target()} ${amountText(m, g.unit, g.target)}, ${m.home_goal_tip_done()} ${amountText(m, g.unit, g.inProject)}`).join("; ")}
       </span>
     </>
   )
@@ -58,7 +88,7 @@ export function StageCell({ project }: { project: HomeProject }) {
 const FOCUS_RING = "w-fit rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
 
 /** Each goal's channel, target and amount so far, as a label/value table. */
-function GoalsTip({ goals }: { goals: GoalAmount[] }) {
+function GoalsTip({ goals, labels }: { goals: GoalAmount[]; labels: Map<string, string> }) {
   const m = useMessages()
   return (
     <table className="tabular-nums">
@@ -72,7 +102,7 @@ function GoalsTip({ goals }: { goals: GoalAmount[] }) {
       <tbody>
         {goals.map((g) => (
           <tr key={g.id}>
-            <td className="pr-3">{g.channel ?? m.palette_session_no_filter()}</td>
+            <td className="pr-3">{labels.get(g.id)}</td>
             <td className="pr-3">{amountText(m, g.unit, g.target)}</td>
             <td>{amountText(m, g.unit, g.inProject)}</td>
           </tr>
@@ -97,12 +127,14 @@ function goalText(m: Messages, g: GoalAmount): string {
 
 export function GoalsCell({ project }: { project: HomeProject }) {
   const m = useMessages()
+  const panels = usePanelNames(project)
   const { goals, least, met } = summariseGoals(project.goals)
   if (!least) return <span className="text-muted-foreground">{m.home_goals_none()}</span>
   const split = barSplit(least)
+  const labels = goalLabels(m, project, panels)
   const several = goals.length > 1
   const label = [goalText(m, least), ...(several ? [m.home_goal_met_of({ met: formatCount(met), total: formatCount(goals.length) })] : [])].join(" · ")
-  const every = goals.map((g) => m.home_goal_line({ channel: g.channel ?? m.palette_session_no_filter(), text: goalText(m, g) }))
+  const every = goals.map((g) => m.home_goal_line({ channel: labels.get(g.id) ?? "", text: goalText(m, g) }))
   const name = every.join("; ") + (several ? `; ${m.home_goal_met_of({ met: formatCount(met), total: formatCount(goals.length) })}` : "")
   const body = (
     <div className="flex min-w-0 flex-col gap-1" data-goal-bar="">
@@ -119,7 +151,7 @@ export function GoalsCell({ project }: { project: HomeProject }) {
     <Tooltip>
       <TooltipTrigger render={<div role="group" tabIndex={0} aria-label={name} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />}>{body}</TooltipTrigger>
       <TooltipContent side="bottom">
-        <GoalsTip goals={goals} />
+        <GoalsTip goals={goals} labels={labels} />
       </TooltipContent>
     </Tooltip>
   )
