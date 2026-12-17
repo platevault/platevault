@@ -49,7 +49,8 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
   const navigate = useNavigate()
   const locked = isLocked(header.lifecycle)
   const inputs = useQuery(inputsQuery(header.id))
-  const previousCount = useQuery(previousItemsQuery(header.id)).data?.length
+  const previousRead = useQuery(previousItemsQuery(header.id))
+  const previousCount = previousRead.error ? undefined : previousRead.data?.length
   const run = useApplyRun(header.id)
   const [editing, setEditing] = useState(false)
   const [openRefused, setOpenRefused] = useState<OpenRefusal | null>(null)

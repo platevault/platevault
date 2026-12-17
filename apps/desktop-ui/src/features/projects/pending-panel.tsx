@@ -66,7 +66,7 @@ export function usePendingSection(header: ProjectHeader): DetailSection {
   return {
     id: "pending",
     title: m.project_pending_changes(),
-    count: inputs.data?.pending.length,
+    count: inputs.error ? undefined : inputs.data?.pending.length,
     flush: true,
     content: <PendingPanel header={header} />,
   }
@@ -84,7 +84,8 @@ function PendingPanel({ header }: { header: ProjectHeader }) {
   const groupName = pendingGroupName(m, desired?.groups ?? [], pending)
   const failure = inputs.error ? failureOf(inputs.error) : null
   const error = inputs.error ? <ActionError className="p-3" message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void inputs.refetch()} /> : null
-  if (!inputs.data || !desired) return error ?? <TableSkeleton rows={2} columns={2} label={m.common_loading()} />
+  // A failed read, first or later, shows only the failure with Retry: the last list and its count are not shown as current.
+  if (error || !inputs.data || !desired) return error ?? <TableSkeleton rows={2} columns={2} label={m.common_loading()} />
   const frames = includedFrames(desired.captures)
   const rows: PendingRow[] = pending.map((change, i) => ({
     id: String(i),
@@ -99,17 +100,14 @@ function PendingPanel({ header }: { header: ProjectHeader }) {
     { id: "source", header: m.project_change_source(), cell: (r) => r.source, sortValue: (r) => r.source },
   ]
   return (
-    <>
-      {error}
-      <BoxTable
-        label={m.project_pending_changes_of({ name: header.name })}
-        rows={rows}
-        columns={columns}
-        getRowId={(r) => r.id}
-        rowLabel={(r) => r.change}
-        rowActions={(r) => [...(r.sessionId ? [{ id: "open-session", label: m.project_open_session(), run: () => open(r) }] : []), ...r.undo]}
-        empty={m.project_no_pending_changes()}
-      />
-    </>
+    <BoxTable
+      label={m.project_pending_changes_of({ name: header.name })}
+      rows={rows}
+      columns={columns}
+      getRowId={(r) => r.id}
+      rowLabel={(r) => r.change}
+      rowActions={(r) => [...(r.sessionId ? [{ id: "open-session", label: m.project_open_session(), run: () => open(r) }] : []), ...r.undo]}
+      empty={m.project_no_pending_changes()}
+    />
   )
 }

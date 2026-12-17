@@ -4,7 +4,7 @@
  * Library or calibration links to where it is fixed), each way a build
  * stops, and each pending change with its source.
  */
-import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, PendingChange_Serialize, ProjectCapture_Serialize, ProjectGroup, ProjectOperationKind, ViewPlanEntry } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, NativePathWire, PendingChange_Serialize, ProjectCapture_Serialize, ProjectGroup, ProjectOperationKind, ViewPlanEntry } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -193,21 +193,34 @@ export function plannedFrames(captures: readonly ProjectCapture_Serialize[], ent
   }
 }
 
+/** The first few names, then how many more. */
+function named(names: readonly string[]): string {
+  return names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ")
+}
+
 /**
  * What differs between the plan a sheet reviewed and the latest read (VSEL-FR-21), one line each, so a stale sheet names
  * what changed. A plan that moved with no counted part differing says only that it changed.
  */
 export function staleReasons(m: Messages, reviewed: ApplyPreview_Serialize, latest: ApplyPreview_Serialize): string[] {
-  const pendingLeftovers = (p: ApplyPreview_Serialize) => p.leftovers.filter((l) => l.review === "pending").length
-  const counts: [string, number, number][] = [
-    [m.view_entries(), reviewed.entries.length, latest.entries.length],
-    [m.view_stale_blockers(), reviewed.blockers.length, latest.blockers.length],
-    [m.project_previous_title(), pendingLeftovers(reviewed), pendingLeftovers(latest)],
-    [m.project_apply_unplaced(), reviewed.foreign.length, latest.foreign.length],
-    [m.view_changed_copies(), reviewed.changedCopies.length, latest.changedCopies.length],
-    [m.apply_sheet_kept_missing(), (reviewed.keptMissing ?? []).length, (latest.keptMissing ?? []).length],
+  const pendingLeftovers = (p: ApplyPreview_Serialize) => p.leftovers.filter((l) => l.review === "pending").map((l) => pathText(l.path))
+  const paths = (list: readonly { path: NativePathWire }[] | readonly NativePathWire[]) => list.map((x) => pathText("path" in x ? x.path : x))
+  const parts: [string, readonly string[] | null, readonly string[] | null, number, number][] = [
+    [m.view_entries(), paths(reviewed.entries), paths(latest.entries), reviewed.entries.length, latest.entries.length],
+    [m.view_stale_blockers(), null, null, reviewed.blockers.length, latest.blockers.length],
+    [m.project_previous_title(), pendingLeftovers(reviewed), pendingLeftovers(latest), pendingLeftovers(reviewed).length, pendingLeftovers(latest).length],
+    [m.project_apply_unplaced(), paths(reviewed.foreign), paths(latest.foreign), reviewed.foreign.length, latest.foreign.length],
+    [m.view_changed_copies(), paths(reviewed.changedCopies), paths(latest.changedCopies), reviewed.changedCopies.length, latest.changedCopies.length],
+    [m.apply_sheet_kept_missing(), paths(reviewed.keptMissing ?? []), paths(latest.keptMissing ?? []), (reviewed.keptMissing ?? []).length, (latest.keptMissing ?? []).length],
   ]
-  const lines = counts.filter(([, from, to]) => from !== to).map(([label, from, to]) => m.view_stale_count({ label, from: formatCount(from), to: formatCount(to) }))
+  // An equal count with other members is a replacement: the line names what left and what came in.
+  const lines = parts.flatMap(([label, before, after, from, to]) => {
+    if (from !== to) return [m.view_stale_count({ label, from: formatCount(from), to: formatCount(to) })]
+    if (!before || !after) return []
+    const left = before.filter((p) => !after.includes(p))
+    const came = after.filter((p) => !before.includes(p))
+    return left.length === 0 && came.length === 0 ? [] : [m.view_stale_count({ label, from: named(left), to: named(came) })]
+  })
   if (reviewed.desiredRevision !== latest.desiredRevision) lines.unshift(m.view_stale_revision({ from: formatCount(reviewed.desiredRevision), to: formatCount(latest.desiredRevision) }))
   if (reviewed.mode !== latest.mode) lines.push(m.view_stale_count({ label: m.project_view_mode(), from: modeText(m, reviewed.mode), to: modeText(m, latest.mode) }))
   return lines.length > 0 ? lines : [m.view_stale_plan()]

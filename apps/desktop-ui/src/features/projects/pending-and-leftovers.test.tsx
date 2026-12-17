@@ -16,7 +16,7 @@ import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
-import { applyPreviewQuery } from "./queries"
+import { applyPreviewQuery, inputsQuery, previousItemsQuery } from "./queries"
 import { kindText } from "./words"
 
 const P = "11111111-1111-1111-1111-111111111111"
@@ -213,6 +213,79 @@ describe("View step: read states (VSEL-FR-12, VSEL-FR-16; J25 S4)", { timeout: T
     expect(await within(section).findByRole("row", { name: /a\.fits/ })).toBeInTheDocument()
   })
 
+  it("shows a failed refetch of an empty pending list as failed with Retry, not as No pending changes, then recovers", async () => {
+    const user = userEvent.setup()
+    let fail = false
+    const added: PendingChange_Serialize = { change: "session_added", sessionId: S1, groupId: G1 }
+    let rows: PendingChange_Serialize[] = []
+    const client = (() => {
+      host({ project_inputs: () => (fail ? failure() : inputs(rows)) })
+      return renderAt("stage=view")
+    })()
+    expect(await screen.findByText(m.project_no_pending_changes())).toBeInTheDocument()
+    fail = true
+    await act(() => client.refetchQueries({ queryKey: inputsQuery(P).queryKey }))
+    const section = await sectionOf(m.project_pending_changes())
+    const retry = await within(section).findByRole("button", { name: m.verb_retry() })
+    expect(within(section).queryByText(m.project_no_pending_changes())).not.toBeInTheDocument()
+    expect(within(section).queryByRole("table")).not.toBeInTheDocument()
+    fail = false
+    rows = [added]
+    await user.click(retry)
+    expect(await within(section).findByText(m.pending_session_added({ session: "–", group: GROUP }))).toBeInTheDocument()
+    expect(within(section).queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
+  })
+
+  it("hides the last pending rows while a refetch has failed", async () => {
+    let fail = false
+    const client = (() => {
+      host({ project_inputs: () => (fail ? failure() : inputs([{ change: "session_added", sessionId: S1, groupId: G1 }])) })
+      return renderAt("stage=view")
+    })()
+    const section = await sectionOf(m.project_pending_changes())
+    expect(await within(section).findByText(m.pending_session_added({ session: "–", group: GROUP }))).toBeInTheDocument()
+    fail = true
+    await act(() => client.refetchQueries({ queryKey: inputsQuery(P).queryKey }))
+    await within(section).findByRole("button", { name: m.verb_retry() })
+    expect(within(section).queryByText(m.pending_session_added({ session: "–", group: GROUP }))).not.toBeInTheDocument()
+    expect(within(section).queryByRole("table")).not.toBeInTheDocument()
+  })
+
+  it("shows a failed refetch of an empty View (previous) list as failed with Retry, not as the empty folder, then recovers", async () => {
+    const user = userEvent.setup()
+    let fail = false
+    let items: PreviousItem_Serialize[] = []
+    const client = (() => {
+      host({ project_previous_items: () => (fail ? failure() : items) })
+      return renderAt("stage=view")
+    })()
+    expect(await screen.findByText(m.view_previous_empty())).toBeInTheDocument()
+    fail = true
+    await act(() => client.refetchQueries({ queryKey: previousItemsQuery(P).queryKey }))
+    const section = await sectionOf(m.project_previous_title())
+    const retry = await within(section).findByRole("button", { name: m.verb_retry() })
+    expect(within(section).queryByText(m.view_previous_empty())).not.toBeInTheDocument()
+    expect(within(section).queryByRole("table")).not.toBeInTheDocument()
+    fail = false
+    items = [leftover("a.fits", "changed_copy", "pending")]
+    await user.click(retry)
+    expect(await within(section).findByRole("row", { name: /a\.fits/ })).toBeInTheDocument()
+  })
+
+  it("hides the last View (previous) rows while a refetch has failed", async () => {
+    let fail = false
+    const client = (() => {
+      host({ project_previous_items: () => (fail ? failure() : [leftover("a.fits", "changed_copy", "pending")]) })
+      return renderAt("stage=view")
+    })()
+    const section = await sectionOf(m.project_previous_title())
+    expect(await within(section).findByRole("row", { name: /a\.fits/ })).toBeInTheDocument()
+    fail = true
+    await act(() => client.refetchQueries({ queryKey: previousItemsQuery(P).queryKey }))
+    await within(section).findByRole("button", { name: m.verb_retry() })
+    expect(within(section).queryByRole("row", { name: /a\.fits/ })).not.toBeInTheDocument()
+  })
+
   it("states zero as a fact once both reads succeed", async () => {
     host()
     renderAt("stage=view")
@@ -295,6 +368,26 @@ describe("Apply sheet: leftovers and kept files (VSEL-FR-14, VSEL-FR-21; J25 S7c
     renderAt("stage=view&apply=open")
     const dialog = await screen.findByRole("dialog")
     expect(await within(dialog).findByText(m.pending_session_added_frames({ session: "–", group: GROUP, frames: m.project_frames_count({ count: 10, n: 10 }) }))).toBeInTheDocument()
+  })
+
+  it("names a kept file that goes missing while the sheet is open, without blocking Apply, and drops it once it is back", async () => {
+    let missing: NativePathWire[] = []
+    const client = (() => {
+      host({ project_apply_preview: () => ({ ...basePreview, keptMissing: missing }) })
+      return renderAt("stage=view&apply=open")
+    })()
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(apply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).queryByRole("table", { name: m.apply_sheet_kept_missing() })).not.toBeInTheDocument()
+    missing = [path("View (previous)/note.txt")]
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    const table = await within(dialog).findByRole("table", { name: m.apply_sheet_kept_missing() })
+    expect(within(table).getByText("View (previous)/note.txt")).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.view_sheet_stale())).not.toBeInTheDocument()
+    expect(apply(dialog)).not.toHaveAttribute("aria-disabled", "true")
+    missing = []
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    await waitFor(() => expect(within(dialog).queryByRole("table", { name: m.apply_sheet_kept_missing() })).not.toBeInTheDocument())
   })
 
   it("names what changed when the plan moves under an open sheet", async () => {

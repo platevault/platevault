@@ -48,6 +48,13 @@ function sameBasis(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolea
   return a.basisDigest === b.basisDigest && a.desiredRevision === b.desiredRevision
 }
 
+/** Whether two reads of one basis name the same kept files as missing. */
+function sameMissing(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): boolean {
+  const before = (a.keptMissing ?? []).map(pathText)
+  const after = (b.keptMissing ?? []).map(pathText)
+  return before.length === after.length && before.every((p, i) => p === after[i])
+}
+
 /**
  * The change list read for the reviewed plan (J21 S9, J25 S5). The list comes
  * from `project_inputs`, a separate read: it counts only once it is of the
@@ -116,6 +123,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   // The reviewed basis is the first read that finished after the sheet opened; a cached one never stands in for it.
   // A failed read keeps the last good data, so only a successful read counts.
   if (!reviewed && preview.status === "success" && !preview.isFetching) setReviewed(preview.data)
+  // A kept file that went missing leaves the basis digest as it was: the same basis read again shows its missing paths at once (they need no second confirmation).
+  if (reviewed && preview.status === "success" && !preview.isFetching && sameBasis(reviewed, preview.data) && !sameMissing(reviewed, preview.data)) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).

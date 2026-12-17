@@ -25,6 +25,23 @@ describe("staleReasons", () => {
   it("says only that the plan changed when no counted part differs", () => {
     expect(staleReasons(m, plan, { ...plan, basisDigest: "b" })).toEqual([m.view_stale_plan()])
   })
+
+  it("names the entries a replacement swapped when the counts stay equal", () => {
+    const entry = (name: string) => ({ path: path(`/p/View/${name}.fits`), source: { source: "light" as const, captureKey: name, assetId: name }, placement: { kind: "copy" as const }, sizeBytes: 1 })
+    const reviewed = { ...plan, entries: [entry("a"), entry("b")] }
+    const latest = { ...plan, basisDigest: "b", entries: [entry("a"), entry("c")] }
+    expect(staleReasons(m, reviewed, latest)).toEqual([m.view_stale_count({ label: m.view_entries(), from: "/p/View/b.fits", to: "/p/View/c.fits" })])
+  })
+
+  it("names a swapped unplaced file and kept-missing file at equal counts", () => {
+    const foreign = (name: string) => ({ path: path(name), evidence: undefined }) as unknown as ApplyPreview_Serialize["foreign"][number]
+    const reviewed = { ...plan, foreign: [foreign("f1")], keptMissing: [path("k1")] }
+    const latest = { ...plan, basisDigest: "b", foreign: [foreign("f2")], keptMissing: [path("k2")] }
+    expect(staleReasons(m, reviewed, latest)).toEqual([
+      m.view_stale_count({ label: m.project_apply_unplaced(), from: "f1", to: "f2" }),
+      m.view_stale_count({ label: m.apply_sheet_kept_missing(), from: "k1", to: "k2" }),
+    ])
+  })
 })
 
 describe("frames of an added session", () => {

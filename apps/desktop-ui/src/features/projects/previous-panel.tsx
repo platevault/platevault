@@ -74,18 +74,13 @@ export function PreviousTable({ projectId, items, actions = true, after }: { pro
 
 /**
  * The View tab's list. An unread list is loading or failed with Retry, never
- * the empty folder; a failed re-read keeps the last list shown beside the failure.
+ * the empty folder; a failed re-read shows the failure with Retry and not the last list, which would read as current.
  */
 export function PreviousPanel({ projectId, locked }: { projectId: string; locked: boolean }) {
   const m = useMessages()
   const previous = useQuery(previousItemsQuery(projectId))
   const failure = previous.error ? failureOf(previous.error) : null
   const error = previous.error ? <ActionError className="p-3" message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void previous.refetch()} /> : null
-  if (!previous.data) return error ?? <TableSkeleton rows={2} columns={2} label={m.common_loading()} />
-  return (
-    <>
-      {error}
-      <PreviousTable projectId={projectId} items={previous.data} actions={!locked} />
-    </>
-  )
+  if (error || !previous.data) return error ?? <TableSkeleton rows={2} columns={2} label={m.common_loading()} />
+  return <PreviousTable projectId={projectId} items={previous.data} actions={!locked} />
 }
