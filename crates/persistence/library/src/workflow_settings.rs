@@ -78,8 +78,40 @@ impl Catalog {
         settings: &WorkflowSettings,
     ) -> Result<Revision> {
         settings.validate()?;
-        let saved =
-            write_txn!(self, |conn| { write_workflow_settings(conn, expected, settings).await?.1 });
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::WORKFLOW,
+            crate::settings_audit::workflow_snapshot,
+            |conn| { write_workflow_settings(conn, expected, settings).await?.1 }
+        );
+        Ok(saved)
+    }
+
+    /// Make `location` the Default archive over settings revision `expected`,
+    /// or clear it with `None`, recording the edit (`archive_default_set`) in
+    /// the same transaction. The settings are read inside it, so a save that
+    /// raced this one is never overwritten.
+    ///
+    /// # Errors
+    /// As [`Self::save_workflow_settings`]; `InvalidInput` for a location
+    /// that is not an active archive location.
+    pub async fn set_default_archive(
+        &self,
+        location: Option<Uuid>,
+        expected: Revision,
+    ) -> Result<(WorkflowSettings, Revision)> {
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::ARCHIVE_DEFAULT,
+            crate::settings_audit::archive_default_snapshot,
+            |conn| {
+                let (mut settings, _) = read_workflow_settings(conn).await?;
+                settings.storage.default_archive = location;
+                settings.validate()?;
+                let (_, next) = write_workflow_settings(conn, expected, &settings).await?;
+                (settings, next)
+            }
+        );
         Ok(saved)
     }
 

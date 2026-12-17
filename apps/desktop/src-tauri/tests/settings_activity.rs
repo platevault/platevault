@@ -355,7 +355,13 @@ fn a_refused_close_is_one_row_for_its_project_with_the_refusals_code() {
     assert_eq!(shell.announced().len(), 1, "the refusal is announced");
 
     let shell = shell.restart();
-    let rows = shell.activity();
+    // The project's rig is a settings save of its own (an equipment edit), so
+    // only the Close's rows are counted.
+    let rows: Vec<_> = shell
+        .activity()
+        .into_iter()
+        .filter(|row| row["action"] == json!("project_close"))
+        .collect();
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = &rows[0];
     assert_eq!(row["kind"], json!("refusal"));

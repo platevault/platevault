@@ -39,8 +39,12 @@ impl Catalog {
         expected: Revision,
         settings: &LookupSettings,
     ) -> Result<Revision> {
-        let saved =
-            write_txn!(self, |conn| write_lookup_settings(conn, expected, settings).await?.1);
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::LOOKUP_PROVIDER,
+            crate::settings_audit::lookup_snapshot,
+            |conn| write_lookup_settings(conn, expected, settings).await?.1
+        );
         Ok(saved)
     }
 

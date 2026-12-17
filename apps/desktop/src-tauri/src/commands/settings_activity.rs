@@ -39,6 +39,13 @@ impl ActivityEvents {
         }))
     }
 
+    /// The announcer the catalog calls after each audited settings save
+    /// commits (`Catalog::on_settings_edit`).
+    #[must_use]
+    pub fn sink(&self) -> Notify {
+        Arc::clone(&self.0)
+    }
+
     /// Announce `row`.
     pub fn announce(&self, row: &ActivityOperation) {
         (self.0)(row);

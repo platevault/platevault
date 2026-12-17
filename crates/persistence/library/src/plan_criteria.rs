@@ -66,15 +66,20 @@ impl Catalog {
         criteria: &PlanCriteriaValues,
     ) -> Result<LibraryPlanCriteria> {
         criteria.validate()?;
-        let saved = write_txn!(self, |conn| {
-            // The revision alone: a corrupt recorded row must not stop the
-            // save that replaces it.
-            let current = library_revision(conn).await?;
-            if current != expected {
-                return Err(conflict(LIBRARY_CRITERIA_ID, current));
+        let saved = audited_write!(
+            self,
+            &crate::settings_audit::PLAN_CRITERIA,
+            crate::settings_audit::plan_criteria_snapshot,
+            |conn| {
+                // The revision alone: a corrupt recorded row must not stop the
+                // save that replaces it.
+                let current = library_revision(conn).await?;
+                if current != expected {
+                    return Err(conflict(LIBRARY_CRITERIA_ID, current));
+                }
+                write_library(conn, criteria, current + 1).await?
             }
-            write_library(conn, criteria, current + 1).await?
-        });
+        );
         Ok(saved)
     }
 
