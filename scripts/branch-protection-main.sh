@@ -30,6 +30,16 @@
 #   Release Gate                                 release-gate.yml `release-gate-result`
 #                                                (passes at once unless the PR is
 #                                                a release PR; docs/release/release-candidates.md)
+#   license/cla                                  the CLA app (app 128106), a commit
+#                                                status, not a workflow job. The
+#                                                file pins it by app id, and
+#                                                `verify` and `apply` refuse a file
+#                                                that drops it.
+#
+# `required_status_checks.checks` carries an app id per context (15368 = GitHub
+# Actions, 128106 = the CLA app, -1 = any app). Do not switch it back to
+# `contexts`: that form has no app binding, and a PUT of it would unbind
+# license/cla.
 #
 # Required contexts are the GATE jobs, never the workers they depend on: a gate
 # already depends on its shards, so requiring the shards as well would add
@@ -86,12 +96,18 @@ BRANCH="${BRANCH:-main}"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CONFIG="$here/branch-protection-main.json"
 
-# Read the required contexts once, and refuse to report on an empty list: a
+# Read the required checks once, and refuse to report on an empty list: a
 # `while read` loop over an empty producer leaves every accumulator at 0, so
 # both verify_* functions returned PASS having inspected nothing whenever
 # python3 was missing, the config was unreadable, or the config carried no
-# required_status_checks.contexts.
-read_contexts() {
+# required_status_checks.checks.
+#
+# Prints one `context<TAB>app_id` line per check. The app id binds a context to the
+# app that publishes it: 15368 is GitHub Actions, 128106 is the CLA app that
+# publishes `license/cla` as a commit status, and -1 allows any app (the live
+# ruleset reports that as null; `Real-UI smoke` has no app set). The file has no
+# comments because it is the PUT body, so the ids are documented here.
+read_checks() {
   if ! command -v python3 >/dev/null; then
     echo "ERROR: python3 is required to read $CONFIG." >&2
     return 2
@@ -99,15 +115,36 @@ read_contexts() {
   local out
   out=$(python3 -c '
 import json,sys
-print("\n".join(json.load(open(sys.argv[1]))["required_status_checks"]["contexts"]))' "$CONFIG") || {
-    echo "ERROR: could not read required_status_checks.contexts from $CONFIG." >&2
+checks = json.load(open(sys.argv[1]))["required_status_checks"]["checks"]
+for c in checks:
+    if not isinstance(c.get("app_id"), int):
+        sys.exit("check %r has no integer app_id; GitHub would pick an app for it" % c.get("context"))
+    print("%s\t%d" % (c["context"], c["app_id"]))' "$CONFIG") || {
+    echo "ERROR: could not read required_status_checks.checks from $CONFIG." >&2
     return 2
   }
   if [ -z "${out//[[:space:]]/}" ]; then
-    echo "ERROR: $CONFIG lists zero required_status_checks.contexts; there is nothing to verify." >&2
+    echo "ERROR: $CONFIG lists zero required_status_checks.checks; there is nothing to verify." >&2
     return 2
   fi
   printf '%s\n' "$out"
+}
+
+read_contexts() {
+  local checks
+  checks=$(read_checks) || return $?
+  printf '%s\n' "$checks" | cut -f1
+}
+
+# The CLA app's check is not a workflow job, so no workflow can be searched for
+# it; losing it from the file would drop it from protection on the next apply.
+verify_external_checks() {
+  local checks
+  checks=$(read_checks) || return $?
+  if ! printf '%s\n' "$checks" | grep -qxF $'license/cla\t128106'; then
+    echo "  WARN: license/cla (app 128106) is missing from $CONFIG; apply would remove the CLA requirement" >&2
+    return 1
+  fi
 }
 
 # The context strings contain U+2014 EM DASH, not a hyphen. A hyphen produces a
@@ -127,11 +164,14 @@ verify_contexts() {
   return $bad
 }
 
-# Guard against protecting on names no workflow produces.
+# Guard against protecting on names no workflow produces. Only checks published
+# by GitHub Actions (app 15368, or -1 for any app) are looked up in the
+# workflows; a check from another app, such as the CLA app's `license/cla`, has
+# no workflow job and is covered by verify_external_checks instead.
 verify_names_exist() {
   local missing=0
-  local names contexts
-  contexts=$(read_contexts) || return $?
+  local names checks
+  checks=$(read_checks) || return $?
   names=$(grep -hoE "^    name: .*" "$here/../.github/workflows/ci.yml" \
                                     "$here/../.github/workflows/e2e.yml" \
                                     "$here/../.github/workflows/release-gate.yml" \
@@ -140,15 +180,19 @@ verify_names_exist() {
     echo "ERROR: no job names parsed from ci.yml, e2e.yml and release-gate.yml; the name scan failed." >&2
     return 2
   fi
-  while IFS= read -r ctx; do
+  local ctx app
+  while IFS=$'\t' read -r ctx app; do
     [ -n "$ctx" ] || continue
+    if [ "$app" != 15368 ] && [ "$app" != -1 ]; then
+      continue
+    fi
     # matrix jobs appear in source as `... — ${{ matrix.os }}`
     local stem="${ctx% — *}"
     if ! printf '%s\n' "$names" | grep -qF "$stem"; then
       echo "  WARN: no workflow job matches '$ctx' (stem '$stem')" >&2
       missing=1
     fi
-  done <<< "$contexts"
+  done <<< "$checks"
   return $missing
 }
 
@@ -158,11 +202,15 @@ case "${1:-show}" in
     ;;
   verify)
     echo "Checking $CONFIG"
-    verify_contexts && echo "  contexts: em dash OK"
-    verify_names_exist && echo "  contexts: all match a workflow job name"
+    verify_rc=0
+    verify_contexts && echo "  contexts: em dash OK" || verify_rc=1
+    verify_external_checks && echo "  contexts: license/cla keeps its app binding" || verify_rc=1
+    verify_names_exist && echo "  contexts: all Actions checks match a workflow job name" || verify_rc=1
+    exit "$verify_rc"
     ;;
   apply)
     verify_contexts || { echo "refusing to apply: hyphen/em-dash problem" >&2; exit 1; }
+    verify_external_checks || { echo "refusing to apply: an external required check would be dropped" >&2; exit 1; }
     # Refuse, as verify_contexts does. This used to warn and continue, which
     # made the check advisory against the very outcome it exists to prevent:
     # protecting on a context no workflow emits leaves every PR waiting forever

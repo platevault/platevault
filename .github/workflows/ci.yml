@@ -264,6 +264,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci/test-decide-lanes.sh
+          bash scripts/ci/test-check-gates.sh
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
@@ -288,6 +289,7 @@ jobs:
   #            +- clippy            both clippy runs
   #            +- release-check     release-only code + context-menu guard
   #            +- rust-tests (x6)   hash shards, each building its own slice
+  #            +- rust-selection    the whole selection was not empty by accident
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
   #            +- mcp-bridge        MCP bridge tests under Xvfb (e2e + dev-tools)
@@ -487,26 +489,84 @@ jobs:
         run: |
           set -euo pipefail
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
-          # shortcut: a scoped run that selects no tests passes silently (an
-          # e2e_tests-only change: all its tests are #[ignore]d for the Layer-2
-          # e2e.yml job), so nextest's default exit 4 is not wanted there. A
-          # `nextest list` count first would announce it, but it builds every
-          # test binary a second time (1.3 min per shard). The full workspace
-          # keeps --no-tests=fail: it cannot legitimately be empty.
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
             echo "Running the full workspace test suite."
             args="--workspace"
-            no_tests=fail
           else
             echo "Running scoped tests for: $args"
-            no_tests=pass
           fi
+          echo "SCOPE=$(printf '%s' "$args" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          # An empty partition is legal, so a shard never fails for having no
+          # tests. Whether the WHOLE selection was empty is decided once, by the
+          # `rust-selection` job, from the counts the shards leave behind. (A
+          # `nextest list` count here would build every test binary a second
+          # time, 1.3 min per shard.)
+          #
           # $args is a word list of `-p <crate>` flags and has to split, so the
-          # SC2086 quote would collapse it into one bad argument. An empty
-          # partition of a small scoped selection is legal.
+          # SC2086 quote would collapse it into one bad argument.
           # shellcheck disable=SC2086
-          cargo nextest run $args --profile ci --no-tests="$no_tests" --partition "hash:${SHARD}/${SHARDS}"
+          cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
+      # The JUnit file nextest writes (profile ci) names the tests this shard ran.
+      # A shard with an empty partition writes none, which counts as 0.
+      - name: Record how many tests this shard ran
+        shell: bash
+        run: |
+          junit=target/nextest/ci/junit.xml
+          count=0
+          if [ -f "$junit" ]; then
+            count=$(grep -m1 -o '<testsuites[^>]* tests="[0-9]*"' "$junit" | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' || true)
+            count=${count:-0}
+          fi
+          echo "Shard ${{ matrix.shard }} ran $count test(s) for scope: $SCOPE"
+          printf '%s\n%s\n' "$count" "$SCOPE" > rust-count.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-count-${{ matrix.shard }}
+          path: rust-count.txt
+          retention-days: 1
 
+  # Whether the whole selection was empty, decided once from the six shard counts.
+  # An empty partition is normal; an empty selection is not, except for the
+  # documented case: a scoped change whose crate set holds no runnable test, for
+  # example an e2e_tests-only change, since all of that crate's tests are #[ignore]d
+  # for the Layer-2 e2e.yml job. That is announced here, as it was before the
+  # split, and passes. A full-workspace run that selects nothing, or a shard that
+  # reported no count, fails: that is a broken scope or a broken run, never a
+  # quiet pass.
+  rust-selection:
+    name: Rust test selection
+    needs: [changes, rust-tests]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rust-count-*
+          path: counts
+      - name: Check the selection was not empty by accident
+        shell: bash
+        env:
+          SHARDS: '6'
+        run: |
+          set -euo pipefail
+          reported=$(find counts -name rust-count.txt | wc -l | tr -d '[:space:]')
+          total=$(find counts -name rust-count.txt -exec head -n1 {} + | grep -E '^[0-9]+$' | awk '{ s += $1 } END { print s + 0 }')
+          # Every shard computed the same scope; the first one speaks for all.
+          args=$(head -n2 "$(find counts -name rust-count.txt | sort | head -n1)" | tail -n1)
+          echo "Selection: $total test(s) from $reported of $SHARDS shards."
+          if [ "$reported" -ne "$SHARDS" ]; then
+            echo "::error::Only $reported of $SHARDS shards reported a count."
+            exit 1
+          fi
+          if [ "$total" -gt 0 ]; then
+            exit 0
+          fi
+          if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "--workspace" ]; then
+            echo "::error::The full workspace selected no tests; the scope or the run is broken."
+            exit 1
+          fi
+          echo "::notice::Exemption: the scoped crate set ($args) contains zero runnable tests; nextest ran nothing."
   # nextest does not run doctests; keep them in a dedicated job.
   rust-doctests:
     name: Rust doctests
@@ -825,8 +885,12 @@ jobs:
   # that name is published here and nowhere else, so the set of jobs behind it
   # can change (shard counts, new gates) without touching the ruleset.
   #
-  # It always runs and always concludes success or failure. A job skipped by its
-  # own `if` (an idle lane) is fine; a failed or cancelled one is not. This also
+  # It always runs and always concludes success or failure. scripts/ci/check-gates.sh
+  # decides: change detection must have succeeded, every job the change needs
+  # (from the lane outputs of `changes`) must have concluded `success`, and every
+  # other job must be `success` or `skipped`. A needed job that is skipped fails,
+  # so a skipped lane cannot pass as an idle one. A docs-only change has no needed
+  # job and passes; a draft fails with its own message. This also
   # replaces the old `integration-idle` shim: the old matrix job published
   # nothing at all when it was skipped, so a docs-only PR needed a stand-in to
   # make the required contexts appear. A plain job with `if: always()` never has
@@ -839,6 +903,7 @@ jobs:
       - clippy
       - release-check
       - rust-tests
+      - rust-selection
       - rust-doctests
       - catalog-xvfb
       - mcp-bridge
@@ -852,24 +917,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every Linux gate succeeded or had nothing to do
+      # Only scripts/ci is needed, so the checkout stays tiny.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - name: Every job this change needs succeeded
         shell: bash
         env:
+          GATE: integration
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          jq -r 'to_entries[] | "\(.key)=\(.value.result)"' <<<"$NEEDS"
-          if [ "$(jq -r '.changes.result' <<<"$NEEDS")" != success ]; then
-            echo "::error::Detect changes (CI) concluded '$(jq -r '.changes.result' <<<"$NEEDS")'; a draft PR runs nothing. Mark it ready."
-            exit 1
-          fi
-          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key) concluded \(.value.result)"' <<<"$NEEDS")
-          if [ -n "$bad" ]; then
-            printf '::error::%s\n' "$bad"
-            exit 1
-          fi
-          echo "All Linux gates passed or were idle for this change."
-
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          SCRIPTS: ${{ needs.changes.outputs.scripts }}
+          SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
+          ALL_FILES: ${{ needs.changes.outputs.all_files }}
+        run: bash scripts/ci/check-gates.sh
   # Supply-chain gate: license compliance, duplicate-version policy, and security
   # advisories via cargo-deny. Runs on the Rust lane only (deny.toml + Cargo.lock
   # are both Rust artifacts). Linux-only: cargo-deny is OS-agnostic and running
@@ -1068,49 +1131,34 @@ jobs:
   # conclusion on every PR regardless of the lane.
   ui-e2e-gate:
     name: UI mock-mode (Playwright)
-    # Also gates the release-script job, which branch protection does not name:
-    # on merge_group and main a failed or cancelled release-scripts run fails
-    # this context. On a PR that result is not read, so the PR lane is
-    # unchanged. Nothing here waits on Windows or macOS: those run in
-    # platform-tests.yml before a release.
+    # Also gates the release-script job, which branch protection does not name,
+    # on every event: a failed or cancelled release-scripts run fails this
+    # context, and so does a skipped one when the change needs it. Nothing here
+    # waits on Windows or macOS: those run in platform-tests.yml before a
+    # release. scripts/ci/check-gates.sh decides, from the lane outputs of
+    # `changes`: change detection must have succeeded, a draft fails with its own
+    # message, every needed job must have concluded `success`, and a docs-only
+    # change has no needed job.
     needs: [changes, ui-e2e, ui-e2e-desktop-ui, release-scripts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check the queue-only job
-        if: github.event_name != 'pull_request'
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - name: Every job this change needs succeeded
+        shell: bash
         env:
-          CHANGES: ${{ needs.changes.result }}
-          RELEASE_SCRIPTS: ${{ needs.release-scripts.result }}
-        run: |
-          echo "changes=$CHANGES release-scripts=$RELEASE_SCRIPTS"
-          if [ "$CHANGES" != success ]; then
-            echo "::error::Detect changes (CI) concluded '$CHANGES'."
-            exit 1
-          fi
-          case "$RELEASE_SCRIPTS" in
-            success|skipped) ;;
-            *) echo "::error::release-scripts concluded '$RELEASE_SCRIPTS'."; exit 1 ;;
-          esac
-      - name: Check Playwright result
-        env:
-          RESULT: ${{ needs.ui-e2e.result }}
-          RESULT_DESKTOP_UI: ${{ needs.ui-e2e-desktop-ui.result }}
-          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          GATE: ui
+          NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
-        run: |
-          echo "ui-e2e result: $RESULT, desktop-ui result: $RESULT_DESKTOP_UI"
-          echo "frontend lane active: $FRONTEND"
-          if [ "$DRAFT" = true ]; then
-            echo "::error::draft: CI did not run. Mark the PR ready."
-            exit 1
-          fi
-          if [ "$FRONTEND" != 'true' ]; then
-            echo "Frontend lane idle — Playwright appropriately skipped."
-            exit 0
-          fi
-          [ "$RESULT" = "success" ] && [ "$RESULT_DESKTOP_UI" = "success" ] || exit 1
+          RUST: ${{ needs.changes.outputs.rust }}
+          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          SCRIPTS: ${{ needs.changes.outputs.scripts }}
+          SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
+          ALL_FILES: ${{ needs.changes.outputs.all_files }}
+        run: bash scripts/ci/check-gates.sh
 
   # The release publishing scripts, keyless. They are Node scripts that run on
   # Linux here; the Windows and macOS runs (real Windows paths with spaces and

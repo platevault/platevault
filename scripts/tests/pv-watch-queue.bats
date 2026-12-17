@@ -97,6 +97,9 @@ write_pr() {
     "Supply chain (cargo-deny)",
     "Release Gate"
   ] | map({name: ., status: "COMPLETED", conclusion: "SUCCESS"})')
+  # license/cla is a commit status from the CLA app, so it is a StatusContext in
+  # the rollup, not a check run.
+  checks=$(jq '. + [{__typename: "StatusContext", context: "license/cla", state: "SUCCESS"}]' <<<"$checks")
 
   case "$mode" in
     green) ;;
@@ -104,6 +107,9 @@ write_pr() {
     pending) checks=$(jq '.[5].status = "IN_PROGRESS" | .[5].conclusion = null' <<<"$checks") ;;
     failed) checks=$(jq '.[5].conclusion = "FAILURE"' <<<"$checks") ;;
     duplicate) checks=$(jq '. + [.[0]]' <<<"$checks") ;;
+    cla-missing) checks=$(jq '.[0:6]' <<<"$checks") ;;
+    cla-pending) checks=$(jq '.[6].state = "PENDING"' <<<"$checks") ;;
+    cla-failed) checks=$(jq '.[6].state = "FAILURE"' <<<"$checks") ;;
     *) return 2 ;;
   esac
 
@@ -139,7 +145,7 @@ set_next_main_sha() {
   export PV_TEST_MAIN_SHA_NEXT="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 }
 
-@test "six successful required contexts produce the ranked candidate" {
+@test "seven successful required contexts produce the ranked candidate" {
   run "$SCRIPT"
   [ "$status" -eq 0 ]
   [[ "$output" == *"-- READY  (1) --"* ]]
@@ -171,7 +177,7 @@ set_next_main_sha() {
   [[ "$output" != *"next merge is #42"* ]]
 }
 
-@test "a draft with six successful contexts is held" {
+@test "a draft with seven successful contexts is held" {
   write_pr green true feature/test CLEAN
   run "$SCRIPT"
   [ "$status" -eq 0 ]
@@ -180,7 +186,7 @@ set_next_main_sha() {
   [[ "$output" != *"next merge is #42"* ]]
 }
 
-@test "a release with six successful contexts is held" {
+@test "a release with seven successful contexts is held" {
   write_pr green false release-please--branches--main CLEAN
   run "$SCRIPT"
   [ "$status" -eq 0 ]
@@ -194,6 +200,30 @@ set_next_main_sha() {
   run "$SCRIPT"
   [ "$status" -eq 0 ]
   [[ "$output" == *"-- STUCK  (1) --"* ]]
+  [[ "$output" != *"next merge is #42"* ]]
+}
+
+@test "a missing license/cla status is STUCK and never a candidate" {
+  write_pr cla-missing false feature/test CLEAN
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"-- STUCK  (1) --"* ]]
+  [[ "$output" != *"next merge is #42"* ]]
+}
+
+@test "a pending license/cla status is WAITING and never a candidate" {
+  write_pr cla-pending false feature/test CLEAN
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"-- WAITING  (1) --"* ]]
+  [[ "$output" != *"next merge is #42"* ]]
+}
+
+@test "a failed license/cla status is FAILING and never a candidate" {
+  write_pr cla-failed false feature/test CLEAN
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"-- FAILING  (1) --"* ]]
   [[ "$output" != *"next merge is #42"* ]]
 }
 
