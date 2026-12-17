@@ -217,8 +217,8 @@ function Duplicates() {
   return (
     <ComponentSection components={["DuplicatesBadge"]} description={m.catalogue_f4_duplicates_desc()} level={3}>
       <Specimen caption={m.catalogue_f4_duplicates_counts()}>
-        <DuplicatesBadge count={1} />
-        <DuplicatesBadge count={12} />
+        <DuplicatesBadge summary={{ session: { id: "ses_m31_0902" }, duplicates: { copies: 1, bytes: 52_000_000 } }} />
+        <DuplicatesBadge summary={{ session: { id: "ses_m31_0902" }, duplicates: { copies: 12, bytes: 624_000_000 } }} />
       </Specimen>
     </ComponentSection>
   )
