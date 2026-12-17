@@ -36,6 +36,9 @@ fn library_bindings_match_the_committed_file() {
         .expect("export the library-shell bindings");
 
     let exported = std::fs::read_to_string(&export_path).expect("read the export");
+    for line in exported.lines() {
+        println!("@@@{line}");
+    }
     match std::env::var_os(MODE_ENV) {
         None => {
             let committed = std::fs::read_to_string(&committed_path).unwrap_or_default();
