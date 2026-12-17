@@ -173,4 +173,24 @@ describe("session intake with the registered review", () => {
     press("Enter", { mod: true })
     await waitFor(() => expect(commandsSent(review, "pix_finish_review")).toHaveLength(1), { timeout: TEST_MS })
   })
+
+  it("leaves the keys inside an Undo toast to the toast: K moves back from Review, and Escape on Undo closes the toast with the selection kept", async () => {
+    const review = reviewHost({ marked: 6 })
+    installHost(review, () => "needs_review")
+    openReviewStep()
+    await waitFor(() => expect(caption()).toContain(frameName(1)), { timeout: TEST_MS })
+    press("u")
+    const undo = await screen.findByRole("button", { name: m.wrapup_undo() }, { timeout: TEST_MS })
+    await waitFor(() => expect(caption()).toContain(frameName(2)), { timeout: TEST_MS })
+    // A visible toast does not own Review's keys.
+    press("k")
+    await waitFor(() => expect(caption()).toContain(frameName(1)), { timeout: TEST_MS })
+    press("a", { mod: true })
+    await waitFor(() => expect(document.body).toHaveTextContent(m.status_bar_selected({ count: 6 })), { timeout: TEST_MS })
+    // A key pressed on the toast's own Undo is the toast's.
+    act(() => undo.focus())
+    press("Escape")
+    await waitFor(() => expect(undo).not.toBeInTheDocument(), { timeout: TEST_MS })
+    expect(document.body).toHaveTextContent(m.status_bar_selected({ count: 6 }))
+  })
 })

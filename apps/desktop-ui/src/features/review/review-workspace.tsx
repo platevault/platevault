@@ -75,6 +75,11 @@ function popupOpen(): boolean {
 
 const withKey = (m: Messages, label: string, shortcut: string) => m.shell_with_shortcut({ label, shortcut })
 
+/** A key pressed inside a toast (Undo, close) belongs to the toast, not to Review. */
+function inToaster(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-slot=toast], [data-slot=toaster]") !== null
+}
+
 function filterLabel(m: Messages, filter: ReviewFilter): string {
   return filter === "all" ? m.review_filter_all() : filter === "picked" ? m.review_picked() : filter === "rejected" ? m.review_rejected() : filter === "changed_content" ? m.status_changed_content() : m.status_unreviewed()
 }
@@ -583,7 +588,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   // ⌘↩ is Finish review.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || isTyping(event.target) || popupOpen() || goSequenceWouldClaim(event)) return
+      if (event.defaultPrevented || isTyping(event.target) || inToaster(event.target) || popupOpen() || goSequenceWouldClaim(event)) return
       const target = event.target instanceof Element ? event.target : null
       const key = reviewKey(event, { singleKeys: getPreferences().singleKeyShortcuts, target, zoomedPlate: handlers.current.zoomed })
       if (key && handlers.current.run(key)) {
