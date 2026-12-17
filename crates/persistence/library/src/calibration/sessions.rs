@@ -579,7 +579,8 @@ impl Catalog {
         let reassigned = write_txn!(self, |conn| {
             require_generation(conn, session_id, expected).await?;
             self.require_current_master(conn, &input, revision).await?;
-            let offer = reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
+            let offer =
+                reassigned(conn, rules, session_id, kind, input, &digests, &checked).await?;
             if reviewed.is_some_and(|reviewed| !same_cautions(reviewed, &offer.cautions)) {
                 return Err(LibraryError::Conflict {
                     id: input.id(),
@@ -733,7 +734,7 @@ impl Catalog {
             work
         };
         if !work.is_empty() {
-            let digests = hash_frames(work, probe).await?;
+            let digests = hash_frames(work, std::sync::Arc::new(probe)).await?;
             offers = self.candidates_with(session_id, kind, rules, &digests).await?;
         }
         offers.retain(|offer| offer.target.validate().is_ok());
@@ -750,7 +751,7 @@ impl Catalog {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         load_session_row(&mut snapshot, session_id).await?;
-        let facts = Facts::read(&mut snapshot, rules, digests).await?;
+        let facts = Facts::read(&mut snapshot, rules, digests, &self.master_checks()).await?;
         let light =
             session_light(&mut snapshot, session_id, &facts.cameras).await?.ok_or_else(|| {
                 LibraryError::InvalidInput(format!("session {session_id} is not a light session"))

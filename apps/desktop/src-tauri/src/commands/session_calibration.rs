@@ -20,8 +20,7 @@ use std::sync::Arc;
 use platevault_core::library::{InventoryProbe, Library};
 use platevault_core::{
     AdoptedMaster, BetterMatch, InputKind, InputRef, MatchCaution, MatchOffer, Revision,
-    SessionCalibration,
-    SessionNeeds,
+    SessionCalibration, SessionNeeds,
 };
 use tauri::State;
 use uuid::Uuid;
