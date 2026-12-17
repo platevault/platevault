@@ -342,7 +342,7 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     host({ archive_destinations: () => [] })
     renderAt(`/projects/${P}`)
     const dialog = await openArchive()
-    expect(await within(dialog).findByRole("link", { name: m.wrapup_add_location() })).toHaveAttribute("href", "/settings/locations")
+    expect(await within(dialog).findByRole("link", { name: "Add a location" })).toHaveAttribute("href", "/settings/locations")
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toBeDisabled()
     expect(within(dialog).getByText(m.wrapup_no_archive_location())).toBeInTheDocument()
   })
