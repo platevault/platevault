@@ -1588,7 +1588,18 @@ export const commands = {
 	 *  # Errors
 	 *  `PersistenceFailure` when the catalog cannot be read.
 	 */
-	projectApplyLatest: (projectId: string) => typedError<ApplyStatus_Serialize | null, ErrorResponse>(__TAURI_INVOKE("project_apply_latest", { projectId })),
+	projectApplyLatest: (projectId: string) => typedError<
+/**  This process runs it; `cancel_requested` once Cancel asked it to stop. */
+({ state: "running"; progress: ApplyProgress; cancelRequested: boolean }) & { error?: never; report?: never } | 
+/**
+ *  Unsettled with nothing running it, so the Project stays reserved
+ *  until the next start restores the old View or finishes it. `error`
+ *  is why its run broke off in this process; `None` when no run in this
+ *  process reported one, as when `PlateVault` closed during it.
+ */
+({ state: "stopped"; progress: ApplyProgress; error: ErrorResponse | null }) & { cancelRequested?: never; report?: never } | 
+/**  It ended, with the report it settled with. */
+({ state: "settled"; report: ApplyReport_Serialize }) & { cancelRequested?: never; error?: never; progress?: never } | null, ErrorResponse>(__TAURI_INVOKE("project_apply_latest", { projectId })),
 	/**
 	 *  Show the Project's `View/` in the file manager (PREP-FR-10).
 	 * 
@@ -13149,9 +13160,9 @@ export type ViewStatus =
  *  No refused Open has recorded a change since Apply, or a later Open
  *  found the bytes back.
  */
-({ state: "verified" }) & { drift?: never } | 
+{ state: "verified" } | 
 /**  The last Open was refused for the changed entries `drift` names. */
-({ state: "unverified"; drift: ViewDrift });
+{ state: "unverified"; drift: ViewDrift };
 
 export type VolumeIdentity = {
 	filesystem: string,
