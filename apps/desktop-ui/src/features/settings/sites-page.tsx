@@ -35,6 +35,7 @@ import { KeyValueList } from "@/components/app/data"
 import { NumberField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { TipText } from "@/components/app/tips"
 import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
@@ -93,9 +94,9 @@ function makeDefaultSummary(m: Messages, data: PlanningSites, site: ObservingSit
 function criteriaItems(m: Messages, criteria: PlanCriteriaValues) {
   const darkness = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }[criteria.darkness]
   return [
-    { label: m.criteria_min_altitude(), value: criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) }) },
-    { label: m.criteria_darkness(), value: darkness },
-    { label: m.criteria_min_duration(), value: m.settings_value_minutes({ value: numberText(criteria.minDurationMinutes) }) },
+    { label: m.criteria_min_altitude(), value: <TipText text={criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) })} label={m.criteria_min_altitude()} tip={m.criteria_min_altitude_tip()} /> },
+    { label: m.criteria_darkness(), value: <TipText text={darkness} label={m.criteria_darkness()} tip={m.criteria_darkness_tip()} /> },
+    { label: m.criteria_min_duration(), value: <TipText text={m.settings_value_minutes({ value: numberText(criteria.minDurationMinutes) })} label={m.criteria_min_duration()} tip={m.criteria_min_duration_tip()} /> },
   ]
 }
 

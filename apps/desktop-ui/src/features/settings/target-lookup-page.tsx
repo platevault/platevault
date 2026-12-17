@@ -23,6 +23,7 @@ import { Notice } from "@/components/app/feedback"
 import { SegmentedField, SwitchField, TextField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { TipText } from "@/components/app/tips"
 import { SettingsPage } from "@/components/templates/settings-page"
 import { formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -39,8 +40,8 @@ function LookupValues({ record }: { record: LookupSettingsRecord }) {
   return (
     <KeyValueList
       items={[
-        { label: m.settings_lookup_online(), value: online ? m.status_on() : m.status_off() },
-        { label: m.settings_lookup_provider(), value: providerText(m, provider) },
+        { label: m.settings_lookup_online(), value: <TipText text={online ? m.status_on() : m.status_off()} label={m.settings_lookup_online()} tip={m.settings_lookup_online_tip()} /> },
+        { label: m.settings_lookup_provider(), value: <TipText text={providerText(m, provider)} label={m.settings_lookup_provider()} tip={m.settings_lookup_provider_tip()} /> },
       ]}
     />
   )
@@ -147,9 +148,10 @@ function LookupDialog({ record, open, onOpenChange }: { record: LookupSettingsRe
         run: () => refusing(settingsWrite(client, () => library.lookupProviderSave(values, record.revision)), {}),
       }}
     >
-      <SwitchField label={m.settings_lookup_online()} checked={values.online} onChange={(online) => set({ online })} />
+      <SwitchField label={m.settings_lookup_online()} tip={m.settings_lookup_online_tip()} checked={values.online} onChange={(online) => set({ online })} />
       <SegmentedField<LookupProvider>
         label={m.settings_lookup_provider()}
+        tip={m.settings_lookup_provider_tip()}
         value={values.provider}
         options={[
           { value: "sesame", label: m.targets_source_sesame() },
