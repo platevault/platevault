@@ -59,12 +59,14 @@ use crate::{
 
 #[cfg(unix)]
 pub(crate) use identity::file_id;
-#[cfg(windows)]
-pub(crate) use identity::link_count;
+#[cfg(target_os = "linux")]
+pub(crate) use identity::held_file_id;
 #[cfg(target_os = "macos")]
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
 use identity::Stamp;
+#[cfg(windows)]
+pub(crate) use identity::{file_node, link_count};
 #[cfg(test)]
 pub(crate) use identity::{HandleVolume, Probed};
 pub(crate) use identity::{OsVolumes, VolumeCache, VolumeProbe};
@@ -215,6 +217,69 @@ pub(crate) fn probe_fingerprint_in(
         )
     })?;
     Ok(fingerprint(file_id, &meta, &volume, modified_ns))
+}
+
+/// The metadata of the entry `held` keeps open, read through `held` itself.
+///
+/// # Errors
+/// The read's I/O error.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_metadata(held: &fs::File) -> std::io::Result<Metadata> {
+    #[cfg(test)]
+    if let Some(kind) = HELD_METADATA_FAULT.with(std::cell::Cell::get) {
+        return Err(kind.into());
+    }
+    held.metadata()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// Test-only: an error [`held_metadata`] answers on this thread instead
+    /// of reading.
+    pub(crate) static HELD_METADATA_FAULT: std::cell::Cell<Option<std::io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The qualified volume of the entry whose metadata `meta` was read through
+/// the reference that holds it: the volume of that metadata's own device,
+/// never of a folder a path names. `path` names the entry, for errors.
+///
+/// # Errors
+/// As [`probe_fingerprint`]'s volume probe.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_volume(path: &Path, meta: &Metadata) -> Result<VolumeIdentity, LibraryError> {
+    identity::volume_of(path, meta, &OsVolumes)
+}
+
+/// [`probe_fingerprint`] of the entry `held` keeps open, from `meta`, its
+/// metadata read through `held` ([`held_metadata`]), and its file ID read
+/// through `held` itself, never by a path: the answer is about that object
+/// whatever `path` names by then. `path` only names it, for errors.
+///
+/// # Errors
+/// As [`probe_fingerprint`].
+#[cfg(target_os = "linux")]
+pub(crate) fn held_fingerprint(
+    path: &Path,
+    held: &fs::File,
+    meta: &Metadata,
+) -> Result<ObservationFingerprint, LibraryError> {
+    if fs_pathsafe::is_link_or_junction_metadata(meta) || !meta.is_file() {
+        return Err(identity::scoped(
+            LibraryError::InvalidInput("not a regular file; links are not followed".into()),
+            path,
+        ));
+    }
+    let volume = held_volume(path, meta)?;
+    let file_id = identity::held_file_id(held, meta, &volume)
+        .map_err(|error| identity::file_id_error(path, &error))?;
+    let modified_ns = meta.modified().ok().and_then(nanos_since_epoch).ok_or_else(|| {
+        identity::scoped(
+            LibraryError::SourceUnavailable("modification time unavailable".into()),
+            path,
+        )
+    })?;
+    Ok(fingerprint(file_id, meta, &volume, modified_ns))
 }
 
 /// A location root's same-session continuity evidence, taken when new-capture

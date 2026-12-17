@@ -234,6 +234,31 @@ pub async fn library_session(
     library.session(session_id).await.map_err(fail(Some(session_id)))
 }
 
+/// Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
+/// name then reads as the derived label. Works whichever Project holds the
+/// session, a Closed or Archived one included; only a Trashed session is
+/// refused. The edit does not change the session's decision revision.
+///
+/// # Errors
+/// `Conflict` for a stale revision or a superseded session; `NotFound` for an
+/// unknown session; `InvalidInput` for a Trashed session or a name or notes
+/// text past its limit.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_session_update(
+    library: State<'_, Arc<Library>>,
+    session_id: Uuid,
+    expected_decision_revision: Revision,
+    name: Option<String>,
+    notes: Option<String>,
+) -> Reply<platevault_core::Session> {
+    library
+        .catalog()
+        .edit_session(session_id, expected_decision_revision, name.as_deref(), notes.as_deref())
+        .await
+        .map_err(fail(Some(session_id)))
+}
+
 /// Durable correction plan setting `field` to `value` on every expected asset;
 /// proposed sessions/lineage are computed without changing the catalog.
 ///
@@ -569,10 +594,10 @@ pub async fn library_update_location(
         .map_err(fail(Some(location_id)))
 }
 
-/// Record and start a new scan of a failed relative subtree.
+/// Record and start a new scan of a failed scope; the root rescans the whole location.
 ///
 /// # Errors
-/// `InvalidInput` for the root or an escaping scope, or when a scan is running.
+/// `InvalidInput` for an escaping scope, or when a scan is running.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_retry_scope(
@@ -749,9 +774,12 @@ pub async fn activity_running_operations(
 #[specta::specta]
 pub async fn activity_record(
     library: State<'_, Arc<Library>>,
+    events: State<'_, super::settings_activity::ActivityEvents>,
     input: ActivityRecordInput,
 ) -> Reply<ActivityOperation> {
-    library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))
+    let row = library.catalog().record_activity(&input).await.map_err(fail(input.subject.id))?;
+    events.announce(&row);
+    Ok(row)
 }
 
 #[cfg(test)]

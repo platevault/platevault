@@ -31,13 +31,13 @@ import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount, formatDateTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
-import { type ApplyRun, cancelApply, dismissApply, useApplyRun } from "./apply-run"
+import { type ApplyRun, cancelApply, dismissApply, retryApply, useApplyRun } from "./apply-run"
 import { changeSession, changeSource, changeText, pendingGroupName, sourceText, stopText } from "./apply-words"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
@@ -128,6 +128,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
 
 function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: ApplyRun; onReview: () => void }) {
   const m = useMessages()
+  const client = useQueryClient()
   if (run.phase === "starting" || run.phase === "running") {
     const blocked = (reason: string) => ({ action: m.actions_blocked({ action: m.verb_cancel() }), reason, blockers: [] })
     const canceling = run.phase === "running" && run.cancelRequested
@@ -145,7 +146,7 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
       <Notice tone="info" title={canceling ? m.view_apply_canceling() : m.view_apply_running()}>
         {phase ? <p>{phase}</p> : null}
         {waiting ? <p>{m.project_apply_waiting({ time: formatDateTime(waiting.since), path: pathText(waiting.held) })}</p> : null}
-        {readFailure ? <p>{`${m.view_apply_status_unread()} ${failureMessage(m, readFailure)}`}</p> : null}
+        {readFailure ? <p>{`${m.view_apply_status_unread()} ${readFailureMessage(m, readFailure)}`}</p> : null}
         <ActionButton action={cancel} />
       </Notice>
     )
@@ -172,17 +173,17 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     }
     return (
       <>
-        <Refusal action={m.actions_blocked({ action: m.project_apply() })} reason={failureMessage(m, run.result.failure)} blockers={[]} />
+        <Refusal action={m.view_apply_not_started()} reason={failureMessage(m, run.result.failure)} blockers={[]} />
         <ActionButton action={review} />
         <ActionButton action={dismiss} />
       </>
     )
   }
-  return <ApplyReportView report={run.result.data} dismiss={dismiss} />
+  return <ApplyReportView report={run.result.data} dismiss={dismiss} retry={run.result.data.outcome === "failed" ? () => void retryApply(client, projectId, onReview) : undefined} />
 }
 
 /** How a build ended, from its report: applied with its footprint, or failed, canceled or interrupted with why and each file it names. */
-function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; dismiss: Action }) {
+function ApplyReportView({ report, dismiss, retry }: { report: ApplyReport_Serialize; dismiss: Action; retry?: () => void }) {
   const m = useMessages()
   const failures = report.failures.map((f, i) => ({ id: String(i), path: pathText(f.path), reason: reasonText(m, f.reason.code) }))
   const columns: Column<(typeof failures)[number]>[] = [
@@ -210,6 +211,7 @@ function ApplyReportView({ report, dismiss }: { report: ApplyReport_Serialize; d
         <p key={pathText(path)}>{m.op_apply_kept_missing({ path: pathText(path) })}</p>
       ))}
       {failures.length > 0 ? <BoxTable label={m.view_apply_failures()} rows={failures} columns={columns} getRowId={(r) => r.id} /> : null}
+      {retry ? <ActionButton action={{ id: "retry-apply", label: m.verb_retry(), run: retry }} /> : null}
       <ActionButton action={dismiss} />
     </Notice>
   )

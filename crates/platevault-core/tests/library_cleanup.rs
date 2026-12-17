@@ -23,7 +23,7 @@ use std::sync::Arc;
 use apply_support::{catalogued, world, World, DARKS, HA, HA_GAIN_0};
 use cleanup_support::ScopedTrash;
 use overview_support::{append, register};
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
 use platevault_core::*;
 use uuid::Uuid;
@@ -237,7 +237,11 @@ async fn a_copy_with_no_usable_trash_is_listed_refused() {
                 detail: "no Trash".into(),
             }
         }
-        fn move_to_trash(&self, _entry: &Path) -> Result<(), String> {
+        fn move_to_trash(
+            &self,
+            _entry: &Path,
+            _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        ) -> Result<(), MoveRefused> {
             Err("never".into())
         }
     }
@@ -299,7 +303,7 @@ async fn a_copy_an_open_project_view_places_is_refused() {
         .iter()
         .find(|r| r.id == Some(second.id))
         .unwrap_or_else(|| panic!("{offer:#?} {}", second.id));
-    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+    assert_eq!(refusal.reason.code, ReasonCode::InProjectView, "{refusal:?}");
     assert!(refusal.reason.detail.contains("NGC 7000"), "{refusal:?}");
 }
 
@@ -381,7 +385,11 @@ impl OsTrash for HookTrash {
         self.inner.support(entry, size_bytes)
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
         let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n == self.hook_at {
             (self.hook)(entry);
@@ -389,7 +397,7 @@ impl OsTrash for HookTrash {
         if self.fail.contains(&n) {
             return Err("the OS Trash refused the move".into());
         }
-        self.inner.move_to_trash(entry)
+        self.inner.move_to_trash(entry, reviewed)
     }
 }
 
@@ -432,6 +440,154 @@ async fn extra_copies(world: &World, path: &str, count: usize) -> Vec<Asset> {
         copies.push(copy);
     }
     copies
+}
+
+/// An OS Trash whose first move leaves an entry that took the path out of
+/// place, beside it at `stranded` where it really is, and that counts its
+/// moves.
+#[cfg(unix)]
+struct StrandingTrash {
+    stranded: PathBuf,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl OsTrash for StrandingTrash {
+    fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
+        TrashSupport::Supported
+    }
+
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::fs::write(&self.stranded, b"stranger").unwrap();
+        Err(MoveRefused::NotPutBack {
+            at: self.stranded.clone(),
+            detail: format!(
+                "another entry took {} and could not be put back; last known at {}",
+                entry.display(),
+                self.stranded.display()
+            ),
+        })
+    }
+}
+
+/// STO-FR-18: an entry that took a copy's path and could not be put back is
+/// reported uncertain with where it was last known, never as stayed or as a
+/// place it is verified to be, and the clean-up stops: no later copy is
+/// asked to move.
+#[cfg(unix)] // The stranded name is not UTF-8, which only Unix paths can hold.
+#[tokio::test]
+async fn a_failed_put_back_is_reported_uncertain_and_stops_the_clean_up() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let world = copies().await;
+    // A name that is not UTF-8: its display text alone could name another file.
+    let name = std::ffi::OsStr::from_bytes(b"light_001.fits.platevault-returned-\xff");
+    let stranded = world.temp.path().join("Disk B/M31").join(name);
+    let trash = Arc::new(StrandingTrash {
+        stranded: stranded.clone(),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let review = world.library.library_cleanup_review(trash.clone()).await.unwrap();
+    let picks = vec![
+        pick(TrashGroup::DuplicateCopies, world.assets[1]),
+        pick(TrashGroup::DuplicateCopies, world.assets[2]),
+    ];
+
+    let report =
+        world.library.library_cleanup(&request(&review, picks), trash.clone()).await.unwrap();
+
+    assert_eq!(trash.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{report:#?}");
+    assert!(report.moved.is_empty(), "{report:#?}");
+    let [uncertain] = report.uncertain.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(uncertain.reason.code, ReasonCode::PutBackFailed);
+    assert!(uncertain.reason.detail.ends_with(&stranded.display().to_string()));
+    assert_eq!(uncertain.reason.now_at, None, "no current location is claimed");
+    let [stopped] = report.refused.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(stopped.reason.code, ReasonCode::Stopped, "{}", stopped.reason.detail);
+    assert_ne!(stopped.path, uncertain.path);
+    assert!(world.paths.iter().all(|path| path.exists()));
+    assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
+}
+
+/// The Linux adapter, with a copy swapped for another entry as the move
+/// starts and the copy's own name taken again when the swapped entry is
+/// found out: the no-replace put-back fails.
+#[cfg(target_os = "linux")]
+struct OccupyingTrash {
+    inner: platevault_core::custody::trash::SystemTrash,
+    stranger: PathBuf,
+    aside: PathBuf,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(target_os = "linux")]
+impl OsTrash for OccupyingTrash {
+    fn support(&self, entry: &Path, size_bytes: u64) -> TrashSupport {
+        self.inner.support(entry, size_bytes)
+    }
+
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fs::rename(entry, &self.aside).unwrap();
+        fs::rename(&self.stranger, entry).unwrap();
+        let occupying = |at: &platevault_core::custody::trash::HeldEntry| {
+            let holds = reviewed(at);
+            if !holds {
+                fs::write(entry, b"third").unwrap();
+            }
+            holds
+        };
+        self.inner.move_to_trash(entry, &occupying)
+    }
+}
+
+/// STO-FR-18 through the real adapter: when the entry that took a copy's
+/// path cannot be put back, the user-facing outcome is uncertain, with the
+/// staging path as last known and no current location, and the clean-up
+/// stops. The entry that did not move stays recoverable under the staging
+/// path the reason names.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_put_back_that_fails_in_the_adapter_is_uncertain_not_failed() {
+    let world = copies().await;
+    let root = fs::canonicalize(world.temp.path()).unwrap();
+    let stranger = root.join("stranger.fits");
+    fs::write(&stranger, b"stranger").unwrap();
+    let trash = Arc::new(OccupyingTrash {
+        inner: platevault_core::custody::trash::SystemTrash::with_data_home(root.join("share")),
+        stranger,
+        aside: root.join("aside.fits"),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let review = world.library.library_cleanup_review(trash.clone()).await.unwrap();
+    let picks = vec![
+        pick(TrashGroup::DuplicateCopies, world.assets[1]),
+        pick(TrashGroup::DuplicateCopies, world.assets[2]),
+    ];
+
+    let report =
+        world.library.library_cleanup(&request(&review, picks), trash.clone()).await.unwrap();
+
+    assert_eq!(trash.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{report:#?}");
+    assert!(report.moved.is_empty(), "{report:#?}");
+    let [uncertain] = report.uncertain.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(uncertain.reason.code, ReasonCode::PutBackFailed, "{report:#?}");
+    assert_eq!(uncertain.reason.now_at, None, "{report:#?}");
+    let detail = &uncertain.reason.detail;
+    let (_, staged) = detail.rsplit_once("last known at ").expect(detail);
+    assert_eq!(fs::read(staged).unwrap(), b"stranger", "{detail}");
+    let [stopped] = report.refused.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(stopped.reason.code, ReasonCode::Stopped, "{}", stopped.reason.detail);
+    let in_trash = fs::read_dir(root.join("share/Trash/files")).map_or(0, Iterator::count);
+    assert_eq!(in_trash, 0, "nothing reached the Trash");
+    assert_eq!(world.library.catalog().unsettled_storage_operations().await.unwrap().len(), 0);
 }
 
 /// Finding 1: recovery runs only the journals a library clean-up owns. A
@@ -565,7 +721,7 @@ async fn a_pinned_unusable_calibration_frame_is_refused() {
         .iter()
         .find(|refusal| refusal.path == dark)
         .unwrap_or_else(|| panic!("the pinned dark is not reported refused: {offer:#?}"));
-    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+    assert_eq!(refusal.reason.code, ReasonCode::PinnedByCalibration, "{refusal:?}");
 }
 
 /// Finding 5: a frame's second copy failing to move after its first moved is
@@ -656,7 +812,7 @@ async fn a_hold_taken_during_execution_keeps_the_next_copy() {
     assert_eq!(report.moved.len(), 1, "{report:#?}");
     assert_eq!(report.refused.len(), 1, "{report:#?}");
     let kept = &report.refused[0];
-    assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
+    assert_eq!(kept.reason.code, ReasonCode::InProjectView, "{kept:?}");
     let held = world.library.catalog().asset(kept.id.unwrap()).await.unwrap();
     assert_ne!(held.availability, Availability::Trashed);
 }
@@ -712,7 +868,7 @@ async fn an_extra_copy_a_pin_names_is_refused_as_a_duplicate() {
     assert_eq!(offered, [extras[1].id], "{offer:#?}");
     let refusal = offer.refused.iter().find(|r| r.id == Some(extras[0].id));
     let refusal = refusal.unwrap_or_else(|| panic!("the pinned copy is not refused: {offer:#?}"));
-    assert_eq!(refusal.reason.code, ReasonCode::Protected, "{refusal:?}");
+    assert_eq!(refusal.reason.code, ReasonCode::PinnedByCalibration, "{refusal:?}");
     assert!(refusal.reason.detail.contains("calibration"), "{refusal:?}");
 }
 
@@ -768,7 +924,7 @@ async fn a_pin_taken_during_execution_keeps_the_next_copy_and_cannot_take_the_mo
     assert_eq!(report.moved.len(), 1, "{report:#?}");
     assert_eq!(report.refused.len(), 1, "{report:#?}");
     let kept = &report.refused[0];
-    assert_eq!(kept.reason.code, ReasonCode::Protected, "{kept:?}");
+    assert_eq!(kept.reason.code, ReasonCode::PinnedByCalibration, "{kept:?}");
     assert!(kept.reason.detail.contains("calibration pin"), "{kept:?}");
     let held = world.library.catalog().asset(kept.id.unwrap()).await.unwrap();
     assert_ne!(held.availability, Availability::Trashed);
@@ -1168,7 +1324,7 @@ async fn a_stale_hold_refusal_cannot_block_a_copy_another_driver_is_moving() {
             // A checked both copies while they were pending, at one revision.
             let checked = [(moving.seq, pending.revision), (pending.seq, pending.revision)];
             let refusal =
-                |_: u32, _: Uuid, holder: &str| ItemReason::new(ReasonCode::Protected, holder);
+                |_: u32, _: Uuid, code: ReasonCode, holder: &str| ItemReason::new(code, holder);
             let held = catalog
                 .reserve_cleanup_move(storage, &checked, &[pinned].into(), &refusal)
                 .await

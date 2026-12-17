@@ -30,7 +30,7 @@ The user chooses how PlateVault looks and reads: they set its appearance mode, c
 ### S1 — Open Settings › Appearance {#S1}
 
 - **Do:** Open Settings and choose Appearance.
-- **Expect:** Settings lists its sections in groups: General (Appearance, Help, About), Library (Locations, Equipment, Naming, Calibration, Sites, Target lookup), Projects (Goal templates) and Processing (Applications). Appearance sets the mode and theme, then the language and keyboard preferences. The app has one density and no density setting. A **Restore defaults** button is disabled with the tooltip "Already at the defaults". There is no Save button.
+- **Expect:** Settings lists its sections in groups: General (Appearance, Help, About), Library (Locations, Equipment, Matching, Naming, Observing sites, Target lookup), Projects (Goal templates) and Processing (Applications). Appearance sets the mode and theme, then the language and keyboard preferences. The app has one density and no density setting. A **Restore defaults** button is disabled with the tooltip "Already at the defaults". There is no Save button.
 - **Trace:** LIB-FR-21 · LIB-AC-45 · D-W86, D-W143, D-W166
 - **Trace:** HARNESS-V5-IA.md §Screens S16 · settings-layout.tsx · navigation.ts SETTINGS_SECTIONS
 

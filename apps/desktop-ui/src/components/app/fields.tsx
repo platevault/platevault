@@ -361,12 +361,14 @@ export interface SelectFieldProps<V extends string> extends FieldChrome {
   options: readonly FieldOption<V>[]
   onChange: (value: V) => void
   disabled?: boolean
+  /** A muted line under the control, in the control column (not the label column, which `description` fills). */
+  note?: ReactNode
 }
 
 /** One choice from a short fixed list. Use a sentinel value such as "any" for "no choice". */
-export function SelectField<V extends string>({ value, options, onChange, disabled, ...chrome }: SelectFieldProps<V>) {
+export function SelectField<V extends string>({ value, options, onChange, disabled, note, ...chrome }: SelectFieldProps<V>) {
   return (
-    <Field {...chrome}>
+    <Field {...chrome} after={note ? <p className="text-xs text-pretty text-muted-foreground">{note}</p> : undefined}>
       {(control) => (
         <Select items={options} value={value} onValueChange={(next) => next !== null && onChange(next as V)} disabled={disabled}>
           <SelectTrigger {...control} className="w-full">
