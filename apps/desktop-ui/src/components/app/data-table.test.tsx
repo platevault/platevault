@@ -82,6 +82,11 @@ describe("DataTable", () => {
     vi.unstubAllGlobals()
   })
 
+  it("marks its table for the census, which a minified build cannot find by component name", () => {
+    render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
+    expect(screen.getByRole("table")).toHaveAttribute("data-datatable")
+  })
+
   it("leaves an unpinned table's frame a plain container", () => {
     render(<DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />)
     expect(screen.queryByRole("region", { name: m.table_scroll_region({ name: "Frames" }) })).not.toBeInTheDocument()
