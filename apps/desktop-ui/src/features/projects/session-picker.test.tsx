@@ -261,7 +261,7 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
   })
 
   it("keeps the selection when a filter hides it and Select matching adds the rows shown", async () => {
-    host()
+    const { sent } = host()
     renderSessions()
     const { user, dialog } = await openPicker()
     await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
@@ -273,6 +273,10 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.project_add_select_matching() }))
     // The blocked 20 Sep session stays out.
     expect(within(dialog).getByText(m.project_sessions_selected({ count: 2 }), { selector: "dd *, dd" })).toBeInTheDocument()
+    // Add sends what the count names: the session the filter hides and the one it shows.
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 2, n: "2" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect((sent("project_add_sessions")[0]!.args as { sessions: { sessionId: string }[] }).sessions.map((r) => r.sessionId)).toEqual(["s-18-ha", "s-19-oiii"])
   })
 
   it("links a footprint click to its table row", async () => {
@@ -394,5 +398,47 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     detailFails = null
     await user.click(retry)
     await within(dialog).findByRole("rowheader", { name: /19 Sep/ })
+  })
+
+  it("offers neither Select matching nor Add while a detail read has failed, and both work after Retry", async () => {
+    detailFails = "s-19-oiii"
+    const { sent } = host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    const selectMatching = within(dialog).getByRole("button", { name: m.project_add_select_matching() })
+    expect(selectMatching).toHaveAttribute("aria-disabled", "true")
+    await user.click(selectMatching)
+    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 0, n: "0" }) })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    await user.click(add)
+    expect(sent("project_add_sessions")).toEqual([])
+    detailFails = null
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /19 Sep/ })
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_select_matching() }))
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 4, n: "4" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+  })
+
+  it("blocks Add for a selection made before a detail read failed, until Retry", async () => {
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    await user.click(within(dialog).getByRole("checkbox", { name: /18 Sep/ }))
+    detailFails = "s-19-oiii"
+    await act(() => client!.invalidateQueries())
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    const add = within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) })
+    expect(add).toHaveAttribute("aria-disabled", "true")
+    await user.click(add)
+    expect(sent("project_add_sessions")).toEqual([])
+    detailFails = null
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /19 Sep/ })
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
   })
 })

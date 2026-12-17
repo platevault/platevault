@@ -108,12 +108,16 @@ export function SessionPicker(props: SessionPickerProps) {
   const [highlighted, setHighlighted] = useState<string | null>(null)
   const [sky, setSky] = useState(false)
   const [more, setMore] = useState(false)
-  const shown = filterRows(ordered, filters, search)
+  const matching = filterRows(ordered, filters, search)
+  // VSEL-FR-09: an input never goes unseen. While a read is failed or pending, the rows in hand are not
+  // shown, so neither bulk selection nor Add reaches them.
+  const settled = !failed && !loading
+  const shown = settled ? matching : []
   const chosen = ordered.filter((r) => selected.includes(r.sessionId))
   // A selected session that left the suggestions, or became blocked, since it was ticked.
   const stale = selected.length - chosen.filter((r) => r.blocked === null).length
   const summary = pickerSummary(chosen)
-  const outside = hiddenSelected(selected, shown)
+  const outside = hiddenSelected(selected, matching)
 
   const values = (pick: (r: PickerRow) => string | null, label: (v: string) => string = (v) => v) => {
     const counts = new Map<string, number>()
@@ -160,7 +164,7 @@ export function SessionPicker(props: SessionPickerProps) {
   const rowsOfFacets = [main.slice(0, 3), main.slice(3, 7), main.slice(7), ...(more ? [EXPANDED_FACETS.map((id) => expanded[id])] : [])]
   const onFacets = (patch: PickerFilters) => setFilters((f) => ({ ...f, ...patch }))
   const searchControl = { label: m.project_col_session(), value: search, onChange: setSearch }
-  const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: shown.length })
+  const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: matching.length })
 
   const evidence = (r: PickerRow): string => {
     if (r.footprint) return r.field?.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header()
@@ -242,9 +246,15 @@ export function SessionPicker(props: SessionPickerProps) {
     const remove: Action = { id: "remove", label: m.project_remove(), run: () => setSelected(selected.filter((id) => id !== r.sessionId)) }
     return [...(r.availability === "retired" ? [] : [reconnect]), locate, ...(selected.includes(r.sessionId) ? [remove] : [])]
   }
-  const selectMatchingAction: Action = { id: "select-matching", label: m.project_add_select_matching(), run: () => setSelected(selectMatching(selected, shown)) }
+  const incomplete = failed ? m.home_read_failed() : loading ? m.common_loading() : null
+  const selectMatchingAction: Action = {
+    id: "select-matching",
+    label: m.project_add_select_matching(),
+    unavailable: incomplete ? { action: m.actions_blocked({ action: m.project_add_select_matching() }), reason: incomplete, blockers: [] } : undefined,
+    run: () => setSelected(selectMatching(selected, shown)),
+  }
   const label = m.project_add_confirm({ count: selected.length, n: formatCount(selected.length) })
-  const blocked = props.unavailable ?? (selected.length === 0 ? m.project_add_select_none() : stale > 0 ? m.project_blocker_superseded() : null)
+  const blocked = props.unavailable ?? incomplete ?? (selected.length === 0 ? m.project_add_select_none() : stale > 0 ? m.project_blocker_superseded() : null)
   const confirm: Action = {
     id: "add-picked",
     label,
