@@ -120,14 +120,14 @@ Done means: the Project shows the addition, group and calibration changes as pen
   - After the review, the changed copy is in the OS Trash and Apply is enabled. Apply swaps in a View without the excluded frame.
   - No `View (previous 2)/` or other numbered folder exists. The kept note still exists, and where it sits after this swap isn't asserted (G7).
 - **Expect (negative):** No leftover is deleted or moved before the user chooses for it, and Apply does not start while one is unreviewed. The kept note isn't deleted, and its bytes are unchanged.
-- **Trace:** VSEL-FR-14 (primary), VSEL-FR-20 · VSEL-AC-34 · STO-FR-10 · D-W110
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-20, VSEL-FR-10 (the exclusion is a pending change once the View exists) · VSEL-AC-34 · STO-FR-10 · D-W110
 
 ### S7d — Open the next Apply without the kept note asked again {#S7d}
 
 - **Do:** On the Sessions step, restore the frame excluded at S7c. Open **Apply…**, read it, then close it without applying.
 - **Expect:** The sheet lists the restored frame as a change. Its list of `View (previous)/` files to review doesn't name the user note kept at S7c, and the note shows no keep, move or Trash choice.
 - **Expect (negative):** Opening and closing the sheet changes nothing in the View or `View (previous)/`, and the note's bytes are unchanged.
-- **Trace:** VSEL-FR-14 (primary) · VSEL-AC-34 · STO-FR-10 · D-W110
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-10 (an excluded frame can be restored) · VSEL-AC-34 · STO-FR-10 · D-W110
 
 ### S7e — Open the next Apply after the kept note has gone {#S7e}
 

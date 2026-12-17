@@ -42,6 +42,25 @@ New rebuild surfaces are `locations`, `indexing`, `home`, `import`, `view-review
 
 Fixture permissions, disconnects, Trash, archive and header-patch checks operate only on generated or public sample files. The user authorized resetting existing application databases for this run; originals, credentials and unrelated work remain protected. Each authored journey's unqualified fixture or capability prerequisite remains an implementation acceptance obligation, not a waived verification gap.
 
+## Traceability decisions
+
+A step's `Trace:` line names the FR that owns it (FORMAT.md). These are the open cases at `origin/main` 44211dbbb, found by parsing the `Trace:` lines of J14, J15, J18 to J29 and J31 to J44 against the FR ids of specs 064 to 072. Source: `docs/reviews/2026-12-10-spec-coverage-064-072.md`.
+
+| FR or step | Decision | Where |
+|---|---|---|
+| STO-FR-18 | Covered: J44 S7 opens Sessions › Clean up library… (PR #2346). | J44 S7 |
+| LIB-FR-30 | Covered: the naming preview's refusal names its field. | J41 S4 |
+| VSEL-FR-10 | Covered: S7c excludes a frame and S7d restores it. | J25 S7c, S7d |
+| VSEL-FR-21 | Out of scope until the owner names the change a step makes while the sheet is open. | J24 G13 |
+| PRJ-FR-11 | Out of scope: no fixture has lights and darks of different exposures. The warning is built (`apps/desktop-ui/src/features/projects/sessions-tab.tsx`, `crates/platevault-core/src/project_progress.rs`). | J20 G7 |
+| PIX-FR-09 | Out of scope: no fixture holds NaN, infinity or masked samples, and the plate shows no mask or invalid counts (`specs/067-frame-review/plan.md`, astro_plan-wmu9r). | J22 G3 |
+| PREP-FR-21 | Not user-observable: it records what PixInsight's WBPP guide says about keywords. PREP-FR-20 owns the patched keywords in J23 S10 and S11, and J23 Δ8 cites PREP-FR-21 as evidence. No step. | J23 Δ8 |
+| LIB-FR-14 | Journey-free by design: the development MCP bridge is not a product surface. | none |
+| J36 S2, S3, S5 to S8 | No FR in 064 to 072 owns the stacking run. The steps trace the implementation in `crates/platevault-core/src/calibration_process/`. Owner question. | J36 G5, G6 |
+| J41 S14 | Traced to STO-FR-06, as J28 S1a does. STO-FR-06 does not itself name the Default archive location. | J41 S14 |
+| J17 S1 to S5 | Traced to spec 051 US10 in the front matter, with no per-step FR (astro_plan-clfuj). | J17 |
+| J38, J40 S7 to S9, J42 | Owned by unprefixed spec 063 FRs, which this table does not parse. | none |
+
 
 ## Interface profiles
 

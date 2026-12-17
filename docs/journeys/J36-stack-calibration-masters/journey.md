@@ -64,7 +64,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
 - **Do:** On `Dark 300 s · 20 Sep`, pick Siril in the Tool picker and click **Stack**.
 - **Expect:** The row shows the refusal `Stack blocked` with the blocker `Siril not set up` in its disclosure, linked to Settings › Applications. The row still reads `To stack`.
 - **Expect (negative):** No output folder is created, no work starts, and nothing is handed to Siril.
-- **Trace:** HARNESS-V5-IA.md §Screens S14 (tool picker, failure as a terse Refusal) and §Round 2b foundation (store actions refused with reasons) · HARNESS-V5-FEEDBACK-R1.md §Copy rules (terse refusals)
+- **Trace:** HARNESS-V5-IA.md §Screens S14 (tool picker, failure as a terse Refusal) and §Round 2b foundation (store actions refused with reasons) · HARNESS-V5-FEEDBACK-R1.md §Copy rules (terse refusals) · PREP-FR-01 · no FR owns the stacking run (G5); implemented in `crates/platevault-core/src/calibration_process/library.rs` `calibration_stack` (a profile with no executable is refused under its `profile` field, nothing launches)
 
 ### S3 — Stack the darks and relaunch while PixInsight works {#S3}
 
@@ -76,7 +76,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - The status bar's running work reads `Stack Dark 300 s · 20 Sep`, with a progress bar of unknown size and Cancel on hover or focus.
   - After the relaunch the row still reads `Stacking` with Detect Running, and the watch is still listed as running work.
 - **Expect (negative):** No master is registered, and no raw dark moves. The relaunch raises no failed or interrupted work issue for the watch.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 steps 2–3 and §Round 5 P-SB3 · HARNESS-V5-IA.md §Round 2b foundation (`startStack`, the watch survives a restart, `stackOutputFolder`)
+- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 steps 2–3 and §Round 5 P-SB3 · HARNESS-V5-IA.md §Round 2b foundation (`startStack`, the watch survives a restart, `stackOutputFolder`) · no FR owns the stacking run (G5); implemented in `crates/platevault-core/src/calibration_process/mod.rs` `begin_stack`, `recover` (a running watch survives a relaunch and raises no failure)
 
 ### S4 — Meet an occupied master path at Import {#S4}
 
@@ -100,7 +100,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - The 20 raw darks are in the OS Trash, and Activity records `Trash raws of Dark 300 s · 20 Sep`.
   - The row shows `Done` in place of `Import failed · Name taken`, and the three other Process rows still read `To stack`.
 - **Expect (negative):** No raw dark reached the OS Trash before Register read Done. None is permanently deleted: each can be put back from the OS Trash. The moved S4 file keeps its SHA-256.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 steps 4–6 · HARNESS-V5-IA.md §Screens S14 (Retry) and §Round 2b foundation (`importMaster`, Raws) · D-W92 (problems show on their row)
+- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 steps 4–6 · HARNESS-V5-IA.md §Screens S14 (Retry) and §Round 2b foundation (`importMaster`, Raws) · D-W92 (problems show on their row) · CAL-FR-07 (the Import step's destination checks) · no FR owns Retry (G5); implemented in `crates/platevault-core/src/calibration_process/mod.rs` `retry`, `advance` (Raws never runs before Register reads Done)
 
 ### S6 — Detect before the application has written {#S6}
 
@@ -110,7 +110,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - The Tool picker shows again, and the row menu offers **Retry** and **Stack again**. The watch is no longer running work.
   - After Retry, Detect, Import, Register and Raws read Done. The master is stored under `Astro-T7/Calibration/Flats/`, in the RedCat train's folder, as `OIII/2026-09-30/MasterFlat_2026-09-30.xisf`. The 30 raw OIII flats are in the OS Trash.
 - **Expect (negative):** While Detect read Failed, no master was registered and no raw flat moved. Retry does not hand the raws to PixInsight again: Stack keeps the time of its first Done.
-- **Trace:** HARNESS-V5-IA.md §Screens S14 (Detect now, Retry, failure as a terse Refusal) and §Round 2b foundation (`detectMasters`: "Tool output not found") · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3
+- **Trace:** HARNESS-V5-IA.md §Screens S14 (Detect now, Retry, failure as a terse Refusal) and §Round 2b foundation (`detectMasters`: "Tool output not found") · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 · no FR owns Detect now (G5); implemented in `crates/platevault-core/src/calibration_process/mod.rs` `detect`, `retry` and `ProcessReason::ToolOutputNotFound` (a Retry never hands the raws to the application again)
 
 ### S7 — Cancel a stack and start again {#S7}
 
@@ -121,7 +121,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - The master is stored under `Astro-T7/Calibration/Flats/`, in the RedCat train's folder, as `Ha/2026-09-18/MasterFlat_2026-09-18.xisf`. The notification history records `MasterFlat_2026-09-18.xisf registered from 30 frames.`
   - The 30 raw Ha flats are in the OS Trash.
 - **Expect (negative):** Cancel moves no raw flat and registers nothing.
-- **Trace:** HARNESS-V5-IA.md §Screens S14 (Cancel) and §Round 2b foundation (Cancel puts Stack back to todo) · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3
+- **Trace:** HARNESS-V5-IA.md §Screens S14 (Cancel) and §Round 2b foundation (Cancel puts Stack back to todo) · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 · no FR owns Cancel (G5); implemented in `crates/platevault-core/src/calibration_process/mod.rs` `cancel` (Stack To do with reason Canceled, no file moves)
 
 ### S8 — Keep the raw bias frames {#S8}
 
@@ -131,7 +131,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - The bias master is stored at `Astro-T7/Calibration/Bias/ASI2600MM/g100_o50/MasterBias_2026-09-20.xisf` and listed under Bias with 50 frames. Raws reads Done with `Kept`, and the row offers **Trash raws**.
   - With the setting off again, Raws still reads Kept and **Trash raws** is still offered.
 - **Expect (negative):** The 50 raw bias frames stay in `Raw/Bias/2026-09-20/`, also after the setting is turned off, and nothing goes to the OS Trash.
-- **Trace:** HARNESS-V5-IA.md §Screens S16 (Calibration: Keep raw calibration frames, off by default) and §Round 2b foundation (`setKeepRawCalibration`, `keepRaws`) · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 step 6
+- **Trace:** HARNESS-V5-IA.md §Screens S16 (Calibration: Keep raw calibration frames, off by default) and §Round 2b foundation (`setKeepRawCalibration`, `keepRaws`) · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 step 6 · no FR owns the setting or the Raws step (G5, G6); implemented in `crates/platevault-core/src/calibration_process/mod.rs` `advance` (Raws is Kept with the setting on, pending review otherwise)
 
 ### S9 — Import master files and review their matches {#S9}
 
@@ -163,7 +163,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - Darks lists 2 masters by camera, exposure, gain, offset and temperature: ASI2600MM 300 s, gain 100, offset 50, −10 °C (20 frames), and ZWO ASI294MM Pro 300 s (30).
   - Bias lists 1 master by camera, gain and offset: ASI2600MM, gain 100, offset 50, with its 20 Sep version of 50 frames and its 15 Jun version from S9a.
 - **Expect (negative):** No raw frame or raw session is listed among the masters, including the 50 kept raw bias frames. No master is listed twice.
-- **Trace:** HARNESS-V5-IA.md §Screens S14 (masters grouped by kind in their structured-storage keys) · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 step 4
+- **Trace:** CAL-FR-01 · CAL-FR-14 · HARNESS-V5-IA.md §Screens S14 (masters grouped by kind in their structured-storage keys) · HARNESS-V5-FEEDBACK-R1.md §Round 1b P-CAL3 step 4
 
 ### S11 — Open a master's details {#S11}
 
@@ -172,7 +172,7 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - The dark's details read: kind Dark, camera ASI2600MM, optical train and filter absent (each an en dash), exposure 300 s, gain 100 / offset 50, temperature −10 °C, binning 1x1 and frame count 20. They also show its created date, the file it was imported from in the application's output folder, its storage path and the SHA-256 recorded in S5. Used by counts no session (J23 reads it with sessions), and the panel offers **Hide**.
   - The OIII flat's details read optical train –, filter OIII and frame count 25, with the source imported from `Astro-T7/Stacked elsewhere/MasterFlat_OIII_2026-09-26.xisf`.
 - **Expect (negative):** Opening details changes no master and no file, and Used by never expands the master row.
-- **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 5 Calibration (master details panel; Used by is a popover)
+- **Trace:** CAL-FR-14 · CAL-FR-16 (Used by names the sessions a master is pinned on) · HARNESS-V5-FEEDBACK-R1.md §Round 5 Calibration (master details panel; Used by is a popover)
 
 ### S12 — Hide a master and restore it {#S12}
 
@@ -205,6 +205,8 @@ Light sessions are later matched to these masters at ingestion (J23). Done means
   - a Raws failure that keeps refused frames;
   - **Trash raws** on kept raws;
   - a profile that cannot stack.
+- G5: Open owner question (astro_plan-1nfz0): no FR in specs 064-072 owns the stacking run. S2, S3, S5, S6, S7 and S8 trace the harness design and the implementation in `crates/platevault-core/src/calibration_process/` (spec 068 CAL-FR-01 and CAL-FR-07 are the only ids that code cites). The steps stay as written until the owner decides whether spec 068 gains FRs for Stack, Detect now, Cancel, Retry and Keep raw calibration frames, or the run stays outside the contract.
+- G6: Open owner question (astro_plan-1nfz0): S8 names Settings › Calibration for **Keep raw calibration frames**, but the 2026-12-11 run found the switch on Settings › Matching under "Raw frames", and CAL-FR-24 lists only matching thresholds for that page. The journey keeps the harness location until the owner names the right one.
 
 ## Delta log
 
