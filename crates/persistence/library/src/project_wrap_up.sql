@@ -141,6 +141,20 @@ CREATE TABLE IF NOT EXISTS archive_move_settlements (
     FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
 ) STRICT;
 
+-- The kept-View link a move was refused at (`ArchiveRefused::ViewLink`): the
+-- link a final no-follow check found changed since its repoint, so progress
+-- shows that reference as blocked, not as the completed repoint it once was.
+-- Written with the move's settlement and removed when a retry reopens it.
+CREATE TABLE IF NOT EXISTS archive_move_refused_links (
+    storage_operation_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    entry_seq INTEGER NOT NULL,
+    PRIMARY KEY (storage_operation_id, seq, project_id, generation, entry_seq),
+    FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
+) STRICT;
+
 -- A kept-View link an archive repointed (D-W111, STO-FR-06): recorded beside
 -- the frozen manifest, so a Closed Project's sessions, goals, snapshot and
 -- Wrap up record stay unchanged. The entry's latest repoint names the target

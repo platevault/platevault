@@ -373,7 +373,9 @@ async fn import_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
 // moving counts in no class; one the archive
 // refused after its copy verified counts `archive_blocked`; one whose record
 // moved counts `links_unrepaired` when a kept-View link refused it (or the
-// move predates `archive_move_settlements`), else `archive_unfinished`. Every
+// move predates `archive_move_settlements`), else `archive_unfinished`; a Move
+// whose source stayed because a kept-View link refused counts there too, as
+// the copy verified. Every
 // refused move gives its reason and what it was refused at, whatever its
 // copy reached; a file whose copy never verified still counts once, as not
 // landed. A plain Copy, and a Move, which an archive that trashes originals
@@ -409,6 +411,8 @@ async fn transfer_rows(
            AND json_extract(CASE WHEN json_valid(m.reason) THEN m.reason END, '$.code') \
            IS NOT NULL ORDER BY code, refused)) AS archive_codes",
         " FROM storage_operations o LEFT JOIN (SELECT i.op_id, CASE \
+          WHEN i.archive_outcome = 'source_retained' AND i.refused = 'view_link' \
+           THEN 'links_unrepaired' \
           WHEN i.outcome = 'copied' AND i.archive_outcome IN ('blocked', 'uncertain') \
            THEN 'archive_blocked' \
           WHEN i.outcome = 'copied' AND i.archive_outcome = 'source_retained' \

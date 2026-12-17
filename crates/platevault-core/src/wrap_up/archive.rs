@@ -541,7 +541,11 @@ impl Library {
             }
             _ => false,
         };
-        let (resume, written) = if step.destination_verified {
+        let (resume, written) = if step.item_outcome == Some(ItemOutcome::Copied) {
+            // A kept original's verified copy: only its record and references
+            // are unfinished, and no source is ever retired.
+            (ItemPhase::Settled, None)
+        } else if step.destination_verified {
             (ItemPhase::DestinationVerified, item.written.as_ref())
         } else if installed {
             (ItemPhase::Installed, item.written.as_ref())
@@ -662,13 +666,15 @@ impl Library {
         // Copied once the copy verifies: its references move after that.
         let copied = item.outcome == Some(ItemOutcome::Copied);
         if item.outcome.is_some() && !copied {
-            return self.settle_move(storage, step.repointed, &item).await;
+            return self.settle_move(storage, step.repointed, &item, None).await;
         }
         if (copied || item.phase == ItemPhase::DestinationVerified)
             && self.move_references(run, index, &item, control, locations).await?.is_break()
         {
             return Ok(());
         }
+        // The link the retirement's final check refused, from this invocation.
+        let refused_link: Arc<Mutex<Option<KeptViewLink>>> = Arc::default();
         let item = loop {
             let item = self.journal_item(storage, step.seq).await?;
             if item.outcome.is_some() {
@@ -702,7 +708,14 @@ impl Library {
                 ))
             })?;
             let held = locations.clone();
-            let check: RetireCheck = Box::new(move || links_read_archive(&records, &held, &to));
+            let stash = Arc::clone(&refused_link);
+            let check: RetireCheck = Box::new(move || {
+                links_read_archive(&records, &held, &to).map_err(|refusal| {
+                    *stash.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(refusal.link);
+                    refusal.reason
+                })
+            });
             self.step_storage_item_checked(
                 storage,
                 item.seq,
@@ -712,7 +725,8 @@ impl Library {
             )
             .await?;
         };
-        self.settle_move(storage, true, &item).await
+        let refused = refused_link.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        self.settle_move(storage, true, &item, refused.as_ref()).await
     }
 
     /// Move a verified file's catalog record, then each of its kept-View
@@ -814,8 +828,19 @@ impl Library {
         let records =
             catalog.kept_view_links(run.project_id, &BTreeSet::from([step.asset_id])).await?;
         let held = locations.clone();
-        if let Err(reason) = blocking(move || Ok(links_read_archive(&records, &held, &to))).await? {
-            return settled(ArchiveMoveOutcome::SourceRetained, reason, ViewLink).await;
+        if let Err(refusal) = blocking(move || Ok(links_read_archive(&records, &held, &to))).await?
+        {
+            // The link refused names itself: progress and Activity point to it.
+            return self
+                .keep_source_with(
+                    storage,
+                    item,
+                    ArchiveMoveOutcome::SourceRetained,
+                    (refusal.reason, ViewLink),
+                    Some(&refusal.link),
+                )
+                .await
+                .map(|()| ControlFlow::Break(()));
         }
         if control.interrupted() {
             return Ok(ControlFlow::Break(()));
@@ -841,6 +866,7 @@ impl Library {
         storage: Uuid,
         repointed: bool,
         item: &StorageItem,
+        refused_link: Option<&KeptViewLink>,
     ) -> Result<(), LibraryError> {
         let journal = item.outcome.unwrap_or(ItemOutcome::Uncertain);
         let outcome = match (journal, repointed) {
@@ -857,9 +883,16 @@ impl Library {
                 )
             })
         });
-        let refused = (outcome != ArchiveMoveOutcome::Archived).then(|| journal_refusal(item));
+        let link = refused_link.filter(|_| outcome != ArchiveMoveOutcome::Archived);
+        let refused = (outcome != ArchiveMoveOutcome::Archived).then(|| {
+            if link.is_some() {
+                ViewLink
+            } else {
+                journal_refusal(item)
+            }
+        });
         self.catalog()
-            .settle_archive_move(storage, item.seq, outcome, reason.as_ref(), refused)
+            .settle_archive_move(storage, item.seq, outcome, reason.as_ref(), refused, link)
             .await
     }
 
@@ -872,13 +905,26 @@ impl Library {
         storage: Uuid,
         item: &StorageItem,
         outcome: ArchiveMoveOutcome,
+        refusal: (ItemReason, ArchiveRefused),
+    ) -> Result<(), LibraryError> {
+        self.keep_source_with(storage, item, outcome, refusal, None).await
+    }
+
+    /// [`Self::keep_source`], naming the kept-View `link` the file was
+    /// refused at.
+    async fn keep_source_with(
+        &self,
+        storage: Uuid,
+        item: &StorageItem,
+        outcome: ArchiveMoveOutcome,
         (reason, refused): (ItemReason, ArchiveRefused),
+        link: Option<&KeptViewLink>,
     ) -> Result<(), LibraryError> {
         // A kept original's item already settled Copied; only the move settles.
         if item.phase == ItemPhase::Settled {
             return self
                 .catalog()
-                .settle_archive_move(storage, item.seq, outcome, Some(&reason), Some(refused))
+                .settle_archive_move(storage, item.seq, outcome, Some(&reason), Some(refused), link)
                 .await;
         }
         let kept = if item.phase == ItemPhase::DestinationVerified {
@@ -906,6 +952,7 @@ impl Library {
                 outcome,
                 &reason,
                 refused,
+                link,
             )
             .await
     }
@@ -975,10 +1022,11 @@ fn links_read_archive(
     records: &[KeptLinkRecord],
     locations: &BTreeMap<Uuid, Location>,
     to: &Path,
-) -> Result<(), ItemReason> {
+) -> Result<(), Box<LinkRefusal>> {
     for record in records {
+        let refused = |reason| Box::new(LinkRefusal { reason, link: record.link.clone() });
         let Some(link) = absolute_link(record).and_then(|link| link.to_path_buf().ok()) else {
-            return Err(no_folder(record));
+            return Err(refused(no_folder(record)));
         };
         let reads_copy = record.repointed.as_ref().is_some_and(|(location, path, identity)| {
             absolute(locations, *location, path).is_some_and(|reads| reads == to)
@@ -988,16 +1036,22 @@ fn links_read_archive(
                 })
         });
         if !reads_copy {
-            return Err(ItemReason::new(
+            return Err(refused(ItemReason::new(
                 ReasonCode::DestinationChanged,
                 format!(
                     "{} does not read the archive copy; it and its original stay",
                     link.display()
                 ),
-            ));
+            )));
         }
     }
     Ok(())
+}
+
+/// The kept-View link a final check refused, and why.
+struct LinkRefusal {
+    reason: ItemReason,
+    link: KeptViewLink,
 }
 
 /// Whether every one of a file's kept-View links is still as recorded

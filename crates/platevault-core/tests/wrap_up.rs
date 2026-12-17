@@ -1639,7 +1639,7 @@ async fn a_keep_archive_stays_running_until_its_close_settles() {
         catalog.settle_storage_operation(storage).await.unwrap()
     };
     catalog
-        .settle_archive_move(storage, last.seq, ArchiveMoveOutcome::Archived, None, None)
+        .settle_archive_move(storage, last.seq, ArchiveMoveOutcome::Archived, None, None, None)
         .await
         .unwrap();
     let running = activity_row(&world, storage).await;
@@ -3025,6 +3025,48 @@ async fn a_link_changed_while_retiring_keeps_the_source_on_recovery() {
     assert!(!trash.moved().contains(&original), "{:?}", trash.moved());
 }
 
+/// A link refused at the retirement's final check is the one progress and
+/// Activity point to: its reference reads blocked, not as the completed
+/// repoint it once was, and Activity counts the file as archived with an
+/// unrepaired link, not as a copy that could not be verified.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)] // The test retargets with std::os::unix::fs::symlink.
+async fn a_link_refused_at_retirement_is_named_in_progress_and_activity() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all(&world, &archive, &review).await;
+    let dies: Arc<dyn platevault_core::custody::trash::OsTrash> = Arc::new(DiesAtRetire);
+    assert!(world.library.close_project(&request, dies, &Unattended).await.is_err());
+    let storage = world.library.catalog().unsettled_storage_operations().await.unwrap();
+    let item = storage.iter().flat_map(|operation| operation.items.iter()).next().unwrap();
+    assert_eq!(item.phase, ItemPhase::Retiring, "{storage:#?}");
+    let (original, seq, id) = (item.source.path.to_path_buf().unwrap(), item.seq, storage[0].id);
+    let asset = world.library.catalog().archive_run(id).await.unwrap().moves[0].asset_id;
+    let link = review.links.iter().find(|link| link.asset_id == asset).unwrap();
+    let link = link.link.to_path_buf().unwrap();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&original, &link).unwrap();
+
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let kept = progress.moves.iter().find(|step| step.seq == seq).unwrap();
+    assert_eq!(kept.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{kept:#?}");
+    let [reference] = kept.references.as_slice() else { panic!("{kept:#?}") };
+    assert_eq!(reference.state, ArchiveReferenceState::Blocked, "{kept:#?}");
+
+    let row = activity_row(&world, id).await;
+    assert_eq!(row.status, OperationStatus::Partial, "{row:#?}");
+    assert_eq!(
+        row.reasons,
+        ["1 of 4 items were archived, but a kept View link to them could not be repaired"]
+    );
+}
+
 /// Corrupts every copy under the archive root just before the step that
 /// verifies the first file (the 4th check), then stops at the 5th, before
 /// the next file starts.
@@ -3462,4 +3504,85 @@ async fn close_freezes_records_a_retired_view_named_so_their_delete_is_refused()
     catalog.camera(camera.id).await.unwrap();
     assert!(catalog.telescopes().await.unwrap().iter().any(|t| t.id == telescope.id));
     assert!(catalog.reducers().await.unwrap().iter().any(|r| r.id == reducer.id));
+}
+
+/// A Keep archive's copies settle `Copied` as soon as they verify, so the
+/// journal's Copy items are its evidence that each destination verified. A
+/// folder replaced and restored after the last record moved leaves that
+/// evidence, and the file's unfinished link work resumes on a retry, which
+/// never retires a source.
+#[tokio::test]
+#[cfg(unix)] // The test replaces the archive folder.
+async fn a_keep_archive_resumes_its_verified_copies_after_the_folder_reconnects() {
+    let mut world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, archive_root) = archive_location(&world).await;
+    let trash = bin(&world);
+    // Stops with every copy verified, the last record moved and its link not
+    // yet repointed.
+    let (_, progress) = stopped_keep_archive(&world, &archive, &trash, 22).await;
+    assert!(progress.moves.last().unwrap().repointed, "{progress:#?}");
+    replace_folder(&archive_root);
+    world.reopen().await;
+    let settled = world.library.recover_wrap_up(trash.dyn_trash()).await.unwrap();
+    let [progress] = settled.as_slice() else { panic!("{settled:#?}") };
+    let last = progress.moves.last().unwrap().clone();
+    assert_eq!(last.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{last:#?}");
+    assert!(progress.moves.iter().all(|step| step.destination_verified), "{progress:#?}");
+    assert!(last.retryable, "{last:#?}");
+    assert_eq!(progress.expected_reclaim_bytes, 0, "a kept original reclaims nothing");
+
+    fs::remove_dir(&archive_root).unwrap();
+    fs::rename(archive_root.with_file_name("Archive-T7 (old)"), &archive_root).unwrap();
+    let after = world
+        .library
+        .retry_archive_move(&retry_of(progress, &last), trash.dyn_trash(), &Unattended)
+        .await
+        .unwrap();
+    let done = after.moves.last().unwrap();
+    assert_eq!(done.outcome, Some(ArchiveMoveOutcome::Archived), "{done:#?}");
+    assert!(
+        done.references.iter().all(|reference| reference.state == ArchiveReferenceState::Completed),
+        "{done:#?}"
+    );
+    assert!(after.settled, "{after:#?}");
+    assert!(trash.moved().is_empty(), "{:?}", trash.moved());
+    for step in &after.moves {
+        assert!(step.file.from.to_path_buf().unwrap().exists(), "the original stays");
+    }
+}
+
+/// A Keep archive's final link check reads the records as the swaps just
+/// left them, in the same invocation: a link whose recorded identity no
+/// longer matches keeps the file and is the reference progress blocks.
+/// (The identity is changed by a trigger on the repoint record, since
+/// nothing runs between a swap and the check.)
+#[tokio::test]
+#[cfg(unix)] // The test installs a trigger on the repoint records.
+async fn a_keep_archive_checks_a_fresh_swap_against_the_records_the_swap_wrote() {
+    let world = world(ViewMode::Symlinks).await;
+    world.apply().await;
+    let (archive, _) = archive_location(&world).await;
+    let trash = bin(&world);
+    skip_to_archive(&world, &trash).await;
+    let review = world.library.wrap_up_archive_review(world.project, archive.id).await.unwrap();
+    let request = close_all_with(&world, &archive, &review, ArchiveOriginals::Keep).await;
+    world.sql("DROP TRIGGER IF EXISTS view_entry_repoints_kept_update", &[]).await;
+    world
+        .sql(
+            "CREATE TRIGGER pv_test_link_replaced_after_swap AFTER INSERT ON view_entry_repoints \
+             BEGIN UPDATE view_entry_repoints \
+             SET link_identity = json_set(link_identity, '$.fileId', 'replaced') \
+             WHERE rowid = NEW.rowid; END",
+            &[],
+        )
+        .await;
+    let report =
+        world.library.close_project(&request, trash.dyn_trash(), &Unattended).await.unwrap();
+    let progress = report.archive.unwrap();
+    let first = progress.moves.first().unwrap();
+    assert_eq!(first.outcome, Some(ArchiveMoveOutcome::SourceRetained), "{progress:#?}");
+    let [reference] = first.references.as_slice() else { panic!("{first:#?}") };
+    assert_eq!(reference.state, ArchiveReferenceState::Blocked, "{first:#?}");
+    assert!(trash.moved().is_empty(), "{:?}", trash.moved());
 }

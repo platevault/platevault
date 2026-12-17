@@ -1475,12 +1475,17 @@ pub struct ArchiveMoveRecord {
 
 impl ArchiveMoveRecord {
     /// Settled blocked or with its source retained, so the journal holds work
-    /// a retry resumes; an uncertain or archived file has none.
+    /// a retry resumes; an uncertain or archived file has none. A verified
+    /// Copy (an archive that keeps originals) holds the unfinished record and
+    /// reference work.
     fn settled_with_work(&self) -> bool {
         matches!(
             self.outcome,
             Some(ArchiveMoveOutcome::Blocked | ArchiveMoveOutcome::SourceRetained)
-        ) && matches!(self.item_outcome, Some(ItemOutcome::Blocked | ItemOutcome::SourceKept))
+        ) && matches!(
+            self.item_outcome,
+            Some(ItemOutcome::Blocked | ItemOutcome::SourceKept | ItemOutcome::Copied)
+        )
     }
 }
 
@@ -1493,6 +1498,12 @@ pub struct ArchiveRun {
     pub project_operation: Option<ProjectOperation>,
     pub moves: Vec<ArchiveMoveRecord>,
     pub repointed_links: Vec<KeptViewLink>,
+    /// The archive keeps each original: its journal is a Copy, and no source
+    /// is ever retired or reclaimed.
+    pub keeps_originals: bool,
+    /// The kept-View link each refused move was refused at, by move `seq`
+    /// and the link's manifest entry.
+    pub refused_links: BTreeSet<(u32, Uuid, Revision, u32)>,
 }
 
 impl ArchiveRun {
@@ -1538,7 +1549,14 @@ impl ArchiveRun {
             .map(|link| (link.project_id, link.generation, link.seq))
             .collect();
         let reference = |step: &ArchiveMoveRecord, link: &KeptViewLink| {
-            let state = if repointed.contains(&(link.project_id, link.generation, link.seq)) {
+            let entry = (link.project_id, link.generation, link.seq);
+            // The link a settled move was refused at no longer reads the
+            // archive copy, whatever its earlier repoint recorded.
+            let state = if step.outcome.is_some()
+                && self.refused_links.contains(&(step.seq, entry.0, entry.1, entry.2))
+            {
+                ArchiveReferenceState::Blocked
+            } else if repointed.contains(&entry) {
                 ArchiveReferenceState::Completed
             } else {
                 match step.outcome {
@@ -1553,7 +1571,13 @@ impl ArchiveRun {
             storage_operation_id: self.storage_operation_id,
             project_id: self.project_id,
             settled: self.settled(),
-            expected_reclaim_bytes: self.moves.iter().map(|step| step.size_bytes).sum(),
+            // An archive that keeps originals retires none, so it reclaims
+            // nothing.
+            expected_reclaim_bytes: if self.keeps_originals {
+                0
+            } else {
+                self.moves.iter().map(|step| step.size_bytes).sum()
+            },
             // A source in the OS Trash still holds its bytes until the Trash
             // is emptied, which PlateVault doesn't measure.
             trashed_bytes: self
@@ -2053,6 +2077,8 @@ impl Catalog {
     }
 
     /// Settle archive move `seq` with its outcome, and what it was refused at.
+    /// `link` is the kept-View link a [`ArchiveRefused::ViewLink`] refusal
+    /// names.
     ///
     /// # Errors
     /// `PersistenceFailure` for a move already settled.
@@ -2063,9 +2089,10 @@ impl Catalog {
         outcome: ArchiveMoveOutcome,
         reason: Option<&ItemReason>,
         refused: Option<ArchiveRefused>,
+        link: Option<&KeptViewLink>,
     ) -> Result<()> {
         write_txn!(self, |conn| {
-            settle_move(conn, storage_operation_id, seq, outcome, reason, refused).await?;
+            settle_move(conn, storage_operation_id, seq, outcome, reason, refused, link).await?;
         });
         Ok(())
     }
@@ -2087,11 +2114,20 @@ impl Catalog {
         outcome: ArchiveMoveOutcome,
         reason: &ItemReason,
         refused: ArchiveRefused,
+        link: Option<&KeptViewLink>,
     ) -> Result<()> {
         write_txn!(self, |conn| {
             storage::advance_item(conn, storage_operation_id, seq, expected, change).await?;
-            settle_move(conn, storage_operation_id, seq, outcome, Some(reason), Some(refused))
-                .await?;
+            settle_move(
+                conn,
+                storage_operation_id,
+                seq,
+                outcome,
+                Some(reason),
+                Some(refused),
+                link,
+            )
+            .await?;
             storage::settle_when_done(conn, storage_operation_id).await?;
         });
         Ok(())
@@ -2102,7 +2138,9 @@ impl Catalog {
     /// loses its outcome and the journal operation runs again. Only the
     /// recorded work resumes: `DestinationVerified` needs a copy the journal
     /// recorded verified, `Installed` a recorded copy it never verified,
-    /// `Pending` none.
+    /// `Pending` none. A kept original's Copy already settled `Copied`: it
+    /// resumes at `Settled`, which leaves the journal item as it is and
+    /// reopens only the move's record and reference work.
     ///
     /// # Errors
     /// `Conflict` when the journal item is no longer at `expected`;
@@ -2133,6 +2171,7 @@ impl Catalog {
                 ItemPhase::Pending => written.is_none(),
                 ItemPhase::Installed => written.is_some() && !step.destination_verified,
                 ItemPhase::DestinationVerified => written.is_some() && step.destination_verified,
+                ItemPhase::Settled => step.item_outcome == Some(ItemOutcome::Copied),
                 _ => false,
             };
             if !backed {
@@ -2141,18 +2180,20 @@ impl Catalog {
                 )));
             }
             let at = now()?;
-            sqlx::query(
-                "UPDATE storage_items SET phase = ?3, outcome = NULL, reason = NULL, \
-                 written = ?4, revision = revision + 1, updated_at = ?5 \
-                 WHERE op_id = ?1 AND seq = ?2 AND phase = 'settled'",
-            )
-            .bind(storage_operation_id.to_string())
-            .bind(i64::from(seq))
-            .bind(to_text(&resume)?)
-            .bind(written.map(to_json).transpose()?)
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
+            if resume != ItemPhase::Settled {
+                sqlx::query(
+                    "UPDATE storage_items SET phase = ?3, outcome = NULL, reason = NULL, \
+                     written = ?4, revision = revision + 1, updated_at = ?5 \
+                     WHERE op_id = ?1 AND seq = ?2 AND phase = 'settled'",
+                )
+                .bind(storage_operation_id.to_string())
+                .bind(i64::from(seq))
+                .bind(to_text(&resume)?)
+                .bind(written.map(to_json).transpose()?)
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+            }
             sqlx::query(
                 "UPDATE storage_operations SET state = 'running', revision = revision + 1, \
                  updated_at = ?2 WHERE id = ?1 AND state <> 'running'",
@@ -2173,6 +2214,14 @@ impl Catalog {
             // it) is written with that outcome.
             sqlx::query(
                 "DELETE FROM archive_move_settlements \
+                 WHERE storage_operation_id = ?1 AND seq = ?2",
+            )
+            .bind(storage_operation_id.to_string())
+            .bind(i64::from(seq))
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(
+                "DELETE FROM archive_move_refused_links \
                  WHERE storage_operation_id = ?1 AND seq = ?2",
             )
             .bind(storage_operation_id.to_string())
@@ -2427,7 +2476,10 @@ where
                 phase,
                 item_revision,
                 item_outcome,
-                destination_verified,
+                // A Copy settles `Copied` straight from its verification, so
+                // its destination verified without the Move's phase marker.
+                destination_verified: destination_verified
+                    || item_outcome == Some(ItemOutcome::Copied),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -2454,7 +2506,48 @@ where
             repointed_links.push(link.clone());
         }
     }
-    Ok(ArchiveRun { storage_operation_id, project_id, project_operation, moves, repointed_links })
+    let (keeps_originals, refused_links) = archive_refusals(conn, storage_operation_id).await?;
+    Ok(ArchiveRun {
+        storage_operation_id,
+        project_id,
+        project_operation,
+        moves,
+        repointed_links,
+        keeps_originals,
+        refused_links,
+    })
+}
+
+/// Whether the archive's journal keeps originals (a Copy), and the kept-View
+/// link each refused move was refused at.
+async fn archive_refusals(
+    conn: &mut SqliteConnection,
+    storage_operation_id: Uuid,
+) -> Result<(bool, BTreeSet<(u32, Uuid, Revision, u32)>)> {
+    let keeps_originals =
+        sqlx::query_scalar::<_, String>("SELECT kind FROM storage_operations WHERE id = ?1")
+            .bind(storage_operation_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .as_deref()
+            == Some("copy");
+    let mut refused_links = BTreeSet::new();
+    for row in sqlx::query(
+        "SELECT seq, project_id, generation, entry_seq FROM archive_move_refused_links \
+         WHERE storage_operation_id = ?1",
+    )
+    .bind(storage_operation_id.to_string())
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        refused_links.insert((
+            u32::try_from(row.try_get::<i64, _>("seq")?).map_err(|_| corrupt("seq"))?,
+            parse_uuid(&row.try_get::<String, _>("project_id")?)?,
+            revision(row.try_get("generation")?)?,
+            u32::try_from(row.try_get::<i64, _>("entry_seq")?).map_err(|_| corrupt("seq"))?,
+        ));
+    }
+    Ok((keeps_originals, refused_links))
 }
 
 async fn read_move(
@@ -2593,6 +2686,7 @@ async fn settle_move(
     outcome: ArchiveMoveOutcome,
     reason: Option<&ItemReason>,
     refused: Option<ArchiveRefused>,
+    link: Option<&KeptViewLink>,
 ) -> Result<()> {
     sqlx::query(
         "UPDATE archive_moves SET outcome = ?3, reason = ?4 \
@@ -2614,6 +2708,20 @@ async fn settle_move(
     .bind(now()?)
     .execute(&mut *conn)
     .await?;
+    if let Some(link) = link {
+        sqlx::query(
+            "INSERT OR IGNORE INTO archive_move_refused_links \
+             (storage_operation_id, seq, project_id, generation, entry_seq) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(storage_operation_id.to_string())
+        .bind(i64::from(seq))
+        .bind(link.project_id.to_string())
+        .bind(super::db_revision(link.generation)?)
+        .bind(i64::from(link.seq))
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
 
