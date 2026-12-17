@@ -41,6 +41,7 @@ const LIBRARY_SESSION: LibrarySession_Serialize = {
     lineage: [],
   },
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
+  currentTarget: null,
 }
 
 const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
@@ -259,6 +260,8 @@ export function handle(command: string, args?: unknown): unknown {
   const fields = (args ?? {}) as Record<string, unknown>
   if (command === "plugin:event|listen") return fields.handler ?? 1
   if (command === "plugin:event|unlisten") return null
+  // The library window's boot-ready and the splash's replay request (spec 057) need no answer.
+  if (command === "plugin:event|emit") return null
   const own = (ANSWERS as Record<string, ((args: Record<string, unknown>) => unknown) | undefined>)[command] ?? SHELL_ANSWERS[command]
   if (own) return own(fields)
   if (command.startsWith("pix_")) {
