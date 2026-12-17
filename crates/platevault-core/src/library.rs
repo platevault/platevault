@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::frame_review::FrameReview;
 use crate::grouping::Intake;
-use crate::import::mounted_root;
+use crate::import::{mounted_root, ImportHashProgress};
 use crate::inventory;
 use crate::patched_copy::{self, EntryFrame};
 use crate::projects::{CalibrationReferences, ProjectReferences, ViewReferences};
@@ -73,6 +73,8 @@ pub struct Library {
     /// The id of each location whose registration, path or lifecycle changed
     /// through this library (register, reselect, remap, retire).
     location_changes: broadcast::Sender<Uuid>,
+    /// Each file an import preview or recheck hashed (STO-IMP-FR-06).
+    pub(crate) import_hashing: broadcast::Sender<ImportHashProgress>,
     /// The id of each location whose recorded paths changed through this
     /// library outside a scan ([`Library::subscribe_recorded_paths`]).
     recorded_paths: broadcast::Sender<Uuid>,
@@ -225,6 +227,7 @@ impl Library {
         let sesame = SesameTargetResolver::sesame(sesame)?;
         let (progress, _) = broadcast::channel(128);
         let (location_changes, _) = broadcast::channel(64);
+        let (import_hashing, _) = broadcast::channel(256);
         let (recorded_paths, _) = broadcast::channel(64);
         let planning =
             Mutex::new(crate::observing_plans::PlanningRuntime::new(Arc::clone(&catalog)));
@@ -246,6 +249,7 @@ impl Library {
             saved_targets: Mutex::new(None),
             progress,
             location_changes,
+            import_hashing,
             recorded_paths,
             planning,
             references: tokio::sync::RwLock::new(vec![projects, calibration, views]),
@@ -284,6 +288,13 @@ impl Library {
     #[must_use]
     pub fn subscribe_scan_progress(&self) -> broadcast::Receiver<ScanOperation> {
         self.progress.subscribe()
+    }
+
+    /// Each file an import preview or recheck hashes, as it is kept
+    /// (STO-IMP-FR-06). A lagged receiver has missed files, not the total.
+    #[must_use]
+    pub fn subscribe_import_hashing(&self) -> broadcast::Receiver<ImportHashProgress> {
+        self.import_hashing.subscribe()
     }
 
     /// The id of each location registered, reselected, remapped or retired

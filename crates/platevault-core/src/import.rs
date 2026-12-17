@@ -89,12 +89,39 @@ pub struct ImportCheck {
     /// of a file and before the settle wait, so a test can change the source
     /// at a fixed point instead of racing a writer thread against the wait.
     pub between_checks: Option<fn(&Path)>,
+    /// Test seam: called with the source folder right after a file's hash is
+    /// kept, so a test can drop the source at a fixed file of the pass.
+    pub after_hash: Option<fn(&Path)>,
 }
 
 impl Default for ImportCheck {
     fn default() -> Self {
-        Self { settle_interval: DEFAULT_SETTLE_INTERVAL, between_checks: None }
+        Self { settle_interval: DEFAULT_SETTLE_INTERVAL, between_checks: None, after_hash: None }
     }
+}
+
+/// One file's hash kept during a preview or recheck (STO-IMP-FR-06). A file
+/// whose evidence an earlier pass kept is not hashed again, so a recheck after
+/// an unmounted source reports only the files still to read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImportHashProgress {
+    /// The source file just hashed.
+    pub path: NativePath,
+    /// Files hashed so far in this pass, this one included.
+    pub hashed: u32,
+    /// Files this pass started without recorded evidence.
+    // shortcut: a file whose recorded evidence changed hashes again but is not
+    // counted here, so `total` rises to `hashed` when that happens; count it
+    // when the first check can tell before hashing.
+    pub total: u32,
+}
+
+/// What one settle pass has hashed, for [`ImportHashProgress`] and the seam.
+struct HashPass<'a> {
+    root: &'a Path,
+    check: ImportCheck,
+    hashed: u32,
+    total: u32,
 }
 
 /// Imports a runner of this process is executing right now.
@@ -1138,6 +1165,18 @@ impl Library {
             }
         }
         let started = Instant::now();
+        let mut pass = HashPass {
+            root,
+            check,
+            hashed: 0,
+            total: u32::try_from(
+                items
+                    .iter()
+                    .filter(|record| record.evidence.is_none() || record.metadata.is_none())
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+        };
         let mut second = Vec::new();
         for (index, record) in items.iter_mut().enumerate() {
             if !listed_paths.contains(&record.item.source_path) {
@@ -1145,7 +1184,7 @@ impl Library {
                 record.item.block = Some(ImportBlock::SourceMissing);
                 continue;
             }
-            if self.first_check(record, check).await? {
+            if self.first_check(record, &mut pass).await? {
                 second.push(index);
             }
         }
@@ -1156,7 +1195,7 @@ impl Library {
             tokio::time::sleep(check.settle_interval.saturating_sub(started.elapsed())).await;
         }
         for index in second {
-            self.second_check(&mut items[index]).await?;
+            self.second_check(&mut items[index], &mut pass).await?;
         }
         Ok(items)
     }
@@ -1165,7 +1204,7 @@ impl Library {
     async fn first_check(
         &self,
         record: &mut ImportItemRecord,
-        check: ImportCheck,
+        pass: &mut HashPass<'_>,
     ) -> Result<bool, LibraryError> {
         let Some(observed) = probe(record).await? else { return Ok(false) };
         record.item.size_bytes = observed.size_bytes;
@@ -1178,7 +1217,7 @@ impl Library {
             return Ok(false);
         }
         forget_evidence(record);
-        let interval = i64::try_from(check.settle_interval.as_millis()).unwrap_or(i64::MAX);
+        let interval = i64::try_from(pass.check.settle_interval.as_millis()).unwrap_or(i64::MAX);
         let held = record
             .observation
             .as_ref()
@@ -1186,7 +1225,7 @@ impl Library {
             .map(|previous| previous.checked_at_ms);
         match held {
             Some(since) if now_ms().saturating_sub(since) >= interval => {
-                self.capture(record).await?;
+                self.capture(record, pass).await?;
                 Ok(false)
             }
             Some(_) => Ok(true),
@@ -1198,14 +1237,18 @@ impl Library {
         }
     }
 
-    async fn second_check(&self, record: &mut ImportItemRecord) -> Result<(), LibraryError> {
+    async fn second_check(
+        &self,
+        record: &mut ImportItemRecord,
+        pass: &mut HashPass<'_>,
+    ) -> Result<(), LibraryError> {
         let Some(observed) = probe(record).await? else { return Ok(()) };
         let held = record
             .observation
             .as_ref()
             .is_some_and(|previous| same_observation(&previous.fingerprint, &observed));
         if held {
-            self.capture(record).await
+            self.capture(record, pass).await
         } else {
             record.observation =
                 Some(SettleObservation { fingerprint: observed, checked_at_ms: now_ms() });
@@ -1215,7 +1258,11 @@ impl Library {
 
     /// Review a settled file (fingerprint and SHA-256 through custody) and
     /// read its header; any change while it was read leaves it settling.
-    async fn capture(&self, record: &mut ImportItemRecord) -> Result<(), LibraryError> {
+    async fn capture(
+        &self,
+        record: &mut ImportItemRecord,
+        pass: &mut HashPass<'_>,
+    ) -> Result<(), LibraryError> {
         let evidence = match self.review_storage_entry(record.item.source_path.clone()).await {
             Ok(evidence) => evidence,
             Err(error) => {
@@ -1272,6 +1319,16 @@ impl Library {
         record.item.block = None;
         record.evidence = Some(evidence);
         record.metadata = Some(metadata);
+        pass.hashed += 1;
+        pass.total = pass.total.max(pass.hashed);
+        let _ = self.import_hashing.send(ImportHashProgress {
+            path: record.item.source_path.clone(),
+            hashed: pass.hashed,
+            total: pass.total,
+        });
+        if let Some(hook) = pass.check.after_hash {
+            hook(pass.root);
+        }
         Ok(())
     }
 

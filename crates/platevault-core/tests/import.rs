@@ -30,8 +30,11 @@ use uuid::Uuid;
 
 /// Settle checks a few tens of milliseconds apart keep the suite fast; the
 /// growing-file test writes faster than that.
-const CHECK: ImportCheck =
-    ImportCheck { settle_interval: Duration::from_millis(40), between_checks: None };
+const CHECK: ImportCheck = ImportCheck {
+    settle_interval: Duration::from_millis(40),
+    between_checks: None,
+    after_hash: None,
+};
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
 
@@ -491,8 +494,11 @@ async fn growing_file_waits_to_settle() {
     let growing = light(&card.join("light_002.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:05:00");
     // The file grows at a fixed point between the two observations, from this
     // thread, so no scheduler delay can make it look settled.
-    let growing_check =
-        ImportCheck { settle_interval: Duration::from_millis(20), between_checks: Some(grow) };
+    let growing_check = ImportCheck {
+        settle_interval: Duration::from_millis(20),
+        between_checks: Some(grow),
+        after_hash: None,
+    };
     let check = growing_check;
 
     let preview = fixture
@@ -881,6 +887,71 @@ async fn network_source_unmount_resumes() {
     assert_eq!(trash.moved(), sources.to_vec());
     let landed = files_below(&fixture.captures);
     assert_eq!(landed.len(), 3, "one copy each and no partial copy left behind: {landed:?}");
+}
+
+#[cfg(unix)]
+static HASHED_BEFORE_DROP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Drop the share after the second file of the pass was hashed.
+#[cfg(unix)]
+fn drop_share_after_second_hash(root: &Path) {
+    if HASHED_BEFORE_DROP.fetch_add(1, Ordering::AcqRel) + 1 == 2 {
+        fs::rename(root, root.with_file_name("card (unmounted)")).unwrap();
+    }
+}
+
+/// STO-IMP-FR-06: hashing a source reports each file as it is kept, and a
+/// share dropped mid-hash is resumed by a recheck that reads only the files
+/// still to hash.
+#[cfg(unix)]
+#[tokio::test]
+async fn network_source_unmount_mid_hash_resumes_without_rehashing() {
+    let fixture = Fixture::new().await;
+    let card = fixture.card.clone();
+    for (name, start) in [
+        ("light_001.fits", "2026-04-12T22:00:00"),
+        ("light_002.fits", "2026-04-12T22:05:00"),
+        ("light_003.fits", "2026-04-12T22:10:00"),
+    ] {
+        light(&card.join(name), Some("NGC7000"), "Ha", start);
+    }
+    let unmounted = card.with_file_name("card (unmounted)");
+    let mut hashing = fixture.library.subscribe_import_hashing();
+    let dropping = ImportCheck { after_hash: Some(drop_share_after_second_hash), ..CHECK };
+
+    let preview = fixture
+        .library
+        .preview_import(ImportSourceSpec::Folder { path: native(&card) }, dropping)
+        .await
+        .unwrap();
+
+    let reported: Vec<_> = std::iter::from_fn(|| hashing.try_recv().ok()).collect();
+    assert_eq!(
+        reported.iter().map(|progress| (progress.hashed, progress.total)).collect::<Vec<_>>(),
+        [(1, 3), (2, 3)],
+        "each hashed file is reported against the pass: {reported:?}"
+    );
+    assert!(item(&preview, "light_001.fits").sha256.is_some());
+    assert!(item(&preview, "light_002.fits").sha256.is_some());
+    let lost = item(&preview, "light_003.fits");
+    assert!(lost.sha256.is_none() && lost.block.is_some(), "the file the drop cut off: {lost:?}");
+
+    let offline = fixture.library.recheck_import(preview.id, preview.revision, CHECK).await;
+    assert!(offline.is_err(), "a dropped source is not rechecked: {offline:?}");
+    assert!(std::iter::from_fn(|| hashing.try_recv().ok()).next().is_none());
+
+    fs::rename(&unmounted, &card).unwrap();
+    let resumed =
+        fixture.library.recheck_import(preview.id, preview.revision, CHECK).await.unwrap();
+
+    let reread: Vec<_> = std::iter::from_fn(|| hashing.try_recv().ok()).collect();
+    assert_eq!(reread.len(), 1, "only the cut-off file is hashed again: {reread:?}");
+    assert!(reread[0].path.display().to_string().ends_with("light_003.fits"), "{reread:?}");
+    assert_eq!((reread[0].hashed, reread[0].total), (1, 1));
+    for relative in ["light_001.fits", "light_002.fits", "light_003.fits"] {
+        let held = item(&resumed, relative);
+        assert!(held.sha256.is_some() && held.block.is_none(), "{relative}: {held:?}");
+    }
 }
 
 #[tokio::test]
