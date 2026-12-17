@@ -25,6 +25,7 @@ members = [
   "crates/e2e-tests",
   "crates/desktop/services",
   "crates/domain/core",
+  "crates/fs/dir-handle-windows",
   "crates/fs/executor",
   "crates/fs/file-handle-linux",
   "crates/fs/inventory",

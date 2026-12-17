@@ -151,6 +151,10 @@ struct ScanControl {
 pub struct LibrarySession {
     pub detail: SessionDetail,
     pub target_assessments: Vec<TargetAssessment>,
+    /// The Target the session resolves to now: the one a membership add must
+    /// name (a confirmation, else the one Target holding every pointing).
+    /// `None` where it has none or several candidates.
+    pub current_target: Option<Uuid>,
 }
 
 /// A committed metadata correction plus the outcome of re-deriving the target
@@ -711,7 +715,8 @@ impl Library {
             })
             .and_then(|association| association.subject_id);
         let target_assessments = self.targets.candidates_for_session(&frames, &saved, confirmed);
-        Ok(LibrarySession { detail, target_assessments })
+        let current_target = self.catalog.session_current_target(id).await?;
+        Ok(LibrarySession { detail, target_assessments, current_target })
     }
 
     pub(crate) async fn saved_targets(&self) -> Result<Arc<Vec<TargetCandidate>>, LibraryError> {

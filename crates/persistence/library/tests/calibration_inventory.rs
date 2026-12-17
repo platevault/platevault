@@ -182,7 +182,10 @@ async fn raw_sets_and_candidates_list_grouped_with_their_missing_evidence() {
     );
     assert_eq!(siril.master.as_ref().unwrap().basis, MasterBasis::HeaderStackCount);
     assert!(!siril.reusable, "detection never makes a master reusable");
-    let MasterOrigin::Location { location_id, relative_path, .. } = siril.origin.clone().unwrap();
+    let Some(MasterOrigin::Location { location_id, relative_path, .. }) = siril.origin.clone()
+    else {
+        panic!("a location origin")
+    };
     assert_eq!(location_id, lib.calibration.id);
     assert_eq!(relative_path.display(), "flats/Ha/master_flat_Ha.fit");
     let pixinsight = row(&rows, &lib, "masters/MasterDark_300s.xisf");
@@ -359,12 +362,13 @@ async fn a_catalog_recorded_at_an_older_schema_version_gets_no_adoption_tables()
     let mut conn = raw(&fx.db).await;
     let tables: Vec<String> =
         sqlx::query_scalar(ADOPTION_TABLES).fetch_all(&mut conn).await.unwrap();
-    assert_eq!(tables.len(), 3, "{tables:?}");
+    assert_eq!(tables.len(), 4, "{tables:?}");
     // The older shape: every library table and no adoption table, at a
     // version before the oldest one a catalog is upgraded from.
     let older = persistence_library::UPGRADE_FROM - 1;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "DROP TABLE adoption_operations; DROP TABLE adopted_masters; DROP TABLE adoption_reviews; \
+        "DROP TABLE adoption_operations; DROP TABLE adopted_master_versions; \
+         DROP TABLE adopted_masters; DROP TABLE adoption_reviews; \
          UPDATE catalog_meta SET value = {older} WHERE key = 'schema_version';"
     )))
     .execute(&mut conn)

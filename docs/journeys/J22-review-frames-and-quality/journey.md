@@ -76,8 +76,8 @@ moves or trashes no source file.
 
 ### S5a — Switch views and table heights {#S5a}
 
-- **Do:** With the table at about 8 rows, drag its handle to about 12 rows. Press **T** three times. Press **G**, then return to the table view.
-- **Expect:** The first **T** shows the one-line filmstrip with thumbnails, the second the full-height table, and the third the table at the dragged 12-row height. **G** shows the grid of thumbnails. The table, filmstrip and grid show the same frame as current, and the plots and preview show that frame. The grid shows a pending state for any thumbnail not yet decoded.
+- **Do:** With the table at about 8 rows, drag its handle to about 12 rows. Press **T** three times. Press **V**, then return to the table view.
+- **Expect:** The first **T** shows the one-line filmstrip with thumbnails, the second the full-height table, and the third the table at the dragged 12-row height. **V** shows the grid of thumbnails. The table, filmstrip and grid show the same frame as current, and the plots and preview show that frame. The grid shows a pending state for any thumbnail not yet decoded.
 - **Expect (negative):** Decoding a thumbnail starts no built-in measurement, and no thumbnail value is used as a measurement.
 - **Trace:** flow D2 · PIX-FR-02, PIX-FR-10, PIX-FR-11, PIX-FR-12 · PIX-AC-07, PIX-AC-15 · D-W22, D-W40
 
@@ -173,7 +173,7 @@ moves or trashes no source file.
 
 ### S13 — Reject a frame in the grid and pick it again {#S13}
 
-- **Do:** Reopen the Ready 28 Sep session's Review step. Press **G**, make F1 current and press **X**, then press **⌥3**. Return to the table view. Leave Review, reopen the 28 Sep session's Review step, make F1 current and press **P**.
+- **Do:** Reopen the Ready 28 Sep session's Review step. Press **V**, make F1 current and press **X**, then press **⌥3**. Return to the table view. Leave Review, reopen the 28 Sep session's Review step, make F1 current and press **P**.
 - **Expect:** In the grid, **X** applies at once: F1 reads "Rejected · Library" in the session, and its library quality changes immediately. The open Project shows a pending removal labelled with its source, while the View stays unchanged until Apply. **⌥3** lists F1, the session's only rejected frame. The table and grid keep the same selection, current frame, filter and sort; cached thumbnails show no pending state. After Review is reopened, **P** makes F1 Picked again, and the Project's pending removal for F1 clears.
 - **Expect (negative):** There is no Project-only rejection, run draft, or saved membership revision. The library rejection does not change the View before Apply, and no file moves.
 - **Trace:** PIX-FR-11 (primary), PIX-FR-12, PIX-FR-13, PIX-FR-14, PIX-FR-18 · PIX-AC-12, PIX-AC-16 · LIB-FR-20 · VSEL-FR-12, VSEL-FR-15 · PRJ-FR-04 · D-W78, D-W79, D-W100

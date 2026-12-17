@@ -14,7 +14,7 @@ use platevault_model::{
     LibraryError, MoonAvoidance, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues,
     PlanRecord, PlanningSettings, PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime,
     ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState,
-    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES, MISSED_WHILE_CLOSED,
 };
 use std::collections::BTreeMap;
 
@@ -250,6 +250,8 @@ impl Catalog {
     /// # Errors
     /// `NotFound` for an unknown site.
     pub async fn site(&self, id: Uuid) -> Result<ObservingSite> {
+        #[cfg(feature = "test-counters")]
+        failing_site_reads::take(id)?;
         let mut conn = self.reader().await?;
         load_site(&mut conn, id).await
     }
@@ -813,6 +815,46 @@ impl Catalog {
         Ok(claimed)
     }
 
+    /// Record a window that ended while `PlateVault` was closed as missed,
+    /// without a submission. Returns false, writing nothing, when the identity
+    /// was ever claimed or the Target's subscription is no longer enabled at
+    /// that site.
+    ///
+    /// shortcut: stored as `failed` with the [`MISSED_WHILE_CLOSED`] reason,
+    /// because the `state` CHECK admits no `missed`; read back as
+    /// [`DeliveryState::Missed`]. Add the state with the next schema bump.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the record cannot be committed.
+    pub async fn record_missed_reminder(&self, claim: &DeliveryClaim) -> Result<bool> {
+        #[cfg(feature = "test-counters")]
+        failing_site_reads::take_missed(claim.key)?;
+        let recorded = write_txn!(self, |conn| {
+            let at = now()?;
+            sqlx::query(
+                "INSERT INTO reminder_deliveries (target_id, site_id, window_start_utc, \
+                 window_end_utc, night, due_at, state, reason, created_at, updated_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?8, ?7, ?7 \
+                 WHERE EXISTS (SELECT 1 FROM reminder_subscriptions WHERE target_id = ?1 \
+                 AND site_id = ?2 AND state = 'enabled') \
+                 ON CONFLICT (target_id, site_id, window_start_utc) DO NOTHING",
+            )
+            .bind(claim.key.target_id().to_string())
+            .bind(claim.key.site_id().to_string())
+            .bind(utc_text(claim.key.start_utc())?)
+            .bind(utc_text(claim.window_end_utc)?)
+            .bind(night_text(claim.night)?)
+            .bind(utc_text(claim.due_at)?)
+            .bind(&at)
+            .bind(MISSED_WHILE_CLOSED)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+                == 1
+        });
+        Ok(recorded)
+    }
+
     /// Record what the adapter answered for a `sending` identity.
     ///
     /// # Errors
@@ -868,6 +910,34 @@ impl Catalog {
             delivery_row(&row)?
         });
         Ok(delivery)
+    }
+
+    /// The latest window end any identity of `target_id` at `site_id` records,
+    /// whatever its state; `None` when none is recorded. Start-up looks back
+    /// no further than it, since the run that recorded it covered every
+    /// earlier window (PLAN-FR-06).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn last_reminder_window_end(
+        &self,
+        target_id: Uuid,
+        site_id: Uuid,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut conn = self.reader().await?;
+        // Parsed, not compared as text: RFC 3339 text varies in its fraction.
+        let ends: Vec<String> = sqlx::query_scalar(
+            "SELECT window_end_utc FROM reminder_deliveries WHERE target_id = ?1 AND site_id = ?2",
+        )
+        .bind(target_id.to_string())
+        .bind(site_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut last = None;
+        for end in ends {
+            last = last.max(Some(parse_utc(&end)?));
+        }
+        Ok(last)
     }
 
     /// Delivery records, newest first; a zero `limit` reads one full page.
@@ -1239,6 +1309,13 @@ fn delivery_row(row: &SqliteRow) -> Result<ReminderDelivery> {
     let target_id = parse_uuid(&row.try_get::<String, _>("target_id")?)?;
     let site_id = parse_uuid(&row.try_get::<String, _>("site_id")?)?;
     let window_start_utc = parse_utc(&row.try_get::<String, _>("window_start_utc")?)?;
+    let reason: Option<String> = row.try_get("reason")?;
+    let (state, reason) = match parse_label(&row.try_get::<String, _>("state")?)? {
+        DeliveryState::Failed if reason.as_deref() == Some(MISSED_WHILE_CLOSED) => {
+            (DeliveryState::Missed, None)
+        }
+        state => (state, reason),
+    };
     Ok(ReminderDelivery {
         window_key: WindowKey::new(target_id, site_id, window_start_utc)
             .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?,
@@ -1249,8 +1326,8 @@ fn delivery_row(row: &SqliteRow) -> Result<ReminderDelivery> {
         window_end_utc: parse_utc(&row.try_get::<String, _>("window_end_utc")?)?,
         night: parse_night(&row.try_get::<String, _>("night")?)?,
         due_at: parse_utc(&row.try_get::<String, _>("due_at")?)?,
-        state: parse_label(&row.try_get::<String, _>("state")?)?,
-        reason: row.try_get("reason")?,
+        state,
+        reason,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -1532,5 +1609,100 @@ mod tests {
             (1, None, 0)
         );
         catalog.close().await.unwrap();
+    }
+}
+
+/// Test hook: fail the next reads of one site, or the next missed records of
+/// one window, as a catalog that cannot be read or written does.
+#[cfg(feature = "test-counters")]
+mod failing_site_reads {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+
+    use platevault_model::LibraryError;
+    use uuid::Uuid;
+
+    use platevault_model::WindowKey;
+
+    static FAILING: Mutex<Option<HashMap<Uuid, u32>>> = Mutex::new(None);
+    static FAILING_MISSED: Mutex<Option<HashMap<WindowKey, u32>>> = Mutex::new(None);
+
+    pub(super) fn arm_missed(key: WindowKey, writes: u32) {
+        FAILING_MISSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .insert(key, writes);
+    }
+
+    pub(super) fn take_missed(key: WindowKey) -> Result<(), LibraryError> {
+        let mut failing = FAILING_MISSED.lock().unwrap_or_else(PoisonError::into_inner);
+        match failing.as_mut().and_then(|failing| failing.get_mut(&key)) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(LibraryError::PersistenceFailure(format!("{key:?} cannot be recorded (test)")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn arm(site: Uuid, reads: u32) {
+        FAILING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_default()
+            .insert(site, reads);
+    }
+
+    pub(super) fn take(site: Uuid) -> Result<(), LibraryError> {
+        let failed = {
+            let mut failing = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+            match failing.as_mut().and_then(|failing| failing.get_mut(&site)) {
+                Some(left) if *left > 0 => {
+                    *left -= 1;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !failed {
+            return Ok(());
+        }
+        Err(LibraryError::PersistenceFailure(format!("site {site} cannot be read (test)")))
+    }
+}
+
+#[cfg(feature = "test-counters")]
+impl Catalog {
+    /// Fail the next `reads` reads of site `id` with `PersistenceFailure`.
+    pub fn fail_site_reads_for_test(id: Uuid, reads: u32) {
+        failing_site_reads::arm(id, reads);
+    }
+
+    /// Fail the next `writes` missed records of window `key` with
+    /// `PersistenceFailure`.
+    pub fn fail_missed_records_for_test(key: WindowKey, writes: u32) {
+        failing_site_reads::arm_missed(key, writes);
+    }
+
+    /// Stamp `target_id`'s subscription as activated at `at`, as an earlier
+    /// activation would have.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the write cannot be committed.
+    pub async fn set_subscription_activated_for_test(
+        &self,
+        target_id: Uuid,
+        at: OffsetDateTime,
+    ) -> Result<()> {
+        let at = utc_text(at)?;
+        write_txn!(self, |conn| {
+            sqlx::query("UPDATE reminder_subscriptions SET activated_at = ?2 WHERE target_id = ?1")
+                .bind(target_id.to_string())
+                .bind(&at)
+                .execute(&mut *conn)
+                .await?;
+        });
+        Ok(())
     }
 }

@@ -80,6 +80,11 @@ impl<D: DeserializeOwned, T> Raw<D, T> {
             LibraryError::invalid_field(&field, detail)
         })
     }
+
+    /// Whether the argument is an object carrying `key` at its top level.
+    pub fn has_key(&self, key: &str) -> bool {
+        self.0.get(key).is_some()
+    }
 }
 
 /// The key serde names in a "missing field `key`" error. serde reports the

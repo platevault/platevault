@@ -25,11 +25,11 @@ use platevault_model::{
     CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset, ExpectedSession,
     FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location, LocationLifecycle,
     LocationRole, NativePath, ObservationFingerprint, PathSensitivity, Provenance, Quality,
-    ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview, RetireAsset, RetireBlock,
-    RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch, ScanFile, ScanIssue,
-    ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState, Session,
-    SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate, TargetCone,
-    TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    RecordedAssociation, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
+    RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
+    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
+    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
+    TargetCone, TargetCoverage, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -138,14 +138,27 @@ const SCHEMA: &str = schema_modules![
 /// plan. Version 33 replaces the `project_sessions_admit_ready` trigger: a
 /// Suggested Target counts as confirmed on qualified pointing alone, where
 /// version 32 also required an agreeing `OBJECT` alias (D-W124); a version 32
-/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Every schema
-/// change takes the next version, and an older
-/// catalog is upgraded one version at a time ([`upgrade_step`]); a version
+/// catalog is upgraded to it (`project_inputs::upgrade_from_32`). Version 34
+/// adds `associations.recorded`, the association the library had recorded
+/// before a user's confirmation replaced it; a version 33 catalog is upgraded
+/// to it.
+/// Version 35 adds the editable session name and notes (`sessions.name`,
+/// `sessions.notes`, LIB-FR-28): a version 34 catalog is upgraded to it
+/// (`session_edit::upgrade_from_34`), every name and note unset. Version 36
+/// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
+/// camera no rig mounts keeps them (J15 S2); a version 35 catalog is upgraded
+/// to it (`rigs::cameras::upgrade_from_35`). Version 37 stores a subject's
+/// optional deadline and a goal template's deadline rule
+/// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
+/// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
+/// no deadline anywhere. Every schema
+/// change takes the next version, and an older catalog is upgraded one
+/// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 37;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -246,6 +259,7 @@ macro_rules! asset_sql {
 mod naming;
 mod planning;
 mod rigs;
+mod session_edit;
 mod snapshot;
 mod submissions;
 pub use planning::{
@@ -258,8 +272,9 @@ mod calibration;
 use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
-    CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, ProjectDarkBasis, StoredMaster,
+    CalibrationInputDetail, CalibrationInputSummary, CalibrationPreview, DraftInput, DraftKind,
+    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead,
+    ProjectDarkBasis, Receiver, Receiving, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
@@ -461,6 +476,10 @@ pub enum SessionFilter {
     /// none). A Target associated by agreeing evidence counts as confirmed
     /// (D-W124).
     NeedsTarget,
+    /// The review queue: sessions with a confirmed Target and rig whose
+    /// review is not finished, as their readiness reads (LIB-FR-17,
+    /// LIB-FR-20).
+    NeedsReview,
     /// Sessions with a confirmed Target, or one associated by agreeing
     /// evidence, that are neither a Project's candidate nor a member of any
     /// Project's run.
@@ -615,6 +634,16 @@ pub struct Catalog {
     /// Durable options the writer was opened with; a replacement writer reuses them.
     writer_options: SqliteConnectOptions,
     readers: SqlitePool,
+    /// The last rehash of the adopted masters' library copies
+    /// ([`Catalog::verify_adopted_masters`]): a copy gone or changed that no
+    /// scan has recorded yet, an unindexed copy included (CAL-FR-08).
+    ///
+    /// shortcut: held in memory, so a restart forgets it until the next
+    /// rehash, which listing, matching, Confirm and Reassign each run first;
+    /// persist it if a read without a rehash must see it. `None` until the
+    /// first rehash since the catalog opened. Its revision orders matching
+    /// against later rehashes ([`calibration::MasterChecksState`]).
+    master_checks: std::sync::Mutex<calibration::MasterChecksState>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -664,9 +693,14 @@ struct SessionRow {
 }
 
 struct PriorSession {
+    name: Option<String>,
+    notes: Option<String>,
     key: CaptureKey,
     members: BTreeSet<Uuid>,
     framing: Option<SessionFraming>,
+    /// The session's first frame before this regroup's change, and its rank
+    /// in capture order among the other sessions' first frames.
+    first_frame: Option<(usize, Uuid)>,
 }
 
 #[derive(Default)]
@@ -712,6 +746,7 @@ impl Catalog {
             writer: Mutex::new(writer),
             writer_options,
             readers,
+            master_checks: std::sync::Mutex::default(),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })
@@ -1066,16 +1101,13 @@ impl Catalog {
         Ok(operation)
     }
 
-    /// Record a new scan of a failed subtree; uncertain scopes never imply Missing.
+    /// Record a new scan of a failed scope; uncertain scopes never imply Missing.
+    /// The root is a valid scope: a full scan a restart stopped retries it whole
+    /// (spec 063 FR-039).
     ///
     /// # Errors
-    /// `InvalidInput` for the root scope or an escaping path.
+    /// As [`Self::begin_scan`]: `InvalidInput` for an escaping path or a running scan.
     pub async fn retry_scope(&self, location_id: Uuid, scope: NativePath) -> Result<ScanOperation> {
-        if components(&scope).is_empty() {
-            return Err(LibraryError::InvalidInput(
-                "retry needs a subtree; scan the whole location instead".into(),
-            ));
-        }
         self.begin_scan(location_id, Some(scope)).await
     }
 
@@ -1117,7 +1149,8 @@ impl Catalog {
         let changed = observe_batch(&mut txn, &op, &location, &files, &issues, &digests).await?;
         let recorded = load_operation_row(&mut txn, op.id).await?.progress;
         record_progress(&mut txn, op.id, &walked_progress(&recorded, &batch.progress)).await?;
-        regroup(&mut txn, &changed.regroup, &mut grouping, Cause::Scan(op.id)).await?;
+        regroup(&mut txn, &changed.regroup, &changed.before, &mut grouping, Cause::Scan(op.id))
+            .await?;
         invalidate_inferences(&mut txn, &changed.evidence).await?;
         mark_location_observed(&mut txn, location.id).await?;
         let status = load_operation(&mut txn, op.id).await?;
@@ -1502,6 +1535,7 @@ impl Members {
             None
             | Some(
                 SessionFilter::NeedsTarget
+                | SessionFilter::NeedsReview
                 | SessionFilter::NotInAnyProject
                 | SessionFilter::NeedsCalibration,
             ) => Self::Live,
@@ -2140,6 +2174,7 @@ impl Catalog {
                     provenance: Provenance::Inferred { rule: ASSESSMENT_CONFLICT_RULE.into() },
                     observation_basis: member_basis(conn, session_id).await?,
                     decision_revision: row.session.decision_revision,
+                    recorded: None,
                 };
                 upsert_association(conn, &association, &now()?).await?;
                 Some(association)
@@ -2895,6 +2930,14 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         30 => plan_criteria::upgrade_from_30(conn).await?,
         31 => planning::upgrade_from_31(conn).await?,
         32 => project_inputs::upgrade_from_32(conn).await?,
+        33 => {
+            sqlx::query("ALTER TABLE associations ADD COLUMN recorded TEXT")
+                .execute(&mut *conn)
+                .await?;
+        }
+        34 => session_edit::upgrade_from_34(conn).await?,
+        35 => rigs::cameras::upgrade_from_35(conn).await?,
+        36 => projects::upgrade_from_36(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -3954,7 +3997,7 @@ where
         input.digests,
     )
     .await?;
-    regroup(conn, &changed.regroup, grouping, Cause::Scan(op.id)).await?;
+    regroup(conn, &changed.regroup, &changed.before, grouping, Cause::Scan(op.id)).await?;
     invalidate_inferences(conn, &changed.evidence).await?;
     mark_location_observed(conn, location.id).await?;
     let op = load_operation_row(conn, op.id).await?;
@@ -4094,8 +4137,9 @@ async fn observe_batch(
                         changed.evidence.insert(id);
                     }
                     Change::Refreshed { id, regroup } => {
-                        if regroup {
+                        if let Some(before) = regroup {
                             changed.regroup.insert(id);
+                            changed.before.insert(id, *before);
                         }
                         changed.evidence.insert(id);
                     }
@@ -4123,7 +4167,9 @@ enum Change {
     /// Recorded evidence (fingerprint, format or observed metadata) changed.
     Refreshed {
         id: Uuid,
-        regroup: bool,
+        /// The asset before the refresh, when its effective metadata changed
+        /// and it needs regrouping.
+        regroup: Option<Box<Asset>>,
     },
 }
 
@@ -4134,6 +4180,8 @@ enum Change {
 struct BatchChanges {
     regroup: BTreeSet<Uuid>,
     evidence: BTreeSet<Uuid>,
+    /// The `regroup` assets as they were before the batch.
+    before: BTreeMap<Uuid, Asset>,
 }
 
 async fn observe_file(
@@ -4251,7 +4299,7 @@ async fn observe_trashed(
     trash::close_episode(conn, stored.id, observed_at).await?;
     // The session holding the record regains a live member either way.
     match refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await? {
-        Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: false }),
+        Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: None }),
         changed => Ok(changed),
     }
 }
@@ -4389,7 +4437,8 @@ async fn refresh_asset(
     .await?;
     insert_observation(conn, stored.id, op.id, sequence, &fingerprint, file, observed_at).await?;
     clear_verified(conn, op.id, stored.id, &fingerprint, observed_at).await?;
-    Ok(Change::Refreshed { id: stored.id, regroup: effective != stored.effective })
+    let regroup = (effective != stored.effective).then(|| Box::new(stored.clone()));
+    Ok(Change::Refreshed { id: stored.id, regroup })
 }
 
 /// A content digest taken in this scan finishes the asset's pending rehash and
@@ -4704,11 +4753,26 @@ async fn load_operation_issues(
 ) -> Result<ScanOperation> {
     let id = row.id;
     let rows = sqlx::query(
-        "SELECT path_key, reason, availability FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
+        "SELECT path_key, reason, availability, kind FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
     )
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    let mut interrupted_scope = None;
+    for issue in &rows {
+        let kind: ScanIssueKind = from_text(&issue.try_get::<String, _>("kind")?)?;
+        if kind == ScanIssueKind::Interrupted {
+            interrupted_scope = Some(path_from_key(&issue.try_get::<Vec<u8>, _>("path_key")?)?);
+            break;
+        }
+    }
+    // One Retry of the stopped scope must cover every incomplete scope; when one
+    // lies outside it (the location went offline mid-scan), retry the root.
+    if let Some(scope) = &interrupted_scope {
+        if row.incomplete.iter().any(|incomplete| !within(incomplete, scope)) {
+            interrupted_scope = Some(root_scope(scope));
+        }
+    }
     let issues = rows
         .iter()
         .map(|issue| {
@@ -4728,6 +4792,7 @@ async fn load_operation_issues(
         issues,
         complete_scopes: row.complete,
         incomplete_scopes: row.incomplete,
+        interrupted_scope,
         started_at: row.started_at,
         finished_at: row.finished_at,
     })
@@ -4987,6 +5052,16 @@ pub trait Grouping {
     /// Group `assets`. `standing` are the current sessions among them, each
     /// with its members whose evidence this regroup did not change.
     fn group(&mut self, assets: &[Asset], standing: &[StandingSession]) -> GroupingResult;
+
+    /// Indices of `assets` in capture order, the order `group` assigns frames
+    /// in. A session's name and notes follow its first frame in this order
+    /// (LIB-FR-28). The default, for a grouping with no capture order, is
+    /// ascending asset id.
+    fn capture_order(&self, assets: &[&Asset]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..assets.len()).collect();
+        order.sort_by_key(|&index| assets[index].id);
+        order
+    }
 }
 
 impl<F> Grouping for F
@@ -4998,9 +5073,12 @@ where
     }
 }
 
+/// `before` holds the changed assets as they were before this change, so a
+/// session's first frame is the one it had when its name and notes were set.
 async fn regroup<G>(
     conn: &mut SqliteConnection,
     changed: &BTreeSet<Uuid>,
+    before: &BTreeMap<Uuid, Asset>,
     grouping: &mut G,
     cause: Cause,
 ) -> Result<Option<SessionLineage>>
@@ -5034,10 +5112,18 @@ where
         }
         prior.insert(
             *id,
-            PriorSession { key: row.session.key, members, framing: row.session.framing },
+            PriorSession {
+                name: row.session.name,
+                notes: row.session.notes,
+                key: row.session.key,
+                members,
+                framing: row.session.framing,
+                first_frame: None,
+            },
         );
     }
     let closure_assets = load_assets(conn, &closure).await?;
+    rank_first_frames(&mut prior, before, &closure_assets, grouping);
     let result = checked_grouping(grouping.group(&closure_assets, &standing), &closure)?;
     let old_session_of = current_session_of(conn, &closure).await?;
     let plan = plan_grouping(&prior, &old_session_of, result);
@@ -5110,6 +5196,36 @@ fn plan_grouping(
     }
     plan.superseded = prior.keys().filter(|id| !kept.contains(*id)).copied().collect();
     plan
+}
+
+/// Record each prior session's first frame, read from its members as they were
+/// before the change, and rank those frames in capture order.
+fn rank_first_frames<G: Grouping>(
+    prior: &mut BTreeMap<Uuid, PriorSession>,
+    before: &BTreeMap<Uuid, Asset>,
+    current: &[Asset],
+    grouping: &G,
+) {
+    let current: HashMap<Uuid, &Asset> = current.iter().map(|asset| (asset.id, asset)).collect();
+    let firsts: Vec<(Uuid, &Asset)> = prior
+        .iter()
+        .filter_map(|(id, session)| {
+            let members: Vec<&Asset> = session
+                .members
+                .iter()
+                .filter_map(|member| before.get(member).or_else(|| current.get(member).copied()))
+                .collect();
+            let first = *grouping.capture_order(&members).first()?;
+            Some((*id, members[first]))
+        })
+        .collect();
+    let frames: Vec<&Asset> = firsts.iter().map(|(_, frame)| *frame).collect();
+    for (rank, index) in grouping.capture_order(&frames).into_iter().enumerate() {
+        let (id, frame) = firsts[index];
+        if let Some(session) = prior.get_mut(&id) {
+            session.first_frame = Some((rank, frame.id));
+        }
+    }
 }
 
 struct GroupContext<'a> {
@@ -5203,6 +5319,7 @@ async fn commit_plan(
         let members: BTreeSet<Uuid> = candidate.asset_ids.iter().copied().collect();
         insert_session(conn, id, candidate, grouping_revision, &created_at).await?;
         attach_members(conn, id, &members).await?;
+        session_edit::carry_text(conn, id, &members, &plan.superseded, context).await?;
         let mut successor = false;
         for asset in &members {
             if let Some(old) = context.old_session_of.get(asset) {
@@ -5273,6 +5390,7 @@ impl Inheritance<'_> {
     ) -> Option<Association> {
         let mut first: Option<&Association> = None;
         let mut shared = true;
+        let mut recorded_agrees = true;
         let mut user_decided = false;
         let mut values = BTreeSet::new();
         for asset in self.members {
@@ -5289,6 +5407,7 @@ impl Inheritance<'_> {
                     );
                     let first = *first.get_or_insert(association);
                     shared &= association.subject_id == first.subject_id;
+                    recorded_agrees &= association.recorded == first.recorded;
                 }
                 // A conflict still waiting for the user's review is carried
                 // forward with its values; it never dissolves into a fresh guess.
@@ -5316,6 +5435,9 @@ impl Inheritance<'_> {
                 session_id: self.session_id,
                 observation_basis,
                 decision_revision: 0,
+                // Predecessors that recorded different histories leave the
+                // merged session's history unknown.
+                recorded: if recorded_agrees { first.recorded.clone() } else { None },
                 ..first.clone()
             });
         }
@@ -5331,6 +5453,7 @@ impl Inheritance<'_> {
             provenance: Provenance::Inferred { rule: INHERITANCE_RULE.into() },
             observation_basis,
             decision_revision: 0,
+            recorded: None,
         })
     }
 }
@@ -5499,7 +5622,7 @@ async fn current_member_assets(
 async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<SessionRow> {
     let row = sqlx::query(
         "SELECT id, capture_key, grouping_revision, decision_revision, provisional, date_basis, \
-         framing, superseded_by FROM sessions WHERE id = ?1",
+         framing, name, notes, superseded_by FROM sessions WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -5527,6 +5650,8 @@ async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<Sessi
                 .as_deref()
                 .map(from_json)
                 .transpose()?,
+            name: row.try_get("name")?,
+            notes: row.try_get("notes")?,
         },
         superseded_by: row.try_get("superseded_by")?,
     })
@@ -6038,6 +6163,7 @@ where
         by_asset.entry(correction.asset_id).or_default().push((index, correction));
     }
     let mut changed = BTreeSet::new();
+    let mut before = BTreeMap::new();
     for (asset_id, items) in &by_asset {
         let asset = load_asset(conn, *asset_id).await?;
         let decision_revision = asset.decision_revision + 1;
@@ -6068,9 +6194,11 @@ where
             .await?;
         if effective != asset.effective {
             changed.insert(*asset_id);
+            before.insert(*asset_id, asset);
         }
     }
-    let lineage = regroup(conn, &changed, grouping, Cause::Correction(correction_id)).await?;
+    let lineage =
+        regroup(conn, &changed, &before, grouping, Cause::Correction(correction_id)).await?;
     invalidate_inferences(conn, &changed).await?;
     let ids: BTreeSet<Uuid> = by_asset.keys().copied().collect();
     let assets = load_assets(conn, &ids).await?;
@@ -6411,24 +6539,51 @@ fn validate_equipment(equipment: &Equipment) -> Result<()> {
     Ok(())
 }
 
+/// A rig whose latest version mounts a camera reads its kind and sensor from
+/// that camera, so its own value is a fallback the save keeps as stored, never
+/// read back: writing it must not change what the rig reads (§3.5).
+macro_rules! keep_if_mounted {
+    ($column:literal) => {
+        concat!(
+            "CASE WHEN (SELECT v.camera_id FROM rig_versions v \
+             WHERE v.equipment_id = excluded.id ORDER BY v.valid_from DESC LIMIT 1) \
+             IS NOT NULL THEN equipment.",
+            $column,
+            " ELSE excluded.",
+            $column,
+            " END"
+        )
+    };
+}
+
 async fn upsert_equipment(
     conn: &mut SqliteConnection,
     equipment: &Equipment,
     decision_revision: Revision,
 ) -> Result<()> {
-    sqlx::query(
+    sqlx::query(concat!(
         "INSERT INTO equipment (id, name, camera, telescope, focal_length_mm, pixel_size_um, \
          sensor_width_px, sensor_height_px, color_kind, state, provenance, decision_revision, \
          updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
          ON CONFLICT (id) DO UPDATE SET \
          name = excluded.name, camera = excluded.camera, telescope = excluded.telescope, \
-         focal_length_mm = excluded.focal_length_mm, pixel_size_um = excluded.pixel_size_um, \
-         sensor_width_px = excluded.sensor_width_px, sensor_height_px = excluded.sensor_height_px, \
-         color_kind = excluded.color_kind, \
+         focal_length_mm = excluded.focal_length_mm, \
+         pixel_size_um = ",
+        keep_if_mounted!("pixel_size_um"),
+        ", \
+         sensor_width_px = ",
+        keep_if_mounted!("sensor_width_px"),
+        ", \
+         sensor_height_px = ",
+        keep_if_mounted!("sensor_height_px"),
+        ", \
+         color_kind = ",
+        keep_if_mounted!("color_kind"),
+        ", \
          state = excluded.state, provenance = excluded.provenance, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
-    )
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at"
+    ))
     .bind(equipment.id.to_string())
     .bind(equipment.name.trim())
     .bind(equipment.camera.as_deref())
@@ -6447,8 +6602,21 @@ async fn upsert_equipment(
     Ok(())
 }
 
+/// A rig row with the camera its latest version mounts: the camera's kind and
+/// sensor geometry are the source, and the rig's own values stand only where
+/// the camera has none or no version mounts a camera (PLAN-EQ-FR-02/05).
+macro_rules! equipment_select {
+    () => {
+        "SELECT e.*, c.color_kind AS camera_color_kind, \
+         c.pixel_size_um AS camera_pixel_size_um, c.sensor_width_px AS camera_sensor_width_px, \
+         c.sensor_height_px AS camera_sensor_height_px FROM equipment e \
+         LEFT JOIN cameras c ON c.id = (SELECT v.camera_id FROM rig_versions v \
+         WHERE v.equipment_id = e.id ORDER BY v.valid_from DESC LIMIT 1)"
+    };
+}
+
 async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipment> {
-    let row = sqlx::query("SELECT * FROM equipment WHERE id = ?1")
+    let row = sqlx::query(concat!(equipment_select!(), " WHERE e.id = ?1"))
         .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await?
@@ -6458,8 +6626,9 @@ async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipme
 
 /// Every saved rig, by name and then id.
 async fn load_all_equipment(conn: &mut SqliteConnection) -> Result<Vec<Equipment>> {
-    let rows =
-        sqlx::query("SELECT * FROM equipment ORDER BY name, id").fetch_all(&mut *conn).await?;
+    let rows = sqlx::query(concat!(equipment_select!(), " ORDER BY e.name, e.id"))
+        .fetch_all(&mut *conn)
+        .await?;
     rows.iter().map(equipment_from_row).collect()
 }
 
@@ -6470,11 +6639,10 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         camera: row.try_get("camera")?,
         telescope: row.try_get("telescope")?,
         focal_length_mm: row.try_get("focal_length_mm")?,
-        pixel_size_um: row.try_get("pixel_size_um")?,
-        sensor_width_px: row.try_get("sensor_width_px")?,
-        sensor_height_px: row.try_get("sensor_height_px")?,
-        color_kind: row
-            .try_get::<Option<String>, _>("color_kind")?
+        pixel_size_um: camera_or_rig(row, "pixel_size_um")?,
+        sensor_width_px: camera_or_rig(row, "sensor_width_px")?,
+        sensor_height_px: camera_or_rig(row, "sensor_height_px")?,
+        color_kind: camera_or_rig::<String>(row, "color_kind")?
             .as_deref()
             .map(from_text)
             .transpose()?,
@@ -6482,6 +6650,19 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         state: from_text(&row.try_get::<String, _>("state")?)?,
         provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
     })
+}
+
+/// A rig field from `equipment_select!`: the mounted camera's value, else
+/// the rig's own.
+fn camera_or_rig<'r, T>(row: &'r SqliteRow, column: &str) -> Result<Option<T>>
+where
+    T: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    let camera: Option<T> = row.try_get(format!("camera_{column}").as_str())?;
+    match camera {
+        Some(value) => Ok(Some(value)),
+        None => Ok(row.try_get(column)?),
+    }
 }
 
 const fn kind_text(kind: AssociationKind) -> &'static str {
@@ -6551,8 +6732,25 @@ async fn confirm_one(
     updated_at: &str,
 ) -> Result<Association> {
     let decision_revision = session.decision_revision + 1;
-    let evidence = load_association(conn, session.id, kind)
-        .await?
+    let prior = load_association(conn, session.id, kind).await?;
+    // The first confirmation keeps what was recorded before it; a later one
+    // keeps that snapshot rather than the user's own earlier choice.
+    let recorded = match &prior {
+        Some(prior) if prior.state == AssociationState::Confirmed => prior.recorded.clone(),
+        Some(prior) => Some(RecordedAssociation {
+            subject_id: prior.subject_id,
+            state: prior.state.clone(),
+            evidence: prior.evidence.clone(),
+            provenance: prior.provenance.clone(),
+        }),
+        None => Some(RecordedAssociation {
+            subject_id: None,
+            state: AssociationState::Unresolved,
+            evidence: Vec::new(),
+            provenance: Provenance::Inferred { rule: "none-recorded".into() },
+        }),
+    };
+    let evidence = prior
         .filter(|prior| prior.subject_id == Some(subject))
         .map(|prior| prior.evidence)
         .unwrap_or_default();
@@ -6565,6 +6763,7 @@ async fn confirm_one(
         provenance: Provenance::User,
         observation_basis: member_basis(conn, session.id).await?,
         decision_revision,
+        recorded,
     };
     upsert_association(conn, &association, updated_at).await?;
     if kind == AssociationKind::Equipment {
@@ -6651,6 +6850,7 @@ async fn record_suggestion(
         provenance: item.provenance.clone(),
         observation_basis: basis,
         decision_revision: row.session.decision_revision,
+        recorded: None,
     };
     upsert_association(conn, &association, updated_at).await?;
     Ok(association)
@@ -6668,12 +6868,13 @@ async fn upsert_association(
     };
     sqlx::query(
         "INSERT INTO associations (session_id, kind, target_id, equipment_id, state, evidence, \
-         provenance, observation_basis, decision_revision, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (session_id, kind) DO UPDATE \
+         provenance, observation_basis, decision_revision, updated_at, recorded) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (session_id, kind) DO UPDATE \
          SET target_id = excluded.target_id, equipment_id = excluded.equipment_id, \
          state = excluded.state, evidence = excluded.evidence, provenance = excluded.provenance, \
          observation_basis = excluded.observation_basis, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at, \
+         recorded = excluded.recorded",
     )
     .bind(association.session_id.to_string())
     .bind(kind_text(association.kind))
@@ -6685,6 +6886,7 @@ async fn upsert_association(
     .bind(to_json(&association.observation_basis)?)
     .bind(db_revision(association.decision_revision)?)
     .bind(updated_at)
+    .bind(association.recorded.as_ref().map(to_json).transpose()?)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -6705,6 +6907,11 @@ fn association_from_row(row: &SqliteRow) -> Result<Association> {
         provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
         observation_basis: from_json(&row.try_get::<String, _>("observation_basis")?)?,
         decision_revision: revision(row.try_get("decision_revision")?)?,
+        recorded: row
+            .try_get::<Option<String>, _>("recorded")?
+            .as_deref()
+            .map(from_json)
+            .transpose()?,
     })
 }
 
