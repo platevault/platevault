@@ -10,7 +10,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it } from "vitest"
-import type { ImportItem, ImportOperation_Serialize, NativePathWire } from "@/api/ipc"
+import type { ImportItem_Serialize, ImportOperation_Serialize, NativePathWire } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
 import { importRoute } from "@/routes"
@@ -24,7 +24,7 @@ const cameras = [
   { cameraId: "cam-b", name: "Cam B" },
 ]
 const dark = (seq: number, chosen: string | null, choices = cameras) =>
-  ({ seq, relativePath: encode(`darks/dark-${seq}.fits`), classification: "dark", userType: null, sizeBytes: 10, excluded: false, phase: "ready", camera: { model: "ASI294", choices, chosen }, omitted: [], fallbacks: [] }) as unknown as ImportItem
+  ({ seq, relativePath: encode(`darks/dark-${seq}.fits`), classification: "dark", userType: null, sizeBytes: 10, excluded: false, phase: "ready", camera: { model: "ASI294", choices, chosen }, omitted: [], fallbacks: [] }) as unknown as ImportItem_Serialize
 
 function importOp(revision: number, chosen: string | null, state: ImportOperation_Serialize["state"] = "previewed", choices = cameras): ImportOperation_Serialize {
   return {
@@ -37,6 +37,7 @@ function importOp(revision: number, chosen: string | null, state: ImportOperatio
     revision,
     items: [dark(1, chosen, choices), dark(2, chosen, choices)],
     destinations: [],
+    receiving: [],
     summary: { ready: 2, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: [],
     splitLimits: { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 },
