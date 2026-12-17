@@ -239,10 +239,10 @@ export const commands = {
 	 */
 	libraryUpdateLocation: (locationId: string, displayName: string, expectedDecisionRevision: number) => typedError<Location, ErrorResponse>(__TAURI_INVOKE("library_update_location", { locationId, displayName, expectedDecisionRevision })),
 	/**
-	 *  Record and start a new scan of a failed relative subtree.
+	 *  Record and start a new scan of a failed scope; the root rescans the whole location.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for the root or an escaping scope, or when a scan is running.
+	 *  `InvalidInput` for an escaping scope, or when a scan is running.
 	 */
 	libraryRetryScope: (locationId: string, scope: NativePathWire) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_retry_scope", { locationId, scope })),
 	/**
@@ -1209,15 +1209,17 @@ export const commands = {
 	 */
 	pixConfirmImport: (reviewId: string, resolutions: RowResolution[]) => typedError<ConfirmedImport_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_confirm_import", { reviewId, resolutions })),
 	/**
-	 *  One thumbnail state per asset in request order. Thumbnails cached for the
-	 *  frame's current bytes come from the catalog without reading the source;
-	 *  others read `pending` while they decode, so clients request again. Starts
-	 *  no measurement and changes no library record.
+	 *  One thumbnail state per asset in request order, rendered under `stretch`
+	 *  (the view's display stretch; Auto when absent). Thumbnails cached for the
+	 *  frame's current bytes under that stretch come from the catalog without
+	 *  reading the source; others read `pending` while they decode, so clients
+	 *  request again. Starts no measurement and changes no library record.
 	 * 
 	 *  # Errors
-	 *  `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice.
+	 *  `NotFound` for an unknown asset; `InvalidInput` for an asset listed twice;
+	 *  `InvalidField` naming the stretch field for an invalid stretch.
 	 */
-	pixThumbnails: (assets: string[]) => typedError<ThumbnailEntry_Serialize[], ErrorResponse>(__TAURI_INVOKE("pix_thumbnails", { assets })),
+	pixThumbnails: (assets: string[], stretch: { kind: "linear"; black: number | null; white: number | null } | { kind: "mtf"; shadows: number | null; midtones: number | null; highlights: number | null } | { kind: "auto" } | null) => typedError<ThumbnailEntry_Serialize[], ErrorResponse>(__TAURI_INVOKE("pix_thumbnails", { assets, stretch })),
 	/**
 	 *  Review frames over a Project's candidate sessions (PIX-FR-17, PIX-FR-18):
 	 *  the frames `filter` admits with their two-level labels, sorted (capture
@@ -1504,6 +1506,16 @@ export const commands = {
 	 */
 	calibrationRetry: (processId: string) => typedError<CalibrationProcess, ErrorResponse>(__TAURI_INVOKE("calibration_retry", { processId })),
 	/**
+	 *  Suggest a type for each frame of `session_id` from a sampled read of its
+	 *  pixels and its exposure, with the frame's recorded `IMAGETYP` and a flag
+	 *  when a strong measurement contradicts it. Never re-types a frame.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown session; `PersistenceFailure` for an unreadable
+	 *  catalog. A frame that cannot be measured is a row, not an error.
+	 */
+	suggestFrameType: (sessionId: string) => typedError<SessionFrameSuggestions, ErrorResponse>(__TAURI_INVOKE("suggest_frame_type", { sessionId })),
+	/**
 	 *  Every handoff profile by name.
 	 * 
 	 *  # Errors
@@ -1751,6 +1763,31 @@ export const commands = {
 	 *  session; `Conflict` for a stale revision.
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
+	/**
+	 *  Confirm, refuse or postpone the suggested `kind` calibration for the
+	 *  session holding item `seq` (LIB-FR-24); `null` leaves it to matching.
+	 *  Accept names in `shown` the input the review showed.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item in no session or an Accept without `shown`;
+	 *  `Conflict` for a stale revision or a suggestion that is no longer `shown`.
+	 */
+	importChooseCalibration: (id: string, expectedRevision: number, seq: number, kind: InputKind, choice: "accept" | "no" | "later" | null, shown: {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured?: string | null,
+} | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
+	/**
+	 *  Tick or untick one library session to repin to the raw set that
+	 *  calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a session the review does not offer; `Conflict` for a
+	 *  stale revision.
+	 */
+	importChooseRepin: (id: string, expectedRevision: number, seq: number, sessionId: string, ticked: boolean) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_repin", { id, expectedRevision, seq, sessionId, ticked })),
 	/**
 	 *  Choose which of several cameras of one model the darks or bias `seqs`
 	 *  were taken with; once indexed, their sessions match by that camera.
@@ -4531,7 +4568,12 @@ export type CleanUpOutcome =
 /**  A copy or leftover that went to the OS Trash. */
 { outcome: "trashed" } | 
 /**  Left in place, naming why. */
-{ outcome: "kept"; reason: ItemReason };
+{ outcome: "kept"; reason: ItemReason } | 
+/**
+ *  Where the entry is was not proven: the reason names where it was last
+ *  known and claims no current place.
+ */
+{ outcome: "uncertain"; reason: ItemReason };
 
 /**
  *  Another open Project that still references an entry's original: it
@@ -4668,6 +4710,9 @@ export type ColorKind = "mono" |
 
 /**  How an import column is treated. */
 export type ColumnClass = "mapped" | "unavailable" | "identity" | "excluded";
+
+/**  How sure the suggestion is (Constitution §II). */
+export type Confidence = "low" | "medium" | "high";
 
 /**
  *  A committed metadata correction plus the outcome of re-deriving the target
@@ -4813,6 +4858,12 @@ export type CorrectionOutcome_Deserialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences?: ProjectConsequence[],
 };
 
 /**  Result of applying (or proposing) catalog corrections plus their regroup. */
@@ -4824,6 +4875,12 @@ export type CorrectionOutcome_Serialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences: ProjectConsequence[],
 };
 
 /**  Durable reviewed correction plan; confirming it re-validates every input. */
@@ -5763,6 +5820,31 @@ export type FrameState_Serialize = {
 	imported: ImportedValue[],
 };
 
+/**  What the pass made of one frame, for the review surface. */
+export type FrameSuggestion = { kind: "suggested"; 
+/**  The proposed types; empty for a master or processed frame. */
+candidates: SuggestedFrameType[]; masterOrProcessed: boolean; confidence: Confidence; 
+/**  The value persisted if the user accepts (FR-010), in [0, 1]. */
+confidenceScore: number | null; reason: string; 
+/**  Median as a fraction of full scale; `None` for normalized data. */
+medianFraction: number | null; 
+/**  Eligible for batch acceptance (FR-009). */
+preselect: boolean; 
+/**  The recorded `IMAGETYP` contradicts a strong measurement (FR-008). */
+disagreesWithImagetyp: boolean } | 
+/**
+ *  Unreadable, unsupported, missing, too small or canceled: never a
+ *  fabricated type.
+ */
+{ kind: "could_not_measure"; reason: string };
+
+/**  One frame of a session with its recorded `IMAGETYP` and its suggestion. */
+export type FrameSuggestionRow = {
+	assetId: string,
+	imagetyp: RecordedImageType,
+	suggestion: FrameSuggestion,
+};
+
 /**
  *  A cached, display-only decode of a frame (PIX-FR-12, D-W40): plane 0 under
  *  the auto display stretch, fit within the thumbnail side. It is bound to the
@@ -6283,6 +6365,43 @@ export type ImportBlock =
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
 { kind: "duplicate_unproven"; assetId: string; detail: string };
 
+/**
+ *  What the user chose for one calibration kind of a new light session in
+ *  import review (LIB-FR-24): confirm its suggestion, set it to No, or leave
+ *  it for later, when the session waits in "Needs calibration".
+ */
+export type ImportCalibrationChoice = "accept" | "no" | "later";
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput = ImportCalibrationInput_Serialize | ImportCalibrationInput_Deserialize;
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput_Deserialize = {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured?: string | null,
+};
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput_Serialize = {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured: string | null,
+};
+
 /**  A camera import review offers, named by its alias. */
 export type ImportCameraOption = {
 	cameraId: string,
@@ -6364,7 +6483,51 @@ export type ImportDuplicate =
 export type ImportFormat = "subframe_selector_csv";
 
 /**  One source file of an import. */
-export type ImportItem = {
+export type ImportItem = ImportItem_Serialize | ImportItem_Deserialize;
+
+/**  Where an item stands, from the preview through execution. */
+export type ImportItemPhase = 
+/**  Routed; starting the import approves it. */
+"ready" | 
+/**  No frame type: held until the user sets one; never imported untyped. */
+"unclassified" | 
+/**
+ *  Size or modification time still changing: held until both stay
+ *  unchanged across consecutive checks.
+ */
+"settling" | 
+/**
+ *  Skipped: its SHA-256 matches a frame already in the library, an
+ *  earlier file of this import or one imported from this source.
+ */
+"duplicate" | 
+/**  Held: the named block must be resolved first. */
+"blocked" | 
+/**  Left out by the user. */
+"excluded" | 
+/**  Approved; its verified transfer has not finished. */
+"pending" | 
+/**
+ *  Move only: the destination verified; the source awaits its re-verified
+ *  move to the OS Trash.
+ */
+"landed" | 
+/**  The destination verified; the source is untouched. */
+"copied" | 
+/**  The destination verified and the re-verified source went to the OS Trash. */
+"moved" | 
+/**
+ *  The destination verified; the source stayed (no OS Trash, immediate
+ *  deletion, or a source or destination that failed its re-verification).
+ */
+"source_kept" | 
+/**  Not imported; the reason names why. */
+"failed" | 
+/**  An interruption left a state the recorded evidence cannot prove. */
+"uncertain";
+
+/**  One source file of an import. */
+export type ImportItem_Deserialize = {
 	seq: number,
 	/**  Absolute path of the source file. */
 	sourcePath: NativePathWire,
@@ -6390,6 +6553,18 @@ export type ImportItem = {
 	 *  `None` keeps the one its pointing matches (D-W129).
 	 */
 	targetChoice?: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice?: ImportKindChoice_Deserialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns?: ImportRepinOptIn_Deserialize[],
 	/**
 	 *  The Target the light's session files under, as its route named
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
@@ -6435,46 +6610,158 @@ export type ImportItem = {
 	indexed: boolean,
 };
 
-/**  Where an item stands, from the preview through execution. */
-export type ImportItemPhase = 
-/**  Routed; starting the import approves it. */
-"ready" | 
-/**  No frame type: held until the user sets one; never imported untyped. */
-"unclassified" | 
-/**
- *  Size or modification time still changing: held until both stay
- *  unchanged across consecutive checks.
- */
-"settling" | 
-/**
- *  Skipped: its SHA-256 matches a frame already in the library, an
- *  earlier file of this import or one imported from this source.
- */
-"duplicate" | 
-/**  Held: the named block must be resolved first. */
-"blocked" | 
-/**  Left out by the user. */
-"excluded" | 
-/**  Approved; its verified transfer has not finished. */
-"pending" | 
-/**
- *  Move only: the destination verified; the source awaits its re-verified
- *  move to the OS Trash.
- */
-"landed" | 
-/**  The destination verified; the source is untouched. */
-"copied" | 
-/**  The destination verified and the re-verified source went to the OS Trash. */
-"moved" | 
-/**
- *  The destination verified; the source stayed (no OS Trash, immediate
- *  deletion, or a source or destination that failed its re-verification).
- */
-"source_kept" | 
-/**  Not imported; the reason names why. */
-"failed" | 
-/**  An interruption left a state the recorded evidence cannot prove. */
-"uncertain";
+/**  One source file of an import. */
+export type ImportItem_Serialize = {
+	seq: number,
+	/**  Absolute path of the source file. */
+	sourcePath: NativePathWire,
+	/**  The same path below the source folder. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	/**  SHA-256 of the settled source snapshot. */
+	sha256: string | null,
+	/**  The header IMAGETYP as read. */
+	imageType: string | null,
+	/**  The frame type the header gives; `None` is Unclassified. */
+	classification: NamingFrameType | null,
+	/**  The frame type the user set; it overrides the header. */
+	userType: NamingFrameType | null,
+	/**
+	 *  The framing label a merge in import review gave the light: lights with
+	 *  one label form one session. Indexing records it as the frame's
+	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
+	 */
+	framingLabel: string | null,
+	/**
+	 *  The Target the user chose for the light's session in import review;
+	 *  `None` keeps the one its pointing matches (D-W129).
+	 */
+	targetChoice: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice: ImportKindChoice_Serialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns: ImportRepinOptIn_Serialize[],
+	/**
+	 *  The Target the light's session files under, as its route named
+	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
+	 */
+	targetId: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera: ImportCameraQuestion | null,
+	excluded: boolean,
+	role: LocationRole | null,
+	destinationLocationId: string | null,
+	/**
+	 *  Below the destination location: the templated folder and the source's
+	 *  own basename.
+	 */
+	destinationPath: NativePathWire | null,
+	/**  Template tokens that resolved to their fallback. */
+	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted: string[],
+	rig: ImportRig | null,
+	unknownFilter: UnknownFilter | null,
+	phase: ImportItemPhase,
+	duplicate: ImportDuplicate | null,
+	block: ImportBlock | null,
+	/**  Custody reason of a failed, kept or uncertain transfer. */
+	reason: ItemReason | null,
+	/**  The destination holds a verified copy. */
+	landed: boolean,
+	/**  The landed copy is indexed in the library (LIB-FR-16). */
+	indexed: boolean,
+};
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice = ImportKindChoice_Serialize | ImportKindChoice_Deserialize;
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Deserialize = {
+	kind: InputKind,
+	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed?: ImportCalibrationInput_Deserialize | null,
+};
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Serialize = {
+	kind: InputKind,
+	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed: ImportCalibrationInput_Serialize | null,
+};
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview = ImportKindReview_Serialize | ImportKindReview_Deserialize;
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview_Deserialize = {
+	kind: InputKind,
+	state: ImportKindState_Deserialize,
+	/**  The user's answer; `None` leaves the kind to matching. */
+	choice: ImportCalibrationChoice | null,
+};
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview_Serialize = {
+	kind: InputKind,
+	state: ImportKindState_Serialize,
+	/**  The user's answer; `None` leaves the kind to matching. */
+	choice: ImportCalibrationChoice | null,
+};
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState = ImportKindState_Serialize | ImportKindState_Deserialize;
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState_Deserialize = 
+/**  Pinned automatically once imported. */
+({ state: "pinned"; input: ImportCalibrationInput_Deserialize }) & { cautions?: never; origin?: never } | 
+/**  Suggested for the user to confirm, with why it is not pinned. */
+({ state: "suggested"; input: ImportCalibrationInput_Deserialize; cautions: MatchCaution[] }) & { origin?: never } | 
+/**  Nothing matches: add calibration files, choose No, or leave it. */
+({ state: "not_found" }) & { cautions?: never; input?: never; origin?: never } | 
+/**  No by a camera's "Don't use" setting. */
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; input?: never };
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState_Serialize = 
+/**  Pinned automatically once imported. */
+({ state: "pinned"; input: ImportCalibrationInput_Serialize }) & { cautions?: never; origin?: never } | 
+/**  Suggested for the user to confirm, with why it is not pinned. */
+({ state: "suggested"; input: ImportCalibrationInput_Serialize; cautions: MatchCaution[] }) & { origin?: never } | 
+/**  Nothing matches: add calibration files, choose No, or leave it. */
+({ state: "not_found" }) & { cautions?: never; input?: never; origin?: never } | 
+/**  No by a camera's "Don't use" setting. */
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; input?: never };
 
 /**  One started import with its durable state and exact counts. */
 export type ImportListEntry = {
@@ -6520,7 +6807,7 @@ export type ImportOperation_Deserialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Deserialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -6528,6 +6815,11 @@ export type ImportOperation_Deserialize = {
 	 *  until the import starts.
 	 */
 	sessions: ImportSession_Deserialize[],
+	/**
+	 *  What each raw set this import brings in will calibrate (LIB-FR-25,
+	 *  LIB-FR-29).
+	 */
+	receiving?: ImportReceiving_Deserialize[],
 	/**
 	 *  The centre and rotation limits the sessions split with: the import's
 	 *  own when `split_overridden`, else the Settings default (CF2).
@@ -6556,7 +6848,7 @@ export type ImportOperation_Serialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Serialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -6564,6 +6856,11 @@ export type ImportOperation_Serialize = {
 	 *  until the import starts.
 	 */
 	sessions: ImportSession_Serialize[],
+	/**
+	 *  What each raw set this import brings in will calibrate (LIB-FR-25,
+	 *  LIB-FR-29).
+	 */
+	receiving: ImportReceiving_Serialize[],
 	/**
 	 *  The centre and rotation limits the sessions split with: the import's
 	 *  own when `split_overridden`, else the Settings default (CF2).
@@ -6573,6 +6870,99 @@ export type ImportOperation_Serialize = {
 	createdAt: string,
 	updatedAt: string,
 	settledAt: string | null,
+};
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver = ImportReceiver_Serialize | ImportReceiver_Deserialize;
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver_Deserialize = {
+	sessionId: string,
+	filter: string | null,
+	night?: string | null,
+};
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver_Serialize = {
+	sessionId: string,
+	filter: string | null,
+	night: string | null,
+};
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving = ImportReceiving_Serialize | ImportReceiving_Deserialize;
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving_Deserialize = {
+	kind: InputKind,
+	/**  The items forming the raw set; the first stands for it in an opt-in. */
+	items: number[],
+	/**  "Used for: …". */
+	usedFor: ImportReceiver_Deserialize[],
+	/**  Matches outside the window or with unknown rotation. */
+	suggestedFor: ImportReceiver_Deserialize[],
+	/**  "Also use for these sessions", unticked unless opted in. */
+	alsoUseFor: ImportReceiver_Deserialize[],
+	/**  "Better for: …", unticked unless opted in. */
+	betterFor: ImportReceiver_Deserialize[],
+	/**  The sessions the user ticked. */
+	optedIn: string[],
+};
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving_Serialize = {
+	kind: InputKind,
+	/**  The items forming the raw set; the first stands for it in an opt-in. */
+	items: number[],
+	/**  "Used for: …". */
+	usedFor: ImportReceiver_Serialize[],
+	/**  Matches outside the window or with unknown rotation. */
+	suggestedFor: ImportReceiver_Serialize[],
+	/**  "Also use for these sessions", unticked unless opted in. */
+	alsoUseFor: ImportReceiver_Serialize[],
+	/**  "Better for: …", unticked unless opted in. */
+	betterFor: ImportReceiver_Serialize[],
+	/**  The sessions the user ticked. */
+	optedIn: string[],
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn = ImportRepinOptIn_Serialize | ImportRepinOptIn_Deserialize;
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Deserialize = {
+	sessionId: string,
+	reviewed: PinState_Deserialize,
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Serialize = {
+	sessionId: string,
+	reviewed: PinState_Serialize,
 };
 
 /**  A durable import proposal, or the confirmed import. */
@@ -6713,6 +7103,8 @@ export type ImportSession_Deserialize = {
 	 *  preselected and nothing files under it until the user chooses it.
 	 */
 	recommended: ImportSessionTarget | null,
+	/**  Its darks, flats and bias (LIB-FR-24). */
+	calibration?: ImportKindReview_Deserialize[],
 };
 
 /**
@@ -6757,6 +7149,8 @@ export type ImportSession_Serialize = {
 	 *  preselected and nothing files under it until the user chooses it.
 	 */
 	recommended: ImportSessionTarget | null,
+	/**  Its darks, flats and bias (LIB-FR-24). */
+	calibration: ImportKindReview_Serialize[],
 };
 
 /**  The CSV file as read. */
@@ -7089,6 +7483,12 @@ export type ItemReason = {
 	code: ReasonCode,
 	/**  Diagnostic text, not user-facing: the client words `code`. */
 	detail: string,
+	/**
+	 *  Where an entry that left its path now is, when it could not be put
+	 *  back: native bytes, so the client can name and reveal it exactly.
+	 *  A record written before this field reads as `None`.
+	 */
+	nowAt: NativePathWire | null,
 };
 
 /**
@@ -7193,7 +7593,9 @@ export type LibraryCleanupReport = {
 	partial: TrashRefusal[],
 	/**
 	 *  Items whose recorded state cannot prove where the file is: it may be
-	 *  in place or already in the OS Trash.
+	 *  in place or already in the OS Trash, or it could not be put back, and
+	 *  the reason's detail names where it was last known. The clean-up
+	 *  stopped at the first put-back that failed.
 	 */
 	uncertain: TrashRefusal[],
 	/**
@@ -8210,19 +8612,19 @@ export type PendingChange = PendingChange_Serialize | PendingChange_Deserialize;
  *  One difference between a Project's desired state and its applied View,
  *  computed on read and never stored. A Closed Project has none.
  */
-export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Deserialize; to: GroupKeywords_Deserialize }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | 
+export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; field?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; value?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; field?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Deserialize; to: GroupKeywords_Deserialize }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  Frames the Library rejected, or whose every copy left the Library
  *  (Trashed), since the View was applied: a pending removal.
  */
-({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**  Frames the Library made Usable again: a pending addition. */
-({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A session's calibration reassigned since the View was applied; `None`
  *  when the kind needs calibration again, which Apply refuses.
  */
-({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Deserialize; to: SettledPin_Deserialize | null }) & { captureKeys?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never } | 
+({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Deserialize; to: SettledPin_Deserialize | null }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  A held session is no longer Ready in the Library: its review was
  *  reopened, or its Target or rig association changed (LIB-FR-20,
@@ -8230,7 +8632,7 @@ export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: s
  *  changes arrive as [`Self::LibraryRejected`] and
  *  [`Self::LibraryRestored`].
  */
-({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A regroup in the Library replaced a session the View holds. The
  *  Project holds every successor that took one of its frames in its
@@ -8238,25 +8640,32 @@ export type PendingChange_Deserialize = ({ change: "session_added"; sessionId: s
  *  one reads [`Self::SessionNotReady`] until it is Ready, and Apply
  *  waits for them.
  */
-({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never };
+({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never; value?: never } | 
+/**
+ *  A correction recorded on a held session's frames after the View was
+ *  built (PREP-FR-03): the View keeps the earlier value until Apply.
+ *  `field` is the capture field as the catalog names it, such as
+ *  `filter`; `value` is `None` when the correction clears it.
+ */
+({ change: "value_corrected"; sessionId: string; field: string; value: string | null }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never };
 
 /**
  *  One difference between a Project's desired state and its applied View,
  *  computed on read and never stored. A Closed Project has none.
  */
-export type PendingChange_Serialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Serialize; to: GroupKeywords_Serialize }) & { captureKeys?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never } | 
+export type PendingChange_Serialize = ({ change: "session_added"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_removed"; sessionId: string; groupId: string }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "session_moved"; sessionId: string; fromGroup: string; toGroup: string }) & { captureKeys?: never; field?: never; from?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; value?: never } | ({ change: "frames_included"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "frames_excluded"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_added"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_removed"; groupId: string; name: GroupName }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "group_renamed"; groupId: string; from: GroupName; to: GroupName }) & { captureKeys?: never; field?: never; fromGroup?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "group_panel_changed"; groupId: string; panel: boolean }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; kind?: never; name?: never; readiness?: never; sessionId?: never; successors?: never; to?: never; toGroup?: never; value?: never } | ({ change: "mode_switched"; from: ViewMode; to: ViewMode }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | ({ change: "keywords_changed"; from: GroupKeywords_Serialize; to: GroupKeywords_Serialize }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; sessionId?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  Frames the Library rejected, or whose every copy left the Library
  *  (Trashed), since the View was applied: a pending removal.
  */
-({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_rejected"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**  Frames the Library made Usable again: a pending addition. */
-({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "library_restored"; sessionId: string; captureKeys: string[] }) & { field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A session's calibration reassigned since the View was applied; `None`
  *  when the kind needs calibration again, which Apply refuses.
  */
-({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Serialize; to: SettledPin_Serialize | null }) & { captureKeys?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never } | 
+({ change: "calibration_changed"; sessionId: string; kind: InputKind; from: SettledPin_Serialize; to: SettledPin_Serialize | null }) & { captureKeys?: never; field?: never; fromGroup?: never; groupId?: never; name?: never; panel?: never; readiness?: never; successors?: never; toGroup?: never; value?: never } | 
 /**
  *  A held session is no longer Ready in the Library: its review was
  *  reopened, or its Target or rig association changed (LIB-FR-20,
@@ -8264,7 +8673,7 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  changes arrive as [`Self::LibraryRejected`] and
  *  [`Self::LibraryRestored`].
  */
-({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never } | 
+({ change: "session_not_ready"; sessionId: string; readiness: SessionReadiness }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; successors?: never; to?: never; toGroup?: never; value?: never } | 
 /**
  *  A regroup in the Library replaced a session the View holds. The
  *  Project holds every successor that took one of its frames in its
@@ -8272,7 +8681,14 @@ export type PendingChange_Serialize = ({ change: "session_added"; sessionId: str
  *  one reads [`Self::SessionNotReady`] until it is Ready, and Apply
  *  waits for them.
  */
-({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never };
+({ change: "session_regrouped"; sessionId: string; successors: string[] }) & { captureKeys?: never; field?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; to?: never; toGroup?: never; value?: never } | 
+/**
+ *  A correction recorded on a held session's frames after the View was
+ *  built (PREP-FR-03): the View keeps the earlier value until Apply.
+ *  `field` is the capture field as the catalog names it, such as
+ *  `filter`; `value` is `None` when the correction clears it.
+ */
+({ change: "value_corrected"; sessionId: string; field: string; value: string | null }) & { captureKeys?: never; from?: never; fromGroup?: never; groupId?: never; kind?: never; name?: never; panel?: never; readiness?: never; successors?: never; to?: never; toGroup?: never };
 
 /**
  *  OS notification permission as the notification adapter reports it. Only
@@ -9182,6 +9598,42 @@ export type ProjectCloseStatus =
 /**  The archive settled, with one outcome per reviewed file. */
 { state: "settled"; report: ArchiveProgress };
 
+/**
+ *  One Project's hold on a session a regroup replaced, and what becomes of it
+ *  (LIB-FR-12, D-W100). Read from the regroup's own carry, so a preview and
+ *  the confirmed correction cannot disagree.
+ */
+export type ProjectConsequence = {
+	projectId: string,
+	projectName: string,
+	lifecycle: ProjectLifecycle,
+	groupId: string,
+	groupName: string,
+	/**  The group is a panel of a mosaic Project. */
+	panel: boolean,
+	/**
+	 *  Why the replaced session sits in that group; a user move survives
+	 *  recomputation.
+	 */
+	placement: SessionPlacement,
+	/**  The replaced session the Project held. */
+	predecessorSessionId: string,
+	outcome: ProjectOutcome,
+	/**  Sessions that take the predecessor's place; empty unless carried. */
+	successorSessionIds: string[],
+	/**
+	 *  Digest of each successor's member frames and of the group, placement and
+	 *  Target it takes in the Project, sorted. It names the reviewed result:
+	 *  session ids are new on every run, the frames and placements are not.
+	 */
+	successorKeys: string[],
+	/**
+	 *  The Project reads the replaced session as Needs review until it is Ready
+	 *  again, and Apply waits (D-W100): true for a carried session.
+	 */
+	needsReview: boolean,
+};
+
 /**  Everything a Project holds as its intent, read in one snapshot. */
 export type ProjectDesired = ProjectDesired_Serialize | ProjectDesired_Deserialize;
 
@@ -9332,6 +9784,21 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 "archive";
 
 export type ProjectOperationState = "active" | "settled";
+
+/**  What a regroup does to a Project's hold on one session it replaced. */
+export type ProjectOutcome = 
+/**
+ *  An open Project: the successors that took the session's frames now
+ *  hold its place in the same group (D-W100).
+ */
+"carried" | 
+/**
+ *  An open Project that held the session with no frames: it leaves the
+ *  Project and no successor takes its place.
+ */
+"released" | 
+/**  A Closing, Closed or Archived Project: it keeps the replaced session. */
+"kept";
 
 /**  The picker: rows in order, suggestions first. */
 export type ProjectPicker = {
@@ -9738,6 +10205,21 @@ export type ReasonCode =
  *  `Processing/` offered: Clean up, Trash and Close never touch it.
  */
 "protected" | 
+/**  A session's calibration pin names the copy (STO-FR-18). */
+"pinned_by_calibration" | 
+/**  The View of an open Project links or copies the copy (STO-FR-18). */
+"in_project_view" | 
+/**
+ *  Another entry took the source path before the move and could not be
+ *  put back: `detail` is the path where that entry now is, for the user
+ *  to recover by hand. The operation stopped at this item.
+ */
+"put_back_failed" | 
+/**
+ *  An earlier item could not put an entry back, so the operation stopped
+ *  before this one; nothing of it moved.
+ */
+"stopped" | 
 /**
  *  Import only: the raw set this calibration frame joins reads another
  *  camera than the one Start saved for it. Found before the transfer,
@@ -9756,6 +10238,17 @@ export type RecordedAssociation = {
 	evidence: EvidenceItem[],
 	provenance: Provenance,
 };
+
+/**
+ *  The `IMAGETYP` a frame's header records, as the shared normalization table
+ *  reads it: what the user would call unknown, unmapped or labeled (FR-001).
+ *  A catalog correction never changes it.
+ */
+export type RecordedImageType = { kind: "absent" } | { kind: "blank" } | 
+/**  A normalized type: `light`, `dark`, `bias` or `flat`. */
+{ kind: "known"; frameType: string } | 
+/**  Text that names no recognised type. */
+{ kind: "unrecognised"; text: string };
 
 /**  What a blocked subscription offers. */
 export type RecoveryAction = 
@@ -10612,6 +11105,12 @@ export type ScanOperation = {
 	issues: ScanIssue[],
 	completeScopes: NativePathWire[],
 	incompleteScopes: NativePathWire[],
+	/**
+	 *  The scope to retry for a scan a restart stopped (spec 063 FR-039), else
+	 *  none: the scope it was running over, or the root when an incomplete scope
+	 *  lies outside that. It holds every incomplete scope, so one Retry resumes them all.
+	 */
+	interruptedScope?: NativePathWire | null,
 	startedAt: string,
 	finishedAt: string | null,
 };
@@ -10874,6 +11373,12 @@ export type SessionFilterCounts = {
 	 *  changed or went missing (LIB-FR-17, LIB-FR-24).
 	 */
 	needsCalibration: number,
+};
+
+/**  A session's deep-classify result, in the session's asset order. */
+export type SessionFrameSuggestions = {
+	sessionId: string,
+	frames: FrameSuggestionRow[],
 };
 
 /**  The framing a session was split by at intake. */
@@ -11434,6 +11939,9 @@ export type SubscriptionState =
 "needs_reconfirmation" | 
 /**  Explicitly disabled. */
 "disabled";
+
+/**  A type the heuristic may suggest. No `dark_flat` (FR-013). */
+export type SuggestedFrameType = "light" | "dark" | "flat" | "bias";
 
 /**
  *  Whether a folder can hold the symlinks of a Symlinks View (PREP-FR-15),

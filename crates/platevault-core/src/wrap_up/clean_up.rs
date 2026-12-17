@@ -31,6 +31,7 @@ use crate::custody::same_identity;
 use crate::custody::trash::{self, OsTrash, Retirement};
 use crate::layout::{VIEW_FOLDER, VIEW_PREVIOUS_FOLDER};
 use crate::library::{blocking, Library};
+use crate::project_output::OutputProtection;
 use crate::{
     inventory, CleanUpAction, CleanUpEntry, CleanUpEntryKind, CleanUpEvidence, CleanUpLocation,
     CleanUpOutcome, CleanUpReference, CleanUpReport, CleanUpRequest, CleanUpResult, CleanUpReview,
@@ -145,7 +146,9 @@ impl Library {
         let mut previous_touched = false;
         for entry in review.entries.iter().filter(|entry| selected.contains(&entry.path)) {
             let absolute = project.join(entry.path.relative_path()?);
-            let outcome = if let Some(refused) = refusal(&protection, &absolute, &entry.action) {
+            let outcome = if let Some(refused) =
+                refusal(&results, &protection, &absolute, &entry.action)
+            {
                 refused
             } else {
                 match &entry.kind {
@@ -249,18 +252,26 @@ impl Library {
     }
 }
 
-fn kept(code: ReasonCode, detail: String) -> CleanUpOutcome {
-    CleanUpOutcome::Kept { reason: ItemReason::new(code, detail) }
-}
-
-/// Why a confirmed row stays without being touched: it is protected Output,
-/// or the review the user confirmed refused it. A Trash that returns since
-/// that review doesn't move a row it blocked.
+/// Why `absolute` stays before anything is asked of it: an earlier entry
+/// could not put back an entry that took its path, which stops the rest, it
+/// is protected Output, or the review the user confirmed refused it. A Trash
+/// that returns since that review doesn't move a row it blocked.
 fn refusal(
-    protection: &crate::project_output::OutputProtection,
+    results: &[CleanUpResult],
+    protection: &OutputProtection,
     absolute: &Path,
     action: &CleanUpAction,
 ) -> Option<CleanUpOutcome> {
+    let stopped = results.iter().any(|done| {
+        matches!(&done.outcome, CleanUpOutcome::Uncertain { reason }
+            if reason.code == ReasonCode::PutBackFailed)
+    });
+    if stopped {
+        return Some(kept(
+            ReasonCode::Stopped,
+            format!("{} stays: an earlier entry could not be put back", absolute.display()),
+        ));
+    }
     if protection.protects(absolute) {
         return Some(kept(
             ReasonCode::Protected,
@@ -273,12 +284,17 @@ fn refusal(
     }
 }
 
+fn kept(code: ReasonCode, detail: String) -> CleanUpOutcome {
+    CleanUpOutcome::Kept { reason: ItemReason::new(code, detail) }
+}
+
 fn retirement(retired: Retirement) -> CleanUpOutcome {
     match retired {
         Retirement::Moved => CleanUpOutcome::Trashed,
-        Retirement::Unsupported(reason)
-        | Retirement::Blocked(reason)
-        | Retirement::Uncertain(reason) => CleanUpOutcome::Kept { reason },
+        Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
+            CleanUpOutcome::Kept { reason }
+        }
+        Retirement::Uncertain(reason) => CleanUpOutcome::Uncertain { reason },
     }
 }
 

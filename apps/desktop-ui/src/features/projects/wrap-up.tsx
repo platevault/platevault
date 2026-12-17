@@ -29,6 +29,7 @@
  * archive shows above the tabs with Stop, and the next start resumes it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import { Square } from "lucide-react"
 import { Fragment, type ReactNode, useEffect, useState } from "react"
 import {
@@ -57,7 +58,7 @@ import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, KeyValueList, PathText } from "@/components/app/data"
-import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
+import { ActionError, announce, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { FileReview, FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
@@ -229,19 +230,39 @@ function originalSort(entry: CleanUpEntry): string {
   return original.evidence === "missing" ? "" : pathText(original.path)
 }
 
+/** A path cut in the middle so its folder start and its file name both stay readable: `/Astro/Cap…/Light_002.fits`. */
+function middleEllipsis(text: string, max = 44): string {
+  if (text.length <= max) return text
+  const tail = Math.ceil((max - 1) * 0.6)
+  return `${text.slice(0, max - 1 - tail)}…${text.slice(text.length - tail)}`
+}
+
+/** A digest's first and last 8 characters; the whole one is in the tooltip and behind the Copy button. */
+const shortDigest = (digest: string) => (digest.length <= 17 ? digest : `${digest.slice(0, 8)}…${digest.slice(-8)}`)
+
 /**
- * The retained original on record: its full path once and its whole SHA-256, wrapped and selectable so it can be
- * copied. A leftover an earlier Apply placed names the original it came from without claiming it still matches;
- * with none on record, it says so plainly.
+ * The retained original on record: its path cut in the middle (whole in the tooltip) and a short SHA-256 with a Copy
+ * button for the whole one. A leftover an earlier Apply placed names the original it came from without claiming it
+ * still matches; with none on record, it says so plainly.
  */
 function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
   const original = entry.retainedOriginal
   if (original.evidence === "missing") return <>{m.wrapup_cleanup_original_missing()}</>
+  const full = pathText(original.path)
+  const copy: Action = {
+    id: "copy-sha256",
+    label: m.wrapup_cleanup_copy_sha256(),
+    run: async () => {
+      await navigator.clipboard.writeText(original.sha256)
+      announce(m.wrapup_cleanup_sha256_copied())
+    },
+  }
   return (
     <>
       {original.evidence === "placed_from" ? m.wrapup_cleanup_original_placed_from() : null}
-      <PathText path={pathText(original.path)} />
-      <DigestText text={m.wrapup_cleanup_sha256({ digest: original.sha256 })} />
+      <PathText path={middleEllipsis(full)} full={full} />
+      <DigestText text={m.wrapup_cleanup_sha256({ digest: shortDigest(original.sha256) })} full={original.sha256} />
+      <ActionButton action={copy} size="xs" />
     </>
   )
 }
@@ -253,8 +274,10 @@ function entryLabel(m: Messages, entry: CleanUpEntry): string {
 }
 
 function cleanUpSummary(m: Messages, report: CleanUpReport): string {
-  const count = (outcome: "deleted" | "trashed" | "kept") => report.results.filter((r) => r.outcome.outcome === outcome).length
-  return m.wrapup_cleanup_done({ deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") })
+  const count = (outcome: CleanUpReport["results"][number]["outcome"]["outcome"]) => report.results.filter((r) => r.outcome.outcome === outcome).length
+  const done = { deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") }
+  const unproven = count("uncertain")
+  return unproven > 0 ? m.wrapup_cleanup_done_unproven({ ...done, unproven }) : m.wrapup_cleanup_done(done)
 }
 
 /** Where an entry sits: the installed View, or `View (previous)/`; the selection groups by it. */
@@ -304,11 +327,19 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   const noTrash = report?.results.find((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
   const folder = useQuery({ ...applyPreviewQuery(projectId), enabled: noTrash !== undefined }).data?.projectFolder ?? null
   if (!report || report.results.length === 0) return null
-  const kept = noTrash && folder ? keptFolder(folder, noTrash.path) : null
-  const reveal: Action | null = kept ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(kept) } : null
+  const reveal: Action | null = noTrash && folder ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(keptFolder(folder, noTrash.path)) } : null
+  // An entry whose place was not proven names where it was last known, in its reason's detail; nothing is revealed for it.
+  // An uncertain `trash_failed` is not a refusal: the move may have completed, so it reads as not confirmed.
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
-    outcome: r.outcome.outcome === "deleted" ? m.wrapup_cleanup_outcome_deleted() : r.outcome.outcome === "trashed" ? m.wrapup_cleanup_outcome_trashed() : reasonText(m, r.outcome.reason.code),
+    outcome:
+      r.outcome.outcome === "deleted"
+        ? m.wrapup_cleanup_outcome_deleted()
+        : r.outcome.outcome === "trashed"
+          ? m.wrapup_cleanup_outcome_trashed()
+          : r.outcome.outcome === "uncertain"
+            ? `${m.library_cleanup_uncertain()} · ${r.outcome.reason.code === "trash_failed" ? m.reason_trash_unconfirmed() : reasonText(m, r.outcome.reason.code)} · ${r.outcome.reason.detail}`
+            : reasonText(m, r.outcome.reason.code),
   }))
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
@@ -316,7 +347,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   ]
   const title = cleanUpSummary(m, report)
   return (
-    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
+    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept" || r.outcome.outcome === "uncertain") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
       <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )
@@ -703,7 +734,12 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         ]}
         onChange={(value) => setOriginals(value === "keep" ? "keep" : "trash")}
       />
-      {review ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
+      {destinations.length === 0 && locations.data ? (
+        <Link to="/settings/locations" className="text-sm underline underline-offset-2">
+          {m.wrapup_add_location()}
+        </Link>
+      ) : null}
+      {review && !offline && review.destinationCheck.identityMatches !== null ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {chosen !== "" ? (
         <Reviewed read={read}>

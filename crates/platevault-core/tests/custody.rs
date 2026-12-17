@@ -11,9 +11,9 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use platevault_core::custody::trash::OsTrash;
 #[cfg(target_os = "linux")]
 use platevault_core::custody::trash::SystemTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
 use platevault_core::{
     ActivityKind, EntryKind, ItemChange, ItemOutcome, ItemPhase, NativePath, OperationStatus,
@@ -57,7 +57,11 @@ impl OsTrash for FakeTrash {
         self.support.clone()
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
         let count = {
             let mut moved = self.log();
             moved.push(entry.to_path_buf());
@@ -67,7 +71,7 @@ impl OsTrash for FakeTrash {
             return Err("the Trash refused the item".into());
         }
         // A rename moves a link itself, never its target.
-        fs::rename(entry, self.bin.join(count.to_string())).map_err(|e| e.to_string())
+        fs::rename(entry, self.bin.join(count.to_string())).map_err(|e| e.to_string().into())
     }
 }
 

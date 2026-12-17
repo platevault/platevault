@@ -304,6 +304,8 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_detect_now,
             crate::commands::calibration_process::calibration_cancel_stack,
             crate::commands::calibration_process::calibration_retry,
+            // frame-type suggestion (053)
+            crate::commands::frame_type_suggestion::suggest_frame_type,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
@@ -335,6 +337,8 @@ macro_rules! library_commands {
             crate::commands::import::import_split_preview,
             crate::commands::import::import_set_split_limits,
             crate::commands::import::import_choose_target,
+            crate::commands::import::import_choose_calibration,
+            crate::commands::import::import_choose_repin,
             crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)
             crate::commands::import_devices::import_devices_list,
@@ -1295,7 +1299,7 @@ fn loopback_frontend(raw: Option<OsString>) -> Result<Option<tauri::Url>, String
 }
 
 /// The name space of [`webview_store_id`]'s name-based UUIDs.
-#[cfg(any(test, all(feature = "e2e", target_os = "macos")))]
+#[cfg(any(test, target_os = "macos"))]
 const WEBVIEW_STORE_NAMESPACE: uuid::Uuid =
     uuid::Uuid::from_u128(0x8c3e_6a1f_2b4d_4e7a_9f10_3c5b_7d2e_0a61);
 
@@ -1305,8 +1309,8 @@ const WEBVIEW_STORE_NAMESPACE: uuid::Uuid =
 ///
 /// # Errors
 /// `data_dir` cannot be resolved to a canonical path.
-#[cfg(any(test, all(feature = "e2e", target_os = "macos")))]
-fn webview_store_id(data_dir: &std::path::Path) -> std::io::Result<[u8; 16]> {
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn webview_store_id(data_dir: &std::path::Path) -> std::io::Result<[u8; 16]> {
     let canonical = std::fs::canonicalize(data_dir)?;
     Ok(uuid::Uuid::new_v5(&WEBVIEW_STORE_NAMESPACE, canonical.as_os_str().as_encoded_bytes())
         .into_bytes())

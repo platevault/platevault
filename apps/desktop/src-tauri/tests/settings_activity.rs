@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use desktop_shell::commands::project_wrap_up::WrapUpTrash;
 use desktop_shell::commands::settings_activity::ACTIVITY_RECORDED_EVENT;
-use platevault_core::custody::trash::OsTrash;
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
 use platevault_core::targets::TargetQuery;
 use platevault_core::{
@@ -78,8 +78,12 @@ impl OsTrash for NoTrash {
         }
     }
 
-    fn move_to_trash(&self, entry: &Path) -> Result<(), String> {
-        Err(format!("test Trash refuses {}", entry.display()))
+    fn move_to_trash(
+        &self,
+        entry: &Path,
+        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+    ) -> Result<(), MoveRefused> {
+        Err(format!("test Trash refuses {}", entry.display()).into())
     }
 }
 

@@ -292,6 +292,17 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
 })
 
 describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS }, () => {
+  it("keeps the File column at a floor and the Kind and Channel selects narrow", async () => {
+    host()
+    renderOutput()
+    const r = await row("b.fit")
+    const name = within(r).getByText("b.fit")
+    expect(name.parentElement?.className).toContain("min-w-31")
+    for (const label of [m.output_label_kind({ name: "b.fit" }), m.output_label_channel({ name: "b.fit" })]) {
+      expect(within(r).getByRole("combobox", { name: label }).closest("td")?.className).toContain("max-w-32")
+    }
+  })
+
   it("edits Kind and Channel in the row's own cells without a dialog", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_output_set_details: (args) => file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) })
@@ -321,6 +332,72 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     await pick(user, await row("b.fit"), m.output_label_channel({ name: "b.fit" }), "G")
     await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(2))
     expect(sent("project_output_set_details")[1]!.args).toEqual({ projectId: P, path: path("b.fit"), kind: { kind: "final_image" }, channel: "G" })
+  })
+
+  it("shows the chosen Kind and Channel at once and keeps them until the save settles", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } })
+    renderOutput()
+    const r = await row("b.fit")
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_final_image())
+    release()
+    await waitFor(() => expect(within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })).toBeEnabled())
+    expect(within(await row("b.fit")).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })).toHaveTextContent(m.domain_result_final_image())
+  })
+
+  it("shows a cleared Kind as Not set while the save is held", async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { sent } = host({ project_output_set_details: async (args) => { await held; return file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) } }, [file("a.fit"), file("b.fit", { kind: { kind: "final_image" } }), file("c.fit")])
+    renderOutput()
+    const r = await row("b.fit")
+    const kind = () => within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })
+    expect(kind()).toHaveTextContent(m.domain_result_final_image())
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.status_not_set())
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(kind()).toHaveTextContent(m.status_not_set())
+    release()
+    await waitFor(() => expect(kind()).toBeEnabled())
+    expect(kind()).toHaveTextContent(m.status_not_set())
+  })
+
+  it("keeps a pending Channel through a refetch mid-save, then shows the fetched Channel and the error when the save fails", async () => {
+    const user = userEvent.setup()
+    let fail: () => void = () => undefined
+    const held = new Promise<never>((_, reject) => (fail = () => reject(refusal("not_found"))))
+    const { sent, rows } = host({ project_output_set_details: () => held })
+    renderOutput()
+    const r = await row("b.fit")
+    const channel = () => within(r).getByRole("combobox", { name: m.output_label_channel({ name: "b.fit" }) })
+    await pick(user, r, m.output_label_channel({ name: "b.fit" }), "G")
+    await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
+    expect(channel()).toHaveTextContent("G")
+    const lists = sent("project_output_list").length
+    rows[1] = { ...rows[1]!, channel: "OIII" }
+    await waitFor(() => expect(sent("project_output_list").length).toBeGreaterThan(lists), { timeout: 5000 })
+    expect(channel()).toHaveTextContent("G")
+    fail()
+    await waitFor(() => expect(channel()).toBeEnabled())
+    expect(channel()).toHaveTextContent("OIII")
+    expect(await screen.findByText(m.action_failure_not_found())).toBeInTheDocument()
+  })
+
+  it("restores the saved Kind when the save fails, with the error", async () => {
+    const user = userEvent.setup()
+    host({ project_output_set_details: () => Promise.reject(refusal("not_found")) })
+    renderOutput()
+    const r = await row("b.fit")
+    const kind = () => within(r).getByRole("combobox", { name: m.output_label_kind({ name: "b.fit" }) })
+    const before = kind().textContent
+    await pick(user, r, m.output_label_kind({ name: "b.fit" }), m.domain_result_final_image())
+    await waitFor(() => expect(kind()).toBeEnabled())
+    expect(kind().textContent).toBe(before)
+    expect(await screen.findByText(m.action_failure_not_found())).toBeInTheDocument()
   })
 
   it("a dialog opened during a row save submits the row's current Kind, and waits for the save", async () => {

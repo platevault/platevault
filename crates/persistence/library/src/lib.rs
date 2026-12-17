@@ -272,8 +272,9 @@ mod calibration;
 use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
-    CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, OfferRead, ProjectDarkBasis, StoredMaster,
+    CalibrationInputDetail, CalibrationInputSummary, CalibrationPreview, DraftInput, DraftKind,
+    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead,
+    ProjectDarkBasis, Receiver, Receiving, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
@@ -348,7 +349,7 @@ pub use held_frames::read_held_frames;
 #[doc(hidden)]
 pub use project_inputs::read_desired;
 mod project_inputs;
-pub use project_inputs::{NewGroup, SessionAdd};
+pub use project_inputs::{NewGroup, ProjectConsequence, ProjectOutcome, SessionAdd};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
@@ -563,6 +564,11 @@ pub struct CorrectionOutcome {
     /// Superseded session records, preserved unchanged for traceability.
     pub predecessors: Vec<Session>,
     pub lineage: Option<SessionLineage>,
+    /// What the regroup does to each Project holding a replaced session: carried
+    /// into its successors, released, or kept by a frozen Project (D-W100). Empty
+    /// in a plan stored before this field existed.
+    #[serde(default)]
+    pub project_consequences: Vec<ProjectConsequence>,
 }
 
 /// Durable reviewed correction plan; confirming it re-validates every input.
@@ -1100,16 +1106,13 @@ impl Catalog {
         Ok(operation)
     }
 
-    /// Record a new scan of a failed subtree; uncertain scopes never imply Missing.
+    /// Record a new scan of a failed scope; uncertain scopes never imply Missing.
+    /// The root is a valid scope: a full scan a restart stopped retries it whole
+    /// (spec 063 FR-039).
     ///
     /// # Errors
-    /// `InvalidInput` for the root scope or an escaping path.
+    /// As [`Self::begin_scan`]: `InvalidInput` for an escaping path or a running scan.
     pub async fn retry_scope(&self, location_id: Uuid, scope: NativePath) -> Result<ScanOperation> {
-        if components(&scope).is_empty() {
-            return Err(LibraryError::InvalidInput(
-                "retry needs a subtree; scan the whole location instead".into(),
-            ));
-        }
         self.begin_scan(location_id, Some(scope)).await
     }
 
@@ -1725,9 +1728,22 @@ impl Catalog {
                     "confirmation expectations differ from the reviewed preview".into(),
                 ));
             }
+            let revisions = project_revisions(conn).await?;
             let outcome =
                 correct_in_txn(conn, expected, &preview.corrections, &mut grouping, correction_id)
                     .await?;
+            if let Some(project) = changed_project(
+                &preview.proposal.project_consequences,
+                &outcome.project_consequences,
+            ) {
+                // The revision before the refused carry, not the one it bumped.
+                let current = revisions.get(&project).copied().unwrap_or_default();
+                return Err(LibraryError::Conflict {
+                    id: project,
+                    current,
+                    successors: Vec::new(),
+                });
+            }
             sqlx::query(
                 "UPDATE correction_previews SET state = 'confirmed', correction_id = ?1, \
                  confirmed_at = ?2 WHERE id = ?3 AND state = 'pending'",
@@ -4755,11 +4771,26 @@ async fn load_operation_issues(
 ) -> Result<ScanOperation> {
     let id = row.id;
     let rows = sqlx::query(
-        "SELECT path_key, reason, availability FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
+        "SELECT path_key, reason, availability, kind FROM scan_issues WHERE operation_id = ?1 ORDER BY id",
     )
     .bind(id.to_string())
     .fetch_all(&mut *conn)
     .await?;
+    let mut interrupted_scope = None;
+    for issue in &rows {
+        let kind: ScanIssueKind = from_text(&issue.try_get::<String, _>("kind")?)?;
+        if kind == ScanIssueKind::Interrupted {
+            interrupted_scope = Some(path_from_key(&issue.try_get::<Vec<u8>, _>("path_key")?)?);
+            break;
+        }
+    }
+    // One Retry of the stopped scope must cover every incomplete scope; when one
+    // lies outside it (the location went offline mid-scan), retry the root.
+    if let Some(scope) = &interrupted_scope {
+        if row.incomplete.iter().any(|incomplete| !within(incomplete, scope)) {
+            interrupted_scope = Some(root_scope(scope));
+        }
+    }
     let issues = rows
         .iter()
         .map(|issue| {
@@ -4779,6 +4810,7 @@ async fn load_operation_issues(
         issues,
         complete_scopes: row.complete,
         incomplete_scopes: row.incomplete,
+        interrupted_scope,
         started_at: row.started_at,
         finished_at: row.finished_at,
     })
@@ -5067,7 +5099,7 @@ async fn regroup<G>(
     before: &BTreeMap<Uuid, Asset>,
     grouping: &mut G,
     cause: Cause,
-) -> Result<Option<SessionLineage>>
+) -> Result<Option<Regrouped>>
 where
     G: Grouping,
 {
@@ -5116,6 +5148,13 @@ where
     let context =
         GroupContext { prior: &prior, old_session_of: &old_session_of, assets: &closure_assets };
     commit_plan(conn, plan, &context, cause).await
+}
+
+/// A regroup's lineage with what it did to the Projects holding the sessions
+/// it replaced.
+struct Regrouped {
+    lineage: SessionLineage,
+    consequences: Vec<ProjectConsequence>,
 }
 
 /// Every input asset must belong to exactly one candidate and nothing else,
@@ -5277,7 +5316,7 @@ async fn commit_plan(
     plan: GroupPlan,
     context: &GroupContext<'_>,
     cause: Cause,
-) -> Result<Option<SessionLineage>> {
+) -> Result<Option<Regrouped>> {
     for (id, candidate, _) in &plan.kept {
         // The framing's ordinal follows its anchor's capture order, which an
         // earlier framing arriving later moves on.
@@ -5336,8 +5375,8 @@ async fn commit_plan(
         grouping_revision,
     };
     insert_lineage(conn, &lineage, cause, &created_at).await?;
-    project_inputs::carry_regrouped(conn, &lineage).await?;
-    Ok(Some(lineage))
+    let consequences = project_inputs::carry_regrouped(conn, &lineage).await?;
+    Ok(Some(Regrouped { lineage, consequences }))
 }
 
 /// An asset moved when its capture key or its framing's anchor changed.
@@ -6183,8 +6222,12 @@ where
             before.insert(*asset_id, asset);
         }
     }
-    let lineage =
+    let regrouped =
         regroup(conn, &changed, &before, grouping, Cause::Correction(correction_id)).await?;
+    let (lineage, project_consequences) = match regrouped {
+        Some(Regrouped { lineage, consequences }) => (Some(lineage), consequences),
+        None => (None, Vec::new()),
+    };
     invalidate_inferences(conn, &changed).await?;
     let ids: BTreeSet<Uuid> = by_asset.keys().copied().collect();
     let assets = load_assets(conn, &ids).await?;
@@ -6195,7 +6238,53 @@ where
         Some(lineage) => load_sessions(conn, &lineage.predecessors).await?,
         None => Vec::new(),
     };
-    Ok(CorrectionOutcome { correction_id, assets, sessions, predecessors, lineage })
+    Ok(CorrectionOutcome {
+        correction_id,
+        assets,
+        sessions,
+        predecessors,
+        lineage,
+        project_consequences,
+    })
+}
+
+/// The committed revision of every Project, read before a correction's carry
+/// advances the ones it writes.
+async fn project_revisions(conn: &mut SqliteConnection) -> Result<BTreeMap<Uuid, Revision>> {
+    let rows = sqlx::query("SELECT id, revision FROM projects").fetch_all(&mut *conn).await?;
+    rows.iter()
+        .map(|row| {
+            Ok((parse_uuid(&row.try_get::<String, _>("id")?)?, revision(row.try_get("revision")?)?))
+        })
+        .collect()
+}
+
+/// The first Project whose reviewed consequence no longer holds, if any. Rows
+/// are matched by Project and replaced session, so an added or removed hold
+/// names the Project that gained or lost it. Session ids are new on every run,
+/// so a successor is compared by `successor_keys` (its frames and the place it
+/// takes); every other field is compared as reviewed.
+fn changed_project(
+    reviewed: &[ProjectConsequence],
+    current: &[ProjectConsequence],
+) -> Option<Uuid> {
+    let stable = |items: &[ProjectConsequence]| -> BTreeMap<(Uuid, Uuid), ProjectConsequence> {
+        items
+            .iter()
+            .cloned()
+            .map(|mut item| {
+                item.successor_session_ids.clear();
+                ((item.project_id, item.predecessor_session_id), item)
+            })
+            .collect()
+    };
+    let (reviewed, current) = (stable(reviewed), stable(current));
+    reviewed
+        .keys()
+        .chain(current.keys())
+        .filter(|key| reviewed.get(key) != current.get(key))
+        .min()
+        .map(|(project, _)| *project)
 }
 
 /// Inferred (non-Confirmed) associations of the current sessions holding changed

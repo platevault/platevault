@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type {
   Equipment,
   HomeDashboard_Serialize,
-  ImportItem,
+  ImportItem_Serialize,
   ImportOperation_Serialize,
   LibrarySession_Serialize,
   NativePathWire,
@@ -59,6 +59,7 @@ function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperatio
     destinations: [{ role: "captures", locationId: "loc-1", name: "Captures", path: encode("/Astro/Captures"), chosen: true, items: 2, bytes: 2048, freeBytes: 1 << 30, writability: { state: "writable" } }],
     summary: { ready: 2, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: [],
+    receiving: [],
     splitLimits: { maxCentreOffsetArcmin: null, maxRotationDeg: null },
     splitOverridden: false,
     createdAt: "2026-10-29T10:00:00Z",
@@ -407,7 +408,7 @@ describe("Import", () => {
   })
 
   it("shows the destination of each file with the naming tokens it left out (STO-IMP-FR-07)", async () => {
-    const item = (seq: number, file: string, into: string, omitted?: string[]): ImportItem => ({
+    const item = (seq: number, file: string, into: string, omitted?: string[]): ImportItem_Serialize => ({
       seq,
       sourcePath: encode(`/Volumes/Card-1/${file}`),
       relativePath: encode(file),
@@ -421,7 +422,8 @@ describe("Import", () => {
       destinationLocationId: "loc-1",
       destinationPath: encode(into),
       fallbacks: [],
-      ...(omitted ? { omitted } : {}),
+      omitted: omitted ?? [],
+      framingLabel: null, targetChoice: null, cameraChoice: null, camera: null, calibrationChoice: [], repinOptIns: [], targetId: null,
       rig: null,
       unknownFilter: null,
       phase: "ready",
@@ -448,7 +450,7 @@ describe("Import", () => {
   })
 
   it("names the left-out tokens on a row held because its template names no folder (STO-IMP-FR-07)", async () => {
-    const held: ImportItem = {
+    const held: ImportItem_Serialize = {
       seq: 1,
       sourcePath: encode("/Volumes/Card-1/d.fits"),
       relativePath: encode("d.fits"),
@@ -463,6 +465,7 @@ describe("Import", () => {
       destinationPath: null,
       fallbacks: [],
       omitted: ["filter", "gain"],
+      framingLabel: null, targetChoice: null, cameraChoice: null, camera: null, calibrationChoice: [], repinOptIns: [], targetId: null,
       rig: null,
       unknownFilter: null,
       phase: "blocked",
@@ -652,6 +655,50 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
 })
 
 describe("Session intake", () => {
+  /** The session with NGC 7000 confirmed and its footprint verdict as given. */
+  const confirmedFootprint = (qualified: boolean, extra: object[] = []) => {
+    const base = librarySession()
+    const assessment = base.targetAssessments[0]!
+    return {
+      ...base,
+      detail: { ...base.detail, associations: [{ kind: "target", state: "confirmed", subjectId: "t-ngc7000" }] },
+      targetAssessments: [{ ...assessment, state: "confirmed", evidence: [{ kind: "coordinates", ra_deg: 316.7, dec_deg: 44.3, qualified }, ...extra] }],
+    }
+  }
+
+  it("warns in the Target box when the confirmed Target's footprint does not hold the pointing (LIB-AC-39)", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") return confirmedFootprint(false)
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    const box = (await screen.findByText(m.session_chosen_target())).closest("section")!
+    expect(await within(box).findByText(m.session_pointing_mismatch())).toBeInTheDocument()
+  })
+
+  it("shows no pointing warning when the field of view is unknown, as the missing geometry proves no mismatch", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") return confirmedFootprint(false, [{ kind: "unknown", field: "field_of_view" }])
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    await screen.findByText(m.session_chosen_target())
+    expect(screen.queryByText(m.session_pointing_mismatch())).toBeNull()
+  })
+
+  it("shows no pointing warning when the confirmed Target's footprint holds the pointing", async () => {
+    mockIPC((command) => {
+      if (command === "library_session") return confirmedFootprint(true)
+      if (command === "pix_session_intake") return admission({ targetConfirmed: true })
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    await screen.findByText(m.session_chosen_target())
+    expect(screen.queryByText(m.session_pointing_mismatch())).toBeNull()
+  })
+
   it("confirms the chosen Target at the session's revisions; a stale one is refused and the choice stays", async () => {
     const associated: unknown[] = []
     let sessionReads = 0
@@ -1106,6 +1153,33 @@ describe("Home", () => {
     expect(within(dialog).queryByText(m.form_field_refused())).toBeNull()
   })
 
+  it("names the OBJECT header on each Needs a Target row, or No OBJECT when no frame has one (PRJ-FR-19)", async () => {
+    const read = (id: string, object: string | null) => {
+      const base = librarySession()
+      const summary = { ...base.detail.summary, session: { ...base.detail.summary.session, id } }
+      const asset = { id: `a-${id}`, effective: { raw: {}, object } }
+      return { sessionId: id, read: { ...base, detail: { ...base.detail, summary, assets: [asset] } } }
+    }
+    const withObject = read("22222222-2222-2222-2222-222222222222", "Cygnus field")
+    const without = read("33333333-3333-3333-3333-333333333333", null)
+    const row = (r: typeof withObject) => ({ session: r.read.detail.summary, actions: [{ kind: "choose_target" }] })
+    eventHost((command, args) => {
+      if (command === "home_dashboard") {
+        const base = dashboard(tonight())
+        return { ...base, topLine: { ...base.topLine, needsTarget: 2 }, newSessions: { ...base.newSessions, needsTarget: [row(withObject), row(without)] } }
+      }
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "library_session") {
+        const asked = JSON.stringify(args)
+        return [withObject, without].find((r) => asked.includes(r.sessionId))?.read
+      }
+      return emptyHome(command)
+    })
+    renderAt("/")
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_object_is({ object: "Cygnus field" }) }))).toBeInTheDocument()
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_no_object() }))).toBeInTheDocument()
+  })
+
   it("renders the dashboard's sections once the criteria are set", async () => {
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())
@@ -1140,6 +1214,59 @@ describe("Home", () => {
     renderAt("/")
     expect(await screen.findByText(m.home_everything_imported())).toBeInTheDocument()
     expect(asked).toContainEqual({ states: ["running", "interrupted", "failed", "partial"] })
+  })
+
+  // A full scan a restart stopped: its interrupted scope is the location root, and it
+  // also left a failed subtree. Retry rescans the interrupted scope once, which
+  // covers the subtree; the catalog refuses a second scan while the first runs.
+  const root = encode("")
+  const failedSubtree = encode("night2")
+  const interruptedScan = { ...completedScan, state: "partial", interruptedScope: root, incompleteScopes: [failedSubtree, root] }
+  const BUSY = { ...PERSISTENCE, code: "invalid_input", retry: "none" }
+  function serveInterrupted(retry: (scope: unknown, running: boolean) => unknown) {
+    const calls: { command: string; args: unknown }[] = []
+    let running = false
+    mockIPC((command, args) => {
+      calls.push({ command, args })
+      if (command === "import_list") return []
+      if (command === "library_list_locations") return [homeLocation("loc-1", "Captures")]
+      if (command === "library_new_captures") return { locations: [{ locationId: "loc-1", newFiles: 0, live: true }] }
+      if (command === "library_list_operations") return [running ? { ...interruptedScan, state: "running" } : interruptedScan]
+      if (command === "library_retry_scope") {
+        const reply = retry((args as { scope: unknown }).scope, running)
+        running = true
+        return reply
+      }
+      return null
+    })
+    return calls
+  }
+
+  it("reads an interrupted scan as Interrupted and Retry rescans its interrupted root once, not each scope (FR-039)", async () => {
+    const calls = serveInterrupted((_scope, running) => {
+      if (running) throw BUSY
+      return { ...interruptedScan, state: "running" }
+    })
+    renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    expect(await within(section).findByText(m.home_scan_interrupted())).toBeInTheDocument()
+    expect(within(section).queryByText(m.home_scan_unfinished())).toBeNull()
+    await userEvent.click(within(section).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope: root }]))
+    await waitFor(() => expect(within(section).queryByText(m.home_scan_interrupted())).toBeNull())
+    expect(calls.filter((c) => c.command === "library_retry_scope")).toHaveLength(1)
+    expect(screen.queryByText(m.action_failure_invalid_input())).toBeNull()
+    expect(calls.some((c) => c.command === "library_start_scan")).toBe(false)
+  })
+
+  it("shows a refused Retry of the interrupted root instead of hiding it (FR-039)", async () => {
+    serveInterrupted(() => {
+      throw BUSY
+    })
+    renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    await userEvent.click(await within(section).findByRole("button", { name: m.verb_retry() }))
+    expect(await screen.findByText(m.action_failure_invalid_input())).toBeInTheDocument()
   })
 
   it("never says everything is imported while the import list can't be read", async () => {
@@ -1218,6 +1345,59 @@ describe("Home", () => {
     expect(within(status).getByText(m.import_free({ size: formatBytes(900_000_000_000) }))).toBeInTheDocument()
     expect(within(status).getAllByText(m.status_low_space())).toHaveLength(1)
     expect(within(status).getByText(m.status_unknown())).toBeInTheDocument()
+  })
+})
+
+describe("Sessions › Clean up library (STO-FR-18)", () => {
+  it("opens the library clean-up review from the Sessions page and reads it only then", async () => {
+    const summary = librarySession().detail.summary
+    const reads: string[] = []
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "library_cleanup_review") {
+        reads.push(command)
+        return { digest: "dg", groups: [] }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    expect(reads).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Clean up library…" }))
+    const dialog = await screen.findByRole("dialog", { name: "Clean up library" })
+    expect(await within(dialog).findByRole("table", { name: "Move duplicate copies to Trash: none left" })).toBeInTheDocument()
+    expect(reads).toEqual(["library_cleanup_review"])
+  })
+
+  it("shows the clean-up result over an archive warning left open, and the warning again once the result closes", async () => {
+    const summary = librarySession().detail.summary
+    const file = archiveFile("a1", "a.fits")
+    const moved = encode("/Spare/C-1.fit")
+    eventHost((command) => {
+      if (command === "library_list_sessions") return [summary]
+      if (command === "archive_destinations") return ARCHIVE_DESTINATIONS
+      if (command === "sessions_archive_review") return { projectId: null, destination: "loc-1", sessions: [{ sessionId: SESSION_ID, files: [file], keptBy: [], hold: null }], links: [], digest: "d1" }
+      if (command === "sessions_archive")
+        return { storageOperationId: "op-1", projectId: null, settled: true, moves: [{ seq: 1, sessionId: SESSION_ID, file, repointed: false, outcome: "blocked", reason: { code: "destination_occupied", detail: "x" } }], repointedLinks: [] }
+      if (command === "library_cleanup_review")
+        return { digest: "dg", groups: [{ group: "duplicate_copies", items: [{ id: "asset-c1", files: [moved], sizeBytes: 1000, kept: encode("/Cold/C-1.fit") }], sizeBytes: 1000, refused: [], preselected: false }] }
+      if (command === "library_cleanup") return { moved: [moved], refused: [], partial: [], uncertain: [], unrecorded: [], failed: [] }
+      return emptyHome(command)
+    })
+    const { user, dialog } = await openArchive()
+    const archive = within(dialog).getByRole("button", { name: m.wrapup_archive_title() })
+    await waitFor(() => expect(archive).toBeEnabled())
+    await user.click(archive)
+    expect(await screen.findByText(m.sessions_archive_some_stayed({ count: 1 }))).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Clean up library…" }))
+    const cleanup = await screen.findByRole("dialog", { name: "Clean up library" })
+    await user.click(within((await within(cleanup).findByText("/Spare/C-1.fit")).closest("tr") as HTMLElement).getByRole("checkbox"))
+    await user.click(within(cleanup).getByRole("button", { name: "Move to Trash" }))
+    const result = await screen.findByRole("table", { name: "Moved 1 files to the Trash · 0 stayed" })
+    expect(within(result).getByText("/Spare/C-1.fit")).toBeInTheDocument()
+    expect(screen.queryByText(m.sessions_archive_some_stayed({ count: 1 }))).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.verb_close() }))
+    expect(await screen.findByText(m.sessions_archive_some_stayed({ count: 1 }))).toBeInTheDocument()
   })
 })
 
