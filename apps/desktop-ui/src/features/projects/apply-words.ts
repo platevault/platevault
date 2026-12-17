@@ -193,48 +193,111 @@ export function plannedFrames(captures: readonly ProjectCapture_Serialize[], ent
   }
 }
 
-/** The first few names, then how many more. */
-function named(names: readonly string[]): string {
-  return names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ")
+/** The first few members in words, then how many more; only the shown ones are worded. */
+function named(items: readonly StaleItem[], word: (item: StaleItem) => string): string {
+  const shown = items.slice(0, 3).map(word).join(", ")
+  return items.length > 3 ? `${shown} +${items.length - 3}` : shown
 }
 
-/** One member of a compared list: `key` tells members apart, `text` is what the line shows. */
-type Member = readonly [key: string, text: string]
+/** The parts of a plan a stale notice compares, in the order its lines list them. */
+export type StalePart = "entries" | "blockers" | "previous" | "unplaced" | "changed_copies" | "kept_missing"
 
-/** The members of `from` not in `other`, in list order; one Set per side keeps this linear in the list sizes (VSEL-FR-21, 10k entries). */
-function missingFrom(from: readonly Member[], other: readonly Member[]): string[] {
-  const keys = new Set(other.map(([key]) => key))
-  return from.filter(([key]) => !keys.has(key)).map(([, text]) => text)
+/** One member of a compared part: a path, or a blocker by its whole value (session, kind, health, path). */
+export type StaleItem = { item: "path"; path: NativePathWire } | { item: "blocker"; blocker: ApplyBlocker }
+
+/**
+ * One reason a sheet's reviewed plan is stale (VSEL-FR-21). A part whose members differ carries both counts and the members
+ * that left and came in, each with its identity, so two different changes never word as one line.
+ */
+export type StaleReason =
+  | { reason: "revision"; from: number; to: number }
+  | { reason: "members"; part: StalePart; from: number; to: number; left: StaleItem[]; came: StaleItem[] }
+  | { reason: "mode"; from: ApplyPreview_Serialize["mode"]; to: ApplyPreview_Serialize["mode"] }
+  | { reason: "plan" }
+
+const itemKey = (item: StaleItem): string => (item.item === "path" ? `p:${pathText(item.path)}` : `b:${JSON.stringify(item.blocker)}`)
+
+/** A part's reason when its members differ; one Set per side keeps this linear in the list sizes (10k entries). A reorder alone gives none. */
+function members(part: StalePart, before: readonly StaleItem[], after: readonly StaleItem[]): StaleReason[] {
+  const beforeKeys = before.map(itemKey)
+  const afterKeys = after.map(itemKey)
+  const inBefore = new Set(beforeKeys)
+  const inAfter = new Set(afterKeys)
+  const left = before.filter((_, i) => !inAfter.has(beforeKeys[i]!))
+  const came = after.filter((_, i) => !inBefore.has(afterKeys[i]!))
+  if (left.length === 0 && came.length === 0 && before.length === after.length) return []
+  return [{ reason: "members", part, from: before.length, to: after.length, left, came }]
 }
 
 /**
- * What differs between the plan a sheet reviewed and the latest read (VSEL-FR-21), one line each, so a stale sheet names
- * what changed. A plan that moved with no counted part differing says only that it changed. Linear in the plan size, and
- * the sheet calls it once per pair of reads, not per render.
+ * What differs between the plan a sheet reviewed and the latest read (VSEL-FR-21), as data: pure, linear in the plan size,
+ * and run once per pair of reads outside render (the sheet words the result with `staleText`). A plan that moved with no
+ * compared part differing gives `plan`.
  */
-export function staleReasons(m: Messages, reviewed: ApplyPreview_Serialize, latest: ApplyPreview_Serialize): string[] {
-  const pathMembers = (list: readonly NativePathWire[]): Member[] => list.map((p) => [pathText(p), pathText(p)])
-  const pendingLeftovers = (p: ApplyPreview_Serialize) => pathMembers(p.leftovers.filter((l) => l.review === "pending").map((l) => l.path))
-  // A blocker is told apart by its whole value and shown in the sheet's words for it.
-  const blockers = (p: ApplyPreview_Serialize): Member[] => p.blockers.map((b) => [JSON.stringify(b), applyBlocker(m, b, (id) => id, LOCATIONS).label])
-  const parts: [string, Member[], Member[]][] = [
-    [m.view_entries(), pathMembers(reviewed.entries.map((e) => e.path)), pathMembers(latest.entries.map((e) => e.path))],
-    [m.view_stale_blockers(), blockers(reviewed), blockers(latest)],
-    [m.project_previous_title(), pendingLeftovers(reviewed), pendingLeftovers(latest)],
-    [m.project_apply_unplaced(), pathMembers(reviewed.foreign.map((f) => f.path)), pathMembers(latest.foreign.map((f) => f.path))],
-    [m.view_changed_copies(), pathMembers(reviewed.changedCopies), pathMembers(latest.changedCopies)],
-    [m.apply_sheet_kept_missing(), pathMembers(reviewed.keptMissing ?? []), pathMembers(latest.keptMissing ?? [])],
-  ]
-  // An equal count with other members is a replacement: the line names what left and what came in.
-  const lines = parts.flatMap(([label, before, after]) => {
-    if (before.length !== after.length) return [m.view_stale_count({ label, from: formatCount(before.length), to: formatCount(after.length) })]
-    const left = missingFrom(before, after)
-    const came = missingFrom(after, before)
-    return left.length === 0 && came.length === 0 ? [] : [m.view_stale_count({ label, from: named(left), to: named(came) })]
-  })
-  if (reviewed.desiredRevision !== latest.desiredRevision) lines.unshift(m.view_stale_revision({ from: formatCount(reviewed.desiredRevision), to: formatCount(latest.desiredRevision) }))
-  if (reviewed.mode !== latest.mode) lines.push(m.view_stale_count({ label: m.project_view_mode(), from: modeText(m, reviewed.mode), to: modeText(m, latest.mode) }))
-  return lines.length > 0 ? lines : [m.view_stale_plan()]
+export function staleDiff(previous: ApplyPreview_Serialize, current: ApplyPreview_Serialize): StaleReason[] {
+  const paths = (list: readonly NativePathWire[]): StaleItem[] => list.map((path) => ({ item: "path", path }))
+  const blockers = (p: ApplyPreview_Serialize): StaleItem[] => p.blockers.map((blocker) => ({ item: "blocker", blocker }))
+  const pendingLeftovers = (p: ApplyPreview_Serialize) => paths(p.leftovers.filter((l) => l.review === "pending").map((l) => l.path))
+  const reasons: StaleReason[] = []
+  if (previous.desiredRevision !== current.desiredRevision) reasons.push({ reason: "revision", from: previous.desiredRevision, to: current.desiredRevision })
+  reasons.push(
+    ...members("entries", paths(previous.entries.map((e) => e.path)), paths(current.entries.map((e) => e.path))),
+    ...members("blockers", blockers(previous), blockers(current)),
+    ...members("previous", pendingLeftovers(previous), pendingLeftovers(current)),
+    ...members("unplaced", paths(previous.foreign.map((f) => f.path)), paths(current.foreign.map((f) => f.path))),
+    ...members("changed_copies", paths(previous.changedCopies), paths(current.changedCopies)),
+    ...members("kept_missing", paths(previous.keptMissing ?? []), paths(current.keptMissing ?? [])),
+  )
+  if (previous.mode !== current.mode) reasons.push({ reason: "mode", from: previous.mode, to: current.mode })
+  return reasons.length > 0 ? reasons : [{ reason: "plan" }]
+}
+
+function partLabel(m: Messages, part: StalePart): string {
+  switch (part) {
+    case "entries":
+      return m.view_entries()
+    case "blockers":
+      return m.view_stale_blockers()
+    case "previous":
+      return m.project_previous_title()
+    case "unplaced":
+      return m.project_apply_unplaced()
+    case "changed_copies":
+      return m.view_changed_copies()
+    case "kept_missing":
+      return m.apply_sheet_kept_missing()
+  }
+}
+
+/**
+ * One stale reason as the notice lists it; `sessionName` words a session id. A blocker of a session whose label does not name
+ * the session (a pin that drifted) adds it, so the same pin in two sessions words differently. An equal count with other
+ * members names what left and what came in; an unequal count gives the counts.
+ */
+export function staleText(m: Messages, reason: StaleReason, sessionName: (id: string) => string): string {
+  switch (reason.reason) {
+    case "revision":
+      return m.view_stale_revision({ from: formatCount(reason.from), to: formatCount(reason.to) })
+    case "mode":
+      return m.view_stale_count({ label: m.project_view_mode(), from: modeText(m, reason.from), to: modeText(m, reason.to) })
+    case "plan":
+      return m.view_stale_plan()
+    case "members": {
+      const label = partLabel(m, reason.part)
+      if (reason.from !== reason.to) return m.view_stale_count({ label, from: formatCount(reason.from), to: formatCount(reason.to) })
+      const word = (item: StaleItem): string => {
+        if (item.item === "path") return pathText(item.path)
+        const shown = applyBlocker(m, item.blocker, sessionName, LOCATIONS)
+        return "sessionId" in item.blocker && shown.where ? m.view_stale_blocker({ label: shown.label, where: shown.where }) : shown.label
+      }
+      return m.view_stale_count({ label, from: named(reason.left, word), to: named(reason.came, word) })
+    }
+  }
+}
+
+/** The sessions a list of stale reasons names, so the sheet can read their labels. */
+export function staleSessions(reasons: readonly StaleReason[]): string[] {
+  return reasons.flatMap((r) => (r.reason === "members" ? [...r.left, ...r.came].flatMap((i) => (i.item === "blocker" && "sessionId" in i.blocker ? [i.blocker.sessionId] : [])) : []))
 }
 
 /** One pending change in words; `groupName` words a group id; `frames` adds the lights an added session brings. */

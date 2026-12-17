@@ -16,14 +16,15 @@ import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
-import { staleReasons } from "./apply-words"
+import { staleDiff } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, previousItemsQuery } from "./queries"
 import { kindText } from "./words"
+import { sessionLabel } from "@/components/domain/session-label"
 
-// The real comparison, observed: a re-render with the same reads must not run it again.
+// The real comparison, observed: when it runs (never during render) and how often (once per pair of reads).
 vi.mock("./apply-words", async (original) => {
   const words = await original<typeof import("./apply-words")>()
-  return { ...words, staleReasons: vi.fn(words.staleReasons) }
+  return { ...words, staleDiff: vi.fn(words.staleDiff) }
 })
 
 const P = "11111111-1111-1111-1111-111111111111"
@@ -426,9 +427,94 @@ describe("Apply sheet: leftovers and kept files (VSEL-FR-14, VSEL-FR-21; J25 S7c
     await within(dialog).findByText(m.view_sheet_stale())
     expect(within(dialog).getByText(m.view_stale_count({ label: m.view_stale_blockers(), from: m.apply_blocker_original_changed({ path: "old-light.fits" }), to: m.apply_blocker_original_changed({ path: "new-light.fits" }) }))).toBeInTheDocument()
     // The same data read again re-renders the sheet but runs no comparison.
-    const calls = vi.mocked(staleReasons).mock.calls.length
+    const calls = vi.mocked(staleDiff).mock.calls.length
     await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
     await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
-    expect(vi.mocked(staleReasons).mock.calls.length).toBe(calls)
+    expect(vi.mocked(staleDiff).mock.calls.length).toBe(calls)
+  })
+
+  const sessionRead = (args: Record<string, unknown>) => {
+    const night = args.sessionId === S1 ? "2026-09-18" : "2026-09-19"
+    const summary = { session: { id: args.sessionId, key: `capture-v1|type=light|night=${night}|filter=Ha|exposure_s=300`, framing: null, dateBasis: null }, locationIds: [], availability: "online", lastObservedAt: "2026-10-01T00:00:00Z", assetCount: 0, captureCount: 0, provisional: false, successors: [] }
+    return { detail: { summary, assets: [], members: [], associations: [], lineage: [] }, targetAssessments: [] }
+  }
+  const pinDrift = (sessionId: string) => ({ blocker: "pin_drift" as const, sessionId, kind: "flat" as const, path: null, health: "missing" as const })
+
+  it("names the session of each side when a drifted pin moves from one session to another", async () => {
+    let reads = 0
+    const client = (() => {
+      host({
+        library_session: sessionRead,
+        project_apply_preview: () => (reads++ === 0 ? { ...basePreview, blockers: [pinDrift(S1)] } : { ...basePreview, desiredRevision: 5, basisDigest: "d2", blockers: [pinDrift(S3)] }),
+      })
+      return renderAt("stage=view&apply=open")
+    })()
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findAllByText(m.project_pin_missing({ kind: kindText(m, "flat") }))
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    const pinLine = (sessionId: string) => m.view_stale_blocker({ label: m.project_pin_missing({ kind: kindText(m, "flat") }), where: sessionLabel(m, sessionRead({ sessionId }).detail.summary.session as Parameters<typeof sessionLabel>[1]) })
+    expect(pinLine(S1)).not.toBe(pinLine(S3))
+    expect(await within(dialog).findByText(m.view_stale_count({ label: m.view_stale_blockers(), from: pinLine(S1), to: pinLine(S3) }))).toBeInTheDocument()
+  })
+
+  it("commits a stale sheet with Apply disabled before the 10k comparison runs, and runs it once per change", async () => {
+    const many = Array.from({ length: 10_000 }, (_, n) => lightEntry(`l-${n}`))
+    let latest: ApplyPreview_Serialize = { ...basePreview, entries: many }
+    const client = (() => {
+      host({ project_apply_preview: () => latest })
+      return renderAt("stage=view&apply=open")
+    })()
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(apply(dialog)).not.toHaveAttribute("aria-disabled", "true"), { timeout: 20_000 })
+    // At each call, what the user already sees: a diff run during render would find the sheet not yet stale.
+    const seen: { stale: boolean; disabled: string | null }[] = []
+    const real = vi.mocked(staleDiff).getMockImplementation()!
+    vi.mocked(staleDiff).mockImplementation((a, b) => {
+      seen.push({ stale: within(dialog).queryByText(m.view_sheet_stale()) !== null, disabled: apply(dialog).getAttribute("aria-disabled") })
+      return real(a, b)
+    })
+    try {
+      // Same entries, new revision: stale with no membership change.
+      latest = { ...basePreview, desiredRevision: 5, basisDigest: "d2", entries: many.map((e) => ({ ...e })) }
+      await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+      expect(await within(dialog).findByText(m.view_stale_revision({ from: "4", to: "5" }))).toBeInTheDocument()
+      expect(seen).toEqual([{ stale: true, disabled: "true" }])
+      // Unchanged data read twice more: no comparison.
+      await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+      await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+      expect(seen).toHaveLength(1)
+      // Changed data: one comparison, again after the commit.
+      latest = { ...latest, desiredRevision: 6, basisDigest: "d3", entries: many.map((e, n) => (n === 0 ? lightEntry("new-0") : e)) }
+      await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+      expect(await within(dialog).findByText(m.view_stale_revision({ from: "4", to: "6" }))).toBeInTheDocument()
+      expect(within(dialog).getByText(m.view_stale_count({ label: m.view_entries(), from: "/p/Cygnus HOO/View/l-0.fits", to: "/p/Cygnus HOO/View/new-0.fits" }))).toBeInTheDocument()
+      expect(seen).toEqual([
+        { stale: true, disabled: "true" },
+        { stale: true, disabled: "true" },
+      ])
+    } finally {
+      vi.mocked(staleDiff).mockImplementation(real)
+    }
+  })
+
+  it("keeps the stale lines and runs no comparison when a refetch fails", async () => {
+    let reads = 0
+    let fail = false
+    const client = (() => {
+      host({ project_apply_preview: () => (fail ? failure() : reads++ === 0 ? basePreview : { ...basePreview, desiredRevision: 5, basisDigest: "d2", entries: [lightEntry("x-0")] }) })
+      return renderAt("stage=view&apply=open")
+    })()
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(apply(dialog)).not.toHaveAttribute("aria-disabled", "true"))
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    const line = m.view_stale_count({ label: m.view_entries(), from: "0", to: "1" })
+    await within(dialog).findByText(line)
+    const calls = vi.mocked(staleDiff).mock.calls.length
+    fail = true
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    await within(dialog).findByRole("button", { name: m.verb_retry() })
+    expect(within(dialog).getByText(line)).toBeInTheDocument()
+    expect(apply(dialog)).toHaveAttribute("aria-disabled", "true")
+    expect(vi.mocked(staleDiff).mock.calls.length).toBe(calls)
   })
 })

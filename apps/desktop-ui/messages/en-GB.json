@@ -7090,6 +7090,7 @@
   "view_changes_unread": "The changes this Apply makes could not be read",
   "view_changes_mismatch": "The change list is from another revision of the Project",
   "view_stale_blockers": "Blockers",
+  "view_stale_blocker": "{label} · {where}",
   "view_stale_count": "{label}: {from} → {to}",
   "view_stale_revision": "Project revision: {from} → {to}",
   "view_stale_plan": "The plan changed",

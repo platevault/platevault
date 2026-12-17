@@ -16,7 +16,7 @@
  */
 import { hashKey, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
-import { useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { useEffect, useReducer, useRef, useState } from "react"
 import type { ApplyPreview_Serialize, CorrectedValue_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { data, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
@@ -38,7 +38,7 @@ import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
-import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleReasons } from "./apply-words"
+import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { PreviousTable } from "./previous-panel"
 import { modeText, pathText } from "./words"
@@ -53,6 +53,23 @@ function sameMissing(a: ApplyPreview_Serialize, b: ApplyPreview_Serialize): bool
   const before = (a.keptMissing ?? []).map(pathText)
   const after = (b.keptMissing ?? []).map(pathText)
   return before.length === after.length && before.every((p, i) => p === after[i])
+}
+
+/**
+ * The stale reasons of one pair of reads (VSEL-FR-21), worked out in an effect after the sheet commits, never during render:
+ * a newly stale sheet shows with Apply disabled before the comparison runs. The diff runs once per pair of read snapshots
+ * (react-query keeps a read's identity when its data is unchanged); null until it has run for this pair.
+ */
+function useStaleReasons(reviewed: ApplyPreview_Serialize | null, latest: ApplyPreview_Serialize | null): StaleReason[] | null {
+  const [done, setDone] = useState<{ reviewed: ApplyPreview_Serialize; latest: ApplyPreview_Serialize; reasons: StaleReason[] } | null>(null)
+  // The pair last compared: the diff runs in the effect itself (a state updater could run during render) and once per pair.
+  const last = useRef<typeof done>(null)
+  useEffect(() => {
+    if (!reviewed || !latest || (last.current?.reviewed === reviewed && last.current.latest === latest)) return
+    last.current = { reviewed, latest, reasons: staleDiff(reviewed, latest) }
+    setDone(last.current)
+  }, [reviewed, latest])
+  return done && done.reviewed === reviewed && done.latest === latest ? done.reasons : null
 }
 
 /**
@@ -127,8 +144,9 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   if (reviewed && preview.status === "success" && !preview.isFetching && sameBasis(reviewed, preview.data) && !sameMissing(reviewed, preview.data)) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
-  // The comparison runs once per pair of reads, not on every render: a re-render with the same data reuses the lines.
-  const reasons = useMemo(() => (stale && reviewed && preview.data ? staleReasons(m, reviewed, preview.data) : []), [m, stale, reviewed, preview.data])
+  // Stale is a constant-time check, so Apply is disabled on the render that sees the new read; the reasons follow once the sheet has committed.
+  const reasons = useStaleReasons(stale ? reviewed : null, stale ? (preview.data ?? null) : null)
+  const reasonSessions = useSessionSummaries(reasons ? staleSessions(reasons) : [])
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
   const { gate, read: readChanges } = useChangeGate(header.id)
   const changes = changeReview(m, gate, reviewed)
@@ -218,9 +236,9 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     }} title={m.common_apply_named({ name: header.name })} size="lg" confirm={apply}>
       {stale ? (
         <Notice tone="warning" title={m.view_sheet_stale()}>
-          {reasons.length > 0 ? (
+          {reasons ? (
             <ul>
-              {reasons.map((line) => (
+              {reasons.map((reason) => staleText(m, reason, (id) => labelOf(m, reasonSessions, id))).map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>

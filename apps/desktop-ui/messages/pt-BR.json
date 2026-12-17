@@ -7584,6 +7584,7 @@
   "view_changes_unread": "Não foi possível ler as alterações que este Aplicar faz",
   "view_changes_mismatch": "A lista de alterações é de outra revisão do projeto",
   "view_stale_blockers": "Bloqueios",
+  "view_stale_blocker": "{label} · {where}",
   "view_stale_count": "{label}: {from} → {to}",
   "view_stale_revision": "Revisão do projeto: {from} → {to}",
   "view_stale_plan": "O plano mudou",
