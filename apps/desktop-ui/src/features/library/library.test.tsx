@@ -656,7 +656,7 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
 
 describe("Session intake", () => {
   /** The session with NGC 7000 confirmed and its footprint verdict as given. */
-  const confirmedSession = (qualified: boolean, extra: object[] = []) => {
+  const confirmedFootprint = (qualified: boolean, extra: object[] = []) => {
     const base = librarySession()
     const assessment = base.targetAssessments[0]!
     return {
@@ -668,7 +668,7 @@ describe("Session intake", () => {
 
   it("warns in the Target box when the confirmed Target's footprint does not hold the pointing (LIB-AC-39)", async () => {
     mockIPC((command) => {
-      if (command === "library_session") return confirmedSession(false)
+      if (command === "library_session") return confirmedFootprint(false)
       if (command === "pix_session_intake") return admission({ targetConfirmed: true })
       return null
     })
@@ -679,7 +679,7 @@ describe("Session intake", () => {
 
   it("shows no pointing warning when the field of view is unknown, as the missing geometry proves no mismatch", async () => {
     mockIPC((command) => {
-      if (command === "library_session") return confirmedSession(false, [{ kind: "unknown", field: "field_of_view" }])
+      if (command === "library_session") return confirmedFootprint(false, [{ kind: "unknown", field: "field_of_view" }])
       if (command === "pix_session_intake") return admission({ targetConfirmed: true })
       return null
     })
@@ -690,7 +690,7 @@ describe("Session intake", () => {
 
   it("shows no pointing warning when the confirmed Target's footprint holds the pointing", async () => {
     mockIPC((command) => {
-      if (command === "library_session") return confirmedSession(true)
+      if (command === "library_session") return confirmedFootprint(true)
       if (command === "pix_session_intake") return admission({ targetConfirmed: true })
       return null
     })
