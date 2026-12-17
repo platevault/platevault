@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use apply_support::{catalogued, meta, scan_files, World};
 use platevault_core::library::Library;
-use platevault_core::{CaptureMetadata, LocationRole, NativePath, ViewMode};
+use platevault_core::{CaptureMetadata, LibraryErrorCode, LocationRole, NativePath, ViewMode};
 use platevault_pixels::fixtures::{quantize, write_fits, FitsImage};
 use platevault_pixels::{SampleFormat, Scaling};
 use serde_json::{json, Value};
@@ -57,6 +57,7 @@ impl Shell {
         let app = mock_builder()
             .invoke_handler(tauri::generate_handler![
                 desktop_shell::commands::frame_type_suggestion::suggest_frame_type,
+                desktop_shell::commands::frame_type_suggestion::apply_frame_type_suggestion,
             ])
             .build(mock_context(noop_assets()))
             .expect("build mock app");
@@ -345,4 +346,278 @@ fn suggesting_for_an_unknown_session_refuses_with_not_found() {
     let shell = Shell::new(&world.library);
     let unknown = Uuid::new_v4();
     shell.refuses("suggest_frame_type", &json!({ "sessionId": unknown }), NOT_FOUND, unknown);
+}
+
+// ---- apply_frame_type_suggestion (spec 053 FR-007, FR-009, FR-010) ----
+
+const BATCH_A: &str = "2026-11-05/B_001.fits";
+const BATCH_B: &str = "2026-11-05/B_002.fits";
+const BATCH_LOW: &str = "2026-11-05/B_003.fits";
+
+/// The frames at `paths` as a request names them: their revision and fingerprint as read now.
+async fn expected_of(world: &World, paths: &[&str]) -> Value {
+    let mut expected = Vec::new();
+    for path in paths {
+        let asset = world.asset_at(&world.captures, path).await;
+        expected.push(json!({
+            "assetId": asset.id,
+            "decisionRevision": asset.decision_revision,
+            "fingerprint": asset.fingerprint,
+        }));
+    }
+    Value::Array(expected)
+}
+
+/// Every correction row of the frame at `path`, oldest first: field, value, source, confidence.
+async fn corrections_of(world: &World, path: &str) -> Vec<(String, String, String, Option<f64>)> {
+    let asset = world.asset_at(&world.captures, path).await.id;
+    let mut conn = world.conn().await;
+    sqlx::query_as(
+        "SELECT field, value, source, confidence FROM corrections WHERE asset_id = ?1 ORDER BY id",
+    )
+    .bind(asset.to_string())
+    .fetch_all(&mut conn)
+    .await
+    .expect("the corrections")
+}
+
+async fn effective_type(world: &World, path: &str) -> Option<String> {
+    world.asset_at(&world.captures, path).await.effective.image_type
+}
+
+/// FR-007, FR-010: an explicit accept writes the chosen type, recorded as a
+/// `heuristic_suggestion` with the suggestion's persisted confidence; the file
+/// is untouched, and a frame that was only inspected has no correction.
+#[test]
+fn accepting_a_suggestion_records_heuristic_provenance_and_confidence() {
+    let world = tauri::async_runtime::block_on(catalogued(ViewMode::Symlinks));
+    tauri::async_runtime::block_on(world.add_lights(&extra_frames()));
+    let shell = Shell::new(&world.library);
+    let (session, expected, bytes) = tauri::async_runtime::block_on(async {
+        assert!(corrections_of(&world, UNLABELED).await.is_empty(), "inspection wrote nothing");
+        (
+            world.session_of(&world.captures, UNLABELED).await.id,
+            expected_of(&world, &[UNLABELED]).await,
+            fs::read(world.light(UNLABELED)).expect("the frame"),
+        )
+    });
+    let asset = tauri::async_runtime::block_on(world.asset_at(&world.captures, UNLABELED)).id;
+
+    let reply = shell.call(
+        "apply_frame_type_suggestion",
+        &json!({
+            "sessionId": session,
+            "expected": expected,
+            "choices": [{ "assetId": asset, "frameType": "flat" }],
+        }),
+    );
+    assert_eq!(reply["assets"][0]["id"], json!(asset), "{reply}");
+
+    tauri::async_runtime::block_on(async {
+        assert_eq!(
+            corrections_of(&world, UNLABELED).await,
+            [(
+                "imageType".to_owned(),
+                "\"Flat\"".to_owned(),
+                "heuristic_suggestion".to_owned(),
+                Some(0.9)
+            )]
+        );
+        assert_eq!(effective_type(&world, UNLABELED).await.as_deref(), Some("Flat"));
+        assert_eq!(fs::read(world.light(UNLABELED)).expect("the frame"), bytes, "the file");
+    });
+}
+
+/// FR-007: a frame that records a type is never replaced without the
+/// explicit `replaceRecorded`; a refusal changes nothing.
+#[test]
+fn a_recorded_type_is_replaced_only_by_an_explicit_choice() {
+    let world = tauri::async_runtime::block_on(catalogued(ViewMode::Symlinks));
+    tauri::async_runtime::block_on(world.add_lights(&extra_frames()));
+    let shell = Shell::new(&world.library);
+    let (session, asset) = tauri::async_runtime::block_on(async {
+        (
+            world.session_of(&world.captures, FLAT_LEVEL).await.id,
+            world.asset_at(&world.captures, FLAT_LEVEL).await.id,
+        )
+    });
+    let request = |replace: bool| {
+        let expected =
+            tauri::async_runtime::block_on(expected_of(&world, &[FLAT_LEVEL, LOW_LEVEL]));
+        json!({
+            "sessionId": session,
+            "expected": expected,
+            "choices": [{ "assetId": asset, "frameType": "flat", "replaceRecorded": replace }],
+        })
+    };
+
+    let refusal =
+        shell.invoke("apply_frame_type_suggestion", &request(false)).expect_err("refused");
+    assert_eq!(refusal["code"], json!(LibraryErrorCode::InvalidInput), "{refusal}");
+    tauri::async_runtime::block_on(async {
+        assert!(corrections_of(&world, FLAT_LEVEL).await.is_empty());
+        assert_eq!(effective_type(&world, FLAT_LEVEL).await.as_deref(), Some("LIGHT"));
+    });
+
+    shell.call("apply_frame_type_suggestion", &request(true));
+    tauri::async_runtime::block_on(async {
+        let rows = corrections_of(&world, FLAT_LEVEL).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0].2.as_str(), rows[0].3), ("heuristic_suggestion", Some(0.9)));
+        assert_eq!(effective_type(&world, FLAT_LEVEL).await.as_deref(), Some("Flat"));
+    });
+}
+
+/// FR-004, FR-009: a batch of high-confidence flats and an explicit choice
+/// among a low-confidence light-or-dark apply together, each with its own
+/// confidence; a choice the measurement does not propose refuses the whole
+/// batch and writes nothing.
+#[test]
+fn a_batch_records_each_confidence_and_a_bad_choice_writes_nothing() {
+    let world = tauri::async_runtime::block_on(catalogued(ViewMode::Symlinks));
+    let mut unlabeled = meta("LIGHT", Some("L"), 300.0, 100.0, "2026-11-05");
+    unlabeled.image_type = None;
+    tauri::async_runtime::block_on(world.add_lights(&[
+        (BATCH_A.to_owned(), unlabeled.clone(), frame_at(33_000.0)),
+        (BATCH_B.to_owned(), unlabeled.clone(), frame_at(34_000.0)),
+        (BATCH_LOW.to_owned(), unlabeled, frame_at(400.0)),
+    ]));
+    let shell = Shell::new(&world.library);
+    let (session, a, b, low) = tauri::async_runtime::block_on(async {
+        (
+            world.session_of(&world.captures, BATCH_A).await.id,
+            world.asset_at(&world.captures, BATCH_A).await.id,
+            world.asset_at(&world.captures, BATCH_B).await.id,
+            world.asset_at(&world.captures, BATCH_LOW).await.id,
+        )
+    });
+    let expected =
+        tauri::async_runtime::block_on(expected_of(&world, &[BATCH_A, BATCH_B, BATCH_LOW]));
+
+    // The low frame is light or dark: a bias is not proposed.
+    let refusal = shell
+        .invoke(
+            "apply_frame_type_suggestion",
+            &json!({
+                "sessionId": session,
+                "expected": expected,
+                "choices": [
+                    { "assetId": a, "frameType": "flat" },
+                    { "assetId": low, "frameType": "bias" },
+                ],
+            }),
+        )
+        .expect_err("refused");
+    assert_eq!(refusal["code"], json!(LibraryErrorCode::InvalidInput), "{refusal}");
+    tauri::async_runtime::block_on(async {
+        for path in [BATCH_A, BATCH_B, BATCH_LOW] {
+            assert!(corrections_of(&world, path).await.is_empty(), "{path}");
+        }
+    });
+
+    shell.call(
+        "apply_frame_type_suggestion",
+        &json!({
+            "sessionId": session,
+            "expected": expected,
+            "choices": [
+                { "assetId": a, "frameType": "flat" },
+                { "assetId": b, "frameType": "flat" },
+                { "assetId": low, "frameType": "dark" },
+            ],
+        }),
+    );
+    tauri::async_runtime::block_on(async {
+        let source = |rows: Vec<(String, String, String, Option<f64>)>| {
+            rows.into_iter().map(|row| (row.1, row.2, row.3)).collect::<Vec<_>>()
+        };
+        let heuristic = "heuristic_suggestion".to_owned();
+        assert_eq!(
+            source(corrections_of(&world, BATCH_A).await),
+            [("\"Flat\"".to_owned(), heuristic.clone(), Some(0.9))]
+        );
+        assert_eq!(
+            source(corrections_of(&world, BATCH_B).await),
+            [("\"Flat\"".to_owned(), heuristic.clone(), Some(0.9))]
+        );
+        assert_eq!(
+            source(corrections_of(&world, BATCH_LOW).await),
+            [("\"Dark\"".to_owned(), heuristic, Some(0.3))]
+        );
+    });
+}
+
+/// The user can override an accepted suggestion: a later manual correction
+/// wins, is recorded as `manual_override`, and the accepted one stays in the
+/// history.
+#[test]
+fn a_manual_correction_overrides_an_accepted_suggestion() {
+    let world = tauri::async_runtime::block_on(catalogued(ViewMode::Symlinks));
+    tauri::async_runtime::block_on(world.add_lights(&extra_frames()));
+    let shell = Shell::new(&world.library);
+    let (session, asset, expected) = tauri::async_runtime::block_on(async {
+        (
+            world.session_of(&world.captures, UNLABELED).await.id,
+            world.asset_at(&world.captures, UNLABELED).await.id,
+            expected_of(&world, &[UNLABELED]).await,
+        )
+    });
+    shell.call(
+        "apply_frame_type_suggestion",
+        &json!({
+            "sessionId": session,
+            "expected": expected,
+            "choices": [{ "assetId": asset, "frameType": "flat" }],
+        }),
+    );
+
+    tauri::async_runtime::block_on(async {
+        world.correct(UNLABELED, &[("imageType", json!("LIGHT"))]).await;
+        let rows = corrections_of(&world, UNLABELED).await;
+        let provenance: Vec<(&str, Option<f64>)> =
+            rows.iter().map(|row| (row.2.as_str(), row.3)).collect();
+        assert_eq!(provenance, [("heuristic_suggestion", Some(0.9)), ("manual_override", None)]);
+        assert_eq!(effective_type(&world, UNLABELED).await.as_deref(), Some("LIGHT"));
+    });
+}
+
+/// A frame that already records the suggested type, a frame outside the
+/// session and an empty choice are each refused.
+#[test]
+fn an_empty_stray_or_redundant_choice_is_refused() {
+    let world = tauri::async_runtime::block_on(catalogued(ViewMode::Symlinks));
+    tauri::async_runtime::block_on(world.add_lights(&extra_frames()));
+    let shell = Shell::new(&world.library);
+    let (session, other, expected) = tauri::async_runtime::block_on(async {
+        (
+            world.session_of(&world.captures, FLAT_LEVEL).await.id,
+            world.asset_at(&world.captures, UNLABELED).await.id,
+            expected_of(&world, &[FLAT_LEVEL]).await,
+        )
+    });
+    let asset = tauri::async_runtime::block_on(world.asset_at(&world.captures, FLAT_LEVEL)).id;
+    for choices in [
+        json!([]),
+        json!([{ "assetId": other, "frameType": "flat" }]),
+        json!([{ "assetId": asset, "frameType": "flat" }, { "assetId": asset, "frameType": "flat", "replaceRecorded": true }]),
+    ] {
+        let refusal = shell
+            .invoke(
+                "apply_frame_type_suggestion",
+                &json!({ "sessionId": session, "expected": expected, "choices": choices }),
+            )
+            .expect_err("refused");
+        assert_eq!(refusal["code"], json!(LibraryErrorCode::InvalidInput), "{choices}: {refusal}");
+    }
+    tauri::async_runtime::block_on(async {
+        assert!(corrections_of(&world, FLAT_LEVEL).await.is_empty());
+        assert!(corrections_of(&world, UNLABELED).await.is_empty());
+    });
+    let unknown = Uuid::new_v4();
+    shell.refuses(
+        "apply_frame_type_suggestion",
+        &json!({ "sessionId": unknown, "expected": [], "choices": [{ "assetId": asset, "frameType": "flat" }] }),
+        NOT_FOUND,
+        unknown,
+    );
 }

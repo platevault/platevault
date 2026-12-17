@@ -20,11 +20,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use metadata_core::FrameType;
 use platevault_pixels::level::{sample_level, LevelSample, SampleGrid, MIN_VALID_SAMPLES};
 use platevault_pixels::{Container, PixelError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::library::{blocking, Library};
-use crate::{Asset, Availability, ImageTypeEvidence, LibraryError};
+use crate::grouping::Intake;
+use crate::library::{blocking, ConfirmedCorrection, Library};
+use crate::{Asset, Availability, CorrectionInput, ExpectedAsset, ImageTypeEvidence, LibraryError};
 
 /// The classification provenance of an accepted suggestion (FR-010), distinct
 /// from `imagetyp_header`, `xisf_property` and `manual_override`.
@@ -52,7 +53,7 @@ pub const NORMALIZED_MIN: f64 = -0.5;
 const FLOAT_RAW_FULL_SCALE: f64 = 65535.0;
 
 /// A type the heuristic may suggest. No `dark_flat` (FR-013).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum SuggestedFrameType {
@@ -518,6 +519,123 @@ pub async fn suggest_for_session(
         })
         .collect();
     Ok(SessionFrameSuggestions { session_id, frames: rows })
+}
+
+/// The user's explicit accept of one frame's suggested type (FR-007).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct FrameTypeChoice {
+    pub asset_id: Uuid,
+    /// One of the types the frame's suggestion proposes.
+    pub frame_type: SuggestedFrameType,
+    /// The user knowingly replaces a type the frame already records. Without
+    /// it, a frame with a recorded `IMAGETYP` is refused (FR-007).
+    #[serde(default)]
+    pub replace_recorded: bool,
+}
+
+/// Records the user's accepted frame types for frames of one session (spec
+/// 053 FR-007, FR-009, FR-010).
+///
+/// Each frame is measured again now, so the type and the confidence recorded
+/// are the library's own reading and never a caller's claim; a type the
+/// measurement does not propose is refused. A recorded value is replaced only
+/// for a choice with `replace_recorded`. The type is a catalog correction
+/// with source `heuristic_suggestion` and the suggestion's confidence, so it
+/// regroups the frames like any correction; the file is not written. Every
+/// choice is applied or none.
+///
+/// # Errors
+/// `NotFound` for an unknown session; `InvalidInput` for no choices, a frame
+/// outside the session or twice, a type the measurement does not propose, a
+/// frame already at the type, a recorded type replaced without
+/// `replace_recorded`, or a regroup that replaces a session an open Project
+/// holds; `Conflict` for stale `expected`.
+pub async fn apply_for_session(
+    library: &Library,
+    session_id: Uuid,
+    expected: &[ExpectedAsset],
+    choices: &[FrameTypeChoice],
+) -> Result<ConfirmedCorrection, LibraryError> {
+    if choices.is_empty() {
+        return Err(LibraryError::invalid_field("choices", "no frame types chosen"));
+    }
+    let detail = library.catalog().session(session_id).await?;
+    let members: HashMap<Uuid, &Asset> =
+        detail.assets.iter().map(|asset| (asset.id, asset)).collect();
+    if let Some(stray) = expected.iter().find(|item| !members.contains_key(&item.asset_id)) {
+        return Err(LibraryError::invalid_field(
+            "expected",
+            format!("frame {} is not in session {session_id}", stray.asset_id),
+        ));
+    }
+    let report = suggest_for_session(library, session_id).await?;
+    let rows: HashMap<Uuid, &FrameSuggestionRow> =
+        report.frames.iter().map(|row| (row.asset_id, row)).collect();
+    let mut corrections = Vec::with_capacity(choices.len());
+    let mut confidence = std::collections::BTreeMap::new();
+    for (index, choice) in choices.iter().enumerate() {
+        let refuse = |message: String| {
+            Err(LibraryError::invalid_field(&format!("choices.{index}"), message))
+        };
+        let asset = choice.asset_id;
+        let (Some(frame), Some(row)) = (members.get(&asset), rows.get(&asset)) else {
+            return refuse(format!("frame {asset} is not in session {session_id}"));
+        };
+        if confidence.contains_key(&asset) {
+            return refuse(format!("frame {asset} is chosen twice"));
+        }
+        let FrameSuggestion::Suggested { candidates, confidence_score, .. } = &row.suggestion
+        else {
+            return refuse(format!("frame {asset} could not be measured"));
+        };
+        if !candidates.contains(&choice.frame_type) {
+            return refuse(format!(
+                "frame {asset} is not suggested as {}",
+                choice.frame_type.as_str()
+            ));
+        }
+        match frame.effective.image_type_evidence() {
+            ImageTypeEvidence::Absent | ImageTypeEvidence::Blank => {}
+            ImageTypeEvidence::Known(recorded) if recorded == choice.frame_type.frame_type() => {
+                return refuse(format!("frame {asset} already records this type"));
+            }
+            ImageTypeEvidence::Known(_) | ImageTypeEvidence::Unclassified(_)
+                if !choice.replace_recorded =>
+            {
+                return refuse(format!("frame {asset} records a type; replacing it is explicit"));
+            }
+            ImageTypeEvidence::Known(_) | ImageTypeEvidence::Unclassified(_) => {}
+        }
+        confidence.insert(asset, *confidence_score);
+        corrections.push(CorrectionInput {
+            asset_id: asset,
+            field: "imageType".to_owned(),
+            value: serde_json::Value::String(image_type_text(choice.frame_type).to_owned()),
+        });
+    }
+    library.refuse_undeliverable(expected, &corrections, None).await?;
+    let margins = library.framing_margins().await?;
+    let outcome = library
+        .catalog()
+        .apply_suggested_corrections(expected, &corrections, &confidence, Intake(&margins))
+        .await?;
+    let association_refresh = match library.refresh_sessions(&outcome).await {
+        Ok(()) => None,
+        Err(error) => Some(error.response(Some(session_id), None)),
+    };
+    Ok(ConfirmedCorrection { outcome, association_refresh })
+}
+
+/// The `IMAGETYP` text a suggested type is recorded as.
+const fn image_type_text(frame_type: SuggestedFrameType) -> &'static str {
+    match frame_type {
+        SuggestedFrameType::Light => "Light",
+        SuggestedFrameType::Dark => "Dark",
+        SuggestedFrameType::Flat => "Flat",
+        SuggestedFrameType::Bias => "Bias",
+    }
 }
 
 fn row(asset: &Asset, outcome: FrameOutcome) -> FrameSuggestionRow {

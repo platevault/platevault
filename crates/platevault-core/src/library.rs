@@ -89,7 +89,7 @@ pub struct Library {
 }
 
 #[derive(Clone)]
-struct PatchedEntryRefusalBasis {
+pub(crate) struct PatchedEntryRefusalBasis {
     expected: Vec<ExpectedAsset>,
     corrections: Vec<CorrectionInput>,
     refusals: HashMap<(Uuid, String), Option<crate::PatchRefusal>>,
@@ -875,7 +875,7 @@ impl Library {
     /// at preview and reused on confirm while the preview inputs still match.
     /// Unknown frames remain the catalog correction transaction's responsibility;
     /// cache misses, including after restart, recompute validation before confirmation.
-    async fn refuse_undeliverable(
+    pub(crate) async fn refuse_undeliverable(
         &self,
         expected: &[ExpectedAsset],
         corrections: &[CorrectionInput],
@@ -946,7 +946,10 @@ impl Library {
         Ok(refusals)
     }
     /// others were attempted.
-    async fn refresh_sessions(&self, outcome: &CorrectionOutcome) -> Result<(), LibraryError> {
+    pub(crate) async fn refresh_sessions(
+        &self,
+        outcome: &CorrectionOutcome,
+    ) -> Result<(), LibraryError> {
         let saved = self.saved_targets_at().await?;
         let mut sessions: Vec<Uuid> = outcome.sessions.iter().map(|session| session.id).collect();
         for successor in outcome.lineage.iter().flat_map(|lineage| &lineage.successors) {

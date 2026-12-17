@@ -306,6 +306,7 @@ macro_rules! library_commands {
             crate::commands::calibration_process::calibration_retry,
             // frame-type suggestion (053)
             crate::commands::frame_type_suggestion::suggest_frame_type,
+            crate::commands::frame_type_suggestion::apply_frame_type_suggestion,
             // profiles
             crate::commands::profiles::prepare_profiles,
             crate::commands::profiles::prepare_profile_create,
