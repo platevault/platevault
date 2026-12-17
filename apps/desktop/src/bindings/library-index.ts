@@ -1367,7 +1367,8 @@ export const commands = {
 	 *  # Errors
 	 *  `NotFound` for an unknown session; `Conflict` (with successors for a
 	 *  superseded session) for another generation than `expected_generation`;
-	 *  `InvalidInput` when the kind has no suggestion.
+	 *  `InvalidInput` when the kind has no suggestion, or its master's library
+	 *  copy is missing or drifted.
 	 */
 	calibrationConfirm: (sessionId: string, kind: InputKind, expectedGeneration: number) => typedError<SessionCalibration_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_confirm", { sessionId, kind, expectedGeneration })),
 	/**
