@@ -1554,11 +1554,11 @@ export const commands = {
 	 */
 	prepareProfileCheck: (profileId: string) => typedError<ProfileCheck, ErrorResponse>(__TAURI_INVOKE("prepare_profile_check", { profileId })),
 	/**
-	 *  Applications installed in the standard places (PREP-FR-01). Records
-	 *  nothing; the user adds one as a profile.
+	 *  Applications installed in the standard places (PREP-FR-01), each recorded
+	 *  as a profile with no launch arguments unless a profile already covers it.
 	 * 
 	 *  # Errors
-	 *  None at runtime; the lookup reads the file system only.
+	 *  `PersistenceFailure` when the catalog cannot be written.
 	 */
 	prepareProfileDetect: () => typedError<DetectedApplication[], ErrorResponse>(__TAURI_INVOKE("prepare_profile_detect")),
 	/**

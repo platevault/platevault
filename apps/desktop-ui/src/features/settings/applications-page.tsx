@@ -97,9 +97,9 @@ export function parseArgs(line: string): string[] {
 export function correctionsText(m: Messages, profile: Profile): string {
   switch (profile.correctionRoute) {
     case "patched_copies":
-      return m.apps_corrections_copies()
+    // Apply plans patched copies on either route, so both read as copies.
     case "configuration":
-      return m.apps_corrections_configuration()
+      return m.apps_corrections_copies()
   }
 }
 

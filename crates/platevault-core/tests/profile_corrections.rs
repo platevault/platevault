@@ -71,7 +71,7 @@ async fn a_route_and_unsupported_capabilities_round_trip_through_profiles() {
         .await
         .unwrap();
     assert_eq!(reset.correction_route, CorrectionRoute::PatchedCopies);
-    assert!(reset.capability_evidence.unsupported.is_empty());
+    assert_eq!(reset.capability_evidence.unsupported, Vec::<Capability>::new());
 }
 
 #[tokio::test]
@@ -114,7 +114,7 @@ async fn a_profile_saved_before_the_route_existed_reads_patched_copies() {
     let read = catalog.profile(saved.id).await.unwrap();
 
     assert_eq!(read.correction_route, CorrectionRoute::PatchedCopies);
-    assert!(read.capability_evidence.unsupported.is_empty());
+    assert_eq!(read.capability_evidence.unsupported, Vec::<Capability>::new());
 }
 
 #[tokio::test]
@@ -135,7 +135,7 @@ async fn no_profile_claims_configuration_without_evidence_or_lists_a_proven_capa
     };
     let refused = catalog.create_profile(&input("Tool", None, contradiction)).await.unwrap_err();
     assert_eq!(refused.code(), LibraryErrorCode::InvalidInput, "{refused:?}");
-    assert!(catalog.profiles().await.unwrap().is_empty());
+    assert_eq!(catalog.profiles().await.unwrap(), Vec::<Profile>::new());
 }
 
 async fn names(world: &World) -> Vec<String> {
@@ -155,7 +155,7 @@ async fn detection_records_each_application_once() {
     assert!(second.is_empty(), "{second:?}");
     assert_eq!(names(&world).await, ["PixInsight", "Siril"]);
     let siril = first.iter().find(|profile| profile.name == "Siril").unwrap();
-    assert!(siril.args.is_empty());
+    assert_eq!(siril.args, Vec::<String>::new());
     assert_eq!(siril.kind, ProfileKind::Siril);
     assert_eq!(siril.correction_route, CorrectionRoute::PatchedCopies);
 }

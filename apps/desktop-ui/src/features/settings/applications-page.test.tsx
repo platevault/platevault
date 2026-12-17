@@ -220,7 +220,7 @@ describe("Settings › Applications", () => {
     // Record<CorrectionRoute, …> fails typecheck when the wire enum gains a route this page doesn't name.
     const shown: Record<CorrectionRoute, string> = {
       patched_copies: m.apps_corrections_copies(),
-      configuration: m.apps_corrections_configuration(),
+      configuration: m.apps_corrections_copies(),
     }
     const base = catalog().profiles[0]!
     for (const [route, text] of Object.entries(shown) as [CorrectionRoute, string][]) {
