@@ -11250,6 +11250,21 @@ export type SessionBrowseQuery = {
 	status?: SessionFilter | null,
 	rig?: RigFacet | null,
 	withIssues?: boolean,
+	/**
+	 *  Keep only sessions with an issue of this severity that is not
+	 *  dismissed; replaces `with_issues`. Session-owned issues count; with
+	 *  `library_issues`, so do the Library counts the session is a member of
+	 *  (Needs a Target, Not in any Project, Needs calibration).
+	 */
+	severity?: IssueSeverity | null,
+	libraryIssues?: boolean,
+	/**
+	 *  Show dismissed: keep only sessions holding a dismissed issue, own or a
+	 *  Library count they are a member of; replaces `with_issues`.
+	 */
+	dismissedIssues?: boolean,
+	/**  Keep only these sessions (a link's own set, such as Pending work). */
+	sessionIds?: string[] | null,
 	search?: string | null,
 	sort?: SessionSort,
 	group?: SessionGroup,

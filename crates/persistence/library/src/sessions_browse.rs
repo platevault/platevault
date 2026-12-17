@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use platevault_model::{CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, SessionFraming};
+use platevault_model::{
+    CalibrationNeed, CaptureKey, Issue, IssueKind, IssueOwner, IssueSeverity, SessionFraming,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
@@ -100,6 +102,7 @@ pub enum SessionGroup {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+#[allow(clippy::struct_excessive_bools)] // independent query flags, mirrored by the IPC DTO
 pub struct SessionBrowseQuery {
     #[serde(default)]
     pub location_id: Option<Uuid>,
@@ -111,6 +114,21 @@ pub struct SessionBrowseQuery {
     pub rig: Option<RigFacet>,
     #[serde(default)]
     pub with_issues: bool,
+    /// Keep only sessions with an issue of this severity that is not
+    /// dismissed; replaces `with_issues`. Session-owned issues count; with
+    /// `library_issues`, so do the Library counts the session is a member of
+    /// (Needs a Target, Not in any Project, Needs calibration).
+    #[serde(default)]
+    pub severity: Option<IssueSeverity>,
+    #[serde(default)]
+    pub library_issues: bool,
+    /// Show dismissed: keep only sessions holding a dismissed issue, own or a
+    /// Library count they are a member of; replaces `with_issues`.
+    #[serde(default)]
+    pub dismissed_issues: bool,
+    /// Keep only these sessions (a link's own set, such as Pending work).
+    #[serde(default)]
+    pub session_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub search: Option<String>,
     #[serde(default)]
@@ -240,7 +258,16 @@ where
     let rig = rig.filter(RigFacet::narrows);
     let search = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let search = search.map(str::to_lowercase);
-    let narrow = Narrowing { rig: rig.as_ref(), with_issues: query.with_issues, search };
+    let ids: Option<HashSet<Uuid>> =
+        query.session_ids.as_ref().map(|ids| ids.iter().copied().collect());
+    let narrow = Narrowing {
+        rig: rig.as_ref(),
+        ids: ids.as_ref(),
+        with_issues: query.with_issues,
+        severity: query.severity.map(|severity| (severity, query.library_issues)),
+        dismissed: query.dismissed_issues,
+        search,
+    };
 
     let status = status_counts(&mut tx, &facts, &live, &trashed, &narrow).await?;
     let selected = match query.status {
@@ -265,7 +292,8 @@ where
         name: None,
         count: count(&members, |s| unrigged.holds(&facts, s) && facts.rig(s).is_none()),
     });
-    let issued = Narrowing { with_issues: true, ..narrow.clone() };
+    // The With issues count keeps every other narrowing, a severity included.
+    let issued = Narrowing { with_issues: true, dismissed: false, ..narrow.clone() };
     let with_issues = count(&members, |s| issued.holds(&facts, s));
 
     let order: HashMap<Uuid, usize> =
@@ -379,18 +407,33 @@ async fn summarize(
 #[derive(Clone)]
 struct Narrowing<'a> {
     rig: Option<&'a RigFacet>,
+    ids: Option<&'a HashSet<Uuid>>,
     with_issues: bool,
+    /// Severity and whether Library counts a session is a member of count.
+    severity: Option<(IssueSeverity, bool)>,
+    dismissed: bool,
     search: Option<String>,
 }
 
 impl Narrowing<'_> {
     fn holds(&self, facts: &Facts, id: Uuid) -> bool {
+        if self.ids.is_some_and(|ids| !ids.contains(&id)) {
+            return false;
+        }
         if let Some(rig) = self.rig {
             if !rig.holds(facts.rig(id)) {
                 return false;
             }
         }
-        if self.with_issues && !facts.issued.contains(&id) {
+        if self.dismissed {
+            if !facts.dismissed.contains(&id) {
+                return false;
+            }
+        } else if let Some((severity, library)) = self.severity {
+            if !facts.has_severity(id, severity, library) {
+                return false;
+            }
+        } else if self.with_issues && !facts.issued.contains(&id) {
             return false;
         }
         match &self.search {
@@ -419,8 +462,14 @@ struct Facts {
     /// Which live sessions have a Target or are in a Project, read once for
     /// every Status count and the selected rows.
     standing: session_filters::Standing,
-    /// Sessions with a session issue that is not dismissed.
+    /// Sessions with a session-owned issue that is not dismissed.
     issued: HashSet<Uuid>,
+    /// Severities of each session's own issues that are not dismissed.
+    own_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    /// Severities of the Library counts each session is a member of, not dismissed.
+    member_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    /// Sessions holding a dismissed issue, own or a Library count's.
+    dismissed: HashSet<Uuid>,
 }
 
 impl Facts {
@@ -466,33 +515,43 @@ impl Facts {
             text.insert(id, fields.iter().map(|field| field.to_lowercase()).collect());
             key_of.insert(id, parts);
         }
-        let dismissed = issues::dismissals(conn).await?;
         let scoped: BTreeSet<Uuid> = live.iter().chain(issue_scope).copied().collect();
         let scoped: Vec<Uuid> = scoped.into_iter().collect();
         let needs_of = calibration::sessions_needs(conn, &scoped).await?;
         let needs_calibration: HashSet<Uuid> =
             live.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
-        let standing = session_filters::Standing::read(conn, live).await?;
+        let standing = session_filters::Standing::read(conn, &scoped).await?;
         let needs_review = session_filters::review_set(conn, &standing, live).await?;
         let changed_of = admission::changed_frames(conn, issue_scope).await?;
-        let mut issued = HashSet::new();
-        for &id in issue_scope {
-            let needs = &needs_of[&id];
-            let pins = needs
-                .iter()
-                .filter(|need| matches!(need, CalibrationNeed::PinDrift { .. }))
-                .count();
-            let changed = changed_of.get(&id).copied().unwrap_or(0);
-            let open = |kind, count: u64| {
-                count > 0 && !dismissed.contains(&session_issue(kind, id, count).fingerprint)
-            };
-            if open(IssueKind::PinDrift, u64::try_from(pins).unwrap_or(u64::MAX))
-                || open(IssueKind::Drift, changed)
-            {
-                issued.insert(id);
-            }
-        }
-        Ok(Self { rigs, rig_of, key_of, text, needs_calibration, needs_review, standing, issued })
+        let IssueFacts { issued, own_severity, member_severity, dismissed } = IssueFacts::read(
+            issue_scope,
+            &needs_of,
+            &changed_of,
+            &standing,
+            &issues::dismissals(conn).await?,
+        );
+        Ok(Self {
+            rigs,
+            rig_of,
+            key_of,
+            text,
+            needs_calibration,
+            needs_review,
+            standing,
+            issued,
+            own_severity,
+            member_severity,
+            dismissed,
+        })
+    }
+
+    /// Whether `id` has an issue of `severity` that counts: its own, or with
+    /// `library` a Library count it is a member of.
+    fn has_severity(&self, id: Uuid, severity: IssueSeverity, library: bool) -> bool {
+        let has = |map: &HashMap<Uuid, BTreeSet<IssueSeverity>>| {
+            map.get(&id).is_some_and(|set| set.contains(&severity))
+        };
+        has(&self.own_severity) || (library && has(&self.member_severity))
     }
 
     fn rig(&self, id: Uuid) -> Option<&SessionRig> {
@@ -503,6 +562,80 @@ impl Facts {
 /// The session issue core's issue list raises (`Library::issues`).
 fn session_issue(kind: IssueKind, id: Uuid, count: u64) -> Issue {
     Issue::new(kind, IssueOwner::Session { id }, Some(id), count, None, None)
+}
+
+/// What the issue narrowings read of each session in the issue scope.
+struct IssueFacts {
+    issued: HashSet<Uuid>,
+    own_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    member_severity: HashMap<Uuid, BTreeSet<IssueSeverity>>,
+    dismissed: HashSet<Uuid>,
+}
+
+impl IssueFacts {
+    /// The session-owned issues and the Library counts each session is a
+    /// member of, split by `dismissals` (the rule of `Library::issues`).
+    fn read(
+        issue_scope: &[Uuid],
+        needs_of: &HashMap<Uuid, Vec<CalibrationNeed>>,
+        changed_of: &HashMap<Uuid, u64>,
+        standing: &session_filters::Standing,
+        dismissals: &BTreeSet<String>,
+    ) -> Self {
+        let mut facts = Self {
+            issued: HashSet::new(),
+            own_severity: HashMap::new(),
+            member_severity: HashMap::new(),
+            dismissed: HashSet::new(),
+        };
+        for &id in issue_scope {
+            let pins = needs_of[&id]
+                .iter()
+                .filter(|need| matches!(need, CalibrationNeed::PinDrift { .. }))
+                .count();
+            for (kind, count) in [
+                (IssueKind::PinDrift, u64::try_from(pins).unwrap_or(u64::MAX)),
+                (IssueKind::Drift, changed_of.get(&id).copied().unwrap_or(0)),
+            ] {
+                if count == 0 {
+                    continue;
+                }
+                let issue = session_issue(kind, id, count);
+                if dismissals.contains(&issue.fingerprint) {
+                    facts.dismissed.insert(id);
+                } else {
+                    facts.issued.insert(id);
+                    facts.own_severity.entry(id).or_default().insert(issue.severity);
+                }
+            }
+        }
+        // Each Library count covers its members; a dismissed count is a
+        // dismissed issue on every one of them.
+        let in_scope = |filter| -> Vec<Uuid> {
+            issue_scope.iter().copied().filter(|id| standing.holds(filter, *id)).collect()
+        };
+        let calibrating: Vec<Uuid> =
+            issue_scope.iter().copied().filter(|id| !needs_of[id].is_empty()).collect();
+        for (kind, members) in [
+            (IssueKind::NeedsTarget, in_scope(SessionFilter::NeedsTarget)),
+            (IssueKind::NotInProject, in_scope(SessionFilter::NotInAnyProject)),
+            (IssueKind::NeedsCalibration, calibrating),
+        ] {
+            if members.is_empty() {
+                continue;
+            }
+            let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
+            let issue = Issue::new(kind, IssueOwner::Library, None, count, None, None);
+            for id in members {
+                if dismissals.contains(&issue.fingerprint) {
+                    facts.dismissed.insert(id);
+                } else {
+                    facts.member_severity.entry(id).or_default().insert(issue.severity);
+                }
+            }
+        }
+        facts
+    }
 }
 
 /// The label a framing shows: the user's label, or "framing N" past the first.
@@ -845,6 +978,9 @@ mod tests {
             needs_review: HashSet::new(),
             standing: session_filters::Standing::default(),
             issued: HashSet::new(),
+            own_severity: HashMap::new(),
+            member_severity: HashMap::new(),
+            dismissed: HashSet::new(),
         }
     }
 

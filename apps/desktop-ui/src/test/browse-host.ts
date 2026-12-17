@@ -3,8 +3,8 @@
  * `withBrowse` answers `library_sessions_browse` from that same answer, the way
  * the library would for the status, search and group it is asked, so a page that
  * reads the one browse call sees the rows its test lists. It narrows only by
- * status (the answer's own `filter`), the search text and the rig ids; the
- * tests of the browse itself (library.test.tsx, EQB) answer the call directly.
+ * status (the answer's own `filter`), the search text, the rig ids and the session
+ * ids; the tests of the browse itself (library.test.tsx, EQB) answer the call directly.
  */
 import type { SessionBrowse, SessionBrowseQuery, SessionSummary } from "@/api/ipc"
 
@@ -23,8 +23,10 @@ function listed(answer: Answer, query: SessionBrowseQuery, offset: number, limit
 export function browseFrom(answer: Answer, query: SessionBrowseQuery): SessionBrowse {
   const needle = query.search?.trim().toLowerCase() ?? ""
   const picked = query.rig ?? null
-  const narrowed = needle !== "" || picked !== null
+  const only = query.sessionIds ?? null
+  const narrowed = needle !== "" || picked !== null || only !== null
   const keep = (s: SessionSummary) =>
+    (only === null || only.includes(s.session.id)) &&
     (needle === "" || s.session.key.toLowerCase().includes(needle) || (s.rig?.name.toLowerCase().includes(needle) ?? false)) &&
     (picked === null || (s.rig ? (picked.equipmentIds ?? []).includes(s.rig.equipmentId) : (picked.includeNoRig ?? false)))
   let rows: SessionSummary[]

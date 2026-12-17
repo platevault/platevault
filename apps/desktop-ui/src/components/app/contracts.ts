@@ -180,6 +180,8 @@ export interface Facet {
   id: string
   label: string
   kind: "single" | "multi"
+  /** The count beside a single select's All entry. */
+  allCount?: number
   options: { value: string; label: string; count?: number }[]
   value: string | string[]
 }

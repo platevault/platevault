@@ -158,6 +158,7 @@ function FacetMenu({ facet, onChange }: { facet: Facet; onChange: (value: string
           <DropdownMenuRadioGroup value={facet.value as string} onValueChange={(value) => onChange(value as string)}>
             <DropdownMenuRadioItem value="" closeOnClick>
               {m.filter_bar_all()}
+              <OptionCount count={facet.allCount} />
             </DropdownMenuRadioItem>
             {facet.options.map((option) => (
               <DropdownMenuRadioItem key={option.value} value={option.value} closeOnClick>

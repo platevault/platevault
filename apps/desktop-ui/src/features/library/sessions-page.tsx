@@ -8,10 +8,13 @@
  * `?group=` and `?q=` carry them; `?issues=with-issues` (the status-bar
  * counters' link) sets the issues facet.
  *
- * Two links narrow the rows beyond what the read can, because the library has
- * no read for them: `?pending=1` (Home's Pending work set) and `?severity=`.
- * Both keep a client-side narrowing of the rows read, and count the rows left.
+ * Two links narrow the rows beyond the Status, Rig and issues facets: `?pending=1`
+ * (Home's Pending work set, sent as the sessions to keep) and `?severity=` (with
+ * `?library=1` it counts the library's counts a session is a member of). Both go
+ * to the read, which cuts the page, totals and counts after them.
  *
+ * `?issues=dismissed` is Show dismissed: the sessions holding a dismissed issue,
+ * each with Restore in its row menu.
  * The empty state (W5, astro-plan-ceg4g): an empty library offers Import…
  * in place; with rows hidden by a filter or the search, it names what hides
  * them and adds no second reset, since the chip row already offers Clear.
@@ -22,7 +25,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { Layers } from "lucide-react"
-import type { ArchiveProgress, ExpectedSession, LibraryCleanupReport, SessionBrowseQuery, SessionSortColumn, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
+import type { ArchiveProgress, ExpectedSession, IssueSeverity, LibraryCleanupReport, SessionBrowseQuery, SessionSortColumn, SessionSummary } from "@/api/ipc"
 import type { IssueKind } from "@/components/app/issue-copy"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -35,14 +38,14 @@ import { parseIssueFilter, withIssueItems } from "@/components/app/issue-actions
 import { issueCopy } from "@/components/app/issue-copy"
 import { useRowIssues } from "@/app/row-issues"
 import { ListPage } from "@/components/templates/list-page"
-import { formatCount, formatDateTime, formatExposure, formatNight } from "@/lib/format"
+import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddSessionsToProjectDialog, AddToProjectDialog, type NewProjectSheet } from "./add-to-project"
 import { readError } from "./parts"
 import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
-import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedAssetsQuery } from "./queries"
+import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them, and the library filter each reads. */
@@ -91,6 +94,9 @@ type Search = { filter?: string; issues?: string; severity?: string; library?: s
 
 /** The `?rig=` value for No rig. */
 const NO_RIG = "none"
+/** A rig id the IPC takes: the command's `Vec<Uuid>` fails on anything else, so the rest never leaves the page. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SEVERITIES: readonly IssueSeverity[] = ["danger", "warning", "info"]
 /** The columns the library sorts by; any other column has no order. */
 const SORT_COLUMNS: readonly SessionSortColumn[] = ["session", "night", "filter", "exposure", "frames", "availability", "provisional", "rig"]
 /** Newest night first: the library's own default order. */
@@ -102,7 +108,9 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as Search
   const filter = filterOf(search.filter)
-  const withIssues = parseIssueFilter(search.issues) === "with-issues"
+  const issueFilter = parseIssueFilter(search.issues)
+  const withIssues = issueFilter === "with-issues"
+  const showDismissed = issueFilter === "dismissed"
   const query = search.q ?? ""
   const picked = [search.rig ?? []].flat()
   const [sort, setSort] = useState<TableSort>(DEFAULT_SORT)
@@ -124,23 +132,27 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   // `?group=night` and `?group=rig` show the rows under one header per night or rig, ordered and counted by the library.
   const groupBy = search.group === "night" || search.group === "rig" ? search.group : "none"
   const pending = String(search.pending) === "1"
+  // `?pending=1`: exactly the sessions Home's Pending work counts (same function).
+  const dashboard = useQuery({ ...dashboardQuery(), enabled: pending })
+  const calibration = useQuery({ ...allSessionsBrowseQuery({ status: "needs_calibration" }), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
+  // The needs-calibration members share this read's key, so it can hold data while Home counts none: only a count above zero reads it.
+  const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, dashboard.data.topLine.needsCalibration > 0 ? (calibration.data?.rows ?? []) : []) : null
   // `?severity=` keeps only that severity's issues. Without `?library=1` it reads the issues a session owns; with it, the library's own counts the session is a member of count too (J38 S2).
-  const severity = search.severity
-  const severityNarrowing = withIssues && severity !== undefined
-  const ownOnly = severity !== undefined && search.library === undefined
-  // Trashed lists frames (LIB-FR-18), not sessions: the read there serves only the facet counts.
+  const severity = SEVERITIES.find((s) => s === search.severity)
   const browseArgs: SessionsBrowse = {
     status: filter === "all" ? null : FILTERS[filter],
-    rig: picked.length > 0 ? { equipmentIds: picked.filter((id) => id !== NO_RIG), includeNoRig: picked.includes(NO_RIG) } : null,
-    // The severity link counts the library's own issue counts too, which the library's issue set does not: it reads every row and narrows below.
-    withIssues: withIssues && !severityNarrowing,
+    rig: picked.length > 0 ? { equipmentIds: picked.filter((id) => UUID.test(id)), includeNoRig: picked.includes(NO_RIG) } : null,
+    withIssues,
+    severity: withIssues && severity ? severity : null,
+    libraryIssues: withIssues && search.library !== undefined,
+    dismissedIssues: showDismissed,
+    // Pending work: Home's own set, read once it is known.
+    sessionIds: pending && pendingIds ? [...pendingIds] : null,
     search: query.trim() === "" ? null : query.trim(),
     sort: { column: SORT_COLUMNS.find((c) => c === sort.columnId) ?? "night", descending: sort.direction === "desc" },
     group: groupBy,
   }
-  // Pending work counts every session, so its list reads every page, not the first 500.
-  const browse = useQuery({ ...(pending ? allSessionsBrowseQuery(browseArgs) : sessionsBrowseQuery(browseArgs)), placeholderData: keepPreviousData })
-  const trashed = useQuery({ ...trashedAssetsQuery(), enabled: filter === "trashed" })
+  const browse = useQuery({ ...sessionsBrowseQuery(browseArgs), enabled: !pending || pendingIds !== null, placeholderData: keepPreviousData })
   const issues = useRowIssues()
   // Row membership in the library's three counts: the same filtered reads the Status facet lists. Pending work counts every session, so its membership reads every page too.
   const memberQuery = (status: SessionsBrowse["status"]) => (pending ? allSessionsBrowseQuery({ status }) : sessionsBrowseQuery({ status }))
@@ -165,11 +177,6 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const captureLocations = (locations.data ?? []).map((state) => state.location).filter((l) => l.role === "captures" && l.lifecycle === "active")
   const scans = useQueries({ queries: captureLocations.map((l) => lastScanQuery(l.id)) })
   const scanning = scans.some((q) => q.data?.[0]?.state === "running")
-  // `?pending=1`: exactly the sessions Home's Pending work counts (same function).
-  const dashboard = useQuery({ ...dashboardQuery(), enabled: pending })
-  const calibration = useQuery({ ...allSessionsBrowseQuery({ status: "needs_calibration" }), enabled: pending && (dashboard.data?.topLine.needsCalibration ?? 0) > 0 })
-  // The needs-calibration members share this read's key, so it can hold data while Home counts none: only a count above zero reads it.
-  const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, dashboard.data.topLine.needsCalibration > 0 ? (calibration.data?.rows ?? []) : []) : null
   const failed = [browse, ...(pending ? [dashboard, calibration] : [])].find((q) => q.error)
   const setParams = (patch: Partial<Search>) =>
     void navigate({
@@ -178,11 +185,9 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       replace: true,
     })
   const read = browse.data
-  // The rows as the library lists them; only the two links above narrow them here.
-  const narrowed = pending || severityNarrowing
-  const matchesSeverity = (s: SessionSummary) => !severityNarrowing || (ownOnly ? issues.of({ kind: "session", id: s.session.id }) : issuesOf(s)).live.some((issue) => issue.severity === severity)
-  const rows = (read?.rows ?? []).filter((s) => (!pending || pendingIds?.has(s.session.id)) && matchesSeverity(s))
-  const total = narrowed ? rows.length : (read?.total ?? 0)
+  // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.
+  const rows = read?.rows ?? []
+  const total = read?.total ?? 0
   // A saved rig the library does not list (a stale link) is dropped from the URL once the facet is read.
   const rigOptions = read?.facets.rig ?? []
   useEffect(() => {
@@ -199,6 +204,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     label: m.sessions_facet_status(),
     kind: "single",
     value: filter === "all" ? "" : filter,
+    allCount: status?.all,
     options: (["needs-review", "needs-target", "not-in-project", "needs-calibration", "trashed"] as const).map((f) => ({ value: f, label: filterLabel(m, f), count: statusCount(f) })),
   }
   const rigFacet: Facet = {
@@ -212,10 +218,13 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     id: "issues",
     label: m.issues_title(),
     kind: "single",
-    value: withIssues ? "with-issues" : "",
-    options: [{ value: "with-issues", label: m.issues_filter_with_issues(), count: read?.facets.withIssues }],
+    value: issueFilter,
+    // Show dismissed is a view of the owning page, not a counted facet.
+    options: [
+      { value: "with-issues", label: m.issues_filter_with_issues(), count: read?.facets.withIssues },
+      { value: "dismissed", label: m.issues_filter_dismissed() },
+    ],
   }
-  const needle = query.trim().toLowerCase()
   const locationNames = new Map((locations.data ?? []).map((l) => [l.location.id, l.location.name]))
   const namesOf = (s: SessionSummary) => s.locationIds.flatMap((id) => locationNames.get(id) ?? [])
   const night = (s: SessionSummary) => keyParts(s.session.key).night
@@ -261,48 +270,15 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
     ...(filter === "not-in-project" ? [{ id: "project", header: m.nav_projects(), static: true, cell: () => m.sessions_no_project() } satisfies Column<SessionSummary>] : []),
     { id: "provisional", header: m.status_provisional(), hideable: true, defaultHidden: true, sortValue: (s) => (s.provisional ? 1 : 0), cell: (s) => (s.provisional ? m.status_provisional() : "") },
   ]
-  const trashedRows = (trashed.data ?? []).filter((t) => needle === "" || t.asset.relativePath.display.toLowerCase().includes(needle))
-  const trashedColumns: Column<TrashedAsset_Serialize>[] = [
-    { id: "file", header: m.sessions_trashed_file(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.asset.relativePath.display, cell: (t) => t.asset.relativePath.display },
-    { id: "filter", header: m.run_field_filter(), sortValue: (t) => t.asset.observed.filter ?? "", cell: (t) => t.asset.observed.filter ?? "–" },
-    { id: "exposure", header: m.run_field_exposure(), align: "right", sortValue: (t) => t.asset.observed.exposureSeconds ?? 0, cell: (t) => (t.asset.observed.exposureSeconds !== null ? formatExposure(t.asset.observed.exposureSeconds) : "–") },
-    { id: "observed", header: m.sessions_trashed_observed(), sortValue: (t) => t.asset.lastObservedAt, cell: (t) => formatDateTime(t.asset.lastObservedAt) },
-    { id: "trashedAt", header: m.sessions_trashed_at(), sortValue: (t) => t.episode.trashedAt, cell: (t) => formatDateTime(t.episode.trashedAt) },
-    { id: "operation", header: m.sessions_trashed_operation(), truncate: true, sortValue: (t) => t.episode.storageOperationId, cell: (t) => t.episode.storageOperationId },
-  ]
-  const filtered = needle !== "" || filter !== "all" || withIssues || pending || picked.length > 0
-  const emptyText = needle ? m.sessions_no_match_query({ query: query.trim() }) : withIssues ? m.issues_none() : emptyTitle(m, filter)
+  const filtered = query.trim() !== "" || filter !== "all" || issueFilter !== "" || pending || picked.length > 0
+  const emptyText = query.trim() !== "" ? m.sessions_no_match_query({ query: query.trim() }) : issueFilter !== "" ? m.issues_none() : emptyTitle(m, filter)
   const emptyAction = filtered ? null : <ActionButton action={{ id: "import", label: m.import_open(), opensDialog: true, run: () => follow({ to: "/import" }) }} />
   const covered = [...new Set(rows.flatMap(namesOf))]
   const provisionalCount = rows.filter((s) => s.provisional).length
   const scope = [covered.length > 0 ? m.sessions_scope({ locations: covered.join(", ") }) : "", provisionalCount > 0 ? m.sessions_provisional_count({ count: provisionalCount }) : scanning ? m.status_provisional() : ""].filter(Boolean)
-  if (filter === "trashed") {
-    return (
-      <ListPage
-        title={m.nav_sessions()}
-        summary={trashed.data ? m.sessions_trashed_count({ count: trashedRows.length }) : undefined}
-        table={{
-          label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
-          rows: trashedRows,
-          columns: trashedColumns,
-          columnsId: "sessions-trashed",
-          getRowId: (t) => t.asset.id,
-          rowLabel: (t) => t.asset.relativePath.display,
-          loading: trashed.isPending,
-          error: trashed.error ? { message: readError(m, trashed.error), onRetry: () => void trashed.refetch() } : undefined,
-          toolbar: {
-            search: { label: m.sessions_trashed_search(), placeholder: m.sessions_trashed_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
-            facets: { items: [statusFacet], onChange: (patch) => setParams({ filter: "filter" in patch && typeof patch.filter === "string" ? patch.filter : "" }) },
-            matchCount: trashedRows.length,
-          },
-          empty: <EmptyState icon={Layers} title={needle ? m.sessions_no_match_query({ query: query.trim() }) : m.sessions_empty_trashed()} action={null} />,
-        }}
-      />
-    )
-  }
   // The headers count each group over the whole matched set, as the library read it.
   const totals = new Map((read?.groups ?? []).map((g) => [g.key ?? "", g.count]))
-  const groupCount = (key: string, shown: SessionSummary[]) => (narrowed ? shown.length : (totals.get(key) ?? shown.length))
+  const groupCount = (key: string, shown: SessionSummary[]) => totals.get(key) ?? shown.length
   const groupKey = (s: SessionSummary) => (groupBy === "rig" ? (s.rig?.equipmentId ?? "") : (night(s) ?? ""))
   return (
     <>
@@ -310,7 +286,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       title={m.nav_sessions()}
       notice={latest === "cleanup" ? (cleanupNotice ?? reportNotice) : (reportNotice ?? cleanupNotice)}
       actions={[{ id: "library-cleanup", label: m.library_cleanup_title(), opensDialog: true, run: () => setCleaning(true) }]}
-      summary={read ? [!pending && !narrowed && rows.length < total ? m.sessions_first_count({ count: rows.length }) : m.sessions_light_count({ count: total }), ...scope].join(" · ") : undefined}
+      summary={read ? [rows.length < total ? m.sessions_first_count({ count: rows.length }) : m.sessions_light_count({ count: total }), ...scope].join(" · ") : undefined}
       table={{
         label: m.sessions_table_label({ filter: filterLabel(m, filter) }),
         rows,
@@ -348,7 +324,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
                     ? m.sessions_group_rig_count({ rig: key ? (group[0]?.rig?.name ?? "–") : m.session_no_rig(), count: groupCount(key, group) })
                     : m.sessions_group_night_count({ night: key ? formatNight(key, true) : "–", count: groupCount(key, group) }),
               },
-        loading: browse.isPending,
+        loading: browse.isPending && !failed,
         // A failed page of any paged read (sessions, calibration, dashboard) is an error with Retry, never "No light sessions".
         error: failed ? { message: readError(m, failed.error), onRetry: () => void failed.refetch() } : undefined,
         toolbar: {

@@ -20,7 +20,7 @@ use persistence_library::{
 };
 use platevault_model::{
     AssociationKind, AssociationState, Equipment, EvidenceItem, Issue, IssueKind, IssueOwner,
-    Location, Provenance, Session,
+    IssueSeverity, Location, Provenance, Session,
 };
 use support::*;
 use uuid::Uuid;
@@ -533,4 +533,88 @@ async fn browsing_writes_nothing() {
     };
     w.browse(query).await;
     assert_eq!(calibration_support::dump_tables(&w.fx.db, &tables).await, before);
+}
+
+fn session_issue(kind: IssueKind, id: Uuid) -> Issue {
+    Issue::new(kind, IssueOwner::Session { id }, Some(id), 1, None, None)
+}
+
+#[tokio::test]
+async fn a_severity_narrows_before_the_page_is_cut_and_every_count_follows() {
+    let w = world().await;
+    // The only Changed content session is the oldest, last in the default order.
+    w.change_content(0).await;
+    let query = SessionBrowseQuery {
+        severity: Some(IssueSeverity::Warning),
+        limit: 1,
+        group: SessionGroup::Rig,
+        ..Default::default()
+    };
+    let browse = w.browse(query.clone()).await;
+
+    assert_eq!(w.indexes(&browse), [0]);
+    assert_eq!(browse.total, 1);
+    assert_eq!(browse.facets.status.all, 1);
+    assert_eq!(browse.facets.with_issues, 1);
+    let counts: BTreeMap<_, _> = World::rig_counts(&browse).into_iter().collect();
+    assert_eq!(counts[&Some("RedCat 51".into())], 1);
+    assert_eq!(counts[&Some("Esprit 100".into())], 0);
+    assert_eq!(browse.groups, [GroupTotal { key: Some(w.redcat.id.to_string()), count: 1 }]);
+
+    let danger = SessionBrowseQuery { severity: Some(IssueSeverity::Danger), ..query };
+    assert_eq!(w.browse(danger).await.total, 0);
+}
+
+#[tokio::test]
+async fn library_counts_a_session_is_a_member_of_count_only_when_asked() {
+    let w = world().await;
+    // Session 0 has a Target and no Project: the Not in any Project count, Info.
+    w.confirm_target(0, "NGC 7000").await;
+    let own = SessionBrowseQuery { severity: Some(IssueSeverity::Info), ..Default::default() };
+    assert_eq!(w.browse(own.clone()).await.total, 0);
+
+    let library = SessionBrowseQuery { library_issues: true, ..own };
+    let browse = w.browse(library.clone()).await;
+    assert_eq!(w.indexes(&browse), [0]);
+    assert_eq!(browse.facets.status.not_in_any_project, 1);
+
+    // Dismissing that count takes the session out and into Show dismissed.
+    let count = Issue::new(IssueKind::NotInProject, IssueOwner::Library, None, 1, None, None);
+    w.catalog.dismiss_issue(&count.fingerprint).await.unwrap();
+    assert_eq!(w.browse(library).await.total, 0);
+    let shown = w.browse(SessionBrowseQuery { dismissed_issues: true, ..Default::default() });
+    assert_eq!(w.indexes(&shown.await), [0]);
+}
+
+#[tokio::test]
+async fn show_dismissed_finds_a_session_with_a_dismissed_issue_beyond_the_first_page() {
+    let w = world().await;
+    w.change_content(0).await;
+    w.change_content(5).await;
+    w.catalog.dismiss_issue(&session_issue(IssueKind::Drift, w.id(0)).fingerprint).await.unwrap();
+    let query = SessionBrowseQuery { dismissed_issues: true, limit: 1, ..Default::default() };
+    let browse = w.browse(query).await;
+
+    assert_eq!(w.indexes(&browse), [0]);
+    assert_eq!(browse.total, 1);
+    assert_eq!(browse.facets.status.all, 1);
+    assert_eq!(browse.facets.with_issues, 1, "session 5's issue still counts under With issues");
+}
+
+#[tokio::test]
+async fn session_ids_narrow_before_the_page_is_cut_and_every_count_follows() {
+    let w = world().await;
+    let ids = Some(vec![w.id(0), w.id(3), w.id(11)]);
+    let browse = w
+        .browse(SessionBrowseQuery { session_ids: ids.clone(), limit: 1, ..Default::default() })
+        .await;
+    assert_eq!(w.indexes(&browse), [11]);
+    assert_eq!(browse.total, 3);
+    assert_eq!(browse.facets.status.all, 3);
+    let counts: BTreeMap<_, _> = World::rig_counts(&browse).into_iter().collect();
+    assert_eq!(counts[&Some("RedCat 51".into())], 2);
+    assert_eq!(counts[&None], 1);
+
+    let none = w.browse(SessionBrowseQuery { session_ids: Some(Vec::new()), ..Default::default() });
+    assert_eq!(none.await.total, 0);
 }

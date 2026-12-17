@@ -29,6 +29,9 @@ The browse read derives session-owned issues in its own transaction (EQB-FR-16).
 | `status` | `SessionFilter \| null` | The Status option; `null` is All. Trashed switches the members (064 LIB-FR-18). |
 | `rig` | `RigFacet \| null` | See below. |
 | `withIssues` | `bool` | Keep only sessions in the issue set: a session-owned issue that is not dismissed, derived in the browse transaction (EQB-FR-16). |
+| `severity`, `libraryIssues` | `IssueSeverity \| null`, `bool` | Keep only sessions with an issue of that severity that is not dismissed, replacing `withIssues`; `libraryIssues` also counts the Library counts the session is a member of (the status-bar severity links). Narrows before the page is cut. |
+| `dismissedIssues` | `bool` | Show dismissed: keep only sessions holding a dismissed issue, own or a Library count's. |
+| `sessionIds` | `Uuid[] \| null` | Keep only these sessions (Pending work's set). `null` is no narrowing; empty keeps none. |
 | `search` | `String \| null` | Trimmed, case-insensitive substring (EQB-FR-10). Blank is no search. |
 | `sort` | `SessionSort` | Column and direction. Default: `night`, descending, today's order. |
 | `group` | `SessionGroup` | `none`, `night` or `rig`. |
