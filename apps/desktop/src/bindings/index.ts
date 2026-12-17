@@ -167,6 +167,46 @@ export const commands = {
 	 */
 	matchingSettingsUpdate: (request: MatchingSettingsUpdateRequest_Deserialize) => typedError<MatchingSettingsUpdateResponse, ContractError_Serialize>(__TAURI_INVOKE("matching_settings_update", { request })),
 	/**
+	 *  `relation_proposal.list`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pq::relation_proposal_list`].
+	 */
+	relationProposalList: (request: ProposalListRequest_Deserialize) => typedError<RelationProposalPage_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_list", { request })),
+	/**
+	 *  `relation_proposal.query`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pq::relation_proposal_query`].
+	 */
+	relationProposalQuery: (request: ProposalQueryRequest) => typedError<RelationProposal_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_query", { request })),
+	/**
+	 *  `relation_proposal.reject`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pc::relation_proposal_reject`].
+	 */
+	relationProposalReject: (request: ProposalRejectRequest_Deserialize) => typedError<ProposalRejectResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_reject", { request })),
+	/**
+	 *  `relation_proposal.manual.create`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pm::relation_proposal_manual_create`].
+	 */
+	relationProposalManualCreate: (request: ManualRelationCreateRequest_Deserialize) => typedError<ManualRelationCreateResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_manual_create", { request })),
+	/**
+	 *  `relation_proposal.accept`.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns the `ContractError` from [`pa::relation_proposal_accept`].
+	 */
+	relationProposalAccept: (request: ProposalAcceptRequest_Deserialize) => typedError<ProposalAcceptResponse_Serialize, ContractError_Serialize>(__TAURI_INVOKE("relation_proposal_accept", { request })),
+	/**
 	 *  `calibration.masters.list` — returns all calibration masters from real DB rows.
 	 * 
 	 *  Backed by `calibration_master_view` (migration 0033) which joins
@@ -4090,6 +4130,11 @@ export type EntityNamesResponse = {
 	names: { [key in string]: string },
 };
 
+export type EntityRef = {
+	entityType: SafeText,
+	entityId: CanonicalId,
+};
+
 /**  A piece of astrophotography equipment. */
 export type Equipment = {
 	id: string,
@@ -4289,6 +4334,37 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
  */
 "mosaic.revision_not_found" | 
 /**
+ *  A proposal ID is unknown
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.not_found`).
+ */
+"relation_proposal.not_found" | 
+/**
+ *  A decision already exists for the proposal
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.not_pending`).
+ */
+"relation_proposal.not_pending" | 
+/**
+ *  Evidence, a source head, or a subject revision changed
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.stale`).
+ */
+"relation_proposal.stale" | 
+/**
+ *  Membership violates target, uniqueness, or supersession rules
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.invalid_membership`).
+ */
+"relation_proposal.invalid_membership" | 
+/**
+ *  Proposed lineage would contain a cycle
+ *  (062 contracts/sessions-groups-proposals.md `relation_proposal.lineage_cycle`).
+ */
+"relation_proposal.lineage_cycle" | 
+/**
+ *  A manual proposal omits a required missing-evidence code
+ *  (062 contracts/sessions-groups-proposals.md
+ *  `relation_proposal.manual_evidence_disclosure_incomplete`).
+ */
+"relation_proposal.manual_evidence_disclosure_incomplete" | 
+/**
  *  A requested matching-settings revision does not exist
  *  (062 contracts/matching-settings.md `matching_settings.revision_not_found`).
  */
@@ -4347,6 +4423,8 @@ export type ErrorCode = "validation.request_envelope_invalid" | "dev_mode.disabl
 "internal.error";
 
 export type ErrorSeverity = "info" | "warning" | "blocking" | "fatal";
+
+export type EvidenceTernary = "compatible" | "incompatible" | "unknown";
 
 export type FieldError = {
 	field: string,
@@ -7264,6 +7342,57 @@ export type ManifestSummaryDto = {
 	hasBody: boolean,
 };
 
+export type ManualRelationCreateRequest = ManualRelationCreateRequest_Serialize | ManualRelationCreateRequest_Deserialize;
+
+export type ManualRelationCreateRequest_Deserialize = {
+	relationKind: ManualRelationKind,
+	sourceRevisionRefs: BoundedList<RevisionRef>,
+	subjectRefs: BoundedList<EntityRef>,
+	proposedMembershipRefs: BoundedList<EntityRef> | null,
+	proposedEdges: BoundedList<MosaicEdge_Deserialize> | null,
+	proposedLineage: BoundedList<ProposedLineage> | null,
+	targetScope: ManualTargetScope,
+	evidence: RelationEvidence_Deserialize,
+	reviewReason: NonBlankSafeText,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type ManualRelationCreateRequest_Serialize = {
+	relationKind: ManualRelationKind,
+	sourceRevisionRefs: BoundedList<RevisionRef>,
+	subjectRefs: BoundedList<EntityRef>,
+	proposedMembershipRefs?: BoundedList<EntityRef> | null,
+	proposedEdges?: BoundedList<MosaicEdge_Serialize> | null,
+	proposedLineage?: BoundedList<ProposedLineage> | null,
+	targetScope: ManualTargetScope,
+	evidence: RelationEvidence_Serialize,
+	reviewReason: NonBlankSafeText,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type ManualRelationCreateResponse = ManualRelationCreateResponse_Serialize | ManualRelationCreateResponse_Deserialize;
+
+export type ManualRelationCreateResponse_Deserialize = {
+	proposal: RelationProposal_Deserialize,
+	auditId: CanonicalId,
+};
+
+export type ManualRelationCreateResponse_Serialize = {
+	proposal: RelationProposal_Serialize,
+	auditId: CanonicalId,
+};
+
+export type ManualRelationKind = "panel_add" | "panel_replace" | "panel_split" | "panel_merge" | "mosaic_create" | "mosaic_edge" | "mosaic_split" | "mosaic_merge";
+
+export type ManualRelationReview = {
+	relationKind: ManualRelationKind,
+	reviewReason: NonBlankSafeText,
+	targetScope: ManualTargetScope,
+	missingEvidenceCodes: BoundedList<SafeText>,
+};
+
+export type ManualTargetScope = { kind: "same_target"; canonicalTargetId: CanonicalId } | { kind: "existing_cross_target"; crossTargetAssociationId: CanonicalId } | { kind: "new_reviewed_cross_target"; canonicalTargetIds: BoundedList<CanonicalId>; purpose: NonBlankSafeText };
+
 /**  Extended detail view of a calibration master. */
 export type MasterDetail = MasterDetail_Serialize | MasterDetail_Deserialize;
 
@@ -7564,6 +7693,14 @@ export type MoonOppositionTargetInput = {
 	decDeg: number | null,
 };
 
+/**
+ *  A mosaic edge as a proposal or correction input carries it. Every ID is
+ *  strict v7, and the rotation ranges, acquisition compatibility and
+ *  evidence ID are required, as on main. The read-only [`MosaicEdgeRecord`]
+ *  accepts stored v4 panel revision IDs and may omit those three fields.
+ */
+export type MosaicEdge = MosaicEdge_Serialize | MosaicEdge_Deserialize;
+
 /**  Item of `mosaic.edge.list`. */
 export type MosaicEdgeItem = MosaicEdgeItem_Serialize | MosaicEdgeItem_Deserialize;
 
@@ -7639,6 +7776,48 @@ export type MosaicEdgeRecord_Serialize = {
 	acquisitionGeometryCompatible?: boolean | null,
 	/**  Absent while no `relation_evidence` envelope is stored for the edge. */
 	evidenceId?: CanonicalId | null,
+	stale: boolean,
+	invalidationReasonCode?: SafeText | null,
+	appliedReclassificationPlanRevisionId?: CanonicalId | null,
+};
+
+/**
+ *  A mosaic edge as a proposal or correction input carries it. Every ID is
+ *  strict v7, and the rotation ranges, acquisition compatibility and
+ *  evidence ID are required, as on main. The read-only [`MosaicEdgeRecord`]
+ *  accepts stored v4 panel revision IDs and may omit those three fields.
+ */
+export type MosaicEdge_Deserialize = {
+	edgeId: CanonicalId,
+	leftPanelRevisionId: CanonicalId,
+	rightPanelRevisionId: CanonicalId,
+	overlapPercent: FiniteDecimal,
+	residualSkyRotationDeg: FiniteDecimal,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parityMatch: boolean,
+	acquisitionGeometryCompatible: boolean,
+	evidenceId: CanonicalId,
+	stale: boolean,
+	invalidationReasonCode: SafeText | null,
+	appliedReclassificationPlanRevisionId: CanonicalId | null,
+};
+
+/**
+ *  A mosaic edge as a proposal or correction input carries it. Every ID is
+ *  strict v7, and the rotation ranges, acquisition compatibility and
+ *  evidence ID are required, as on main. The read-only [`MosaicEdgeRecord`]
+ *  accepts stored v4 panel revision IDs and may omit those three fields.
+ */
+export type MosaicEdge_Serialize = {
+	edgeId: CanonicalId,
+	leftPanelRevisionId: CanonicalId,
+	rightPanelRevisionId: CanonicalId,
+	overlapPercent: FiniteDecimal,
+	residualSkyRotationDeg: FiniteDecimal,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parityMatch: boolean,
+	acquisitionGeometryCompatible: boolean,
+	evidenceId: CanonicalId,
 	stale: boolean,
 	invalidationReasonCode?: SafeText | null,
 	appliedReclassificationPlanRevisionId?: CanonicalId | null,
@@ -7844,6 +8023,8 @@ export type NewCaptureCount = {
 export type NewCaptures = {
 	locations: NewCaptureCount[],
 };
+
+export type NonBlankSafeText = string;
 
 /**  Summary of items that do NOT require acknowledgement (R-CheckScope, FR-008). */
 export type NonBlockingSummary = {
@@ -8304,6 +8485,8 @@ export type PanelMembershipItem = {
 	sessionId: LegacyCanonicalId,
 	ordinal: number,
 };
+
+export type ParityEvidence = "match" | "mismatch" | "unknown";
 
 /**
  *  Request for `pattern.path_preview` — preview a per-type destination
@@ -9676,6 +9859,106 @@ export type PropertyRegistryEntry_Serialize = {
 	validation?: string | null,
 };
 
+export type ProposalAcceptRequest = ProposalAcceptRequest_Serialize | ProposalAcceptRequest_Deserialize;
+
+export type ProposalAcceptRequest_Deserialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	expectedSourceRevisionSetDigest: Digest,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type ProposalAcceptRequest_Serialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	expectedSourceRevisionSetDigest: Digest,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type ProposalAcceptResponse = ProposalAcceptResponse_Serialize | ProposalAcceptResponse_Deserialize;
+
+export type ProposalAcceptResponse_Deserialize = {
+	proposal: RelationProposal_Deserialize,
+	decisionSnapshotId: CanonicalId,
+	resultCounts: RelationDecisionCounts,
+	crossTargetAssociationId: CanonicalId | null,
+	auditId: CanonicalId,
+};
+
+export type ProposalAcceptResponse_Serialize = {
+	proposal: RelationProposal_Serialize,
+	decisionSnapshotId: CanonicalId,
+	resultCounts: RelationDecisionCounts,
+	crossTargetAssociationId?: CanonicalId | null,
+	auditId: CanonicalId,
+};
+
+export type ProposalDecision = {
+	decision: ProposalDecisionKind,
+	decidedAt: Rfc3339Timestamp,
+	reason: SafeText,
+	auditId: CanonicalId,
+};
+
+export type ProposalDecisionKind = "accepted" | "rejected" | "corrected";
+
+export type ProposalListRequest = ProposalListRequest_Serialize | ProposalListRequest_Deserialize;
+
+export type ProposalListRequest_Deserialize = {
+	state: RelationProposalState | null,
+	kind: RelationProposalKind | null,
+	targetId: CanonicalId | null,
+	subjectRef: EntityRef | null,
+	page: PageRequest_Deserialize,
+};
+
+export type ProposalListRequest_Serialize = {
+	state?: RelationProposalState | null,
+	kind?: RelationProposalKind | null,
+	targetId?: CanonicalId | null,
+	subjectRef?: EntityRef | null,
+	page: PageRequest_Serialize,
+};
+
+export type ProposalQueryRequest = {
+	proposalId: CanonicalId,
+};
+
+export type ProposalRejectRequest = ProposalRejectRequest_Serialize | ProposalRejectRequest_Deserialize;
+
+export type ProposalRejectRequest_Deserialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	rejectionReason: NonBlankSafeText,
+	mutationContext: MutationContext_Deserialize,
+};
+
+export type ProposalRejectRequest_Serialize = {
+	proposalId: CanonicalId,
+	expectedProposalRevision: number,
+	rejectionReason: NonBlankSafeText,
+	mutationContext: MutationContext_Serialize,
+};
+
+export type ProposalRejectResponse = ProposalRejectResponse_Serialize | ProposalRejectResponse_Deserialize;
+
+export type ProposalRejectResponse_Deserialize = {
+	proposal: RelationProposal_Deserialize,
+	suppressionFingerprint: Digest,
+	auditId: CanonicalId,
+};
+
+export type ProposalRejectResponse_Serialize = {
+	proposal: RelationProposal_Serialize,
+	suppressionFingerprint: Digest,
+	auditId: CanonicalId,
+};
+
+export type ProposedLineage = {
+	predecessorGroupId: CanonicalId,
+	successorGroupId: CanonicalId,
+};
+
 /**
  *  A single plan item that requires user acknowledgement (spec 016 data-model
  *  §`ProtectedPlanItem`, FR-008: only items requiring acknowledgement are
@@ -10097,6 +10380,99 @@ export type RegisterSourceResponse = {
 	organizationState: OrganizationState,
 };
 
+export type RelationDecisionCounts = {
+	acceptedRevisionCount: number,
+	retiredGroupCount: number,
+	sessionSupersessionCount: number,
+	panelLineageCount: number,
+	mosaicLineageCount: number,
+};
+
+export type RelationEvidence = RelationEvidence_Serialize | RelationEvidence_Deserialize;
+
+export type RelationEvidence_Deserialize = {
+	evidenceId: CanonicalId,
+	targetCompatibility: TargetCompatibility,
+	footprintCoveragePercent: FiniteDecimal | null,
+	centerSeparationPercent: FiniteDecimal | null,
+	residualSkyRotationDeg: FiniteDecimal | null,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parity: ParityEvidence,
+	acquisitionGeometry: EvidenceTernary,
+	equipment: EvidenceTernary,
+	missingEvidenceCodes: BoundedList<SafeText>,
+	thresholdSnapshot: BoundedList<ThresholdMeasurement>,
+};
+
+export type RelationEvidence_Serialize = {
+	evidenceId: CanonicalId,
+	targetCompatibility: TargetCompatibility,
+	footprintCoveragePercent?: FiniteDecimal | null,
+	centerSeparationPercent?: FiniteDecimal | null,
+	residualSkyRotationDeg?: FiniteDecimal | null,
+	allowedResidualRotationRangesDeg: BoundedList<ContractRange<FiniteDecimal>>,
+	parity: ParityEvidence,
+	acquisitionGeometry: EvidenceTernary,
+	equipment: EvidenceTernary,
+	missingEvidenceCodes: BoundedList<SafeText>,
+	thresholdSnapshot: BoundedList<ThresholdMeasurement>,
+};
+
+export type RelationProposal = RelationProposal_Serialize | RelationProposal_Deserialize;
+
+export type RelationProposalKind = "panel_add" | "panel_replace" | "panel_split" | "panel_merge" | "mosaic_create" | "mosaic_edge" | "mosaic_split" | "mosaic_merge" | "manual_relation";
+
+/**  Page of `relation_proposal.list`. */
+export type RelationProposalPage = RelationProposalPage_Serialize | RelationProposalPage_Deserialize;
+
+/**  Page of `relation_proposal.list`. */
+export type RelationProposalPage_Deserialize = Page_Deserialize<RelationProposal_Deserialize>;
+
+/**  Page of `relation_proposal.list`. */
+export type RelationProposalPage_Serialize = Page_Serialize<RelationProposal_Serialize>;
+
+export type RelationProposalState = "pending" | "accepted" | "rejected" | "superseded" | "stale";
+
+export type RelationProposal_Deserialize = {
+	proposalId: CanonicalId,
+	proposalRevision: number,
+	kind: RelationProposalKind,
+	state: RelationProposalState,
+	sourceRevisionCount: number,
+	subjectCount: number,
+	proposedMembershipCount: number,
+	proposedEdgeCount: number,
+	proposedLineageCount: number,
+	evidence: RelationEvidence_Deserialize,
+	matchingSettingsRevision: number,
+	basisFingerprint: Digest,
+	createdAt: Rfc3339Timestamp,
+	createdBy: CanonicalId,
+	manualRelation: ManualRelationReview | null,
+	decision: ProposalDecision | null,
+	supersededByProposalId: CanonicalId | null,
+};
+
+export type RelationProposal_Serialize = {
+	proposalId: CanonicalId,
+	proposalRevision: number,
+	kind: RelationProposalKind,
+	state: RelationProposalState,
+	sourceRevisionCount: number,
+	subjectCount: number,
+	proposedMembershipCount: number,
+	proposedEdgeCount: number,
+	proposedLineageCount: number,
+	evidence: RelationEvidence_Serialize,
+	matchingSettingsRevision: number,
+	basisFingerprint: Digest,
+	createdAt: Rfc3339Timestamp,
+	createdBy: CanonicalId,
+	manualRelation?: ManualRelationReview | null,
+	decision?: ProposalDecision | null,
+	supersededByProposalId?: CanonicalId | null,
+};
+
 /**  A sample path match result within a remap verification. */
 export type RemapSample = {
 	relativePath: string,
@@ -10281,6 +10657,13 @@ export type ReviewItem_Serialize = {
 	evidence: { [key in string]: MetaValue_Serialize },
 	suggestedTarget?: string | null,
 	suggestedFilter?: string | null,
+};
+
+export type RevisionRef = {
+	entityType: SafeText,
+	entityId: CanonicalId,
+	revisionId: CanonicalId,
+	revisionNumber: number,
 };
 
 export type Rfc3339Timestamp = string;
@@ -10909,6 +11292,8 @@ export type TargetCacheClearResponse = {
 /**  Closed catalogue identifier slug (spec 035 `CatalogId`). */
 export type TargetCatalogId = "messier" | "caldwell" | "sharpless" | "abell_pn" | "abell_galaxies" | "arp" | "vdb" | "barnard" | "lbn" | "ldn" | "melotte" | "common" | "openngc";
 
+export type TargetCompatibility = "same_target" | "reviewed_cross_target" | "incompatible";
+
 /**
  *  Full target detail returned by `target.get` (gen-3).
  * 
@@ -11437,6 +11822,19 @@ export type Telescope = {
 	focalLengthMm: number | null,
 	autoDetected: boolean,
 };
+
+export type ThresholdComparison = "lt" | "lte" | "eq" | "gte" | "gt";
+
+export type ThresholdMeasurement = {
+	key: SafeText,
+	measuredValue: FiniteDecimal,
+	unit: SafeText,
+	comparison: ThresholdComparison,
+	thresholdValue: FiniteDecimal,
+	outcome: ThresholdOutcome,
+};
+
+export type ThresholdOutcome = "pass" | "fail";
 
 /**  Request DTO for `tool.discover` (auto-detect installed tool paths). */
 export type ToolDiscoverRequest = {
