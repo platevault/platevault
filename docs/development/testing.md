@@ -74,14 +74,24 @@ install (`crates/e2e-tests/tests/common/mod.rs::preflight()`).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every PR and push to `main`:
+`.github/workflows/ci.yml` runs on every PR, in the merge queue and on push to
+`main`, on Linux only:
 
-- **Stage A (required, Windows/Linux/macOS)**: format, clippy (`-D warnings`),
-  build, Layer-1 tests, frontend unit tests, typecheck, and the generated
-  contract/binding drift gate (`just check-generated`).
+- **Stage A (required)**: format, clippy (`-D warnings`), build, Layer-1
+  tests, frontend unit tests, typecheck, and the generated contract/binding
+  drift gate (`just check-generated`). Each gate is its own parallel job, and
+  the `integration` job publishes the one required context
+  "Unit + integration (L1+L2) — ubuntu-latest" once all of them pass.
+
+Windows and macOS run the Layer-1 suite and the release-script tests in
+`.github/workflows/platform-tests.yml`, before a release: `release-candidate.yml`
+calls it for every candidate, and its `release/rc` verdict is red when either
+platform fails. Run it by hand from the Actions tab (`workflow_dispatch`) for a
+platform-specific change.
 
 `.github/workflows/e2e.yml` runs the Layer-2 real-UI suite independently:
-Linux + Windows are required on every PR; macOS Real-UI is
+the Linux smoke tier is required on every PR and in the merge queue; the Windows
+journeys run only in a release candidate's release suite; macOS Real-UI is
 **`workflow_dispatch`-only** (not run on PRs or pushes to `main`) pending
 issue #489 — re-test it manually once the upstream blocker clears.
 

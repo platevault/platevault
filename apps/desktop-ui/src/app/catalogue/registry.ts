@@ -117,7 +117,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     Entry: TemplatesCatalogue,
   },
   { id: "grade-badges", components: ["GradeBadges", "GradePill"], Entry: GradeBadgesCatalogue },
-  { id: "app-frame", components: ["AppFrame", "SetupFrame", "MainArea"], Entry: AppFrameCatalogue },
+  { id: "app-frame", components: ["AppFrame", "SetupFrame", "MainArea", "SplashFrame"], Entry: AppFrameCatalogue },
   {
     id: "status-bar",
     components: [
@@ -133,13 +133,14 @@ export const CATALOGUE: CatalogueEntry[] = [
       "ListRows",
       "ListOperationRow",
       "ListNotice",
+      "ListEmptyRow",
     ],
     Entry: StatusBarCatalogue,
   },
   { id: "palette", components: ["CommandPalette", "PaletteTrigger"], Entry: PaletteCatalogue },
   { id: "walk", components: ["CoachWalk"], Entry: WalkCatalogue },
   { id: "workspace", components: ["Workspace"], Entry: WorkspaceCatalogue },
-  { id: "glyph-tips", components: ["Lock", "InfoTip"], Entry: GlyphTipsCatalogue },
+  { id: "glyph-tips", components: ["Lock", "InfoTip", "TipText"], Entry: GlyphTipsCatalogue },
   {
     id: "primitives",
     components: [
