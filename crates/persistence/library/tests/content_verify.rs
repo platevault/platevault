@@ -10,7 +10,7 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, SourceProbe};
+use persistence_library::{Catalog, SourceProbe, TrashedFrame};
 use platevault_model::{
     Asset, Availability, Location, NativePath, Quality, ScanBatch, ScanIssue, ScanObservation,
     ScanOperation, ScanProgress, ScanState,
@@ -1203,5 +1203,154 @@ async fn a_resumed_verify_counts_every_length_change_while_away() {
         }
     }
     assert_eq!(cells, 18);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// Cross-frame keeps (review round 6): an interrupted verify read A (the target)
+// and B, then A changed while the location was away. Whatever happened to A, the
+// resumed verify keeps B's completed hash and counts it kept: a keep is revoked
+// only for the frame whose own observation changed.
+// ---------------------------------------------------------------------------
+
+/// The unchanged frame the interrupted verify also read.
+const B: &str = "Ha_002.fits";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AChange {
+    None,
+    Grew,
+    Shrank,
+    /// Other bytes with the original stats.
+    Rewritten,
+    Deleted,
+    /// Moved to the Trash, then put back unchanged.
+    TrashedBack,
+    /// Moved to the Trash, then put back with longer bytes (review round 6).
+    TrashedBackGrew,
+}
+
+/// The fixture's stand-in for the OS Trash: same volume, outside the location.
+fn trash_bin(fx: &Fixture) -> std::path::PathBuf {
+    let bin = fx.temp.path().join("Trash");
+    std::fs::create_dir_all(&bin).unwrap();
+    bin
+}
+
+/// Move the target to the Trash and record it Trashed, as the storage custody does.
+async fn trash_target(catalog: &Catalog, fx: &Fixture, target: &Asset) {
+    let source = fx.root.join(TARGET);
+    let sha256 = sha_of(&source);
+    std::fs::rename(&source, trash_bin(fx).join(TARGET)).unwrap();
+    let frame = TrashedFrame { asset_id: target.id, sha256 };
+    catalog.record_trashed(uuid::Uuid::new_v4(), &[frame]).await.unwrap();
+    assert_eq!(catalog.asset(target.id).await.unwrap().availability, Availability::Trashed);
+}
+
+/// The resumed verify's counts after `change` to A while the location was away
+/// as `mount`. Asserts B kept its completed hash and A's own outcome.
+async fn cross_frame_counts(mount: Mount, change: AChange) -> (u64, u64, u64) {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    interrupted_verify(&catalog, &fx, &location, &[TARGET, B]).await;
+    let target = asset_named(&catalog, &location, TARGET).await;
+    let b_before = asset_named(&catalog, &location, B).await;
+    assert!(!target.verification_pending && !b_before.verification_pending);
+    if matches!(change, AChange::TrashedBack | AChange::TrashedBackGrew) {
+        trash_target(&catalog, &fx, &target).await;
+    }
+    unmount(&catalog, &location, mount).await;
+    change_a(&fx, change);
+    let names: &[&str] = if change == AChange::Deleted { &OTHERS } else { &NAMES };
+    let finished = scan_whole(&catalog, &fx, &location, names, true).await;
+    let case = format!("{mount:?}/{change:?}");
+    let b_after = asset_named(&catalog, &location, B).await;
+    assert_eq!(b_after.last_verified_at, b_before.last_verified_at, "{case}: B was read");
+    assert!(!b_after.verification_pending, "{case}: B left owed");
+    assert_eq!(digest(&b_after), Some(sha_of(&fx.root.join(B)).as_str()), "{case}");
+    let a_after = catalog.asset(target.id).await.unwrap();
+    assert_a_outcome(&fx, &case, change, &target, &a_after);
+    let progress = finished.progress;
+    (progress.rehash_total, progress.rehashed, progress.rehash_kept)
+}
+
+fn change_a(fx: &Fixture, change: AChange) {
+    let path = fx.root.join(TARGET);
+    match change {
+        AChange::None => {}
+        AChange::Grew => fx.write(TARGET, GREW),
+        AChange::Shrank => fx.write(TARGET, SHRANK),
+        AChange::Rewritten => rewrite_same_stat(&path, b"rewritten bytesA"),
+        AChange::Deleted => std::fs::remove_file(&path).unwrap(),
+        AChange::TrashedBack => std::fs::rename(trash_bin(fx).join(TARGET), &path).unwrap(),
+        AChange::TrashedBackGrew => {
+            std::fs::rename(trash_bin(fx).join(TARGET), &path).unwrap();
+            fx.write(TARGET, GREW);
+        }
+    }
+}
+
+/// A is read exactly when its own observation changed or it came back from the
+/// Trash, and then holds the digest of its bytes on disk.
+fn assert_a_outcome(fx: &Fixture, case: &str, change: AChange, before: &Asset, after: &Asset) {
+    let read = after.last_verified_at != before.last_verified_at;
+    let reads_a = matches!(
+        change,
+        AChange::Grew | AChange::Shrank | AChange::TrashedBack | AChange::TrashedBackGrew
+    );
+    assert_eq!(read, reads_a, "{case}: A read");
+    if reads_a {
+        assert_eq!(after.availability, Availability::Available, "{case}");
+        assert_eq!(digest(after), Some(sha_of(&fx.root.join(TARGET)).as_str()), "{case}");
+        assert!(!after.verification_pending, "{case}");
+    }
+}
+
+/// Review round 6: A put back from the Trash with longer bytes while the location
+/// was Offline is read on its return; B's keep stands: `(2, 2, 1)`, not `(2, 2, 0)`.
+#[tokio::test]
+async fn a_frame_put_back_from_the_trash_never_takes_another_frames_keep() {
+    let counts = cross_frame_counts(Mount::MarkedOffline, AChange::TrashedBackGrew).await;
+    assert_eq!(counts, (2, 2, 1));
+}
+
+/// Every change kind on A x every way the location went away: B's keep and its
+/// count are preserved, and A counts once, as read or as kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_to_one_frame_never_moves_another_frames_keep() {
+    let changes = [
+        AChange::None,
+        AChange::Grew,
+        AChange::Shrank,
+        AChange::Rewritten,
+        AChange::Deleted,
+        AChange::TrashedBack,
+        AChange::TrashedBackGrew,
+    ];
+    let mut cells = tokio::task::JoinSet::new();
+    for change in changes {
+        for mount in [Mount::Mounted, Mount::MarkedOffline, Mount::LostRoot] {
+            cells.spawn(async move { (mount, change, cross_frame_counts(mount, change).await) });
+        }
+    }
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    while let Some(cell) = cells.join_next().await {
+        let (mount, change, got) = cell.unwrap();
+        let expected = match change {
+            // C is read; A and B keep the run's hashes. A rewrite that keeps its
+            // stats is not observed (as for any keep), and a deleted A was armed
+            // kept before the walk found it gone.
+            AChange::None | AChange::Rewritten | AChange::Deleted => (1, 1, 2),
+            // A and C are read; B keeps its hash.
+            _ => (2, 2, 1),
+        };
+        if got != expected {
+            wrong.push(format!("{mount:?}/{change:?}: {got:?} != {expected:?}"));
+        }
+        count += 1;
+    }
+    assert_eq!(count, 21);
+    wrong.sort();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
