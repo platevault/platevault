@@ -1800,14 +1800,14 @@ export const commands = {
 	 */
 	libraryListCameras: () => typedError<Camera[], ErrorResponse>(__TAURI_INVOKE("library_list_cameras")),
 	/**
-	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged. Its kind and sensor geometry are saved on the camera, mounted or not, and are what every rig whose latest version mounts it reads.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
+	librarySaveCamera: (input: CameraSaveInput_Deserialize, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -4134,7 +4134,11 @@ export type CalibrationSettings = {
 	oldMasterAfterDays: number,
 };
 
-/**  One physical camera body. */
+/**
+ *  One physical camera body. Its Mono or OSC kind and sensor geometry belong
+ *  to the camera, so a camera no rig mounts yet still has them (J15 S2,
+ *  PLAN-EQ-FR-02/05); `None` while unknown.
+ */
 export type Camera = {
 	id: string,
 	model: string,
@@ -4144,16 +4148,54 @@ export type Camera = {
 	noDarks: boolean,
 	/**  "Don't use bias": its sessions start settled as No bias. */
 	noBias: boolean,
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 	revision: number,
 };
 
 /**  Editable fields for one camera create or update. */
-export type CameraSaveInput = {
+export type CameraSaveInput = CameraSaveInput_Serialize | CameraSaveInput_Deserialize;
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Deserialize = {
 	id: string | null,
 	model: string,
 	alias: string | null,
 	noDarks: boolean,
 	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 36 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
+};
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Serialize = {
+	id: string | null,
+	model: string,
+	alias: string | null,
+	noDarks: boolean,
+	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 36 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 };
 
 /**  Any listed input, reusable or not. */

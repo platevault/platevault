@@ -52,7 +52,7 @@ async fn a_version_32_catalog_upgrades_to_the_footprint_only_admission_trigger()
 
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
     let (version, upgraded) = version_and_trigger(&fx.db).await;
-    assert_eq!((version, SCHEMA_VERSION), (35, 35));
+    assert_eq!((version, SCHEMA_VERSION), (36, 36));
     assert!(!upgraded.contains("'alias'"), "no alias requirement survives: {upgraded}");
     assert!(old.contains("'coordinates'"), "version 32 took the centre in field: {old}");
     assert!(
@@ -66,7 +66,7 @@ async fn a_version_32_catalog_upgrades_to_the_footprint_only_admission_trigger()
 
     // A second open changes nothing.
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
-    assert_eq!(version_and_trigger(&fx.db).await, (35, upgraded));
+    assert_eq!(version_and_trigger(&fx.db).await, (36, upgraded));
 }
 
 /// Version 33 also stores a Target's angular size: a saved extent reads back

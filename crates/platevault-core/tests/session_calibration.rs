@@ -238,6 +238,10 @@ async fn world(no_darks: bool) -> World {
         alias: None,
         no_darks,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let camera = catalog.save_cameras(&[camera]).await.unwrap().remove(0);
@@ -1763,6 +1767,10 @@ async fn a_version_needs_known_settings_and_one_camera() {
         alias: Some("Second rig".into()),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let mut first = world.catalog().cameras().await.unwrap().remove(0);
