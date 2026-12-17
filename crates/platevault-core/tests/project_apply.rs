@@ -227,6 +227,7 @@ async fn with_siril(world: &World) {
                 capability: Capability::Input,
                 evidence: "opens View/ read-only".into(),
             }],
+            ..CapabilityEvidence::default()
         },
     };
     let profile = world.catalog().create_profile(&profile).await.unwrap();
@@ -2062,6 +2063,7 @@ async fn a_symlinks_apply_is_refused_until_its_profile_is_evidenced_read_only() 
             capability: Capability::Input,
             evidence: "opens View/ read-only".into(),
         }],
+        ..CapabilityEvidence::default()
     });
     world.catalog().update_profile(profile.id, profile.revision, &read_only).await.unwrap();
     assert_eq!(world.apply().await.outcome, Some(ApplyOutcome::Applied));

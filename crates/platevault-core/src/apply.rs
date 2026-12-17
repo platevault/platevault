@@ -1028,7 +1028,10 @@ fn patch_corrections(inputs: &ApplyInputs, plan: &mut Plan, blockers: &mut Vec<A
             .map_or(Ok(()), |path| patched_copy::check(&path, corrected.format, &changes));
         match checked {
             Ok(()) => match route {
-                crate::CorrectionRoute::PatchedCopies => {
+                // shortcut: no configuration delivery is built, so a Configuration
+                // route also plans patched copies; upgrade when an application's
+                // settings can take corrected values.
+                crate::CorrectionRoute::PatchedCopies | crate::CorrectionRoute::Configuration => {
                     entry.placement = EntryPlacement::Copy;
                     entry.patch = Some(HeaderPatch { format: corrected.format, changes });
                 }
@@ -2634,7 +2637,11 @@ mod tests {
             executable: None,
             args: Vec::new(),
             correction_route: crate::CorrectionRoute::default(),
-            capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
+            capability_evidence: CapabilityEvidence {
+                input_behavior: behavior,
+                proofs,
+                ..CapabilityEvidence::default()
+            },
             revision: 1,
             created_at: String::new(),
             updated_at: String::new(),

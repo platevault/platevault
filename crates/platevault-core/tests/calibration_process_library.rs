@@ -80,6 +80,7 @@ async fn fixture() -> Fixture {
                     capability: Capability::Input,
                     evidence: "reads the raws in place".into(),
                 }],
+                ..CapabilityEvidence::default()
             },
         })
         .await
