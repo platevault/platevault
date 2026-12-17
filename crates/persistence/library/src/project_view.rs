@@ -24,7 +24,8 @@ use platevault_model::{
     GroupKeywords, GroupName, ImageFormat, InputKind, InputRef, LibraryError, Location,
     ManifestEntry, ManifestState, NativePath, PreviousItem, PreviousItemReason, PreviousItemReview,
     Profile, ProjectBasis, ProjectLifecycle, ProjectOperation, ProjectOperationKind, Revision,
-    SessionPlacement, SessionReadiness, SettledPin, ViewManifest, ViewMode, WorkflowSettings,
+    SessionPlacement, SessionReadiness, SettledPin, UnresolvedInput, UnresolvedReason,
+    ViewManifest, ViewMode, WorkflowSettings,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -112,6 +113,9 @@ pub struct ApplyInputs {
     /// The identity of the `View/` folder the installed generation's Apply
     /// built and installed; `None` with no installed View.
     pub installed_view: Option<FileIdentity>,
+    /// Held, included captures with no copy left that isn't Trashed or
+    /// retired, with the last path of one (VSEL-FR-09, VSEL-FR-15).
+    pub unresolved: Vec<UnresolvedInput>,
 }
 
 /// What reserving an Apply records before any file effect.
@@ -782,6 +786,7 @@ struct HeldBasis {
     corrected: BTreeMap<Uuid, CorrectedSource>,
     unsettled: Vec<(Uuid, Vec<InputKind>)>,
     not_ready: Vec<(Uuid, SessionReadiness)>,
+    unresolved: Vec<Unavailable>,
 }
 
 async fn held_basis(
@@ -796,6 +801,7 @@ async fn held_basis(
         corrected: BTreeMap::new(),
         unsettled: Vec::new(),
         not_ready: Vec::new(),
+        unresolved: std::mem::take(&mut held.unresolved),
     };
     for mut group in std::mem::take(&mut held.groups) {
         let mut sessions = Vec::new();
@@ -938,7 +944,22 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
     for manifest in installed.iter().chain(&previous) {
         manifest_sources(conn, manifest, &mut relative).await?;
     }
-    let (sources, locations) = resolve_sources(conn, relative).await?;
+    let (sources, mut locations) = resolve_sources(conn, relative).await?;
+    let mut unresolved = Vec::new();
+    for gone in held.unresolved {
+        let root = match locations.entry(gone.location_id) {
+            std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+            std::collections::btree_map::Entry::Vacant(free) => {
+                free.insert(load_location(conn, gone.location_id).await?)
+            }
+        };
+        unresolved.push(UnresolvedInput {
+            session_id: gone.session_id,
+            capture_key: gone.capture_key,
+            path: joined(&root.path, &gone.relative_path)?,
+            reason: gone.reason,
+        });
+    }
     let names = read_names(conn, project_id).await?;
     let installed_view = match &installed {
         Some(manifest) => installed_view(conn, project_id, manifest.generation).await?,
@@ -978,6 +999,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         running: project_operations::active_operation(conn, project_id).await?,
         failed_building: failed_building(conn, project_id).await?,
         installed_view,
+        unresolved,
     })
 }
 
@@ -1016,6 +1038,18 @@ struct Held {
     captures: BTreeMap<Uuid, Vec<BasisCapture>>,
     /// Every held copy that is neither Trashed nor retired.
     live: BTreeMap<Uuid, Asset>,
+    /// Each included capture left with no live copy, by session.
+    unresolved: Vec<Unavailable>,
+}
+
+/// An included capture whose every copy is Trashed or retired: the last
+/// place its copy was, for the sheet to name (VSEL-FR-09, VSEL-FR-15).
+struct Unavailable {
+    session_id: Uuid,
+    capture_key: Uuid,
+    reason: UnresolvedReason,
+    location_id: Uuid,
+    relative_path: NativePath,
 }
 
 impl Held {
@@ -1091,14 +1125,13 @@ impl Held {
             );
         }
         let ids: BTreeSet<Uuid> = copies.values().flatten().map(|copy| copy.asset_id).collect();
-        let live: BTreeMap<Uuid, Asset> = load_assets(conn, &ids)
-            .await?
-            .into_iter()
-            .filter(|asset| {
-                !matches!(asset.availability, Availability::Trashed | Availability::Retired)
-            })
-            .map(|asset| (asset.id, asset))
-            .collect();
+        let (gone, live): (Vec<Asset>, Vec<Asset>) =
+            load_assets(conn, &ids).await?.into_iter().partition(|asset| {
+                matches!(asset.availability, Availability::Trashed | Availability::Retired)
+            });
+        let gone: BTreeMap<Uuid, Asset> = gone.into_iter().map(|asset| (asset.id, asset)).collect();
+        let live: BTreeMap<Uuid, Asset> = live.into_iter().map(|asset| (asset.id, asset)).collect();
+        let mut unresolved = Vec::new();
         let mut captures: BTreeMap<Uuid, Vec<BasisCapture>> = BTreeMap::new();
         for row in sqlx::query(
             "SELECT capture_key, session_id, inclusion, basis, quality_when_added \
@@ -1117,6 +1150,29 @@ impl Held {
                 &row.try_get::<String, _>("inclusion")?,
                 &row.try_get::<String, _>("basis")?,
             )?;
+            // The Project holds it and means it in, yet no copy is left: the
+            // sheet names it and Apply refuses, rather than drop it.
+            if inclusion.is_included() && assets.is_empty() {
+                let trashed = copies
+                    .iter()
+                    .filter_map(|copy| gone.get(&copy.asset_id))
+                    .find(|asset| asset.availability == Availability::Trashed);
+                if let Some(last) =
+                    trashed.or_else(|| copies.iter().find_map(|copy| gone.get(&copy.asset_id)))
+                {
+                    unresolved.push(Unavailable {
+                        session_id,
+                        capture_key,
+                        reason: if last.availability == Availability::Trashed {
+                            UnresolvedReason::Trashed
+                        } else {
+                            UnresolvedReason::Retired
+                        },
+                        location_id: last.location_id,
+                        relative_path: last.relative_path.clone(),
+                    });
+                }
+            }
             captures.entry(session_id).or_default().push(BasisCapture {
                 capture_key,
                 included: inclusion.admits(project_inputs::live_quality(&assets)),
@@ -1125,7 +1181,7 @@ impl Held {
                 quality_when_added: from_json(&row.try_get::<String, _>("quality_when_added")?)?,
             });
         }
-        Ok(Self { groups, sessions, captures, live })
+        Ok(Self { groups, sessions, captures, live, unresolved })
     }
 }
 

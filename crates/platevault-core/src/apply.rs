@@ -754,6 +754,8 @@ struct Checked {
     blockers: Vec<ApplyBlocker>,
     plan: Option<Plan>,
     project: Option<PathBuf>,
+    /// Held, included captures the build can't place (VSEL-FR-15).
+    unresolved: Vec<crate::UnresolvedInput>,
     /// `View (previous)/` is absent or holds nothing.
     previous_gone: bool,
     /// The kept files of `View (previous)/` gone from disk (D-W137).
@@ -818,6 +820,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
                 .filter_map(|entry| Some((entry.source, entry.patch.as_ref()?.changes.as_slice()))),
         ),
         blockers: checked.blockers,
+        unresolved: checked.unresolved,
     }
 }
 
@@ -974,7 +977,20 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         .filter(|location| inventory::validate_location_root(location).is_ok())
         .map(|location| location.id)
         .collect();
-    let chosen = choose_copies(inputs, &online, &mut blockers);
+    let mut unresolved: Vec<crate::UnresolvedInput> = Vec::new();
+    // A held capture whose every copy is Trashed or retired reads as not
+    // placed; naming it and refusing keeps it from vanishing (VSEL-FR-15).
+    for gone in &inputs.unresolved {
+        unresolved.push(gone.clone());
+        blockers.push(ApplyBlocker::OriginalChanged {
+            path: gone.path.clone(),
+            detail: match gone.reason {
+                crate::UnresolvedReason::Trashed => "is in the Trash".into(),
+                _ => "is retired".into(),
+            },
+        });
+    }
+    let chosen = choose_copies(inputs, &online, &mut blockers, &mut unresolved);
     pin_health(inputs, &online, &mut blockers);
     let mut plan = match plan::plan(&PlanInput {
         basis: &inputs.basis,
@@ -999,6 +1015,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         blockers,
         plan,
         project,
+        unresolved,
         previous_gone: found.previous_gone,
         kept_missing: found.kept_missing,
         foreign: found.foreign,
@@ -1216,6 +1233,7 @@ fn choose_copies(
     inputs: &ApplyInputs,
     online: &BTreeSet<Uuid>,
     blockers: &mut Vec<ApplyBlocker>,
+    unresolved: &mut Vec<crate::UnresolvedInput>,
 ) -> BTreeMap<Uuid, Uuid> {
     let mut chosen = BTreeMap::new();
     let captures = inputs
@@ -1223,9 +1241,9 @@ fn choose_copies(
         .groups
         .iter()
         .flat_map(|group| &group.sessions)
-        .flat_map(|session| &session.captures)
-        .filter(|capture| capture.included);
-    for capture in captures {
+        .flat_map(|session| session.captures.iter().map(move |capture| (session, capture)))
+        .filter(|(_, capture)| capture.included);
+    for (session, capture) in captures {
         let mut first_offline = None;
         let mut placed = false;
         for copy in &capture.copies {
@@ -1235,6 +1253,14 @@ fn choose_copies(
                 continue;
             }
             let Ok(path) = source.path.to_path_buf() else { continue };
+            let mut unavailable = |reason| {
+                unresolved.push(crate::UnresolvedInput {
+                    session_id: session.session_id,
+                    capture_key: capture.capture_key,
+                    path: source.path.clone(),
+                    reason,
+                });
+            };
             match inventory::probe_fingerprint(&path) {
                 Ok(now) if files::same_file(&now, &copy.fingerprint) => {}
                 Ok(_) => blockers.push(ApplyBlocker::OriginalChanged {
@@ -1243,6 +1269,11 @@ fn choose_copies(
                 }),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "an original can't be read");
+                    unavailable(if error.code() == crate::LibraryErrorCode::NotFound {
+                        crate::UnresolvedReason::Missing
+                    } else {
+                        crate::UnresolvedReason::Unreadable
+                    });
                     blockers.push(ApplyBlocker::OriginalChanged {
                         path: source.path.clone(),
                         detail: "can't be read".into(),
@@ -1254,6 +1285,12 @@ fn choose_copies(
             break;
         }
         if let (false, Some(source)) = (placed, first_offline) {
+            unresolved.push(crate::UnresolvedInput {
+                session_id: session.session_id,
+                capture_key: capture.capture_key,
+                path: source.path.clone(),
+                reason: crate::UnresolvedReason::Offline,
+            });
             blockers.push(ApplyBlocker::OriginalOffline {
                 path: source.path.clone(),
                 location_id: source.location_id,
@@ -2749,6 +2786,7 @@ mod tests {
             profile: None,
             failed_building: None,
             installed_view: None,
+            unresolved: Vec::new(),
         }
     }
 
