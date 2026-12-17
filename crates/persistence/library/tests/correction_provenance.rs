@@ -16,7 +16,9 @@ use sqlx::Connection;
 use support::Fixture;
 
 async fn raw(db: &Path) -> SqliteConnection {
-    SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(db).foreign_keys(false)).await.unwrap()
+    SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(db).foreign_keys(false))
+        .await
+        .unwrap()
 }
 
 /// `corrections`' columns as `pragma_table_info` lists them.
@@ -50,7 +52,8 @@ async fn a_version_37_catalog_takes_the_provenance_columns() {
          CREATE INDEX corrections_asset ON corrections (asset_id, field, id); \
          INSERT INTO corrections (correction_id, asset_id, field, value, decision_revision, \
          observation_basis, created_at) VALUES ('c', 'a', 'filter', '\"L\"', 1, '{}', 'x'); \
-         UPDATE catalog_meta SET value = 37 WHERE key = 'schema_version'",    )
+         UPDATE catalog_meta SET value = 37 WHERE key = 'schema_version'",
+    )
     .execute(&mut conn)
     .await
     .unwrap();

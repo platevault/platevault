@@ -191,7 +191,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       // A later step stays read-only until the current one is confirmed (C3); the footer and the workspace name it.
       <>
         {current === null ? <ActionBar actions={[reopenReview]} /> : null}
-        <FrameTypeSuggestions sessionId={sessionId} assets={session.detail.assets} />
+        <FrameTypeSuggestions sessionId={sessionId} assets={session.detail.assets} onApplied={(successor) => void navigate({ to: "/sessions/$sessionId", params: { sessionId: successor }, search: { step: "review" } })} />
         <Review sessionId={sessionId} onFinished={onFinished} readOnly={reviewReadOnly} />
       </>
     )

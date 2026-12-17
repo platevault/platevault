@@ -529,9 +529,7 @@ pub struct FrameTypeChoice {
     pub asset_id: Uuid,
     /// One of the types the frame's suggestion proposes.
     pub frame_type: SuggestedFrameType,
-    /// The user knowingly replaces a type the frame already records. Without
-    /// it, a frame with a recorded `IMAGETYP` is refused (FR-007).
-    #[serde(default)]
+    /// The user knowingly replaces the type the frame already records (FR-007).
     pub replace_recorded: bool,
 }
 
@@ -597,7 +595,6 @@ pub async fn apply_for_session(
             ));
         }
         match frame.effective.image_type_evidence() {
-            ImageTypeEvidence::Absent | ImageTypeEvidence::Blank => {}
             ImageTypeEvidence::Known(recorded) if recorded == choice.frame_type.frame_type() => {
                 return refuse(format!("frame {asset} already records this type"));
             }
@@ -606,7 +603,8 @@ pub async fn apply_for_session(
             {
                 return refuse(format!("frame {asset} records a type; replacing it is explicit"));
             }
-            ImageTypeEvidence::Known(_) | ImageTypeEvidence::Unclassified(_) => {}
+            // No recorded type, or one the user chose to replace.
+            _ => {}
         }
         confidence.insert(asset, *confidence_score);
         corrections.push(CorrectionInput {
