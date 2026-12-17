@@ -17,8 +17,9 @@ use uuid::Uuid;
 use super::image_type_text;
 use crate::grouping::{file_name, group_frames, observing_night, Frame};
 use crate::{
-    CaptureMetadata, FramingMargins, ImportItemPhase, ImportItemRecord, ImportSession,
-    ImportTargetChoice, LibraryError, NamingFrameType,
+    CaptureMetadata, FramingMargins, ImportCalibrationChoice, ImportCalibrationInput,
+    ImportItemPhase, ImportItemRecord, ImportKindChoice, ImportSession, ImportTargetChoice,
+    InputKind, LibraryError, NamingFrameType,
 };
 
 /// A light this import brings in, as intake will read it once indexed.
@@ -48,6 +49,16 @@ pub(super) fn imported_light(record: &ImportItemRecord) -> bool {
     imports(record.item.phase)
 }
 
+/// A frame's metadata as intake will read it once indexed: its header with
+/// the frame type the user set.
+pub(super) fn effective_metadata(record: &ImportItemRecord) -> Option<CaptureMetadata> {
+    let mut metadata = record.metadata.clone()?;
+    if let Some(frame_type) = record.item.user_type {
+        metadata.image_type = Some(image_type_text(frame_type).to_owned());
+    }
+    Some(metadata)
+}
+
 fn lights(items: &[ImportItemRecord], include: impl Fn(&ImportItemRecord) -> bool) -> Vec<Light> {
     items
         .iter()
@@ -56,10 +67,7 @@ fn lights(items: &[ImportItemRecord], include: impl Fn(&ImportItemRecord) -> boo
         })
         .filter_map(|record| {
             let item = &record.item;
-            let mut metadata = record.metadata.clone()?;
-            if let Some(frame_type) = item.user_type {
-                metadata.image_type = Some(image_type_text(frame_type).to_owned());
-            }
+            let mut metadata = effective_metadata(record)?;
             metadata.framing_label.clone_from(&item.framing_label);
             Some(Light {
                 seq: item.seq,
@@ -117,6 +125,7 @@ pub(super) fn sessions(
                 target: None,
                 target_chosen: false,
                 recommended: None,
+                calibration: Vec::new(),
             };
             Some(Formed {
                 session,
@@ -218,6 +227,29 @@ pub(super) fn choose_target(
     let members = members_of(&chosen(&sessions, &[seq])?);
     for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
         record.item.target_choice = Some(choice);
+    }
+    Ok(())
+}
+
+/// Record `choice` for `kind` on every light of the session holding `seq`;
+/// `None` takes the answer back (LIB-FR-24). `reviewed` is the input review
+/// showed for an Accept.
+pub(super) fn choose_calibration(
+    items: &mut [ImportItemRecord],
+    seq: u32,
+    margins: &FramingMargins,
+    kind: InputKind,
+    choice: Option<ImportCalibrationChoice>,
+    reviewed: Option<&ImportCalibrationInput>,
+) -> Result<(), LibraryError> {
+    let sessions = sessions(items, margins, imported_light);
+    let members = members_of(&chosen(&sessions, &[seq])?);
+    for record in items.iter_mut().filter(|record| members.contains(&record.item.seq)) {
+        let answers = &mut record.item.calibration_choice;
+        answers.retain(|answered| answered.kind != kind);
+        if let Some(choice) = choice {
+            answers.push(ImportKindChoice { kind, choice, reviewed: reviewed.cloned() });
+        }
     }
     Ok(())
 }

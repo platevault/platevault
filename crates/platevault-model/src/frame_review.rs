@@ -803,6 +803,31 @@ pub struct AppliedStretch {
     pub highlights: f64,
 }
 
+impl AppliedStretch {
+    /// The request this rendering answers. An Auto rendering answers Auto,
+    /// whatever points it resolved from the bytes.
+    #[must_use]
+    pub fn request(&self) -> Stretch {
+        match self.kind {
+            StretchKind::Auto => Stretch::Auto,
+            StretchKind::Linear => Stretch::Linear { black: self.black, white: self.white },
+            StretchKind::Mtf => Stretch::Mtf {
+                shadows: self.shadows,
+                midtones: self.midtones,
+                highlights: self.highlights,
+            },
+        }
+    }
+
+    /// Whether this rendering shows `requested`: the one comparison a
+    /// thumbnail cache uses to read and to write. Points compare by value, so
+    /// `-0.0` and `0.0` are the same stretch.
+    #[must_use]
+    pub fn shows(&self, requested: &Stretch) -> bool {
+        self.request() == *requested
+    }
+}
+
 fn check_side(field: &str, value: u32, min: u32, max: u32) -> Result<(), LibraryError> {
     if value < min || value > max {
         return Err(LibraryError::invalid_field(

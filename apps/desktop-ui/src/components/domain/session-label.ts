@@ -50,3 +50,16 @@ export function labelOf(m: Messages, summaries: ReadonlyMap<string, SessionSumma
   const summary = summaries.get(sessionId)
   return summary ? sessionLabel(m, summary.session) : "–"
 }
+
+/** Each of `ids` with the OBJECT header its frames carry (distinct values, joined), or null when none has one; absent while unread. */
+export function useSessionObjects(ids: readonly string[]): Map<string, string | null> {
+  const unique = [...new Set(ids)]
+  const reads = useQueries({ queries: unique.map((id) => libraryQuery("librarySession", id)) })
+  const out = new Map<string, string | null>()
+  reads.forEach((read, i) => {
+    if (!read.data) return
+    const objects = [...new Set(read.data.detail.assets.flatMap((a) => a.effective.object?.trim() || []))]
+    out.set(unique[i]!, objects.length ? objects.join(", ") : null)
+  })
+  return out
+}
