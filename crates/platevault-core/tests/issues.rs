@@ -137,9 +137,15 @@ async fn issues_name_their_rows_and_pages_with_counts() {
             IssuePageCount {
                 severity: IssueSeverity::Warning,
                 page: IssuePage::Sessions,
-                count: 2
+                count: 2,
+                rows: 6
             },
-            IssuePageCount { severity: IssueSeverity::Info, page: IssuePage::Sessions, count: 1 },
+            IssuePageCount {
+                severity: IssueSeverity::Info,
+                page: IssuePage::Sessions,
+                count: 1,
+                rows: 4
+            },
         ]
     );
 
@@ -166,7 +172,8 @@ async fn issues_name_their_rows_and_pages_with_counts() {
     assert!(view.pages.contains(&IssuePageCount {
         severity: IssueSeverity::Warning,
         page: IssuePage::Locations,
-        count: 1
+        count: 1,
+        rows: 1
     }));
 }
 

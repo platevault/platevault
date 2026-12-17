@@ -130,7 +130,7 @@ const TARGETS_SEARCH = {
 export const ROUTE_SEARCH = {
   "/": {},
   "/design-system": { review: text, reviewStep: text },
-  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, q: text, group: oneOf(["night"]), pending: oneOf(["1"]) },
+  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, severity: oneOf(["danger", "warning", "info"]), library: oneOf(["1"]), q: text, group: oneOf(["night"]), pending: oneOf(["1"]) },
   "/sessions/$sessionId": { step: oneOf(INTAKE_STEP_VALUES) },
   "/import": { import: text, step: oneOf(IMPORT_STEP_VALUES), location: text },
   "/projects": { issues, new: opened, target: text, targetName: text },
