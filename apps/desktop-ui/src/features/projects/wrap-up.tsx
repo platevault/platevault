@@ -43,7 +43,6 @@ import {
   type NativePathWire,
   type ItemReason,
   type CleanUpReport,
-  type CleanUpReview,
   data,
   failureOf,
   type KeptViewLink,
@@ -66,6 +65,7 @@ import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/ap
 import { SelectField } from "@/components/app/fields"
 import { readFailureMessage } from "@/components/app/run-result"
 import { startClose, stopClose, useCloseRun } from "./close-run"
+import { type Checked, isSelectable, nextSessionId, refused, reviewSession, selectedIds, type Ticks } from "./clean-up-session"
 import { useFinishChoice, WrapUpFlowDialog, wrapUpFlowStep } from "./wrap-up-flow"
 import { formatBytes, formatCount } from "@/lib/format"
 import { operationText } from "./apply-words"
@@ -287,18 +287,6 @@ const entryPlace = (e: CleanUpEntry) => (e.kind.kind === "leftover" ? "previous"
 
 const isLink = (e: CleanUpEntry) => e.kind.kind === "placed" && e.kind.placement.kind === "symlink"
 
-/** A placed copy or link with no original on record: Clean up would keep it, so it is never offered (J27 S7). A leftover the user adds needs none. */
-const refused = (e: CleanUpEntry) => e.kind.kind === "placed" && e.retainedOriginal.evidence === "missing"
-
-/** A row whose own review check failed (original drifted or unreadable, no safe Trash): it stays, with why. */
-const isBlocked = (e: CleanUpEntry) => e.action.action === "blocked"
-
-/**
- * The one selectability rule: a row is offered only when its own check passed in this review session, so a refused or
- * blocked row is never ticked, selected all or sent. This review is the session's own (see `useCleanUpAction`).
- */
-const selectable = (e: CleanUpEntry) => !refused(e) && !isBlocked(e)
-
 /** A reviewed entry as the review lists it: the original it relies on, or that it has none. */
 function reviewRow(m: Messages, entry: CleanUpEntry, action: FileRow["action"]): FileRow {
   const original = entry.retainedOriginal
@@ -369,26 +357,32 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
 function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpActionView {
   const m = useMessages()
   const client = useQueryClient()
-  // Null keeps the review's own preselection (Copies ticked, Symlinks and leftovers not) until the user ticks.
-  const [ticked, setTicked] = useState<string[] | null>(null)
+  // Null keeps the review's own preselection (Copies ticked, Symlinks and leftovers not) until the user ticks; ticks
+  // count only against the check they were made on.
+  const [ticked, setTicked] = useState<Ticks | null>(null)
   const [report, setReport] = useState<CleanUpReport | null>(null)
-  // Each opening is its own review session: its query key carries the session, so a reopened dialog starts with no
-  // review (the previous one, ticks included, is never offered) until this opening's own verification succeeds.
-  const [session, setSession] = useState(0)
-  const [wasEnabled, setWasEnabled] = useState(enabled)
+  // Each opening, a remount or a return to the Project included, is its own review session (`clean-up-session.ts`).
+  const [opening, setOpening] = useState<number | null>(null)
+  const [wasEnabled, setWasEnabled] = useState(false)
   if (enabled !== wasEnabled) {
     setWasEnabled(enabled)
-    if (enabled) {
-      setSession(session + 1)
-      setTicked(null)
-    }
+    setOpening(enabled ? nextSessionId() : null)
   }
   const key = libraryKey("projectCleanUpReview", header.id)
-  const read = useQuery<CleanUpReview>({ queryKey: [...key, session], queryFn: () => data(library.projectCleanUpReview(header.id)), enabled })
-  // Only this opening's own review counts: a failed re-verification leaves no review to select from.
-  const review = read.isSuccess ? read.data : undefined
-  const offered = review?.entries.filter(selectable) ?? []
-  const selected = (ticked ?? offered.filter((e) => e.preselected).map(entryId)).filter((id) => offered.some((e) => entryId(e) === id))
+  const read = useQuery<Checked>({
+    queryKey: [...key, opening],
+    queryFn: async () => {
+      const review = await data(library.projectCleanUpReview(header.id))
+      return { opening: opening ?? 0, check: nextSessionId(), review }
+    },
+    enabled: enabled && opening !== null,
+    // A closed opening's review is never shown again, so it is not kept.
+    gcTime: 0,
+  })
+  const session = reviewSession(opening, read)
+  const review = session.state === "checked" ? session.review : undefined
+  const offered = review?.entries.filter((e) => isSelectable(session, e)) ?? []
+  const selected = selectedIds(session, ticked, entryId)
   const chosen = offered.filter((e) => selected.includes(entryId(e)))
   const label = chosen.length > 0 ? m.wrapup_clean_up() : m.stepflow_skip()
   const confirm: Action = !review
@@ -419,7 +413,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
   const fields = (
     <>
       {referenced > 0 ? <Notice tone="info" title={m.wrapup_cleanup_referenced_notice({ count: referenced })} /> : null}
-      <Reviewed read={read}>
+      <Reviewed read={{ data: review, error: read.error, fetchStatus: read.fetchStatus, refetch: read.refetch }}>
         {(data) => (
           <>
             {data.entries.length === 0 ? <BoxTable label={m.wrapup_cleanup_view_title()} rows={[]} columns={columns} getRowId={entryId} empty={m.wrapup_offer_view_none()} /> : null}
@@ -439,9 +433,9 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
                     getRowId={entryId}
                     selection={{
                       selected: selected.filter((id) => ids.includes(id)),
-                      onChange: (inGroup) => setTicked([...selected.filter((id) => !ids.includes(id)), ...inGroup]),
+                      onChange: (inGroup) => session.state === "checked" && setTicked({ check: session.check, ids: [...selected.filter((id) => !ids.includes(id)), ...inGroup] }),
                       rowLabel: (e) => entryLabel(m, e),
-                      isSelectable: selectable,
+                      isSelectable: (e) => isSelectable(session, e),
                     }}
                   />
                 </Fragment>
