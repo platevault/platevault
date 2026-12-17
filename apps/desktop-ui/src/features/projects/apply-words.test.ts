@@ -108,3 +108,99 @@ describe("frames of an added session", () => {
     expect(plannedFrames(captures, [])("s2")).toBeNull()
   })
 })
+
+/** A blocker swap as `staleDiff` gives it: an equal count, the members that left and those that came in. */
+const swap = (left: ApplyBlocker[], came: ApplyBlocker[]): StaleReason => ({
+  reason: "members",
+  part: "blockers",
+  from: left.length,
+  to: came.length,
+  left: left.map((blocker) => ({ item: "blocker", blocker })),
+  came: came.map((blocker) => ({ item: "blocker", blocker })),
+})
+const pinAt = (sessionId: string, at: string | null): ApplyBlocker => ({ blocker: "pin_drift", sessionId, kind: "flat", path: at === null ? null : path(at), health: "missing" })
+const flatMissing = m.project_pin_missing({ kind: kindText(m, "flat") })
+const tag = (label: string, ...facts: string[]) => facts.reduce((text, where) => m.view_stale_blocker({ label: text, where }), label)
+
+/** The labels a blocker line renders, in order: what left, then what came in. */
+const labelsOf = (line: string): string[] => {
+  const body = line.slice(`${m.view_stale_blockers()}: `.length)
+  return body.split(" → ").flatMap((side) => side.split(", "))
+}
+
+describe("stale labels tell different blockers apart (#2396 r4)", () => {
+  it("two sessions with the same name add their dates", () => {
+    const name = () => "18 Sep · Ha · 300 s"
+    const date = (id: string) => (id === "A" ? "18 Sep 2025" : "18 Sep 2026")
+    expect(staleText(m, swap([pin("A")], [pin("B")]), name, date)).toBe(count(m.view_stale_blockers(), tag(flatMissing, name(), "18 Sep 2025"), tag(flatMissing, name(), "18 Sep 2026")))
+  })
+
+  it("two sessions not read yet add their ids", () => {
+    expect(staleText(m, swap([pin("A")], [pin("B")]), () => "–", () => null)).toBe(count(m.view_stale_blockers(), tag(flatMissing, "–", "A"), tag(flatMissing, "–", "B")))
+  })
+
+  it("two paths in one session add their file names", () => {
+    const reason = swap([pinAt("A", "/cal/one.fit")], [pinAt("A", "/cal/two.fit")])
+    expect(staleText(m, reason, sessionName)).toBe(count(m.view_stale_blockers(), tag(flatMissing, SESSIONS.A!, "one.fit"), tag(flatMissing, SESSIONS.A!, "two.fit")))
+  })
+
+  it("adds only the facts that differ: two sessions on different nights keep their names alone", () => {
+    expect(staleText(m, swap([pinAt("A", "/x/f.fit")], [pinAt("B", "/x/f.fit")]), sessionName, () => "18 Sep 2026")).toBe(count(m.view_stale_blockers(), pinText("A"), pinText("B")))
+  })
+
+  it("same file name in two folders adds the full path", () => {
+    expect(staleText(m, swap([pinAt("A", "/a/f.fit")], [pinAt("A", "/b/f.fit")]), sessionName)).toBe(count(m.view_stale_blockers(), tag(flatMissing, SESSIONS.A!, "/a/f.fit"), tag(flatMissing, SESSIONS.A!, "/b/f.fit")))
+  })
+
+  it("property: for any blocker swap, labels are pairwise distinct whenever the blockers differ", () => {
+    // A seeded generator (mulberry32), so a failure replays. Small pools force shared names, nights, file names and sessions.
+    let seed = 2396
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!
+    const ids = ["s-1", "s-2", "s-3", "s-4"]
+    const files = [null, "/c/one.fit", "/c/two.fit", "/d/one.fit"]
+    const blocker = (): ApplyBlocker => {
+      const sessionId = pick(ids)
+      const at = pick(files)
+      switch (pick(["pin", "pin", "pin", "unsettled", "correction", "not_ready", "changed", "offline", "leftovers", "running"] as const)) {
+        case "pin":
+          return { blocker: "pin_drift", sessionId, kind: pick(["flat", "dark"] as const), path: at === null ? null : path(at), health: pick(["missing", "changed"] as const) }
+        case "unsettled":
+          return { blocker: "calibration_unsettled", sessionId, kinds: pick([["flat"], ["dark"], ["flat", "dark"]] as const).slice() }
+        case "correction":
+          return { blocker: "correction_undeliverable", sessionId, path: path(at ?? "/c/one.fit"), field: "OBJECT", refusal: "unsupported_format" } as unknown as ApplyBlocker
+        case "not_ready":
+          return { blocker: "session_not_ready", sessionId, readiness: "unreviewed" } as unknown as ApplyBlocker
+        case "changed":
+          return { blocker: "original_changed", path: path(at ?? "/c/two.fit"), detail: "" }
+        case "offline":
+          return { blocker: "original_offline", path: path(at ?? "/c/two.fit"), locationId: pick(["loc-1", "loc-2"]) }
+        case "leftovers":
+          return { blocker: "leftovers_pending", count: pick([1, 2, 3]) }
+        case "running":
+          return { blocker: "operation_running", operationId: pick(["op-1", "op-2"]), kind: "apply" }
+      }
+    }
+    const key = (b: ApplyBlocker) => JSON.stringify(b)
+    let checked = 0
+    for (let run = 0; run < 2_000; run++) {
+      const names = new Map(ids.map((id) => [id, pick(["18 Sep · Ha", "18 Sep · Ha", "19 Sep · OIII", "–"])]))
+      const nights = new Map(ids.map((id) => [id, pick([null, "18 Sep 2025", "18 Sep 2026"])]))
+      const unique = [...new Map(Array.from({ length: 6 }, blocker).map((b) => [key(b), b])).values()]
+      const n = Math.floor(unique.length / 2)
+      if (n === 0) continue
+      const size = Math.min(n, 3)
+      const line = staleText(m, swap(unique.slice(0, size), unique.slice(n, n + size)), (id) => names.get(id)!, (id) => nights.get(id)!)
+      const labels = labelsOf(line)
+      expect(labels, line).toHaveLength(size * 2)
+      expect(new Set(labels).size, line).toBe(labels.length)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(1_500)
+  })
+})

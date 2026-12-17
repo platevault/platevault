@@ -51,6 +51,13 @@ export function labelOf(m: Messages, summaries: ReadonlyMap<string, SessionSumma
   return summary ? sessionLabel(m, summary.session) : "–"
 }
 
+/** A session's night with its year ("18 Sep 2026") from `summaries`; null while unread or when its key names no night. */
+export function nightOf(summaries: ReadonlyMap<string, SessionSummary>, sessionId: string): string | null {
+  const summary = summaries.get(sessionId)
+  const night = summary ? keyParts(summary.session.key).night : null
+  return night ? formatNight(night, true) : null
+}
+
 /** Each of `ids` with the OBJECT header its frames carry (distinct values, joined), or null when none has one; absent while unread. */
 export function useSessionObjects(ids: readonly string[]): Map<string, string | null> {
   const unique = [...new Set(ids)]

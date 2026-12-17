@@ -21,7 +21,7 @@ import type { ApplyPreview_Serialize, CorrectedValue_Serialize, ForeignFile_Seri
 import { data, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
+import { labelOf, nightOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Blocker, Column } from "@/components/app/contracts"
@@ -238,7 +238,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
         <Notice tone="warning" title={m.view_sheet_stale()}>
           {reasons ? (
             <ul>
-              {reasons.map((reason) => staleText(m, reason, (id) => labelOf(m, reasonSessions, id))).map((line) => (
+              {reasons.map((reason) => staleText(m, reason, (id) => labelOf(m, reasonSessions, id), (id) => nightOf(reasonSessions, id))).map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>

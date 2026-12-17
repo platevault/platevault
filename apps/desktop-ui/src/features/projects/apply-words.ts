@@ -6,7 +6,7 @@
  */
 import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, NativePathWire, PendingChange_Serialize, ProjectCapture_Serialize, ProjectGroup, ProjectOperationKind, ViewPlanEntry } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
-import { formatCount } from "@/lib/format"
+import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { kindText, modeText, pathText } from "./words"
 
@@ -193,10 +193,56 @@ export function plannedFrames(captures: readonly ProjectCapture_Serialize[], ent
   }
 }
 
-/** The first few members in words, then how many more; only the shown ones are worded. */
-function named(items: readonly StaleItem[], word: (item: StaleItem) => string): string {
-  const shown = items.slice(0, 3).map(word).join(", ")
-  return items.length > 3 ? `${shown} +${items.length - 3}` : shown
+/** The first few members' words, then how many more there are. */
+function named(words: readonly string[], total: number): string {
+  return total > words.length ? `${words.join(", ")} +${total - words.length}` : words.join(", ")
+}
+
+/**
+ * The facts that tell one blocker from another in the order a label adds them: the session's date, the calibration kinds, the
+ * count, the file name, the full path, then the ids. `null` is a fact this blocker doesn't have.
+ * shortcut: `detail`, `lifecycle`, `inputBehavior`, `refusal` and `readiness` are not worded here, so two blockers that differ
+ * only in those still word alike; word them once the catalogue has terse labels for them.
+ */
+function blockerFacts(m: Messages, blocker: ApplyBlocker, sessionDate: (id: string) => string | null): (string | null)[] {
+  const session = "sessionId" in blocker ? blocker.sessionId : null
+  const where = "path" in blocker && blocker.path ? pathText(blocker.path) : null
+  return [
+    session ? sessionDate(session) : null,
+    "kinds" in blocker ? formatList(blocker.kinds.map((k) => kindText(m, k))) : null,
+    "count" in blocker ? formatCount(blocker.count) : null,
+    where ? (where.split(/[\\/]/).pop() ?? where) : null,
+    where,
+    session,
+    "operationId" in blocker ? blocker.operationId : "profileId" in blocker ? blocker.profileId : "locationId" in blocker ? blocker.locationId : null,
+  ]
+}
+
+/**
+ * The one rule that keeps a notice's labels apart: labels that would read the same gain, together, the first fact that differs
+ * among them (`facts[i][level]`), then split by that fact and go on until each reads alone or the facts run out. A label only
+ * gains a fact some other label it matched lacks or has otherwise, so it stays as short as telling them apart allows.
+ */
+export function distinctLabels(labels: readonly string[], facts: readonly (readonly (string | null)[])[], join: (label: string, fact: string) => string): string[] {
+  const out = [...labels]
+  const split = (members: number[], level: number): void => {
+    if (members.length < 2) return
+    const depth = Math.max(...members.map((i) => facts[i]!.length))
+    let at = level
+    while (at < depth && new Set(members.map((i) => facts[i]![at] ?? null)).size < 2) at++
+    if (at >= depth) return
+    const byFact = new Map<string | null, number[]>()
+    for (const i of members) {
+      const fact = facts[i]![at] ?? null
+      if (fact !== null) out[i] = join(out[i]!, fact)
+      byFact.set(fact, [...(byFact.get(fact) ?? []), i])
+    }
+    for (const group of byFact.values()) split(group, at + 1)
+  }
+  const byLabel = new Map<string, number[]>()
+  labels.forEach((label, i) => byLabel.set(label, [...(byLabel.get(label) ?? []), i]))
+  for (const group of byLabel.values()) split(group, 0)
+  return out
 }
 
 /** The parts of a plan a stale notice compares, in the order its lines list them. */
@@ -270,11 +316,12 @@ function partLabel(m: Messages, part: StalePart): string {
 }
 
 /**
- * One stale reason as the notice lists it; `sessionName` words a session id. A blocker of a session whose label does not name
- * the session (a pin that drifted) adds it, so the same pin in two sessions words differently. An equal count with other
- * members names what left and what came in; an unequal count gives the counts.
+ * One stale reason as the notice lists it; `sessionName` words a session id and `sessionDate` gives its date when read. A
+ * blocker of a session whose label does not name the session (a pin that drifted) adds it. An equal count with other members
+ * names what left and what came in, and members that would read the same are told apart by `distinctLabels`; an unequal count
+ * gives the counts.
  */
-export function staleText(m: Messages, reason: StaleReason, sessionName: (id: string) => string): string {
+export function staleText(m: Messages, reason: StaleReason, sessionName: (id: string) => string, sessionDate: (id: string) => string | null = () => null): string {
   switch (reason.reason) {
     case "revision":
       return m.view_stale_revision({ from: formatCount(reason.from), to: formatCount(reason.to) })
@@ -285,12 +332,19 @@ export function staleText(m: Messages, reason: StaleReason, sessionName: (id: st
     case "members": {
       const label = partLabel(m, reason.part)
       if (reason.from !== reason.to) return m.view_stale_count({ label, from: formatCount(reason.from), to: formatCount(reason.to) })
+      const shown = [...reason.left.slice(0, 3), ...reason.came.slice(0, 3)]
       const word = (item: StaleItem): string => {
         if (item.item === "path") return pathText(item.path)
-        const shown = applyBlocker(m, item.blocker, sessionName, LOCATIONS)
-        return "sessionId" in item.blocker && shown.where ? m.view_stale_blocker({ label: shown.label, where: shown.where }) : shown.label
+        const blocker = applyBlocker(m, item.blocker, sessionName, LOCATIONS)
+        return "sessionId" in item.blocker && blocker.where ? m.view_stale_blocker({ label: blocker.label, where: blocker.where }) : blocker.label
       }
-      return m.view_stale_count({ label, from: named(reason.left, word), to: named(reason.came, word) })
+      const words = distinctLabels(
+        shown.map(word),
+        shown.map((item) => (item.item === "blocker" ? blockerFacts(m, item.blocker, sessionDate) : [])),
+        (label, where) => m.view_stale_blocker({ label, where }),
+      )
+      const leftShown = Math.min(reason.left.length, 3)
+      return m.view_stale_count({ label, from: named(words.slice(0, leftShown), reason.left.length), to: named(words.slice(leftShown), reason.came.length) })
     }
   }
 }
