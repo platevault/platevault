@@ -3,7 +3,7 @@
  * setup offer it. Each shipped locale is named in its own language
  * with a flag, as a proper noun is: the name does
  * not change with the chosen language. In Appearance, a machine-generated
- * catalogue says so under the select; setup shows no such line (D-W172). The choice applies at once and persists through
+ * catalogue says so under the select, in the control column; setup shows no such line (D-W172). The choice applies at once and persists through
  * `app/preferences.ts`.
  */
 import type { ReactNode } from "react"
@@ -52,7 +52,7 @@ export function LanguageField({ status = true }: { status?: boolean }) {
       value={locale}
       options={LOCALES.map((id) => ({ value: id, label: localeName(id), icon: FLAGS[id] }))}
       onChange={setLocale}
-      description={status ? formatList(MACHINE_GENERATED.map((id) => m.settings_locale_status({ name: localeName(id), status: m.locale_machine_generated() }))) : undefined}
+      note={status ? formatList(MACHINE_GENERATED.map((id) => m.settings_locale_status({ name: localeName(id), status: m.locale_machine_generated() }))) : undefined}
     />
   )
 }
