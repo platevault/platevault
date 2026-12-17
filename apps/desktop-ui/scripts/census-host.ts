@@ -166,7 +166,7 @@ const RIGS = catalog().rigs
 const ANSWERS: LibraryAnswers = {
   library_preferences: () => PREFERENCES,
   library_update_status: () => ({ phase: "idle", version: null, body: null, error: null }),
-  library_update_offer: () => ({ version: null, channel: "system" }),
+  library_update_offer: () => ({ version: null, channel: "in-app" }),
   library_update_check_on_startup: () => null,
   home_dashboard: homeDashboard,
   import_list: () => [],
