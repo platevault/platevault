@@ -70,7 +70,7 @@ type Frame = ReviewFrame_Serialize
  * own fullscreen (modal, but Review's) does not count.
  */
 function popupOpen(): boolean {
-  return [...document.querySelectorAll("[role=dialog]:not([data-workspace-fullscreen]):not([data-workspace-aside]), [role=alertdialog], [role=menu], [role=listbox]")].some((el) => el.checkVisibility?.() ?? true)
+  return [...document.querySelectorAll("[role=dialog]:not([data-workspace-fullscreen]):not([data-workspace-aside]):not([data-slot=toast]), [role=alertdialog]:not([data-slot=toast]), [role=menu], [role=listbox]")].some((el) => el.checkVisibility?.() ?? true)
 }
 
 const withKey = (m: Messages, label: string, shortcut: string) => m.shell_with_shortcut({ label, shortcut })
