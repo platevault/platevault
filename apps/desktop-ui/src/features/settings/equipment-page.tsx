@@ -276,8 +276,8 @@ function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | n
       {gone && camera ? <DeletedElsewhere name={camera.alias ?? camera.model} /> : null}
       <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} error={shown(errors, "model")} autoFocus />
       <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} error={shown(errors, "alias")} />
-      <SwitchField label={m.equipment_no_darks()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
-      <SwitchField label={m.equipment_no_bias()} checked={values.noBias} onChange={(noBias) => set({ noBias })} />
+      <SwitchField label={m.equipment_no_darks()} tip={m.equipment_no_darks_tip()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
+      <SwitchField label={m.equipment_no_bias()} tip={m.equipment_no_bias_tip()} checked={values.noBias} onChange={(noBias) => set({ noBias })} />
     </FormDialog>
   )
 }
