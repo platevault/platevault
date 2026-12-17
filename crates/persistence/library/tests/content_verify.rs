@@ -586,11 +586,14 @@ async fn a_verify_counts_an_unreadable_frame_it_hashes_once() {
 }
 
 // ---------------------------------------------------------------------------
-// The restore invariant over every prior state, event and on-disk change.
+// The restore invariant over every prior state, event, on-disk change and mount.
 //
-// A frame that holds a bound digest and is not Available becomes Available only
-// with a digest the scan read from its current bytes; otherwise it keeps its
-// state. The rounds before this table each found one more path around it.
+// A frame that holds a bound digest and whose stored item state is Missing,
+// Unreadable or IdentityConflict becomes Available only with a digest the scan
+// read from its current bytes; otherwise it keeps its state. The location going
+// Offline between the finding and the return neither sets nor clears that hold.
+// Each scan's rehash counts are also checked against what happened to each frame.
+// The rounds before this table each found one more path around it.
 // ---------------------------------------------------------------------------
 
 const TARGET: &str = "Ha_001.fits";
@@ -607,6 +610,8 @@ enum Prior {
     /// Read by an interrupted verify, then denied to a scan that was canceled: the
     /// run's verification predates the read error (review round 3).
     UnreadableAfterRead,
+    /// An ordinary scan recorded an identity conflict at its path.
+    IdentityConflict,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -619,6 +624,8 @@ enum Event {
     Retry,
     /// An ordinary scan of the whole location.
     FullRescan,
+    /// One verify that finishes.
+    Verify,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -630,6 +637,18 @@ enum DiskChange {
     Deleted,
     /// Rewritten with the same stats, and denied to every walk of the event.
     Unreadable,
+}
+
+/// How the location went away between the prior state and the event. The event's
+/// first batch remounts it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mount {
+    Mounted,
+    /// Marked Offline, as the volume monitor does on an unmount.
+    MarkedOffline,
+    /// A scan lost the root (an Offline root issue over every frame) and failed,
+    /// then the location was marked Offline.
+    LostRoot,
 }
 
 #[derive(Clone, Copy)]
@@ -649,11 +668,19 @@ struct Step {
 
 const OTHERS: [&str; 2] = ["Ha_002.fits", "Ha_003.fits"];
 
+// shortcut: 8 matrix cases at a time keeps each test's open catalogs (and their
+// file handles) bounded while other test binaries run; raise it if hosts allow.
+const AT_ONCE: usize = 8;
+
 fn denied(name: &str) -> ScanIssue {
+    issue_at(name, Availability::Unreadable)
+}
+
+fn issue_at(name: &str, availability: Availability) -> ScanIssue {
     ScanIssue {
         relative_path: NativePath::from_path(Path::new(name)),
         reason: "access denied".into(),
-        availability: Availability::Unreadable,
+        availability,
     }
 }
 
@@ -739,12 +766,17 @@ async fn set_prior(catalog: &Catalog, fx: &Fixture, location: &Location, prior: 
             };
             run_step(catalog, fx, location, &step, true).await;
         }
+        Prior::IdentityConflict => {
+            let conflict = issue_at(TARGET, Availability::IdentityConflict);
+            scan_with(catalog, fx, location, &OTHERS, vec![conflict], ScanState::Partial).await;
+        }
     }
     let set = asset_named(catalog, location, TARGET).await;
     let expected = match prior {
         Prior::Available | Prior::Unverified => Availability::Available,
         Prior::Missing => Availability::Missing,
         Prior::Unreadable | Prior::UnreadableAfterRead => Availability::Unreadable,
+        Prior::IdentityConflict => Availability::IdentityConflict,
     };
     assert_eq!(set.availability, expected, "{prior:?}");
     assert!(digest(&set).is_some(), "{prior:?} keeps its bound digest");
@@ -799,33 +831,150 @@ fn event_steps(event: Event) -> Vec<Step> {
         Event::FullRescan => {
             vec![Step { kind: StepKind::Ordinary, names: all, precancel: false, finish: true }]
         }
+        Event::Verify => {
+            vec![Step { kind: StepKind::Verify, names: all, precancel: false, finish: true }]
+        }
     }
 }
 
-/// The invariant for one scan of the target, as `before` and `after` it.
-fn invariant_breach(before: &Asset, after: &Asset, disk: Option<&str>) -> Option<String> {
-    let held = matches!(
-        before.availability,
+/// The catalog's stored item state of a frame, which reads do not report while
+/// its location is Offline.
+async fn stored_state(fx: &Fixture, asset: &Asset) -> Availability {
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&fx.db);
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(&options).await.unwrap();
+    let text: String = sqlx::query_scalar("SELECT availability FROM assets WHERE id = ?1")
+        .bind(asset.id.to_string())
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    serde_json::from_value(serde_json::Value::String(text)).unwrap()
+}
+
+fn holds(state: Availability) -> bool {
+    matches!(
+        state,
         Availability::Missing | Availability::Unreadable | Availability::IdentityConflict
-    );
-    let restored =
-        held && digest(before).is_some() && after.availability == Availability::Available;
+    )
+}
+
+/// The test's own record of the restore hold: a finding sets it, a return to
+/// Available clears it, and Offline (a location's absence) leaves it as it was.
+/// It never trusts the catalog to keep the hold.
+fn next_hold(held: bool, stored: Availability) -> bool {
+    match stored {
+        Availability::Available => false,
+        state if holds(state) => true,
+        _ => held,
+    }
+}
+
+/// The invariant for one scan of the target: a held frame returns to Available
+/// only with the digest of its bytes on disk.
+fn invariant_breach(
+    held: bool,
+    after: &Asset,
+    stored: Availability,
+    disk: Option<&str>,
+) -> Option<String> {
+    let restored = held && stored == Availability::Available;
     if restored && (disk.is_none() || digest(after) != disk) {
-        return Some(format!(
-            "{:?} -> Available with digest {:?}; disk {disk:?}",
-            before.availability,
-            digest(after)
-        ));
+        return Some(format!("held -> Available with digest {:?}; disk {disk:?}", digest(after)));
     }
     None
 }
 
-async fn one_case(prior: Prior, event: Event, change: DiskChange) -> Vec<String> {
+/// What one scan did with one frame of its scope, from the catalog before and
+/// after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    /// Its bytes were hashed: its verification time moved.
+    Read,
+    /// Still owed a rehash.
+    Owed,
+    /// Neither: in a verify that left nothing owed, a rehash the run kept.
+    Settled,
+}
+
+fn outcome(before: &Asset, after: &Asset) -> Outcome {
+    if after.last_verified_at != before.last_verified_at {
+        Outcome::Read
+    } else if after.verification_pending {
+        Outcome::Owed
+    } else {
+        Outcome::Settled
+    }
+}
+
+/// `(rehash_total, rehashed, rehash_kept)` as a pure function of the frames'
+/// outcomes: each frame counts once, as owed-and-read, owed or kept.
+fn expected_counts(outcomes: &[Outcome]) -> (u64, u64, u64) {
+    let n = |wanted: Outcome| outcomes.iter().filter(|got| **got == wanted).count() as u64;
+    (n(Outcome::Read) + n(Outcome::Owed), n(Outcome::Read), n(Outcome::Settled))
+}
+
+/// The counts one scan reported against its frames' outcomes. Every read counts
+/// once and no read frame counts as kept. A verify that finished with every
+/// frame on disk and readable leaves nothing unaccounted, so its counts are
+/// exactly `expected_counts`.
+fn count_breach(
+    step: &Step,
+    status: &ScanOperation,
+    outcomes: &[Outcome],
+    exact: bool,
+) -> Option<String> {
+    let progress = &status.progress;
+    let got = (progress.rehash_total, progress.rehashed, progress.rehash_kept);
+    let expected = expected_counts(outcomes);
+    let in_scope = outcomes.len() as u64;
+    if progress.rehashed != expected.1 || progress.rehash_kept + progress.rehashed > in_scope {
+        return Some(format!("counts {got:?} for outcomes {outcomes:?}"));
+    }
+    let finished_verify = matches!(step.kind, StepKind::Verify) && step.finish;
+    if finished_verify && exact && got != expected {
+        return Some(format!("counts {got:?}, expected {expected:?} for outcomes {outcomes:?}"));
+    }
+    None
+}
+
+async fn unmount(catalog: &Catalog, location: &Location, mount: Mount) {
+    if mount == Mount::LostRoot {
+        let operation = catalog.begin_scan(location.id, None).await.unwrap();
+        let root = DiskProbe.root_identity(location).unwrap();
+        let lost = ScanIssue {
+            relative_path: root_scope(),
+            reason: "location root became unavailable during the scan".into(),
+            availability: Availability::Offline,
+        };
+        let batch = ScanBatch { issues: vec![lost], ..ScanBatch::default() };
+        catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+        catalog.abort_scan(operation.id, ScanState::Failed, "root lost").await.unwrap();
+    }
+    if mount != Mount::Mounted {
+        let offline = catalog
+            .mark_location_unavailable(location.id, Availability::Offline, "unmounted")
+            .await
+            .unwrap();
+        assert_eq!(offline.availability, Availability::Offline);
+    }
+}
+
+async fn frames_named(catalog: &Catalog, location: &Location, names: &[&str]) -> Vec<Asset> {
+    let assets = catalog.location_assets(location.id).await.unwrap();
+    names.iter().map(|name| by_name(&assets, name).clone()).collect()
+}
+
+async fn one_case(mount: Mount, prior: Prior, event: Event, change: DiskChange) -> Vec<String> {
     let fx = Fixture::new();
     let (catalog, location) = three_bound_frames(&fx).await;
     set_prior(&catalog, &fx, &location, prior).await;
     apply_change(&fx, change);
+    let target = asset_named(&catalog, &location, TARGET).await;
+    let mut held = holds(stored_state(&fx, &target).await);
+    unmount(&catalog, &location, mount).await;
     let mut breaches = Vec::new();
+    let case = format!("{mount:?}/{prior:?}/{event:?}/{change:?}");
     let steps = event_steps(event);
     let recovery = Step { kind: StepKind::Ordinary, names: &NAMES, precancel: false, finish: true };
     for (index, step) in steps.iter().chain(std::iter::once(&recovery)).enumerate() {
@@ -834,20 +983,29 @@ async fn one_case(prior: Prior, event: Event, change: DiskChange) -> Vec<String>
             recover(&fx, change);
         }
         let denied_now = change == DiskChange::Unreadable && !recovering;
-        let before = asset_named(&catalog, &location, TARGET).await;
-        run_step(&catalog, &fx, &location, step, denied_now).await;
+        let scope: &[&str] = match step.kind {
+            StepKind::RetryTarget => &[TARGET],
+            _ => &NAMES,
+        };
+        let before = frames_named(&catalog, &location, scope).await;
+        let status = run_step(&catalog, &fx, &location, step, denied_now).await;
+        let after_all = frames_named(&catalog, &location, scope).await;
         let after = asset_named(&catalog, &location, TARGET).await;
+        let stored = stored_state(&fx, &after).await;
         let path = fx.root.join(TARGET);
         let disk = (path.exists() && !denied_now).then(|| sha_of(&path));
         let covered = step.names.contains(&TARGET);
-        if let Some(breach) = invariant_breach(&before, &after, disk.as_deref()) {
-            breaches.push(format!("{prior:?}/{event:?}/{change:?} step {index}: {breach}"));
+        if let Some(breach) = invariant_breach(held, &after, stored, disk.as_deref()) {
+            breaches.push(format!("{case} step {index}: {breach}"));
         }
-        if step.finish && covered && disk.is_none() && after.availability == Availability::Available
-        {
-            breaches.push(format!(
-                "{prior:?}/{event:?}/{change:?} step {index}: an unobserved file stays Available"
-            ));
+        held = next_hold(held, stored);
+        if step.finish && covered && disk.is_none() && stored == Availability::Available {
+            breaches.push(format!("{case} step {index}: an unobserved file stays Available"));
+        }
+        let outcomes: Vec<Outcome> =
+            before.iter().zip(&after_all).map(|(before, after)| outcome(before, after)).collect();
+        if let Some(breach) = count_breach(step, &status, &outcomes, disk.is_some()) {
+            breaches.push(format!("{case} step {index}: {breach}"));
         }
     }
     breaches
@@ -864,16 +1022,34 @@ async fn a_frame_read_by_the_run_then_denied_to_a_canceled_scan_is_read_again_on
     assert_all_match_disk(&catalog, &fx, &location).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn no_scan_restores_a_digest_bound_frame_without_reading_its_current_bytes() {
+    matrix(Mount::Mounted).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_scan_restores_a_held_frame_of_a_location_marked_offline_without_a_read() {
+    matrix(Mount::MarkedOffline).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_scan_restores_a_held_frame_of_a_location_that_lost_its_root_without_a_read() {
+    matrix(Mount::LostRoot).await;
+}
+
+/// 6 prior states x 5 events x 5 on-disk changes for one mount: 150 cases, with
+/// the invariant and the counts checked after every scan of every case. Each
+/// case has its own catalog and folder, so they run concurrently.
+async fn matrix(mount: Mount) {
     let priors = [
         Prior::Available,
         Prior::Unverified,
         Prior::Missing,
         Prior::Unreadable,
         Prior::UnreadableAfterRead,
+        Prior::IdentityConflict,
     ];
-    let events = [Event::Cancel, Event::Resume, Event::Retry, Event::FullRescan];
+    let events = [Event::Cancel, Event::Resume, Event::Retry, Event::FullRescan, Event::Verify];
     let changes = [
         DiskChange::None,
         DiskChange::SameLength,
@@ -881,16 +1057,67 @@ async fn no_scan_restores_a_digest_bound_frame_without_reading_its_current_bytes
         DiskChange::Deleted,
         DiskChange::Unreadable,
     ];
+    let mut running = tokio::task::JoinSet::new();
     let mut cases = 0;
     let mut breaches = Vec::new();
     for prior in priors {
         for event in events {
             for change in changes {
+                if running.len() == AT_ONCE {
+                    breaches.extend(running.join_next().await.unwrap().unwrap());
+                }
+                running.spawn(one_case(mount, prior, event, change));
                 cases += 1;
-                breaches.extend(one_case(prior, event, change).await);
             }
         }
     }
-    assert_eq!(cases, 100);
+    while let Some(case) = running.join_next().await {
+        breaches.extend(case.unwrap());
+    }
+    assert_eq!(cases, 150);
+    breaches.sort();
     assert!(breaches.is_empty(), "{} breaches:\n{}", breaches.len(), breaches.join("\n"));
+}
+
+/// Review round 4, probe 1: a read error on a digest-bound frame, then the
+/// location goes Offline and the file is rewritten without changing its stats.
+#[tokio::test]
+async fn an_unreadable_frame_of_a_remounted_location_is_read_before_it_returns() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_unreadable(&catalog, &fx, &location, TARGET).await;
+    unmount(&catalog, &location, Mount::MarkedOffline).await;
+    rewrite_same_stat(&fx.root.join(TARGET), b"rewritten bytesA");
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+/// Review round 4, probe 2: the round-3 sequence, then the location goes Offline
+/// and the file changes length.
+#[tokio::test]
+async fn a_frame_read_by_the_run_then_denied_is_read_again_after_a_remount() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    set_prior(&catalog, &fx, &location, Prior::UnreadableAfterRead).await;
+    unmount(&catalog, &location, Mount::MarkedOffline).await;
+    fx.write(TARGET, b"rewritten, and longer: bytes A");
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+/// Review round 4, probe 3: a frame the run verified, then found unreadable, is
+/// read by the resumed verify and so is not also counted as kept.
+#[tokio::test]
+async fn a_resumed_verify_never_counts_a_frame_it_reads_as_kept() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    set_prior(&catalog, &fx, &location, Prior::UnreadableAfterRead).await;
+    rewrite_same_stat(&fx.root.join(TARGET), b"rewritten bytesA");
+
+    let finished = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    let progress = finished.progress;
+    assert_eq!((progress.rehash_total, progress.rehashed, progress.rehash_kept), (3, 3, 0));
+    assert_all_match_disk(&catalog, &fx, &location).await;
 }

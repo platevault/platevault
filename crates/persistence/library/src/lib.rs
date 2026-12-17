@@ -3876,7 +3876,8 @@ async fn arm_verification(
     }
     let key = path_key(&op.scope);
     let rows = sqlx::query(
-        "SELECT a.id, a.path_key, a.content_sha256, a.verification_pending, a.last_verified_at \
+        "SELECT a.id, a.path_key, a.content_sha256, a.verification_pending, a.last_verified_at, \
+         a.availability \
          FROM live_assets a WHERE a.location_id = ?1 \
          AND a.availability <> 'missing' AND substr(a.path_key, 1, ?2) = ?3 \
          AND (a.quality <> 'unreviewed' OR a.verification_pending = 1 OR (a.content_sha256 IS NOT NULL AND (?4 = 1 OR EXISTS ( \
@@ -3902,7 +3903,9 @@ async fn arm_verification(
         let pending = row.try_get::<i64, _>("verification_pending")? == 1;
         let digest: Option<String> = row.try_get("content_sha256")?;
         let verified_at: Option<String> = row.try_get("last_verified_at")?;
-        if !pending && digest.is_some() && verified_since(verified_at.as_deref(), run) {
+        let stored: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
+        let verified = verified_since(verified_at.as_deref(), run);
+        if rehash_arm(pending, digest.is_some(), stored, verified) == RehashArm::Kept {
             progress.rehash_kept += 1;
             continue;
         }
@@ -4008,27 +4011,66 @@ fn rehash_kept(asset: &Asset, run: Option<time::OffsetDateTime>) -> bool {
         && verified_since(asset.last_verified_at.as_deref(), run)
 }
 
-/// INVARIANT (restore): a frame that holds a bound digest and that a scan found
-/// Missing, Unreadable or in an identity conflict becomes Available only with a
-/// digest a scan read from its current bytes after that finding. Without that read
-/// it keeps its state, and the scan records an issue on its path and leaves that
-/// scope incomplete. Matching stats and a verification made before the finding
-/// never stand in for the read, whatever the scan's kind (ordinary, content-verify,
-/// retry) or how an earlier one ended (canceled, resumed).
+/// INVARIANT (restore): a frame that holds a bound digest and whose stored item
+/// state is Missing, Unreadable or in an identity conflict becomes Available only with a
+/// digest a scan read from its current bytes after that finding. Without that
+/// read it keeps its state, and the scan records an issue on its path and leaves
+/// that scope incomplete. Matching stats and a verification made before the
+/// finding never stand in for the read, whatever the scan's kind (ordinary,
+/// content-verify, retry), how an earlier one ended (canceled, resumed) or
+/// whether the location was Offline in between.
 ///
 /// This is the one predicate: `decided_digests` reads every frame it holds,
-/// `rehash_kept` never keeps one, and `refresh_asset`, the only scan write of
-/// `availability = 'available'`, refuses one without a digest. Offline is the
-/// location's absence, not evidence about the item: a completed rehash survives a
-/// remount (LIB-FR-19). A Trashed frame has the stricter rule of `observe_trashed`:
-/// any return needs a read. A frame with no bound digest claims nothing about its
+/// `rehash_kept` never keeps one, `rehash_arm` never counts one kept, and
+/// `refresh_asset`, the only scan write of `availability = 'available'`, refuses
+/// one without a digest. It reads the item's stored state (`scan_asset_from_row`),
+/// never the state reads report: until a batch marks a remounted location
+/// observed it still reads Offline, which would mask the finding.
+///
+/// Offline is the location's absence, not evidence about an item: it neither
+/// sets nor clears the hold. A frame the location took Offline as Available
+/// keeps its identity and a rehash the run completed across the remount
+/// (LIB-FR-19), on the same stats any ordinary scan trusts; only a read proves
+/// its bytes. A Trashed frame has the stricter rule of `observe_trashed`: any
+/// return needs a read. A frame with no bound digest claims nothing about its
 /// bytes and returns on its stats.
 fn restore_needs_read(asset: &Asset) -> bool {
-    asset.fingerprint.content_sha256.is_some()
+    held_for_read(asset.availability, asset.fingerprint.content_sha256.is_some())
+}
+
+/// The restore predicate over a stored item state and whether a digest is bound.
+fn held_for_read(stored: Availability, digest_bound: bool) -> bool {
+    digest_bound
         && matches!(
-            asset.availability,
+            stored,
             Availability::Missing | Availability::Unreadable | Availability::IdentityConflict
         )
+}
+
+/// How a rehash run counts one frame it covers when a scan arms it. The run's
+/// progress is a pure function of these outcomes: `rehash_kept` counts `Kept`,
+/// `rehash_total` counts `Owed` plus each returning frame the scan reads without
+/// having armed it (a Missing one), and `rehashed` counts every read that settles
+/// one of those. A frame is never both kept and read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RehashArm {
+    /// Verified since the run began and not held by the restore predicate.
+    Kept,
+    /// Owed a read in this scan.
+    Owed,
+}
+
+fn rehash_arm(
+    pending: bool,
+    digest_bound: bool,
+    stored: Availability,
+    verified_since_run: bool,
+) -> RehashArm {
+    if !pending && digest_bound && verified_since_run && !held_for_read(stored, digest_bound) {
+        RehashArm::Kept
+    } else {
+        RehashArm::Owed
+    }
 }
 
 fn verified_since(verified_at: Option<&str>, run: Option<time::OffsetDateTime>) -> bool {
@@ -4478,7 +4520,7 @@ async fn find_asset(
         .fetch_optional(&mut *conn)
         .await?;
     if let Some(row) = exact {
-        return asset_from_row(&row).map(|asset| AssetMatch::Existing(Box::new(asset)));
+        return scan_asset_from_row(&row).map(|asset| AssetMatch::Existing(Box::new(asset)));
     }
     let volume = &location.identity.volume;
     if volume.case != PathSensitivity::Insensitive
@@ -4498,7 +4540,7 @@ async fn find_asset(
     .await?;
     let mut variants = Vec::new();
     for row in &rows {
-        let asset = asset_from_row(row)?;
+        let asset = scan_asset_from_row(row)?;
         if asset.relative_path.same_on(path, volume) {
             variants.push(asset);
         }
@@ -4759,8 +4801,8 @@ async fn record_issue(
     mark_scope_incomplete(conn, op.id, &scope).await?;
     let key = path_key(&scope);
     let rows = sqlx::query(
-        "SELECT id, path_key FROM live_assets WHERE location_id = ?1 \
-         AND substr(path_key, 1, ?2) = ?3",
+        "SELECT id, path_key, availability, content_sha256 FROM live_assets \
+         WHERE location_id = ?1 AND substr(path_key, 1, ?2) = ?3",
     )
     .bind(op.location_id.to_string())
     .bind(i64::try_from(key.len()).map_err(|_| LibraryError::InvalidInput("path too long".into()))?)
@@ -4768,9 +4810,14 @@ async fn record_issue(
     .fetch_all(&mut *conn)
     .await?;
     let availability = to_text(&issue.availability)?;
+    let issue_holds = held_for_read(issue.availability, true);
     for row in &rows {
         let path = path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?;
-        if within(&path, &scope) {
+        let stored: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
+        let bound = row.try_get::<Option<String>, _>("content_sha256")?.is_some();
+        // An Offline root issue is the location's absence: it never clears the
+        // restore hold an item finding set (`restore_needs_read`).
+        if within(&path, &scope) && (issue_holds || !held_for_read(stored, bound)) {
             sqlx::query("UPDATE assets SET availability = ?1 WHERE id = ?2")
                 .bind(availability.as_str())
                 .bind(row.try_get::<String, _>("id")?)
@@ -6098,6 +6145,17 @@ fn read_availability(row: &SqliteRow) -> Result<Availability> {
         (_, Availability::Available, stored) | (_, _, stored @ Availability::Missing) => stored,
         (_, location, _) => location,
     })
+}
+
+/// A copy as a scan judges it: with its stored item state instead of the state
+/// reads report. A scan's first batch marks a remounted location observed only
+/// after it decided which files to hash and restore, so until then the location
+/// still reads Offline, which masks an item a scan found Unreadable or in an
+/// identity conflict (the restore invariant at `restore_needs_read`).
+fn scan_asset_from_row(row: &SqliteRow) -> Result<Asset> {
+    let mut asset = asset_from_row(row)?;
+    asset.availability = from_text(&row.try_get::<String, _>("availability")?)?;
+    Ok(asset)
 }
 
 fn asset_from_row(row: &SqliteRow) -> Result<Asset> {
@@ -8767,6 +8825,28 @@ mod tests {
     use std::task::Poll;
 
     use super::*;
+
+    /// `rehash_arm` over every combination of its inputs: a frame the restore
+    /// predicate holds is never kept, and a settled frame the run verified is.
+    #[test]
+    fn rehash_arm_never_keeps_a_held_frame() {
+        let states = [
+            Availability::Available,
+            Availability::Offline,
+            Availability::Missing,
+            Availability::Unreadable,
+            Availability::IdentityConflict,
+        ];
+        for stored in states {
+            for bits in 0..8 {
+                let (pending, bound, verified) = (bits & 1 == 1, bits & 2 == 2, bits & 4 == 4);
+                let kept = rehash_arm(pending, bound, stored, verified) == RehashArm::Kept;
+                let settled = !pending && bound && verified;
+                let keepable = matches!(stored, Availability::Available | Availability::Offline);
+                assert_eq!(kept, settled && keepable, "{stored:?} {pending} {bound} {verified}");
+            }
+        }
+    }
 
     fn large_target() -> TargetCandidate {
         TargetCandidate {
