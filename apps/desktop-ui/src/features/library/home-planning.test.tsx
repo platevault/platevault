@@ -250,7 +250,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(screen.getByText([moon, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
     // The card names the night's Targets in schedule order, and no unavailable notice stands over the calendar.
     expect(screen.getByText(formatList(PLANNED_ROWS.map((r) => r.target.designation)))).toBeInTheDocument()
-    expect(within(cal).queryByText(m.home_planned_unavailable())).toBeNull()
+    expect(within(cal).queryByText(/available yet/i)).toBeNull()
   })
 
   it("names a planned Target outside My targets with its own read, once", async () => {

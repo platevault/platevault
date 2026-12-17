@@ -139,12 +139,11 @@ export function ActivityPage() {
     ? (dashboard.data?.runningWork ?? []).filter((w) => w.kind !== "import").map((w) => ({ id: jobId(w), what: workTitle(m, w), outcome: "running" as const, startedAt: ("startedAt" in w ? w.startedAt : null) ?? null, finishedAt: null }))
     : scans.data && runs.data && adoptions.data ? activityEntries(m, scans.data, runs.data, adoptions.data, names, feed.data, reminders.data?.deliveries) : []
   const full = [scans.data, runs.data, adoptions.data].some((list) => (list?.length ?? 0) >= ACTIVITY_PAGE)
-  // astro-plan-wre19.24: the library records no refusals or failed saves yet.
   return (
     <ListPage
       title={m.nav_activity()}
       summary={m.activity_entry_count({ count: rows.length, n: formatCount(rows.length) })}
-      notice={{ tone: "info", title: m.home_unavailable({ what: m.activity_filter_refusals() }), detail: full ? m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) : undefined }}
+      notice={full ? { tone: "info", title: m.settings_gap_refusals_paged({ n: formatCount(ACTIVITY_PAGE) }) } : undefined}
       table={{
         label: m.activity_caption(),
         rows,
