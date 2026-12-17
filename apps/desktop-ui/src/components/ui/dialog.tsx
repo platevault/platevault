@@ -53,9 +53,14 @@ function DialogOverlay({
 
 const TABBABLE = 'a[href],button,input,select,textarea,summary,[contenteditable="true"],[tabindex]'
 
-/** A control the browser can focus: `display:none` and `visibility:hidden` ones are not Tab stops. */
+/**
+ * A control the browser can focus: `display:none` and `visibility:hidden` ones are not Tab stops.
+ * shortcut: without `checkVisibility` (jsdom, older webviews) only the control's own computed style is read, so an ancestor's `display:none` is missed; upgrade when every target has `checkVisibility`.
+ */
 function isRendered(el: HTMLElement) {
-  return typeof el.checkVisibility === "function" ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0
+  if (typeof el.checkVisibility === "function") return el.checkVisibility({ visibilityProperty: true })
+  const { display, visibility } = getComputedStyle(el)
+  return display !== "none" && visibility !== "hidden"
 }
 
 /**
