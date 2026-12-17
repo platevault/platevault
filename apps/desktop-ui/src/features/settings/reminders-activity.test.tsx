@@ -120,7 +120,7 @@ describe("Activity and running work", () => {
       const user = renderAt("/activity")
       const row = (await screen.findByText(m.op_index_title_one({ name: "–" }))).closest("tr") as HTMLElement
       expect(within(row).getByText(m.status_interrupted())).toBeInTheDocument()
-      expect(within(row).getByText(m.op_interrupted_summary())).toBeInTheDocument()
+      expect(within(row).getByText(m.home_scan_interrupted())).toBeInTheDocument()
       await user.click(within(row).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(host.calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope: root }]))
       await waitFor(() => expect(within(row).getByRole("button", { name: m.verb_retry() })).not.toHaveAttribute("aria-busy"))

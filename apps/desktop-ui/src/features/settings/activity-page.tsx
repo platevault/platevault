@@ -98,7 +98,7 @@ export function activityEntries(
       const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
       const open: StepLink = { to: "/settings/locations", search: { locationId: s.locationId } }
       if (s.interruptedScope) {
-        return { id: `scan:${s.id}`, what, outcome: "interrupted", detail: m.op_interrupted_summary(), startedAt: s.startedAt, finishedAt: s.finishedAt, retry: { locationId: s.locationId, scope: s.interruptedScope }, open }
+        return { id: `scan:${s.id}`, what, outcome: "interrupted", detail: m.home_scan_interrupted(), startedAt: s.startedAt, finishedAt: s.finishedAt, retry: { locationId: s.locationId, scope: s.interruptedScope }, open }
       }
       return { id: `scan:${s.id}`, what, outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt, open }
     }),
