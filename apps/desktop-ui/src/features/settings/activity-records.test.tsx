@@ -213,7 +213,7 @@ describe("Activity audit records", () => {
     async () => {
       const host = serve(feed, { feed: () => Promise.reject(refusal("persistence_failure")) })
       const user = renderAt("/activity")
-      expect(await screen.findByText("PlateVault couldn't save the change.")).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       expect(host.calls.some((c) => c.command === "activity_list_operations")).toBe(true)
       const exporting = screen.getByRole("button", { name: "Export" })
       expect(exporting).toHaveAttribute("aria-disabled", "true")
@@ -239,7 +239,7 @@ describe("Activity audit records", () => {
       expect(exporting).toHaveAttribute("aria-disabled", "true")
       await user.click(exporting)
       fail(refusal("persistence_failure"))
-      expect(await screen.findByText("PlateVault couldn't save the change.")).toBeInTheDocument()
+      expect(await screen.findByText("PlateVault couldn't read this from the library.")).toBeInTheDocument()
       expect(screen.getByRole("button", { name: "Export" })).toHaveAttribute("aria-disabled", "true")
       await user.click(screen.getByRole("button", { name: "Export" }))
       expect(host.calls.some((c) => c.command === "activity_export")).toBe(false)
