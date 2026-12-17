@@ -21,9 +21,11 @@
 //! Windows the removal notices of each watched volume that is not a network
 //! share reach the capture watcher, so the drive can eject, and they end
 //! after it stops.
-//! The one window is labelled `library`, so it holds
+//! The library window is labelled `library`, so it holds
 //! `capabilities/library.json` (plus the dev bridge grant with `dev-tools`) and
-//! none of the legacy `default.json`.
+//! none of the legacy `default.json`. It opens hidden behind the launch splash
+//! `library-splash` (spec 057), which holds only `capabilities/library-splash.json`
+//! and closes once the frontend announces boot-ready; see [`splash`].
 //! Nothing from the legacy composition root runs here: no `AppState`, legacy
 //! database, bootstrap job, legacy watcher or legacy command registration. The
 //! legacy code stays archivable and is never booted by this binary.
@@ -67,6 +69,10 @@ use std::sync::Arc;
 use contracts_core::captures::NEW_CAPTURES_EVENT;
 use desktop_services::captures::NewCapturesFeed;
 use desktop_services::jobs::{MeasurementProgressFeed, ScanProgressFeed};
+use desktop_services::locale::ActiveLocale;
+use desktop_services::notifications::Notifier;
+use desktop_services::update::{LaunchedApp, Updater, UpdaterConfig};
+use desktop_services::AppIdentity;
 use platevault_core::catalog_owner::CatalogOwner;
 use platevault_core::import::devices::DeviceWatch;
 use platevault_core::library::Library;
@@ -74,12 +80,14 @@ use platevault_core::new_captures::CaptureWatch;
 use platevault_core::preferences::{PreferenceStore, PREFERENCES_FILE};
 use platevault_core::project_output::OutputWatch;
 use platevault_core::targets::SimbadConfig;
+use platevault_core::Language;
 use tauri::{Manager, RunEvent};
 
 use crate::commands::library as ipc;
 use crate::commands::library_dialogs::DataDirectory;
 use crate::commands::project_apply::ApplyEvents;
 use crate::commands::project_wrap_up::{CloseRuns, WrapUpTrash};
+use crate::commands::settings_activity::ActivityEvents;
 
 /// Catalog and settings-store directory override, used verbatim. An `e2e`
 /// build requires it, so a test run never opens the catalog or the
@@ -132,6 +140,7 @@ macro_rules! library_commands {
             ipc::library_list_sessions,
             ipc::library_trashed_assets,
             ipc::library_session,
+            ipc::library_session_update,
             ipc::library_preview_metadata,
             ipc::library_confirm_metadata,
             ipc::library_set_quality,
@@ -164,6 +173,7 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_developer_mode,
             // session filters (064 LIB-FR-17, 065 PRJ-FR-19)
             crate::commands::session_filters::library_session_filter_counts,
+            crate::commands::sessions_browse::library_sessions_browse,
             crate::commands::session_filters::project_prefill_from_session,
             crate::commands::session_filters::project_create_from_session,
             crate::commands::session_filters::project_preview_session_addition,
@@ -176,15 +186,24 @@ macro_rules! library_commands {
             crate::commands::project_goals::project_set_rigs,
             crate::commands::project_goals::project_set_goals,
             crate::commands::project_goals::project_apply_goal_template,
+            crate::commands::project_goals::project_set_subject_deadline,
+            crate::commands::project_goals::target_season_window,
             crate::commands::project_goals::project_list,
             crate::commands::project_goals::project_rows,
             crate::commands::project_goals::project_candidates,
             crate::commands::project_goals::goal_template_list,
             crate::commands::project_goals::goal_template_save,
             crate::commands::project_goals::goal_template_delete,
+            // plan criteria (D-W175)
+            crate::commands::plan_criteria::planning_library_criteria,
+            crate::commands::plan_criteria::planning_save_library_criteria,
+            crate::commands::plan_criteria::planning_reset_library_criteria,
+            crate::commands::plan_criteria::project_plan_criteria,
+            crate::commands::plan_criteria::project_save_plan_criteria,
             crate::commands::project_progress::project_progress,
             // project inputs (065 PRJ-FR-07/08/27/29/31, 066 VSEL-FR-02/10/15)
             crate::commands::project_inputs::project_inputs,
+            crate::commands::project_picker::project_session_picker,
             crate::commands::project_inputs::project_add_sessions,
             crate::commands::project_inputs::project_remove_sessions,
             crate::commands::project_inputs::project_move_sessions,
@@ -276,6 +295,8 @@ macro_rules! library_commands {
             crate::commands::session_calibration::calibration_hide_master,
             crate::commands::session_calibration::calibration_better_matches,
             crate::commands::session_calibration::calibration_restore_master,
+            crate::commands::session_calibration::calibration_add_master_version,
+            crate::commands::session_calibration::calibration_master_versions,
             // calibration process (J36 P-CAL3, PRJ-FR-17 §3)
             crate::commands::calibration_process::calibration_processes,
             crate::commands::calibration_process::calibration_open_work,
@@ -314,6 +335,7 @@ macro_rules! library_commands {
             crate::commands::import::import_split_preview,
             crate::commands::import::import_set_split_limits,
             crate::commands::import::import_choose_target,
+            crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)
             crate::commands::import_devices::import_devices_list,
             // planning
@@ -402,6 +424,15 @@ macro_rules! library_commands {
             crate::commands::library_dialogs::library_reveal,
             crate::native_shell_surfaces::library_native_menu_set_labels,
             crate::native_shell_surfaces::library_native_quit_answer,
+            // reminder clicks (072 PLAN-FR-06)
+            crate::library_notifier::library_reminder_open_take,
+            // updates (spec 051 US10): the check at start, a manual check, and the offer
+            crate::commands::library_update::library_update_status,
+            crate::commands::library_update::library_update_offer,
+            crate::commands::library_update::library_update_check_on_startup,
+            crate::commands::library_update::library_update_check,
+            crate::commands::library_update::library_update_install_now,
+            crate::commands::library_update::library_update_install_on_quit,
         ]
     };
 }
@@ -433,11 +464,21 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("APPLY_WAITING_EVENT", crate::commands::project_apply::APPLY_WAITING_EVENT)
         .typ::<crate::commands::project_apply::ApplyWaiting>()
         .constant(
+            "ACTIVITY_RECORDED_EVENT",
+            crate::commands::settings_activity::ACTIVITY_RECORDED_EVENT,
+        )
+        .typ::<platevault_core::ActivityOperation>()
+        .constant(
             "NATIVE_QUIT_CONFIRM_EVENT",
             crate::native_shell_surfaces::NATIVE_QUIT_CONFIRM_EVENT,
         )
         .typ::<crate::native_shell_surfaces::NativeQuitRequest>()
         .constant("IMPORT_DEVICES_EVENT", crate::commands::import_devices::IMPORT_DEVICES_EVENT)
+        .constant("REMINDER_OPEN_EVENT", crate::library_notifier::REMINDER_OPEN_EVENT)
+        .constant("STARTUP_STATUS_EVENT", splash::STARTUP_STATUS_EVENT)
+        .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
+        .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
+        .typ::<splash::StartupStage>()
         .commands(library_commands!(collect_commands))
 }
 
@@ -450,7 +491,8 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 /// (including a foreign or legacy database), reminder subscriptions that
 /// cannot be read when the notifier attaches, or the Tauri runtime itself.
 /// A removal notice window that Windows refuses is logged, not returned.
-pub fn run() -> Result<(), Box<dyn Error>> {
+#[allow(clippy::too_many_lines)]
+pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     let provider = provider_config()?;
     #[cfg_attr(not(feature = "e2e"), allow(unused_mut))]
     let mut context = context();
@@ -471,7 +513,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // the GUI is built: opening installs the schema and runs recovery, which a
     // launch that fails before then (no display, a refused bridge address or
     // frontend URL) must not do.
-    let app = builder.build(context)?;
+    let app = build_host(builder, context, launched, Updater::new)?;
     let catalog = data_dir.join(CATALOG_FILE);
     let library = tauri::async_runtime::block_on(Library::open(&catalog, provider.as_ref()))
         .map_err(|error| format!("cannot open library catalog {}: {error}", catalog.display()))?;
@@ -483,14 +525,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     if probe.hold_after_catalog_open() {
         return Ok(());
     }
-    // Appearance (D-W166): PlateVault's per-user settings store, outside every
-    // library. It is managed before any window opens, and each window's first
-    // frame paints with it (`FirstFrame`).
-    app.manage(Arc::new(PreferenceStore::open(preferences_path(&app)?)));
     app.manage(managed_data_directory(&data_dir));
     // Managed state holds the lock until the app exits.
     app.manage(owner);
-    let notifier = crate::library_notifier::platform_notifier();
+    // A reminder click opens a page (PLAN-FR-06); its answer is in place
+    // before the notifier, so a click that relaunched the app is kept.
+    app.manage(crate::library_notifier::ReminderOpens::default());
+    let handle = app.handle().clone();
+    let notifier = crate::library_notifier::platform_notifier(Arc::new(move |open| {
+        crate::library_notifier::open_reminder(&handle, open);
+    }));
     let clock = Arc::new(platevault_core::notifier::SystemClock);
     tauri::async_runtime::block_on(library.attach_notifier(notifier, clock))
         .map_err(|error| format!("cannot attach the reminder notifier: {error}"))?;
@@ -559,14 +603,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Apply's waiting event and Close's Stop (069 PREP-FR-18, 071 STO-FR-08).
     app.manage(ApplyEvents::emitting(app.handle().clone()));
     app.manage(CloseRuns::default());
+    app.manage(ActivityEvents::emitting(app.handle().clone()));
     // The menu bar and tray; Quit asks first while work runs (D-W157).
     crate::native_shell_surfaces::install(app.handle())?;
+    // The launch splash's stages and its dismissal on boot-ready (057).
+    splash::install(&app);
     // Windows ejects a Captures drive only once discovery's watcher lets go
     // of it (astro-plan-ef440). Without the notices, which `start` logs, the
     // app still starts; only that release is lost.
     #[cfg(windows)]
     let mut eject = crate::eject::EjectNotices::start(app.handle());
     app.run(move |handle, event| {
+        // A staged Install on quit holds the quit while it installs.
+        crate::updater::on_run_event(handle, &event);
+        // Tauri has opened the splash and the hidden library window.
+        if let RunEvent::Ready = event {
+            splash::opened(handle);
+        }
         // As Tauri opens a configured window once the loop runs, with the
         // webview's data beside the run's catalog.
         #[cfg(feature = "e2e")]
@@ -588,6 +641,59 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     });
     Ok(())
+}
+
+/// Build the app from `builder` and `context`, then manage the settings store
+/// and start the updates; `run` gets its app only from here, and `build` makes
+/// the updater (see [`crate::updater::register`]).
+///
+/// # Errors
+///
+/// The Tauri runtime refuses to build, or the settings store's directory
+/// cannot be found.
+pub fn build_host<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    context: tauri::Context<R>,
+    launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        crate::updater::TauriHost<R>,
+        ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
+) -> Result<tauri::App<R>, Box<dyn Error>> {
+    let app = builder.build(context)?;
+    // Appearance (D-W166): PlateVault's per-user settings store, outside every
+    // library. It is managed before any window opens, and each window's first
+    // frame paints with it (`FirstFrame`). It is only read here; the catalog
+    // opens after.
+    let preferences = PreferenceStore::open(preferences_path(&app)?);
+    start_updates(app.handle(), preferences.view().preferences.language, launched, build);
+    app.manage(Arc::new(preferences));
+    Ok(app)
+}
+
+/// Start the signed updater and its offer as the legacy shell does
+/// (`plugins.updater` in this shell's config); without a usable feed the
+/// update commands answer `provider_unavailable`. Its text follows the
+/// `language` stored at start.
+// shortcut: a language change takes effect for update text at the next start;
+// pass the active locale here once the library host keeps one.
+fn start_updates<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    language: Language,
+    launched: LaunchedApp,
+    build: impl FnOnce(
+        UpdaterConfig,
+        crate::updater::TauriHost<R>,
+        ActiveLocale,
+    ) -> Result<Updater, desktop_services::update::UpdateError>,
+) {
+    let locale = ActiveLocale::new();
+    locale.set_locale(language.as_str());
+    let identity =
+        AppIdentity { identifier: app.config().identifier.clone(), development: tauri::is_dev() };
+    let notifier = Notifier::new(&identity, locale.clone());
+    crate::updater::register(app, notifier, locale, &identity, launched, build);
 }
 
 /// Forward scan and measurement progress from `library` to the webview as
@@ -619,6 +725,329 @@ fn forward_progress(app: &tauri::App, library: &Arc<Library>) {
     ));
 }
 
+/// The launch splash (spec 057 FR-003, FR-006, FR-009).
+///
+/// Tauri opens [`SPLASH_WINDOW`] and the hidden [`LIBRARY_WINDOW`] when the
+/// event loop starts. The splash shows the startup stage it is at, as
+/// [`STARTUP_STATUS_EVENT`]; a stage only moves forward, and the splash asks
+/// for the current one with [`STARTUP_STATUS_REQUEST_EVENT`] once it listens,
+/// so a stage emitted before it loaded still reaches it. When desktop-ui
+/// emits [`BOOT_READY_EVENT`] after its first frame, the library window shows
+/// and the splash closes, with no minimum display time (astro-plan-kyo7.33).
+/// A boot-ready that never comes shows the library window after
+/// [`FALLBACK`], so the user is never left behind the splash.
+///
+/// [`SPLASH_WINDOW`]: splash::SPLASH_WINDOW
+/// [`LIBRARY_WINDOW`]: splash::LIBRARY_WINDOW
+/// [`STARTUP_STATUS_EVENT`]: splash::STARTUP_STATUS_EVENT
+/// [`STARTUP_STATUS_REQUEST_EVENT`]: splash::STARTUP_STATUS_REQUEST_EVENT
+/// [`BOOT_READY_EVENT`]: splash::BOOT_READY_EVENT
+/// [`FALLBACK`]: splash::FALLBACK
+pub mod splash {
+    use std::ffi::OsStr;
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Duration;
+
+    use serde::Serialize;
+    use tauri::webview::{PageLoadEvent, PageLoadPayload};
+    use tauri::{AppHandle, Emitter, Listener, Manager, Runtime, Webview, Wry};
+
+    /// The splash window's label (`library/tauri.conf.json`).
+    pub const SPLASH_WINDOW: &str = "library-splash";
+    /// The library window's label.
+    pub const LIBRARY_WINDOW: &str = "library";
+    /// The startup stage, emitted to the splash; the payload is a [`StartupStage`].
+    pub const STARTUP_STATUS_EVENT: &str = "library_startup_status";
+    /// The splash asks for the current stage once it listens.
+    pub const STARTUP_STATUS_REQUEST_EVENT: &str = "library_startup_status_request";
+    /// desktop-ui has painted its first frame: show it and close the splash.
+    pub const BOOT_READY_EVENT: &str = "library_boot_ready";
+    /// How long after the windows open the splash waits for boot-ready.
+    pub const FALLBACK: Duration = Duration::from_secs(15);
+    /// Test override of [`FALLBACK`] in milliseconds, read only in debug builds.
+    pub const FALLBACK_ENV: &str = "PV_SPLASH_FALLBACK_MS";
+
+    /// A real startup stage, in the order they happen.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, specta::Type)]
+    #[serde(rename_all = "snake_case")]
+    pub enum StartupStage {
+        /// The library is open; its window is being created.
+        OpeningWindow,
+        /// The library window is loading the interface.
+        LoadingInterface,
+        /// The interface has loaded and is drawing its first page.
+        StartingInterface,
+    }
+
+    /// Where the splash is: the latest stage, and whether it was dismissed.
+    #[derive(Debug, Default)]
+    struct Progress {
+        stage: Option<StartupStage>,
+        dismissed: bool,
+    }
+
+    impl Progress {
+        /// Move to `stage`; false when it is not later than the current one or
+        /// the splash is gone, so a stage never repeats or goes back.
+        fn advance(&mut self, stage: StartupStage) -> bool {
+            if self.dismissed || self.stage >= Some(stage) {
+                return false;
+            }
+            self.stage = Some(stage);
+            true
+        }
+
+        /// True only for the first dismissal.
+        fn dismiss(&mut self) -> bool {
+            !std::mem::replace(&mut self.dismissed, true)
+        }
+    }
+
+    #[derive(Default)]
+    struct Splash(Mutex<Progress>);
+
+    impl Splash {
+        fn with<T>(&self, f: impl FnOnce(&mut Progress) -> T) -> T {
+            f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+    }
+
+    /// [`FALLBACK_ENV`]'s delay; unset, empty or not a whole number of
+    /// milliseconds is [`FALLBACK`].
+    #[must_use]
+    pub fn fallback_after(raw: Option<&OsStr>) -> Duration {
+        raw.and_then(OsStr::to_str)
+            .and_then(|ms| ms.trim().parse::<u64>().ok())
+            .map_or(FALLBACK, Duration::from_millis)
+    }
+
+    /// Manage the splash's state and listen for boot-ready and the splash's
+    /// request for the current stage. Call before the event loop starts.
+    pub fn install<R: Runtime>(app: &tauri::App<R>) {
+        app.manage(Splash::default());
+        let handle = app.handle().clone();
+        app.listen_any(BOOT_READY_EVENT, move |_| {
+            dismiss(&handle);
+        });
+        let handle = app.handle().clone();
+        app.listen_any(STARTUP_STATUS_REQUEST_EVENT, move |_| {
+            let current = handle
+                .try_state::<Splash>()
+                .and_then(|splash| splash.with(|p| p.stage.filter(|_| !p.dismissed)));
+            if let Some(stage) = current {
+                emit(&handle, stage);
+            }
+        });
+    }
+
+    /// The windows are open: report the stage and arm the fallback.
+    pub fn opened<R: Runtime>(handle: &AppHandle<R>) {
+        advance(handle, StartupStage::OpeningWindow);
+        let wait = if cfg!(debug_assertions) {
+            fallback_after(std::env::var_os(FALLBACK_ENV).as_deref())
+        } else {
+            FALLBACK
+        };
+        arm_fallback(handle, wait);
+    }
+
+    /// Dismiss the splash after `wait` if boot-ready has not.
+    fn arm_fallback<R: Runtime>(handle: &AppHandle<R>, wait: Duration) {
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            if dismiss(&handle) {
+                tracing::warn!(?wait, "no boot-ready from the interface; the splash closed anyway");
+            }
+        });
+    }
+
+    /// The library window's page load is a startup stage.
+    pub fn on_page_load(webview: &Webview<Wry>, payload: &PageLoadPayload<'_>) {
+        if webview.label() != LIBRARY_WINDOW {
+            return;
+        }
+        let stage = match payload.event() {
+            PageLoadEvent::Started => StartupStage::LoadingInterface,
+            PageLoadEvent::Finished => StartupStage::StartingInterface,
+        };
+        advance(webview.app_handle(), stage);
+    }
+
+    fn advance<R: Runtime>(handle: &AppHandle<R>, stage: StartupStage) {
+        let moved =
+            handle.try_state::<Splash>().is_some_and(|splash| splash.with(|p| p.advance(stage)));
+        if moved {
+            emit(handle, stage);
+        }
+    }
+
+    fn emit<R: Runtime>(handle: &AppHandle<R>, stage: StartupStage) {
+        if let Err(error) = handle.emit_to(SPLASH_WINDOW, STARTUP_STATUS_EVENT, stage) {
+            tracing::error!(%error, ?stage, "startup status not delivered to the splash");
+        }
+    }
+
+    /// Show the library window and close the splash, once; true the first time.
+    fn dismiss<R: Runtime>(handle: &AppHandle<R>) -> bool {
+        let first =
+            handle.try_state::<Splash>().is_some_and(|splash| splash.with(Progress::dismiss));
+        if !first {
+            return false;
+        }
+        show_library(handle);
+        close_splash(handle);
+        true
+    }
+
+    fn show_library<R: Runtime>(handle: &AppHandle<R>) {
+        let Some(library) = handle.get_webview_window(LIBRARY_WINDOW) else {
+            return;
+        };
+        #[cfg(test)]
+        tests::record(handle, |seen| seen.shown = true);
+        for result in [library.show(), library.set_focus()] {
+            if let Err(error) = result {
+                tracing::error!(%error, "the library window could not be shown");
+            }
+        }
+    }
+
+    /// `destroy`, not `close`: a close request asks to quit the app.
+    fn close_splash<R: Runtime>(handle: &AppHandle<R>) {
+        if let Some(splash) = handle.get_webview_window(SPLASH_WINDOW) {
+            #[cfg(test)]
+            tests::record(handle, |seen| seen.closed = true);
+            if let Err(error) = splash.destroy() {
+                tracing::error!(%error, "the splash window could not be closed");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::ffi::OsStr;
+        use std::time::Duration;
+
+        use super::{
+            arm_fallback, fallback_after, install, Progress, StartupStage, BOOT_READY_EVENT,
+            FALLBACK, LIBRARY_WINDOW, SPLASH_WINDOW,
+        };
+        use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+        use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+        /// The window actions the hand-over took. The mock runtime's `show`
+        /// and `destroy` change nothing a test can read, so the shell notes
+        /// each call here.
+        #[derive(Default)]
+        pub(super) struct Seen {
+            pub shown: bool,
+            pub closed: bool,
+        }
+
+        pub(super) fn record<R: tauri::Runtime>(
+            handle: &tauri::AppHandle<R>,
+            note: impl FnOnce(&mut Seen),
+        ) {
+            if let Some(seen) = handle.try_state::<std::sync::Mutex<Seen>>() {
+                note(&mut seen.lock().expect("seen lock"));
+            }
+        }
+
+        /// A mock app with the visible splash and the hidden library window.
+        fn app_with_windows() -> tauri::App<MockRuntime> {
+            let app = mock_builder().build(mock_context(noop_assets())).expect("mock app");
+            install(&app);
+            app.manage(std::sync::Mutex::new(Seen::default()));
+            for (label, visible) in [(SPLASH_WINDOW, true), (LIBRARY_WINDOW, false)] {
+                WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+                    .visible(visible)
+                    .build()
+                    .expect("window");
+            }
+            app
+        }
+
+        /// Wait up to two seconds for `done`; the mock runtime applies window
+        /// changes on its own thread.
+        fn eventually(mut done: impl FnMut() -> bool) -> bool {
+            for _ in 0..200 {
+                if done() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done()
+        }
+
+        /// The hand-over ran: the library window was shown and the splash
+        /// closed. Skipping `show_library` or `close_splash` fails this.
+        fn handed_over(app: &tauri::App<MockRuntime>) -> bool {
+            eventually(|| {
+                let seen = app.state::<std::sync::Mutex<Seen>>();
+                let seen = seen.lock().expect("seen lock");
+                seen.shown && seen.closed
+            })
+        }
+
+        /// Boot-ready closes the splash and keeps the library window.
+        #[test]
+        fn boot_ready_closes_the_splash() {
+            let app = app_with_windows();
+            assert!(!app.state::<super::Splash>().with(|p| p.dismissed), "dismissed at start");
+            app.handle().emit(BOOT_READY_EVENT, ()).expect("emit");
+            assert!(handed_over(&app), "boot-ready did not hand over");
+        }
+
+        /// With no boot-ready the fallback does the same hand-over.
+        #[test]
+        fn the_fallback_hands_over_when_no_boot_ready_comes() {
+            let app = app_with_windows();
+            arm_fallback(app.handle(), Duration::from_millis(50));
+            assert!(handed_over(&app), "the fallback did not hand over");
+        }
+
+        /// Stages only move forward, and none follows the dismissal.
+        #[test]
+        fn a_stage_moves_forward_once_and_stops_at_dismissal() {
+            let mut progress = Progress::default();
+            assert!(progress.advance(StartupStage::OpeningWindow));
+            assert!(progress.advance(StartupStage::LoadingInterface));
+            assert!(!progress.advance(StartupStage::LoadingInterface), "a stage repeats");
+            assert!(!progress.advance(StartupStage::OpeningWindow), "a stage went back");
+            assert_eq!(progress.stage, Some(StartupStage::LoadingInterface));
+            assert!(progress.dismiss());
+            assert!(!progress.dismiss(), "dismissed twice");
+            assert!(!progress.advance(StartupStage::StartingInterface), "a stage after dismissal");
+        }
+
+        /// The stage names the splash reads.
+        #[test]
+        fn stages_serialise_in_snake_case() {
+            let names = [
+                StartupStage::OpeningWindow,
+                StartupStage::LoadingInterface,
+                StartupStage::StartingInterface,
+            ]
+            .map(|stage| serde_json::to_string(&stage).expect("serialise"));
+            assert_eq!(
+                names,
+                ["\"opening_window\"", "\"loading_interface\"", "\"starting_interface\""]
+            );
+        }
+
+        /// The test override shortens the fallback; anything else keeps it.
+        #[test]
+        fn the_override_sets_the_fallback_in_milliseconds() {
+            assert_eq!(fallback_after(Some(OsStr::new("250"))), Duration::from_millis(250));
+            assert_eq!(fallback_after(Some(OsStr::new(" 0 "))), Duration::ZERO);
+            for kept in [None, Some(""), Some("soon"), Some("-5"), Some("1.5")] {
+                assert_eq!(fallback_after(kept.map(OsStr::new)), FALLBACK, "{kept:?}");
+            }
+        }
+    }
+}
+
 /// The shell's commands, native menu routing and plugins.
 ///
 /// # Errors
@@ -635,7 +1064,8 @@ fn shell_builder() -> Result<tauri::Builder<tauri::Wry>, String> {
         .on_menu_event(|app, event| {
             crate::native_shell_surfaces::on_menu(app, event.id().as_ref());
         })
-        .on_window_event(crate::native_shell_surfaces::on_window_event);
+        .on_window_event(crate::native_shell_surfaces::on_window_event)
+        .on_page_load(splash::on_page_load);
     // The planning handlers call these through their Rust APIs, which need no
     // grant; window `library` holds only `capabilities/library.json`.
     let builder = builder.plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
@@ -808,7 +1238,7 @@ pub fn managed_data_directory(path: &std::path::Path) -> DataDirectory {
 /// The settings store's file: beside the catalog when [`DATA_DIR_ENV`]
 /// isolates a run, else in the per-user config directory, which no library
 /// shares.
-fn preferences_path(app: &tauri::App) -> Result<PathBuf, Box<dyn Error>> {
+fn preferences_path<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<PathBuf, Box<dyn Error>> {
     let dir = match data_dir_override(std::env::var_os(DATA_DIR_ENV))? {
         Some(dir) => dir,
         None => app.path().app_config_dir()?,
@@ -897,7 +1327,9 @@ mod test_host {
     pub(super) struct TestWindow(WindowConfig);
 
     /// Load [`FRONTEND_URL_ENV`]'s frontend, if set, instead of `devUrl`, and
-    /// hold the one window back so [`TestWindow::open`] chooses its data.
+    /// hold the library window back so [`TestWindow::open`] chooses its data.
+    /// The test host opens no splash: the `WebDriver` session attaches to the
+    /// first window it finds, which must be the library window, shown at once.
     pub(super) fn configure(
         context: &mut tauri::Context,
         frontend: Option<OsString>,
@@ -913,10 +1345,14 @@ mod test_host {
             }
             config.build.dev_url = Some(url);
         }
+        config.app.windows.retain(|window| window.label != super::splash::SPLASH_WINDOW);
         let [window] = config.app.windows.as_mut_slice() else {
-            return Err("the library shell config must declare exactly one window".to_owned());
+            return Err(
+                "the library shell config must declare one window besides the splash".to_owned()
+            );
         };
         window.create = false;
+        window.visible = true;
         Ok(TestWindow(window.clone()))
     }
 
@@ -1074,6 +1510,12 @@ mod registry {
             "project_dismiss_processing_master",
             "project_processing_masters_list",
             "project_restore_processing_master",
+            "library_update_check",
+            "library_update_check_on_startup",
+            "library_update_install_now",
+            "library_update_install_on_quit",
+            "library_update_offer",
+            "library_update_status",
         ] {
             assert!(registered.contains(exposed), "the library client lacks {exposed}");
         }
@@ -1161,9 +1603,14 @@ mod window_grants {
     use tauri::ipc::Origin;
 
     use super::context;
+    use super::splash::{LIBRARY_WINDOW, SPLASH_WINDOW};
 
     /// `capabilities/library.json`: the core defaults.
     const LIBRARY: [&str; 1] = ["plugin:event|listen"];
+    /// `capabilities/library-splash.json`: the splash listens and asks.
+    const SPLASH: [&str; 3] = ["plugin:event|listen", "plugin:event|unlisten", "plugin:event|emit"];
+    /// Core defaults the splash does not hold.
+    const NOT_SPLASH: [&str; 2] = ["plugin:app|version", "plugin:path|resolve"];
     /// `capabilities/dev/mcp-bridge.json`, compiled in only with `dev-tools`.
     const DEV_BRIDGE: [&str; 3] = [
         "plugin:mcp-bridge|execute_js",
@@ -1189,12 +1636,19 @@ mod window_grants {
     fn the_library_window_holds_only_the_library_grants() {
         let mut context = context();
         let windows = &context.config().app.windows;
-        assert_eq!(windows.len(), 1, "the library shell creates one window");
-        let label = windows[0].label.clone();
+        let labels: Vec<_> = windows.iter().map(|window| window.label.as_str()).collect();
+        assert_eq!(labels, [SPLASH_WINDOW, LIBRARY_WINDOW], "the splash, then the library");
+        let label = LIBRARY_WINDOW.to_owned();
         let authority = context.runtime_authority_mut();
         let granted = |command: &str, window: &str| {
             authority.resolve_access(command, window, window, &Origin::Local).is_some()
         };
+        for command in SPLASH {
+            assert!(granted(command, SPLASH_WINDOW), "the splash must hold {command}");
+        }
+        for command in NOT_SPLASH.iter().chain(&DEV_BRIDGE).chain(&LEGACY_ONLY) {
+            assert!(!granted(command, SPLASH_WINDOW), "the splash must not hold {command}");
+        }
         for command in LIBRARY {
             assert!(granted(command, &label), "window {label} must hold {command}");
         }
@@ -1209,6 +1663,55 @@ mod window_grants {
             assert!(granted(command, "main"), "default.json grants window main {command}");
             assert!(!granted(command, &label), "window {label} must not hold {command}");
         }
+    }
+
+    /// The splash opens at once, frameless, from desktop-ui's `splash.html`;
+    /// the library window opens hidden and shows on boot-ready (057 FR-001, FR-003).
+    #[test]
+    fn the_splash_opens_before_the_hidden_library_window() {
+        let context = context();
+        let windows = &context.config().app.windows;
+        let splash = windows.iter().find(|w| w.label == SPLASH_WINDOW).expect("a splash window");
+        assert!(splash.create && splash.visible, "the splash must show at launch");
+        assert!(!splash.decorations && !splash.resizable, "the splash is a fixed frameless window");
+        assert_eq!(splash.url.to_string(), "splash.html");
+        let library = windows.iter().find(|w| w.label == LIBRARY_WINDOW).expect("a library window");
+        assert!(library.create && !library.visible, "the library window opens hidden");
+    }
+
+    /// Both shell configs bundle desktop-ui's build, whose pages announce
+    /// `library_boot_ready`; the legacy bundle announces `app:boot-ready`,
+    /// which the library host never hears, so a bundled launch would wait out
+    /// the fallback.
+    #[test]
+    fn bundled_launches_load_the_desktop_ui_build() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for config in ["library/tauri.conf.json", "library-dev/tauri.conf.json"] {
+            let path = root.join(config);
+            let json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("config"))
+                    .expect("json");
+            let dist = json["build"]["frontendDist"].as_str().expect("frontendDist");
+            let dir = path.parent().expect("config directory").join(dist);
+            assert!(
+                dir.ends_with("../../../desktop-ui/dist"),
+                "{config} bundles {dist}, not desktop-ui's build"
+            );
+            let splash = json["app"]["windows"][0]["url"].as_str().expect("splash url");
+            let page = root.join("../../desktop-ui").join(splash);
+            assert!(page.is_file(), "{config}: desktop-ui has no {splash}");
+        }
+    }
+
+    /// The automation host opens the library window alone, shown at once, so
+    /// no splash waits on a boot-ready the test frontend never sends.
+    #[cfg(feature = "e2e")]
+    #[test]
+    fn the_automation_host_opens_the_library_alone() {
+        let mut context = context();
+        super::test_host::configure(&mut context, None).expect("configure");
+        let labels: Vec<_> = context.config().app.windows.iter().map(|w| w.label.clone()).collect();
+        assert_eq!(labels, [LIBRARY_WINDOW]);
     }
 }
 

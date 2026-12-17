@@ -17,10 +17,11 @@ import type { Action, Column } from "@/components/app/contracts"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatBytes } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { OutputMasters } from "./output-masters"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, projectWrite } from "./queries"
 import { kindText, pathText } from "./words"
@@ -114,7 +115,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
         : undefined,
     run: () => setCopying(true),
   }
-  const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) client.setQueryData(libraryKey("projectOutputList", header.id), result.data); return result } }
+  const rescan: Action = { id: "rescan-output", label: m.output_rescan(), icon: RefreshCw, run: async () => { const result = await library.projectOutputRescan(header.id); if (result.ok) { client.setQueryData(libraryKey("projectOutputList", header.id), result.data); await client.invalidateQueries({ queryKey: libraryKey("projectProcessingMastersList", header.id) }) } return result } }
   const columns: Column<OutputObservation_Serialize>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },
     { id: "kind", header: m.project_col_kind(), cell: (f) => (locked ? outputKindText(m, f.kind) : kindCell(f)), sortValue: (f) => outputKindText(m, f.kind) },
@@ -187,7 +188,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
   if (!locked && hasLocation === false) content = <Notice tone="info" title={m.output_no_folder()} />
   else if (output.error) {
     const failure = failureOf(output.error)
-    content = <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void output.refetch()} />
+    content = <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void output.refetch()} />
   } else if (!output.data) content = <TableSkeleton rows={4} columns={5} label={m.common_loading()} />
   else content = <BoxTable label={m.project_output_of({ name: header.name })} rows={output.data} columns={columns} getRowId={(f) => pathKey(f.path)} empty={m.project_output_empty()} rowLabel={(f) => pathText(f.path)} primaryRowAction={locked ? undefined : editAction} />
   if (locked)
@@ -199,6 +200,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     )
   const sections: DetailSection[] = [
     { id: "output", title: m.project_tab_output(), count: output.data?.length, actions: locked ? [] : [copy], more: locked ? [] : [rescan], flush: output.data !== undefined && !locked, content },
+    { id: "masters", title: m.project_output_masters(), flush: true, content: <OutputMasters projectId={header.id} lifecycle={header.lifecycle} /> },
   ]
   return (
     <>
