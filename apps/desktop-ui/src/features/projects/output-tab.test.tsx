@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { NativePathWire, OutputObservation_Serialize, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
+import type { NativePathWire, OutputObservation_Serialize, ProcessingMasterListing, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
@@ -292,6 +292,17 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
 })
 
 describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS }, () => {
+  it("keeps the File column at a floor and the Kind and Channel selects narrow", async () => {
+    host()
+    renderOutput()
+    const r = await row("b.fit")
+    const name = within(r).getByText("b.fit")
+    expect(name.parentElement?.className).toContain("min-w-31")
+    for (const label of [m.output_label_kind({ name: "b.fit" }), m.output_label_channel({ name: "b.fit" })]) {
+      expect(within(r).getByRole("combobox", { name: label }).closest("td")?.className).toContain("max-w-32")
+    }
+  })
+
   it("edits Kind and Channel in the row's own cells without a dialog", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_output_set_details: (args) => file("b.fit", { kind: args.kind as OutputObservation_Serialize["kind"], channel: args.channel as string | null }) })
@@ -375,5 +386,105 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     expect(screen.queryByRole("button", { name: `${m.project_copy_to_output()}…` })).toBeNull()
     expect(sent("project_output_list").length).toBeGreaterThan(0)
     expect(sent("project_output_rescan")).toHaveLength(0)
+  })
+
+  describe("generated masters", () => {
+    const SHA = "ab".repeat(32)
+    const listing = (over: Partial<ProcessingMasterListing> = {}): ProcessingMasterListing => ({
+      offer: { id: "o1", projectId: P, path: path("masterDark.xisf"), sha256: SHA, classification: { kind: "dark", master: null }, state: "offered", offeredAt: "2026-12-01T00:00:00Z", decidedAt: null, capturedOn: "2026-11-01" },
+      hidden: false,
+      ageDays: 40,
+      old: false,
+      ...over,
+    })
+
+    it("lists them apart from Results", async () => {
+      host({ project_processing_masters_list: () => [listing()] })
+      renderOutput()
+      const masters = await screen.findByRole("table", { name: m.project_output_masters() })
+      expect(within(masters).getByRole("rowheader", { name: "masterDark.xisf" })).toBeInTheDocument()
+      const results = screen.getByRole("table", { name: m.project_output_of({ name: "Cygnus HOO" }) })
+      expect(within(results).queryByText("masterDark.xisf")).toBeNull()
+    })
+
+    it("shows a master found after mount, without remounting", async () => {
+      let found = false
+      host({ project_processing_masters_list: () => (found ? [listing()] : []) })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+      found = true
+      expect(await screen.findByRole("rowheader", { name: "masterDark.xisf" }, { timeout: 4000 })).toBeInTheDocument()
+    })
+
+    it("refreshes the masters when Rescan finishes", async () => {
+      const user = userEvent.setup()
+      let found = false
+      const { sent } = host({ project_processing_masters_list: () => (found ? [listing()] : []), project_output_rescan: () => { found = true; return [] } })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+      await user.click((await screen.findAllByRole("button", { name: m.common_more() })).at(-1)!)
+      await user.click(await screen.findByRole("menuitem", { name: m.output_rescan() }))
+      await waitFor(() => expect(sent("project_output_rescan")).toHaveLength(1))
+      // Under the 1 s poll: only the Rescan's own refresh can show it this fast.
+      expect(await screen.findByRole("rowheader", { name: "masterDark.xisf" }, { timeout: 400 })).toBeInTheDocument()
+    })
+
+    it("shows a failed read as an error, not as an empty list", async () => {
+      host({ project_processing_masters_list: () => Promise.reject(refusal("not_found")) })
+      renderOutput()
+      await screen.findByRole("rowheader", { name: "a.fit" })
+      expect(await screen.findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+      expect(screen.queryByText(m.project_output_masters_empty())).toBeNull()
+    })
+
+    it("says so when nothing was found", async () => {
+      host({ project_processing_masters_list: () => [] })
+      renderOutput()
+      expect(await screen.findByText(m.project_output_masters_empty())).toBeInTheDocument()
+    })
+
+    it("hides an offer against its digest, and offers it again", async () => {
+      const user = userEvent.setup()
+      let hidden = false
+      const { sent } = host({
+        project_processing_masters_list: () => [listing({ hidden })],
+        project_dismiss_processing_master: () => {
+          hidden = true
+          return listing({ hidden }).offer
+        },
+        project_restore_processing_master: () => {
+          hidden = false
+          return listing().offer
+        },
+      })
+      renderOutput()
+      await user.click(await screen.findByRole("button", { name: m.project_output_hide_offer() }))
+      await waitFor(() => expect(sent("project_dismiss_processing_master")).toHaveLength(1))
+      expect(sent("project_dismiss_processing_master")[0]!.args).toEqual({ offerId: "o1", expectedSha256: SHA })
+      await user.click(await screen.findByRole("button", { name: m.project_output_offer_again() }))
+      await waitFor(() => expect(sent("project_restore_processing_master")).toHaveLength(1))
+      expect(sent("project_restore_processing_master")[0]!.args).toEqual({ offerId: "o1", expectedSha256: SHA })
+    })
+
+    it.each(["closed", "archived"] as const)("refuses Hide and Offer again on a %s Project, naming why, and writes nothing", async (lifecycle) => {
+      const user = userEvent.setup()
+      const { sent } = host({
+        project_list: () => [{ ...summary, lifecycle }],
+        project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, lifecycle } }),
+        project_processing_masters_list: () => [listing(), listing({ hidden: true, offer: { ...listing().offer, id: "o2", path: path("masterBias.xisf"), classification: { kind: "bias", master: null } } })],
+      })
+      renderOutput()
+      const hide = await screen.findByRole("button", { name: m.project_output_hide_offer() })
+      const again = await screen.findByRole("button", { name: m.project_output_offer_again() })
+      expect(hide).toHaveAttribute("aria-disabled", "true")
+      expect(again).toHaveAttribute("aria-disabled", "true")
+      const why = lifecycle === "closed" ? m.project_closed() : m.status_archived()
+      expect(hide).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.project_output_hide_offer() })} · ${why}`)
+      expect(again).toHaveAccessibleDescription(`${m.actions_blocked({ action: m.project_output_offer_again() })} · ${why}`)
+      await user.click(hide)
+      await user.click(again)
+      expect(sent("project_dismiss_processing_master")).toHaveLength(0)
+      expect(sent("project_restore_processing_master")).toHaveLength(0)
+    })
   })
 })

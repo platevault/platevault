@@ -39,6 +39,7 @@ import { DuplicateProjectDialog } from "./duplicate-dialog"
 import { ProjectDetailsDialog } from "./details-dialog"
 import { OutputTab } from "./output-tab"
 import { PlanningLead } from "./planning-box"
+import { useCloseRun } from "./close-run"
 import { closedSnapshotQuery, inputsQuery, isLocked, missingInputs, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
 import { SessionsTab } from "./sessions-tab"
 import { ViewTab } from "./view-tab"
@@ -167,6 +168,8 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
   const record = useProjectRecord(header.id)
   const issues = useProjectIssues()
   const locked = isLocked(header.lifecycle)
+  // The Project reads Closing from the moment Archive and close is sent, not when the run settles.
+  const lifecycle = useCloseRun(header.id)?.phase === "running" ? "closing" : header.lifecycle
   const inputs = useQuery(inputsQuery(header.id))
   const snapshot = useQuery({ ...closedSnapshotQuery(header.id), enabled: locked })
   const planningSite = usePlanningSite()
@@ -178,7 +181,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     icon: Pencil,
     opensDialog: true,
     unavailable: locked
-      ? { action: m.actions_blocked({ action: editLabel }), reason: m.project_closed(), blockers: [{ label: m.project_duplicate(), link: duplicateLink }] }
+      ? { action: m.actions_blocked({ action: editLabel }), reason: m.project_closed_edit_reason({ closed: m.project_closed(), duplicate: m.project_duplicate() }), blockers: [{ label: m.project_duplicate(), link: duplicateLink }] }
       : record.state === "unavailable"
         ? { action: m.actions_blocked({ action: editLabel }), reason: m.project_record_unavailable(), blockers: [] }
         : record.state === "failed"
@@ -197,12 +200,12 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     unavailable: missingApply ? { action: m.actions_blocked({ action: m.project_apply() }), reason: missingApply, blockers: [] } : undefined,
     run: () => void navigate({ to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view", apply: "open" } }),
   }
-  // Open in Planner (PRJ-FR-07): Targets scoped to this Project, planning for its rigs at the picked planning site.
+  // Open in Planner (PRJ-FR-07, J29 S12): the Planned view of Targets scoped to this Project, planning for its rigs at the picked planning site.
   const planner: Action = {
     id: "planner",
     label: m.project_planner(),
     icon: Telescope,
-    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project", ...(planningSite ? { site: planningSite } : {}) } }),
+    run: () => void navigate({ to: "/targets", search: { project: header.id, rig: "project", view: "planned", ...(planningSite ? { site: planningSite } : {}) } }),
   }
   const closedAt = snapshot.data?.takenAt ?? null
   const desired = inputs.data?.desired
@@ -214,7 +217,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
   ]
   return {
     path: [{ label: m.nav_projects(), link: { to: "/projects" } }],
-    status: <StatusBadge kind="project" value={header.lifecycle} />,
+    status: <StatusBadge kind="project" value={lifecycle} />,
     actions: locked ? [] : [planner, apply],
     menu: {
       label: m.project_noun(),

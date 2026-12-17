@@ -1,0 +1,39 @@
+name: JS setup
+description: >-
+  pnpm, Node 24 and a frozen-lockfile install, shared by the parallel jobs in
+  ci.yml. Requires `actions/checkout` first.
+
+inputs:
+  vite-cache:
+    description: "'true' restores Vite's dependency-optimizer output for the vitest jobs."
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+      with:
+        version: 11.17.0
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: pnpm
+
+    - name: Install JS deps
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    # Restored AFTER `pnpm install` because it lives inside node_modules/, which
+    # the install recreates. Vite validates the cache against its own hash of the
+    # lockfile and config, so a stale restore degrades to a cold optimize, never
+    # to wrong modules. A cold run charges the optimize storm against vitest's
+    # testTimeout and fails unrelated tests, which is why this exists.
+    - name: Cache Vite transform/deps output
+      if: inputs.vite-cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: apps/desktop/node_modules/.vite
+        key: vite-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/vite.config.ts', 'apps/desktop/vitest.config.ts') }}
+        restore-keys: |
+          vite-${{ runner.os }}-
