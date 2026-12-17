@@ -37,9 +37,11 @@
 #                                                that drops it.
 #
 # `required_status_checks.checks` carries an app id per context (15368 = GitHub
-# Actions, 128106 = the CLA app, -1 = any app). Do not switch it back to
-# `contexts`: that form has no app binding, and a PUT of it would unbind
-# license/cla.
+# Actions, 128106 = the CLA app, -1 = any app). `contexts` stays `[]`: GitHub's
+# PUT requires the key, and a name in it would be added with no app binding.
+# `verify` checks the payload shape offline; `verify-live` (read only) compares the
+# file with BOTH layers that gate main, the classic protection and the ruleset
+# (RULESET_ID, default 29349839). The ruleset is edited by hand, not by this script.
 #
 # Required contexts are the GATE jobs, never the workers they depend on: a gate
 # already depends on its shards, so requiring the shards as well would add
@@ -196,6 +198,70 @@ verify_names_exist() {
   return $missing
 }
 
+# The classic PUT needs `strict` and `contexts` inside required_status_checks, plus
+# top-level enforce_admins, required_pull_request_reviews and restrictions (the
+# last two may be null). `contexts` is the deprecated name-only list: it stays an
+# empty list so that `checks` is the single source with app bindings, and a name
+# there would be added with no app binding. Checked offline, because a missing key
+# is a 422 from GitHub, found only at apply time.
+verify_put_shape() {
+  python3 - "$CONFIG" <<'PY' || return 1
+import json, sys
+
+try:
+    body = json.load(open(sys.argv[1]))
+except (OSError, ValueError) as exc:
+    sys.exit("  WARN: cannot read the PUT body: %s" % exc)
+problems = []
+for key in ("required_status_checks", "enforce_admins", "required_pull_request_reviews", "restrictions"):
+    if key not in body:
+        problems.append("missing top-level %r" % key)
+rsc = body.get("required_status_checks") or {}
+if not isinstance(rsc.get("strict"), bool):
+    problems.append("required_status_checks.strict must be a boolean")
+if rsc.get("contexts") != []:
+    problems.append("required_status_checks.contexts must be [] (checks carries the app bindings)")
+if not isinstance(rsc.get("checks"), list) or not rsc.get("checks"):
+    problems.append("required_status_checks.checks must be a non-empty list")
+for problem in problems:
+    print("  WARN: " + problem, file=sys.stderr)
+sys.exit(1 if problems else 0)
+PY
+}
+
+# Both layers gate a merge to main: the classic branch protection and the ruleset.
+# Read only. Each is compared with the file as context + app id (null reads as -1).
+# GitHub requires a check to pass in every layer that names it, so a layer that
+# drifted from the file changes what gates a merge even when the other is right.
+RULESET_ID="${RULESET_ID:-29349839}"
+verify_live() {
+  local want classic ruleset rc=0
+  want=$(read_checks | sort -u) || return $?
+  classic=$(gh api "repos/$REPO/branches/$BRANCH/protection" \
+    --jq '.required_status_checks.checks[]? | "\(.context)\t\(.app_id // -1)"' | sort -u) || {
+    echo "  WARN: could not read the classic protection of $REPO@$BRANCH" >&2
+    return 2
+  }
+  ruleset=$(gh api "repos/$REPO/rulesets/$RULESET_ID" \
+    --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | "\(.context)\t\(.integration_id // -1)"' | sort -u) || {
+    echo "  WARN: could not read ruleset $RULESET_ID of $REPO" >&2
+    return 2
+  }
+  local layer got
+  for layer in classic ruleset; do
+    got="${!layer}"
+    if [ "$got" = "$want" ]; then
+      echo "  $layer: matches the file ($(printf '%s\n' "$want" | grep -c .) checks)"
+    else
+      echo "  WARN: $layer differs from the file" >&2
+      comm -13 <(printf '%s\n' "$got") <(printf '%s\n' "$want") | sed 's/^/    missing live: /' >&2
+      comm -23 <(printf '%s\n' "$got") <(printf '%s\n' "$want") | sed 's/^/    extra live:   /' >&2
+      rc=1
+    fi
+  done
+  return $rc
+}
+
 case "${1:-show}" in
   show)
     gh api "repos/$REPO/branches/$BRANCH/protection" 2>&1 || true
@@ -203,12 +269,17 @@ case "${1:-show}" in
   verify)
     echo "Checking $CONFIG"
     verify_rc=0
+    verify_put_shape && echo "  payload: matches the classic PUT schema" || verify_rc=1
     verify_contexts && echo "  contexts: em dash OK" || verify_rc=1
     verify_external_checks && echo "  contexts: license/cla keeps its app binding" || verify_rc=1
     verify_names_exist && echo "  contexts: all Actions checks match a workflow job name" || verify_rc=1
     exit "$verify_rc"
     ;;
+  verify-live)
+    verify_live
+    ;;
   apply)
+    verify_put_shape || { echo "refusing to apply: the payload does not match the classic PUT schema" >&2; exit 1; }
     verify_contexts || { echo "refusing to apply: hyphen/em-dash problem" >&2; exit 1; }
     verify_external_checks || { echo "refusing to apply: an external required check would be dropped" >&2; exit 1; }
     # Refuse, as verify_contexts does. This used to warn and continue, which
@@ -236,12 +307,14 @@ case "${1:-show}" in
       fi
     fi
     gh api -X PUT "repos/$REPO/branches/$BRANCH/protection" --input "$CONFIG"
+    # The PUT writes the classic layer only; the ruleset is edited separately.
+    verify_live
     ;;
   remove)
     gh api -X DELETE "repos/$REPO/branches/$BRANCH/protection"
     ;;
   *)
-    echo "usage: $0 {show|verify|apply|remove}" >&2
+    echo "usage: $0 {show|verify|verify-live|apply|remove}" >&2
     exit 2
     ;;
 esac

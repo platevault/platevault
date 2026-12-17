@@ -52,9 +52,12 @@ expected() {
     frontend-lint | frontend-typecheck | frontend-tests | frontend-workspace-tests | ui-e2e | ui-e2e-desktop-ui)
       [ "$FRONTEND" = true ] ;;
     release-scripts)
+      # Actions `contains()` ignores case, and this must decide exactly as the job's
+      # own `if:` does, so both sides are lowercased before matching.
+      local files="${ALL_FILES,,}"
       [ "$SCRIPTS" = true ] \
-        || [[ "$ALL_FILES" == *".github/workflows/build-installers.yml"* ]] \
-        || [[ "$ALL_FILES" == *".github/workflows/signed-build-check.yml"* ]] ;;
+        || [[ "$files" == *".github/workflows/build-installers.yml"* ]] \
+        || [[ "$files" == *".github/workflows/signed-build-check.yml"* ]] ;;
     *) return 2 ;;
   esac
 }

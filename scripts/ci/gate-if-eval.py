@@ -58,11 +58,11 @@ def evaluate(expr, outputs):
         return None
     py = expr
     py = re.sub(r"contains\(\s*needs\.changes\.outputs\.(\w+)\s*,\s*('[^']*')\s*\)",
-                lambda m: "(%s in o[%r])" % (m.group(2), m.group(1)), py)
+                lambda m: "(%s.lower() in o[%r].lower())" % (m.group(2), m.group(1)), py)
     py = re.sub(r"needs\.changes\.outputs\.(\w+)", lambda m: "o[%r]" % m.group(1), py)
     py = py.replace("&&", " and ").replace("||", " or ")
     py = re.sub(r"(?<![=!<>])!(?!=)", " not ", py)
-    if re.search(r"[A-Za-z_]+\(", py.replace("o[", "")):
+    if re.search(r"[A-Za-z_]+\(", py.replace("o[", "").replace(".lower()", "")):
         raise ValueError("unsupported expression: %s" % expr)
     return bool(eval(py, {"__builtins__": {}}, {"o": outputs}))
 

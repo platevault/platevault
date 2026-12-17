@@ -63,3 +63,94 @@ teardown() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"no workflow job matches 'Nothing publishes this'"* ]]
 }
+
+@test "the PUT body carries strict, an empty contexts list, checks and the top-level keys" {
+  run jq -e '.required_status_checks.strict == false and .required_status_checks.contexts == [] and (.required_status_checks.checks | length) == 7 and has("enforce_admins") and has("required_pull_request_reviews") and has("restrictions")' "$CONFIG"
+  [ "$status" -eq 0 ]
+}
+
+@test "a PUT body without contexts fails verify" {
+  jq 'del(.required_status_checks.contexts)' "$CONFIG" >"$CONFIG.new"
+  mv "$CONFIG.new" "$CONFIG"
+  run bash "$SCRIPT" verify
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"contexts must be []"* ]]
+}
+
+@test "a PUT body with names in contexts fails verify (they would carry no app binding)" {
+  jq '.required_status_checks.contexts = ["license/cla"]' "$CONFIG" >"$CONFIG.new"
+  mv "$CONFIG.new" "$CONFIG"
+  run bash "$SCRIPT" verify
+  [ "$status" -ne 0 ]
+}
+
+@test "a PUT body without strict fails verify" {
+  jq 'del(.required_status_checks.strict)' "$CONFIG" >"$CONFIG.new"
+  mv "$CONFIG.new" "$CONFIG"
+  run bash "$SCRIPT" verify
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"strict must be a boolean"* ]]
+}
+
+@test "apply refuses a PUT body without contexts before it calls gh" {
+  jq 'del(.required_status_checks.contexts)' "$CONFIG" >"$CONFIG.new"
+  mv "$CONFIG.new" "$CONFIG"
+  mkdir -p "$TEST_ROOT/bin"
+  printf '#!/usr/bin/env bash\necho gh-called >>"%s/gh.log"\nexit 1\n' "$TEST_ROOT" >"$TEST_ROOT/bin/gh"
+  chmod +x "$TEST_ROOT/bin/gh"
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" apply
+  [ "$status" -ne 0 ]
+  [ ! -f "$TEST_ROOT/gh.log" ]
+}
+
+# verify-live reads both layers through a gh stub that serves the two documents.
+live_stub() {
+  local classic_extra="$1" ruleset_extra="$2"
+  mkdir -p "$TEST_ROOT/bin"
+  jq -n --argjson extra "$classic_extra" --slurpfile cfg "$CONFIG" \
+    '{required_status_checks: {checks: ($cfg[0].required_status_checks.checks | map(if .app_id == -1 then .app_id = null else . end)) + $extra}}' \
+    >"$TEST_ROOT/classic.json"
+  jq -n --argjson extra "$ruleset_extra" --slurpfile cfg "$CONFIG" \
+    '{rules: [{type: "required_status_checks", parameters: {required_status_checks: (($cfg[0].required_status_checks.checks | map({context, integration_id: (if .app_id == -1 then null else .app_id end)})) + $extra)}}]}' \
+    >"$TEST_ROOT/ruleset.json"
+  cat >"$TEST_ROOT/bin/gh" <<STUB
+#!/usr/bin/env bash
+case "\$2" in
+  *branches/*/protection) f="$TEST_ROOT/classic.json" ;;
+  *rulesets/*) f="$TEST_ROOT/ruleset.json" ;;
+  *) exit 2 ;;
+esac
+shift 2
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = --jq ]; then jq -r "\$2" "\$f"; exit; fi
+  shift
+done
+cat "\$f"
+STUB
+  chmod +x "$TEST_ROOT/bin/gh"
+}
+
+@test "verify-live passes when the classic protection and the ruleset both match the file" {
+  live_stub '[]' '[]'
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"classic: matches the file (7 checks)"* ]]
+  [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
+}
+
+@test "verify-live fails when only the classic layer still has the Windows context" {
+  live_stub '[{"context": "Unit + integration (L1+L2) — windows-latest", "app_id": 15368}]' '[]'
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"classic differs from the file"* ]]
+  [[ "$output" == *"extra live:"*"windows-latest"* ]]
+  [[ "$output" == *"ruleset: matches the file"* ]]
+}
+
+@test "verify-live fails when only the ruleset still has the Windows context" {
+  live_stub '[]' '[{"context": "Unit + integration (L1+L2) — windows-latest", "integration_id": 15368}]'
+  PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ruleset differs from the file"* ]]
+  [[ "$output" == *"classic: matches the file"* ]]
+}

@@ -91,6 +91,9 @@ case_ "ui: scripts lane active, release-scripts failed" fail ui "false false tru
 case_ "ui: installer workflow changed, release-scripts skipped" fail ui "false false false false" "$UI_JOBS" success "$UI_IDLE" false "a.md,.github/workflows/build-installers.yml"
 case_ "ui: installer workflow changed, release-scripts succeeded" pass ui "false false false false" "$UI_JOBS" success "${UI_IDLE/release-scripts=skipped/release-scripts=success}" false "a.md,.github/workflows/build-installers.yml"
 case_ "ui: release-scripts not needed and failed" fail ui "false false false false" "$UI_JOBS" success "${UI_IDLE/release-scripts=skipped/release-scripts=failure}"
+case_ "ui: installer workflow in mixed case, release-scripts skipped" fail ui "false false false false" "$UI_JOBS" success "$UI_IDLE" false "a.md,.github/workflows/BUILD-INSTALLERS.yml"
+case_ "ui: signed-build-check in mixed case, release-scripts skipped" fail ui "false false false false" "$UI_JOBS" success "$UI_IDLE" false ".GitHub/Workflows/Signed-Build-Check.yml"
+case_ "ui: installer workflow in mixed case, release-scripts succeeded" pass ui "false false false false" "$UI_JOBS" success "${UI_IDLE/release-scripts=skipped/release-scripts=success}" false "a.md,.github/workflows/BUILD-INSTALLERS.yml"
 
 # --- drift: every job's own `if:` against the expectation table ---
 # For each combination of lane outputs, the jobs whose `if:` is true must be the
@@ -98,7 +101,7 @@ case_ "ui: release-scripts not needed and failed" fail ui "false false false fal
 drift=0
 bools="true false"
 for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do
-  for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml"; do
+  for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml" "docs/a.md,.GitHub/Workflows/BUILD-Installers.yml"; do
     evaluated=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml \
       "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "all_files=$all_files")
     while IFS=$'\t' read -r job cond; do
@@ -116,7 +119,7 @@ for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for 
   done
 done; done; done; done
 if [ "$drift" -eq 0 ]; then
-  echo "ok   every gated job's if: matches the expectation table in all 32 lane and file combinations"
+  echo "ok   every gated job's if: matches the expectation table in all 48 lane and file combinations"
 else
   fail=1
 fi

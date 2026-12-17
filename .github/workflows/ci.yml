@@ -265,6 +265,7 @@ jobs:
           set -euo pipefail
           bash scripts/ci/test-decide-lanes.sh
           bash scripts/ci/test-check-gates.sh
+          bash scripts/ci/test-rust-selection.sh
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
       # This job is the only one with no gate, which is what the guard needs: a
@@ -506,17 +507,15 @@ jobs:
           # SC2086 quote would collapse it into one bad argument.
           # shellcheck disable=SC2086
           cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
-      # The JUnit file nextest writes (profile ci) names the tests this shard ran.
-      # A shard with an empty partition writes none, which counts as 0.
+      # nextest always writes this report, with the count on the root element,
+      # even for an empty partition. A report that is missing or has no valid count
+      # fails the step: absent evidence is never read as 0 tests
+      # (scripts/ci/rust-junit-count.py).
       - name: Record how many tests this shard ran
         shell: bash
         run: |
-          junit=target/nextest/ci/junit.xml
-          count=0
-          if [ -f "$junit" ]; then
-            count=$(grep -m1 -o '<testsuites[^>]* tests="[0-9]*"' "$junit" | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' || true)
-            count=${count:-0}
-          fi
+          set -euo pipefail
+          count=$(python3 scripts/ci/rust-junit-count.py target/nextest/ci/junit.xml)
           echo "Shard ${{ matrix.shard }} ran $count test(s) for scope: $SCOPE"
           printf '%s\n%s\n' "$count" "$SCOPE" > rust-count.txt
       - uses: actions/upload-artifact@v4
@@ -540,6 +539,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
       - uses: actions/download-artifact@v4
         with:
           pattern: rust-count-*
@@ -547,26 +549,10 @@ jobs:
       - name: Check the selection was not empty by accident
         shell: bash
         env:
+          COUNTS_DIR: counts
           SHARDS: '6'
-        run: |
-          set -euo pipefail
-          reported=$(find counts -name rust-count.txt | wc -l | tr -d '[:space:]')
-          total=$(find counts -name rust-count.txt -exec head -n1 {} + | grep -E '^[0-9]+$' | awk '{ s += $1 } END { print s + 0 }')
-          # Every shard computed the same scope; the first one speaks for all.
-          args=$(head -n2 "$(find counts -name rust-count.txt | sort | head -n1)" | tail -n1)
-          echo "Selection: $total test(s) from $reported of $SHARDS shards."
-          if [ "$reported" -ne "$SHARDS" ]; then
-            echo "::error::Only $reported of $SHARDS shards reported a count."
-            exit 1
-          fi
-          if [ "$total" -gt 0 ]; then
-            exit 0
-          fi
-          if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "--workspace" ]; then
-            echo "::error::The full workspace selected no tests; the scope or the run is broken."
-            exit 1
-          fi
-          echo "::notice::Exemption: the scoped crate set ($args) contains zero runnable tests; nextest ran nothing."
+        run: bash scripts/ci/check-rust-selection.sh
+
   # nextest does not run doctests; keep them in a dedicated job.
   rust-doctests:
     name: Rust doctests
