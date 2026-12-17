@@ -245,6 +245,7 @@ const ANSWERS: LibraryAnswers = {
 const SHELL_ANSWERS: Record<string, () => unknown> = {
   "plugin:app|version": () => "0.0.0-census",
   library_native_menu_set_labels: () => null,
+  library_reminder_open_take: () => null,
 }
 
 /** The rejection review-host gives a command it has no case for. */

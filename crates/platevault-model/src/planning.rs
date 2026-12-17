@@ -919,7 +919,13 @@ pub enum DeliveryState {
     Failed,
     /// Left `sending` by an interrupted run; never sent again.
     Uncertain,
+    /// The window ended while `PlateVault` was closed; nothing was sent.
+    Missed,
 }
+
+/// What Activity records for a window that ended while `PlateVault` was closed
+/// (PLAN-FR-06).
+pub const MISSED_WHILE_CLOSED: &str = "Missed while PlateVault was closed";
 
 /// The durable record of one window identity's reminder.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

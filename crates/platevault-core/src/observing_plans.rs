@@ -64,8 +64,21 @@ impl PlanningRuntime {
     }
 
     fn start(&mut self) {
+        self.launch(ReminderScheduler::spawn);
+    }
+
+    /// [`start`](Self::start) at start-up, which reconciles missed and open
+    /// windows once before the first pass (PLAN-FR-06).
+    fn start_up(&mut self) {
+        self.launch(ReminderScheduler::start_up);
+    }
+
+    fn launch(
+        &mut self,
+        spawn: fn(Arc<Catalog>, Arc<dyn Notifier>, Arc<dyn Clock>) -> ReminderScheduler,
+    ) {
         if let Some(notifier) = &self.notifier {
-            self.scheduler = Some(ReminderScheduler::spawn(
+            self.scheduler = Some(spawn(
                 Arc::clone(&self.catalog),
                 Arc::clone(notifier),
                 Arc::clone(&self.clock),
@@ -97,7 +110,9 @@ impl PreparedCalendar {
 impl Library {
     /// Attach the OS notification adapter and the wall clock, replacing any
     /// earlier ones, and start the scheduler only when a persisted
-    /// subscription is enabled.
+    /// subscription is enabled. Attaching is `PlateVault`'s start-up: the
+    /// scheduler first reconciles windows missed while it was closed and the
+    /// windows open now (PLAN-FR-06).
     ///
     /// # Errors
     /// `PersistenceFailure` when the subscriptions cannot be read; the
@@ -115,7 +130,9 @@ impl Library {
         runtime.notifier = Some(notifier);
         runtime.clock = clock;
         let enabled = self.any_enabled().await?;
-        runtime.sync(enabled).await;
+        if enabled {
+            runtime.start_up();
+        }
         drop(runtime);
         Ok(())
     }
