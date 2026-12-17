@@ -1170,8 +1170,8 @@ struct Support {
 /// footprint holding only some frames, or a candidate with no extent, whose
 /// containment is unknown, with its centre inside a frame's inscribed field
 /// (within [`UNKNOWN_FIELD_RADIUS_DEG`] when the field is unknown). Anything
-/// else is Unresolved. Never Confirmed: a Suggested assessment already counts
-/// as confirmed ([`platevault_model::counts_as_confirmed`]).
+/// else is Unresolved. Never Confirmed: admission decides on the pointing
+/// (`current_target_association`), not on this assessment.
 #[must_use]
 pub fn assess_target(candidate: &TargetCandidate, frames: &[CaptureMetadata]) -> TargetAssessment {
     let mut evidence = Vec::new();

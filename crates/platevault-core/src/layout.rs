@@ -170,6 +170,12 @@ fn digest_suffix(text: &str) -> String {
     format!("-{}", &hex::encode(Sha256::digest(text.as_bytes()))[..8])
 }
 
+/// `name` as one path component: itself when it fits, else its start with
+/// the suffix of its digest.
+pub(crate) fn fitted(name: &str) -> String {
+    capped(name, COMPONENT_LIMIT, &digest_suffix(name))
+}
+
 /// `name` when it fits `limit`, else its start, without a trailing hyphen
 /// or dot, followed by `suffix`. Cuts fall on character boundaries.
 fn capped(name: &str, limit: usize, suffix: &str) -> String {

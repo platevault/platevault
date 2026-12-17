@@ -5,9 +5,11 @@
 //! when it splits sessions (LIB-FR-04), so the margins in force at intake set
 //! the split, Project grouping compares framings with the same margins
 //! (PRJ-FR-31), calibration matching reads the flat and dark thresholds
-//! here inside its own transaction, and the Targets list grades each band
-//! under its Moon-avoidance curve (PLAN-FR-02). The calibration settings
-//! (CAL-FR-15, J36 S8) are stored with them. With no recorded row every value
+//! here inside its own transaction. The calibration settings
+//! (CAL-FR-15, J36 S8) are stored with them. The Moon-avoidance curves are
+//! the library's planning criteria (D-W175): a recorded row's
+//! `moonAvoidance` key is ignored on read and dropped by the next save. With
+//! no recorded row every value
 //! is the owner-approved default at revision 0. Saving them is one
 //! revision-checked write; nothing already split, grouped or pinned changes
 //! by itself.
@@ -70,6 +72,11 @@ impl Catalog {
             if current != expected {
                 return Err(conflict(WORKFLOW_SETTINGS_ID, current));
             }
+            // STO-IMP-FR-09: keywords being saved meet the WBPP rules; the
+            // recorded ones a save keeps are not refused for an older rule.
+            if settings.keywords != before.keywords {
+                settings.keywords.validate().map_err(|error| error.within_field("keywords"))?;
+            }
             if let Some(id) = settings.storage.default_archive {
                 require_archive_destination(conn, id).await?;
             }
@@ -85,14 +92,6 @@ impl Catalog {
             .bind(db_revision(next)?)
             .bind(now()?)
             .execute(&mut *conn)
-            .await?;
-            // Until the Settings writer retires, an accepted Moon edit also
-            // lands in the library criteria, so the two never diverge.
-            crate::plan_criteria::sync_workflow_moon(
-                conn,
-                &before.moon_avoidance,
-                &settings.moon_avoidance,
-            )
             .await?;
             next
         });

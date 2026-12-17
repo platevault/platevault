@@ -34,18 +34,34 @@
  *   request carries exactly as the previous read returned them; the library
  *   refuses a stale one with `conflict`.
  */
+import { recordFailure } from "@/components/app/run-result"
 import { isTauri } from "@tauri-apps/api/core"
 import * as generated from "../../../desktop/src/bindings/library-index"
-import type { ErrorResponse, RetryAction } from "../../../desktop/src/bindings/library-index"
+import type {
+  ErrorResponse as GeneratedErrorResponse,
+  RetryAction,
+  TrashRefusal,
+} from "../../../desktop/src/bindings/library-index"
 
 export type * from "../../../desktop/src/bindings/library-index"
+
+/**
+ * The library's structured refusal, as Rust's `ErrorResponse` sends it:
+ * `refused` names every approved Trash item a conflict turned back.
+ */
+// shortcut: the committed bindings predate `refused`; drop this once
+// library-index.ts is regenerated with it.
+export type ErrorResponse = GeneratedErrorResponse & { refused: TrashRefusal[] }
 export {
   APPLY_WAITING_EVENT,
+  BOOT_READY_EVENT,
   IMPORT_DEVICES_EVENT,
   MEASUREMENT_PROGRESS_EVENT,
   NATIVE_QUIT_CONFIRM_EVENT,
   NEW_CAPTURES_EVENT,
   SCAN_PROGRESS_EVENT,
+  STARTUP_STATUS_EVENT,
+  STARTUP_STATUS_REQUEST_EVENT,
 } from "../../../desktop/src/bindings/library-index"
 
 type Commands = typeof generated.commands
@@ -81,6 +97,7 @@ export class LibraryError extends Error {
     super(`${failure.command}: ${failure.source === "library" ? failure.error.code : failure.detail}`)
     this.name = "LibraryError"
     this.failure = failure
+    recordFailure(failure)
   }
 }
 
@@ -148,9 +165,12 @@ function isEnvelope(value: unknown): value is Envelope {
 }
 
 function failure(command: LibraryCommand, rejection: unknown): LibraryFailure {
-  return isErrorResponse(rejection)
-    ? { source: "library", command, error: rejection }
-    : { source: "ipc", command, detail: describe(rejection) }
+  if (!isErrorResponse(rejection)) return { source: "ipc", command, detail: describe(rejection) }
+  // A numeric wire code is normalised to text here, so the catalogue lookup sees one type.
+  const result: LibraryFailure = { source: "library", command, error: { ...rejection, code: String(rejection.code) } as ErrorResponse }
+  // Logged where the failure is received: once per failure, whether or not a view words it.
+  recordFailure(result)
+  return result
 }
 
 const RETRY_ACTIONS: Record<RetryAction, true> = { retry: true, review: true, none: true }
@@ -160,7 +180,7 @@ function isErrorResponse(value: unknown): value is ErrorResponse {
   if (typeof value !== "object" || value === null) return false
   const { code, retry, successors } = value as Record<string, unknown>
   return (
-    typeof code === "string" &&
+    (typeof code === "string" || typeof code === "number") &&
     typeof retry === "string" &&
     Object.hasOwn(RETRY_ACTIONS, retry) &&
     Array.isArray(successors)

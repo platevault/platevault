@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A subject's deadline and a goal template's deadline rule (spec 065
-//! PRJ-FR-23; astro_plan-wre19.28, schema version 36): a version 35 catalog
+//! PRJ-FR-23; astro_plan-wre19.28, schema version 37): a version 36 catalog
 //! takes both columns, empty, with the same columns a fresh catalog has, and
 //! its saved template reads back with no rule.
 #![cfg(unix)]
@@ -40,11 +40,11 @@ async fn columns(db: &Path, table: &str) -> Vec<(String, String, i64)> {
 }
 
 #[tokio::test]
-async fn a_version_35_catalog_takes_the_deadline_columns_empty() {
+async fn a_version_36_catalog_takes_the_deadline_columns_empty() {
     let fx = Fixture::new();
     let options = SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v35.sql")).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v36.sql")).execute(&mut conn).await.unwrap();
     let template = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO goal_templates (id, name, goals, revision, updated_at) \
@@ -111,11 +111,11 @@ async fn rows(db: &Path, skip: &[&str]) -> BTreeMap<String, Vec<String>> {
     all
 }
 
-/// A version 35 catalog holding sessions, a Project with subjects and goals
+/// A version 36 catalog holding sessions, a Project with subjects and goals
 /// and a saved template keeps every row and value on upgrade; only the
 /// version and the new, empty deadline columns change.
 #[tokio::test]
-async fn an_upgrade_from_version_35_keeps_every_row_and_value() {
+async fn an_upgrade_from_version_36_keeps_every_row_and_value() {
     let fx = Fixture::new();
     let names = ["Ha_001.fits", "Ha_002.fits", "OIII_001.fits"];
     for name in names {
@@ -172,12 +172,12 @@ async fn an_upgrade_from_version_35_keeps_every_row_and_value() {
     catalog.save_goal_template(&template, None).await.unwrap();
     catalog.close().await.unwrap();
 
-    // Back to version 35: no deadline columns.
+    // Back to version 36: no deadline columns.
     let mut conn = raw(&fx.db).await;
     sqlx::raw_sql(
         "ALTER TABLE project_subjects DROP COLUMN deadline; \
          ALTER TABLE goal_templates DROP COLUMN deadline; \
-         UPDATE catalog_meta SET value = 35 WHERE key = 'schema_version'",
+         UPDATE catalog_meta SET value = 36 WHERE key = 'schema_version'",
     )
     .execute(&mut conn)
     .await

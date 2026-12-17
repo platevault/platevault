@@ -121,6 +121,8 @@ impl Shell {
                 desktop_shell::commands::session_calibration::calibration_hide_master,
                 desktop_shell::commands::session_calibration::calibration_better_matches,
                 desktop_shell::commands::session_calibration::calibration_restore_master,
+                desktop_shell::commands::session_calibration::calibration_add_master_version,
+                desktop_shell::commands::session_calibration::calibration_master_versions,
                 desktop_shell::commands::project_inputs::project_remove_group,
                 desktop_shell::commands::project_inputs::project_set_view_settings,
                 desktop_shell::commands::project_wrap_up::project_reopen_wrap_up_step,
@@ -140,6 +142,7 @@ impl Shell {
                 desktop_shell::commands::project_wrap_up::project_wrap_up_archive_review,
                 desktop_shell::commands::workflow_settings::workflow_settings_get,
                 desktop_shell::commands::workflow_settings::workflow_settings_save,
+                desktop_shell::commands::plan_criteria::planning_library_criteria,
                 desktop_shell::commands::lookup_provider::lookup_provider_get,
                 desktop_shell::commands::lookup_provider::lookup_provider_save,
                 desktop_shell::commands::setup::library_setup_state,
@@ -263,6 +266,7 @@ fn clean_up_nothing(shell: &Shell, project: Uuid) -> (Value, Value) {
                 "projectId": project,
                 "desiredRevision": review["desiredRevision"],
                 "generation": review["generation"],
+                "digest": review["digest"],
                 "selected": [],
             } }),
         )
@@ -293,6 +297,7 @@ fn project_inputs_family_takes_its_arguments() {
                 "sessionId": session,
                 "targetId": Uuid::new_v4(),
                 "expected": { "groupingRevision": 1, "calibrationGeneration": 1 },
+                "targetId": Uuid::new_v4(),
             }],
             "groupId": null,
         }),
@@ -432,7 +437,13 @@ fn project_get_reports_a_closed_project_lifecycle() {
         }
         library
             .catalog()
-            .close_project(project, revision, &MeasurementMethod::new("platevault.stars", 1), &[])
+            .close_project(
+                project,
+                revision,
+                &MeasurementMethod::new("platevault.stars", 1),
+                &[],
+                platevault_core::ArchiveOriginals::Trash,
+            )
             .await
             .expect("close Project without an archive");
     });
@@ -645,6 +656,19 @@ fn hiding_and_restoring_a_master_name_the_master_they_refuse() {
 }
 
 #[test]
+fn master_versions_name_the_master_they_refuse() {
+    let shell = Shell::new();
+    let (master, version) = (Uuid::new_v4(), Uuid::new_v4());
+    shell.refuses("calibration_master_versions", &json!({ "masterId": master }), NOT_FOUND, master);
+    shell.refuses(
+        "calibration_add_master_version",
+        &json!({ "masterId": master, "versionId": version }),
+        NOT_FOUND,
+        version,
+    );
+}
+
+#[test]
 fn project_group_removal_and_view_settings_take_their_arguments() {
     let shell = Shell::new();
     let project = Uuid::new_v4();
@@ -670,12 +694,11 @@ fn project_group_removal_and_view_settings_take_their_arguments() {
         })
     };
     shell.refuses("project_set_view_settings", &settings("GROUP", "PANEL"), NOT_FOUND, project);
-    // Keywords arrive through their validating constructor: two that read the
-    // same never reach the handler.
-    let same = shell
-        .invoke("project_set_view_settings", &settings("PANEL", "panel"))
-        .expect_err("same keywords");
-    assert!(same.is_string(), "Tauri refuses the keywords itself: {same}");
+    // Keywords decode as any string (STO-IMP-FR-09): two that read the same
+    // reach the handler, which checks them on save, after it finds the
+    // Project. The WBPP refusal is tested against the stored Project in
+    // `persistence-library`'s `workflow_settings` tests.
+    shell.refuses("project_set_view_settings", &settings("PANEL", "panel"), NOT_FOUND, project);
 }
 
 #[test]
@@ -795,6 +818,7 @@ fn clean_up_family_reviews_and_records_the_step() {
             "projectId": unknown,
             "desiredRevision": 1,
             "generation": null,
+            "digest": "",
             "selected": [unix_path("View/Lights/frame.fits")],
         } }),
         NOT_FOUND,
@@ -879,10 +903,12 @@ fn wrap_up_archive_review_family_lays_out_for_a_destination() {
     assert!(review["digest"].as_str().is_some_and(|digest| digest.len() == 64), "{review}");
 }
 
-/// The library's workflow settings (D-W114; CAL-FR-15, J36 S8, PLAN-FR-02):
+/// The library's workflow settings (D-W114; CAL-FR-15, J36 S8):
 /// the defaults at revision 0, a save of non-defaults with its expected
 /// revision, a stale save refused naming the settings, and an invalid one
-/// refused naming the settings and the field that failed.
+/// refused naming the settings and the field that failed. The Moon curves
+/// are the library planning criteria (D-W175): the document carries no
+/// `moonAvoidance`, and a save naming it is refused with nothing stored.
 #[test]
 fn workflow_settings_family_reads_and_saves_with_revisions() {
     let shell = Shell::new();
@@ -892,12 +918,11 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
     assert_eq!(read["settings"]["viewMode"], json!("symlinks"));
     assert_eq!(read["settings"]["calibration"]["keepRawFrames"], json!(false));
     assert_eq!(read["settings"]["calibration"]["oldMasterAfterDays"], json!(90));
-    assert_eq!(read["settings"]["moonAvoidance"]["OIII"]["distanceDeg"], json!(110.0));
+    assert!(read["settings"].get("moonAvoidance").is_none(), "{read}");
 
     let mut changed = read["settings"].clone();
     changed["viewMode"] = json!("copies");
     changed["calibration"] = json!({"keepRawFrames": true, "oldMasterAfterDays": 30});
-    changed["moonAvoidance"]["Ha"] = json!({"distanceDeg": 45.0, "widthDays": 5.0});
     let saved =
         shell.call("workflow_settings_save", &json!({"settings": changed, "expectedRevision": 0}));
     assert_eq!(saved, json!({"settings": changed, "revision": 1}));
@@ -910,15 +935,29 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
         settings,
     );
     let mut invalid = changed.clone();
-    invalid["moonAvoidance"]["SII"] = json!({"distanceDeg": 60.0, "widthDays": 0.0});
+    invalid["calibration"]["oldMasterAfterDays"] = json!(0);
     let refused = shell.refusal(
         "workflow_settings_save",
         &json!({"settings": invalid, "expectedRevision": 1}),
         LibraryErrorCode::InvalidInput,
         settings,
     );
-    assert_eq!(refused["field"], json!("moonAvoidance.SII.widthDays"), "{refused}");
+    assert_eq!(refused["field"], json!("calibration.oldMasterAfterDays"), "{refused}");
     assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing else stored");
+
+    let criteria = shell.call("planning_library_criteria", &json!({}));
+    let mut moon = changed.clone();
+    moon["moonAvoidance"] = criteria["criteria"]["moon"].clone();
+    moon["moonAvoidance"]["Ha"] = json!({"distanceDeg": 45.0, "widthDays": 5.0});
+    let refused = shell.refusal(
+        "workflow_settings_save",
+        &json!({"settings": moon, "expectedRevision": 1}),
+        LibraryErrorCode::InvalidInput,
+        settings,
+    );
+    assert_eq!(refused["field"], json!("moonAvoidance"), "{refused}");
+    assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing stored");
+    assert_eq!(shell.call("planning_library_criteria", &json!({})), criteria, "no Moon write");
 }
 
 /// The Target lookup provider (064 LIB-FR-13): online off with CDS Sesame at

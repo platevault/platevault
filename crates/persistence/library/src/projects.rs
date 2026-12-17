@@ -458,14 +458,17 @@ pub async fn insert_project(conn: &mut SqliteConnection, input: &ProjectInput) -
     input.validate()?;
     let id = Uuid::new_v4();
     let at = now()?;
+    // A new Project starts in the Settings default View mode.
+    let (settings, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(
-        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
     )
     .bind(id.to_string())
     .bind(input.name.trim())
     .bind(notes(input.notes.as_deref()))
     .bind(&at)
+    .bind(to_text(&settings.view_mode)?)
     .execute(&mut *conn)
     .await?;
     write_subjects(conn, id, &input.subjects).await?;
@@ -844,9 +847,9 @@ async fn copy_subjects(conn: &mut SqliteConnection, project: Uuid, source: &Proj
     Ok(())
 }
 
-/// Version 35 to 36: add the subject deadline and the goal template's
+/// Version 36 to 37: add the subject deadline and the goal template's
 /// deadline rule (PRJ-FR-23), both unset.
-pub async fn upgrade_from_35(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_36(conn: &mut SqliteConnection) -> Result<()> {
     for statement in [
         "ALTER TABLE project_subjects ADD COLUMN deadline TEXT",
         "ALTER TABLE goal_templates ADD COLUMN deadline TEXT",
@@ -1520,17 +1523,7 @@ impl Catalog {
                 )));
             }
             let id = Uuid::new_v4();
-            let at = now()?;
-            sqlx::query(
-                "INSERT INTO projects (id, name, notes, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
-            )
-            .bind(id.to_string())
-            .bind(request.name.trim())
-            .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
-            .bind(&at)
-            .execute(&mut *conn)
-            .await?;
+            insert_duplicate_row(conn, id, request, &source).await?;
             if request.settings {
                 copy_view_settings(conn, id, &desired.settings).await?;
             }
@@ -1554,6 +1547,30 @@ impl Catalog {
         });
         Ok(project)
     }
+}
+
+/// The duplicate's own row. Without "View settings" it starts in the Settings
+/// default mode, as a new Project does; with them the source's mode is copied after.
+async fn insert_duplicate_row(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    request: &DuplicateRequest,
+    source: &Project,
+) -> Result<()> {
+    let at = now()?;
+    let (defaults, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
+    sqlx::query(
+        "INSERT INTO projects (id, name, notes, revision, created_at, updated_at, view_mode) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?4, ?5)",
+    )
+    .bind(id.to_string())
+    .bind(request.name.trim())
+    .bind(if request.notes { notes(source.notes.as_deref()) } else { None })
+    .bind(&at)
+    .bind(to_text(&defaults.view_mode)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Copy the source's groups that hold a chosen session or carry a goal the
@@ -1876,6 +1893,56 @@ mod tests {
             decision_revision: 0,
             state: AssociationState::Confirmed,
             provenance: Provenance::User,
+        }
+    }
+
+    /// The applied OSC broadband built-in counts an OSC light with no FILTER;
+    /// the Dual-band built-in and a named-filter goal do not.
+    #[test]
+    fn the_osc_broadband_goal_counts_an_unfiltered_light_and_no_other_channel_does() {
+        use platevault_model::{
+            builtin_goal_templates, ApplicableQuality, GoalSpec, Microseconds, ProjectGoal,
+            QualityCriterion,
+        };
+        use std::collections::BTreeSet;
+
+        let subject = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let frames = [super::Frame {
+            light: Some(true),
+            channel: None,
+            exposure: Microseconds::from_seconds(300.0),
+            quality: ApplicableQuality::Usable,
+            fwhm_arcsec: None,
+            candidate_of: BTreeSet::new(),
+            holdings: vec![super::Holding {
+                subject_id: Some(subject),
+                group_id: group,
+                counts: true,
+            }],
+        }];
+        let progress = |goal: GoalSpec| {
+            let goal =
+                ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
+            super::goal_progress(&goal, &frames)
+        };
+        let builtin = |name: &str| {
+            builtin_goal_templates()
+                .into_iter()
+                .find(|template| template.name == name)
+                .map(|template| template.goals[0].clone())
+                .expect("a built-in")
+        };
+        let osc = progress(builtin("OSC broadband"));
+        assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
+        let ha = GoalSpec::Integration {
+            channel: Some("Ha".into()),
+            goal_seconds: 3600,
+            quality_bars: vec![QualityCriterion::UsableOnly],
+        };
+        for (name, other) in [("dual-band", builtin("OSC dual-band")), ("Ha", ha)] {
+            let none = progress(other);
+            assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "{name}");
         }
     }
 

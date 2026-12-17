@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { MoonAvoidance } from "@/api/ipc"
-import { curveInvalid, firstInvalidIndex, invalidCells, MOON_BANDS } from "./moon-curve"
+import { curveInvalid, firstInvalidIndex, invalidCells, MOON_BANDS, type MoonAvoidance, rebaseEdits } from "./moon-curve"
 
 const ok = { distanceDeg: 90, widthDays: 7 }
 const all = (patch: Partial<MoonAvoidance> = {}): MoonAvoidance => ({ L: ok, R: ok, G: ok, B: ok, Ha: ok, SII: ok, OIII: ok, ...patch })
@@ -33,5 +32,21 @@ describe("invalidCells", () => {
       { band: "SII", field: "widthDays" },
     ])
     expect(firstInvalidIndex(curves)).toBe(MOON_BANDS.indexOf("R") * 2 + 1)
+  })
+})
+
+describe("rebaseEdits", () => {
+  const theirs = { distanceDeg: 45, widthDays: 3 }
+  const mine = { distanceDeg: 30, widthDays: 2 }
+  it("keeps another writer's band the user left alone", () => {
+    const fresh = { ...all(), OIII: theirs } as Parameters<typeof rebaseEdits>[1]
+    const { moon, clashes } = rebaseEdits(all(), fresh, all({ L: mine }), new Set(["L"]))
+    expect(moon).toEqual(all({ L: mine, OIII: theirs }))
+    expect(clashes).toEqual([])
+  })
+  it("names an edited band the other writer changed to another curve", () => {
+    const fresh = { ...all(), L: theirs } as Parameters<typeof rebaseEdits>[1]
+    expect(rebaseEdits(all(), fresh, all({ L: mine }), new Set(["L"])).clashes).toEqual(["L"])
+    expect(rebaseEdits(all(), { ...fresh, L: mine }, all({ L: mine }), new Set(["L"])).clashes).toEqual([])
   })
 })

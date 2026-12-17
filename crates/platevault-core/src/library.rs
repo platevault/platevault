@@ -151,6 +151,10 @@ struct ScanControl {
 pub struct LibrarySession {
     pub detail: SessionDetail,
     pub target_assessments: Vec<TargetAssessment>,
+    /// The Target the session resolves to now: the one a membership add must
+    /// name (a confirmation, else the one Target holding every pointing).
+    /// `None` where it has none or several candidates.
+    pub current_target: Option<Uuid>,
 }
 
 /// A committed metadata correction plus the outcome of re-deriving the target
@@ -683,11 +687,15 @@ impl Library {
         &self,
     ) -> Result<(crate::LookupSettings, Revision), LibraryError> {
         let (settings, revision) = self.catalog.lookup_settings().await?;
-        if self.launch_endpoint && revision == 0 {
-            let simbad = crate::LookupSettings { online: true, provider: LookupProvider::Simbad };
-            return Ok((simbad, revision));
-        }
-        Ok((settings, revision))
+        Ok((
+            crate::lookup_provider::effective_lookup(self.launch_endpoint, settings, revision),
+            revision,
+        ))
+    }
+
+    /// Whether a launch endpoint serves while no lookup setting is saved.
+    pub(crate) fn launch_endpoint(&self) -> bool {
+        self.launch_endpoint
     }
 
     /// Inspect recorded membership and non-confirming target evidence.
@@ -707,7 +715,8 @@ impl Library {
             })
             .and_then(|association| association.subject_id);
         let target_assessments = self.targets.candidates_for_session(&frames, &saved, confirmed);
-        Ok(LibrarySession { detail, target_assessments })
+        let current_target = self.catalog.session_current_target(id).await?;
+        Ok(LibrarySession { detail, target_assessments, current_target })
     }
 
     pub(crate) async fn saved_targets(&self) -> Result<Arc<Vec<TargetCandidate>>, LibraryError> {

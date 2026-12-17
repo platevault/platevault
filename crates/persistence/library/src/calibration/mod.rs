@@ -35,11 +35,11 @@ use super::{
     path_from_key, revision, Catalog, Result, MAX_PAGE,
 };
 
-pub use adoption::recover_adoptions;
+pub use adoption::{recover_adoptions, OfferRead};
 pub use process::StoredMaster;
 pub use sessions::{
-    calibration_arrived, calibration_queue, master_adopted, read_health, rig_recorded,
-    session_ingested, session_needs, HeldLight, ProjectDarkBasis,
+    calibration_arrived, calibration_queue, master_adopted, read_observations, rig_recorded,
+    session_ingested, session_needs, sessions_needs, HeldLight, ProjectDarkBasis,
 };
 
 // ---------------------------------------------------------------------------
@@ -270,8 +270,9 @@ pub async fn confirmed_equipment(
 macro_rules! master_sql {
     () => {
         "SELECT m.*, (SELECT a.id FROM assets a WHERE a.location_id = m.location_id \
-         AND a.path_key = m.path_key AND a.content_sha256 = m.content_sha256) AS asset_id \
-         FROM adopted_masters m"
+         AND a.path_key = m.path_key AND a.content_sha256 = m.content_sha256) AS asset_id, \
+         (SELECT v.master_id FROM adopted_master_versions v WHERE v.version_id = m.id) \
+         AS version_of FROM adopted_masters m"
     };
 }
 
@@ -309,5 +310,13 @@ pub fn master_from_row(row: &SqliteRow) -> Result<AdoptedMaster> {
             .map(parse_uuid)
             .transpose()?,
         hidden: row.try_get::<Option<String>, _>("hidden_at")?.is_some(),
+        version_of: row
+            .try_get::<Option<String>, _>("version_of")?
+            .as_deref()
+            .map(parse_uuid)
+            .transpose()?,
     })
 }
+
+// After `master_sql!`, which it uses.
+mod versions;

@@ -11,14 +11,14 @@
 
 use std::collections::BTreeSet;
 
-use platevault_model::{LibraryError, Revision, Session};
+use platevault_model::{Asset, LibraryError, Revision, Session};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::Connection;
 use uuid::Uuid;
 
 use super::{
-    current_member_assets, lineage_successors, load_session_row, require_revision, Catalog,
-    GroupContext, Result,
+    current_member_assets, lineage_successors, load_session_row, require_revision, scoped_members,
+    Catalog, GroupContext, Members, Result,
 };
 
 /// Longest name, in characters.
@@ -26,12 +26,12 @@ pub const MAX_NAME_CHARS: usize = 200;
 /// Longest notes text, in characters.
 pub const MAX_NOTES_CHARS: usize = 10_000;
 
-/// Version 33 catalogs have no name or notes: both columns start unset, which
+/// Version 34 catalogs have no name or notes: both columns start unset, which
 /// reads as the derived label and no notes.
 ///
 /// # Errors
 /// `PersistenceFailure` when the catalog cannot be written.
-pub async fn upgrade_from_33(conn: &mut SqliteConnection) -> Result<()> {
+pub async fn upgrade_from_34(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
         "ALTER TABLE sessions ADD COLUMN name TEXT CHECK (name IS NULL OR length(trim(name)) > 0)",
     )
@@ -94,7 +94,11 @@ impl Catalog {
                 .bind(id.to_string())
                 .execute(&mut *conn)
                 .await?;
-            load_session_row(conn, id).await?.session
+            let mut row = load_session_row(conn, id).await?;
+            // The same live scoping as a session read (LIB-FR-18): a Trashed
+            // member's id stays out of the response.
+            scoped_members::<Asset>(conn, &mut row, Members::Live).await?;
+            row.session
         });
         Ok(session)
     }

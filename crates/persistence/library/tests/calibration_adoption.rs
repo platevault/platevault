@@ -121,13 +121,15 @@ async fn review_hashes_the_source_checks_the_destination_and_writes_no_file() {
     assert_eq!((review.state, review.revision), (ReviewState::Open, 1));
     assert_eq!(review.source.asset_id, Some(source.id));
     assert_eq!(review.source.sha256, sha_of(&lib.results_root.join(MASTER)));
-    assert_eq!(review.source.location_id, lib.results.id);
+    assert_eq!(review.source.location_id, Some(lib.results.id));
     assert_eq!(review.source.relative_path.display(), MASTER);
     assert_eq!(review.source.fingerprint.identity, source.fingerprint.identity);
     assert_eq!(review.classification.kind, InputKind::Flat);
     assert_eq!(review.classification.master.as_ref().unwrap().basis, MasterBasis::HeaderStackCount);
     assert_eq!(review.observed.stack_count, Some(30));
-    let MasterOrigin::Location { location_id, relative_path, .. } = &review.origin;
+    let MasterOrigin::Location { location_id, relative_path, .. } = &review.origin else {
+        panic!("a location origin")
+    };
     assert_eq!((*location_id, relative_path.display()), (lib.results.id, MASTER.to_owned()));
     assert_eq!(review.destination, into(&lib.calibration, "masters/master_flat_Ha.fit"));
     assert_eq!(sources(lib.fx.temp.path()), before, "review writes no file");
@@ -337,6 +339,68 @@ async fn calibration_master_rows_report_age_from_capture_date_and_current_thresh
     let exact = read_master().await;
     assert_eq!((exact.age_days, exact.old), (Some(100), false));
 }
+/// CAL-FR-15: a record is Old by its newest version, on every version's row.
+#[tokio::test]
+async fn a_master_record_is_old_by_its_newest_version_on_every_row() {
+    use time::Duration;
+
+    let lib = library().await;
+    let today = time::OffsetDateTime::now_utc().date();
+    let mut adopted = Vec::new();
+    for (name, days) in [("dark_v1.fit", 100), ("dark_v2.fit", 10)] {
+        let capture = today - Duration::days(days);
+        let mut dark = calibration_frame("MASTER DARK", None, 300.0, &capture.to_string());
+        dark.date_obs = Some(format!("{capture}T22:00:00Z"));
+        dark.stack_count = Some(20);
+        let generated = frame(&lib.results_root, &format!("dark/{name}"), dark);
+        scan_frames(&lib.catalog, &lib.results, vec![generated]).await;
+        let source = asset_at(&lib.catalog, &lib.results, &format!("dark/{name}")).await;
+        let destination = into(&lib.calibration, &format!("masters/{name}"));
+        let review = lib
+            .catalog
+            .review_adoption(
+                &AdoptionSource::Asset { asset_id: source.id, expected: expected(&source) },
+                &destination,
+                &TestRules,
+                DiskProbe,
+            )
+            .await
+            .unwrap();
+        let master = lib
+            .catalog
+            .adopt_master(review.id, review.revision, DiskProbe)
+            .await
+            .unwrap()
+            .master
+            .unwrap();
+        adopted.push(master.id);
+    }
+    let rows = || async {
+        lib.catalog
+            .calibration_inputs(
+                &InputQuery { form: Some(InputForm::Master), ..InputQuery::default() },
+                &TestRules,
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|row| adopted.contains(&row.input.id()))
+            .map(|row| (row.input.id(), row.age_days, row.old))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(
+        rows().await,
+        [(adopted[0], Some(100), true), (adopted[1], Some(10), false)].into(),
+        "two separate masters age on their own dates"
+    );
+    lib.catalog.add_master_version(adopted[0], adopted[1]).await.unwrap();
+    assert_eq!(
+        rows().await,
+        [(adopted[0], Some(10), false), (adopted[1], Some(10), false)].into(),
+        "v1 alone is Old; with v2 the record is 10 days old on both rows"
+    );
+}
+
 #[tokio::test]
 async fn calibration_master_age_uses_local_capture_date_when_utc_is_missing() {
     let lib = library().await;
