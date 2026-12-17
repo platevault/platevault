@@ -198,27 +198,38 @@ function named(names: readonly string[]): string {
   return names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ")
 }
 
+/** One member of a compared list: `key` tells members apart, `text` is what the line shows. */
+type Member = readonly [key: string, text: string]
+
+/** The members of `from` not in `other`, in list order; one Set per side keeps this linear in the list sizes (VSEL-FR-21, 10k entries). */
+function missingFrom(from: readonly Member[], other: readonly Member[]): string[] {
+  const keys = new Set(other.map(([key]) => key))
+  return from.filter(([key]) => !keys.has(key)).map(([, text]) => text)
+}
+
 /**
  * What differs between the plan a sheet reviewed and the latest read (VSEL-FR-21), one line each, so a stale sheet names
- * what changed. A plan that moved with no counted part differing says only that it changed.
+ * what changed. A plan that moved with no counted part differing says only that it changed. Linear in the plan size, and
+ * the sheet calls it once per pair of reads, not per render.
  */
 export function staleReasons(m: Messages, reviewed: ApplyPreview_Serialize, latest: ApplyPreview_Serialize): string[] {
-  const pendingLeftovers = (p: ApplyPreview_Serialize) => p.leftovers.filter((l) => l.review === "pending").map((l) => pathText(l.path))
-  const paths = (list: readonly { path: NativePathWire }[] | readonly NativePathWire[]) => list.map((x) => pathText("path" in x ? x.path : x))
-  const parts: [string, readonly string[] | null, readonly string[] | null, number, number][] = [
-    [m.view_entries(), paths(reviewed.entries), paths(latest.entries), reviewed.entries.length, latest.entries.length],
-    [m.view_stale_blockers(), null, null, reviewed.blockers.length, latest.blockers.length],
-    [m.project_previous_title(), pendingLeftovers(reviewed), pendingLeftovers(latest), pendingLeftovers(reviewed).length, pendingLeftovers(latest).length],
-    [m.project_apply_unplaced(), paths(reviewed.foreign), paths(latest.foreign), reviewed.foreign.length, latest.foreign.length],
-    [m.view_changed_copies(), paths(reviewed.changedCopies), paths(latest.changedCopies), reviewed.changedCopies.length, latest.changedCopies.length],
-    [m.apply_sheet_kept_missing(), paths(reviewed.keptMissing ?? []), paths(latest.keptMissing ?? []), (reviewed.keptMissing ?? []).length, (latest.keptMissing ?? []).length],
+  const pathMembers = (list: readonly NativePathWire[]): Member[] => list.map((p) => [pathText(p), pathText(p)])
+  const pendingLeftovers = (p: ApplyPreview_Serialize) => pathMembers(p.leftovers.filter((l) => l.review === "pending").map((l) => l.path))
+  // A blocker is told apart by its whole value and shown in the sheet's words for it.
+  const blockers = (p: ApplyPreview_Serialize): Member[] => p.blockers.map((b) => [JSON.stringify(b), applyBlocker(m, b, (id) => id, LOCATIONS).label])
+  const parts: [string, Member[], Member[]][] = [
+    [m.view_entries(), pathMembers(reviewed.entries.map((e) => e.path)), pathMembers(latest.entries.map((e) => e.path))],
+    [m.view_stale_blockers(), blockers(reviewed), blockers(latest)],
+    [m.project_previous_title(), pendingLeftovers(reviewed), pendingLeftovers(latest)],
+    [m.project_apply_unplaced(), pathMembers(reviewed.foreign.map((f) => f.path)), pathMembers(latest.foreign.map((f) => f.path))],
+    [m.view_changed_copies(), pathMembers(reviewed.changedCopies), pathMembers(latest.changedCopies)],
+    [m.apply_sheet_kept_missing(), pathMembers(reviewed.keptMissing ?? []), pathMembers(latest.keptMissing ?? [])],
   ]
   // An equal count with other members is a replacement: the line names what left and what came in.
-  const lines = parts.flatMap(([label, before, after, from, to]) => {
-    if (from !== to) return [m.view_stale_count({ label, from: formatCount(from), to: formatCount(to) })]
-    if (!before || !after) return []
-    const left = before.filter((p) => !after.includes(p))
-    const came = after.filter((p) => !before.includes(p))
+  const lines = parts.flatMap(([label, before, after]) => {
+    if (before.length !== after.length) return [m.view_stale_count({ label, from: formatCount(before.length), to: formatCount(after.length) })]
+    const left = missingFrom(before, after)
+    const came = missingFrom(after, before)
     return left.length === 0 && came.length === 0 ? [] : [m.view_stale_count({ label, from: named(left), to: named(came) })]
   })
   if (reviewed.desiredRevision !== latest.desiredRevision) lines.unshift(m.view_stale_revision({ from: formatCount(reviewed.desiredRevision), to: formatCount(latest.desiredRevision) }))

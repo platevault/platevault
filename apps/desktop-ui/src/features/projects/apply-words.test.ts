@@ -42,6 +42,49 @@ describe("staleReasons", () => {
       m.view_stale_count({ label: m.apply_sheet_kept_missing(), from: "k1", to: "k2" }),
     ])
   })
+
+  const changed = (name: string) => ({ blocker: "original_changed" as const, path: path(name), detail: "" })
+  const changedText = (name: string) => m.apply_blocker_original_changed({ path: name })
+
+  it("names the blocker a one-for-one replacement swapped", () => {
+    const reviewed = { ...plan, blockers: [changed("old-light.fits")] }
+    const latest = { ...plan, desiredRevision: 5, blockers: [changed("new-light.fits")] }
+    expect(staleReasons(m, reviewed, latest)).toEqual([
+      m.view_stale_revision({ from: "4", to: "5" }),
+      m.view_stale_count({ label: m.view_stale_blockers(), from: changedText("old-light.fits"), to: changedText("new-light.fits") }),
+    ])
+  })
+
+  it("names what left and what came in for a two-for-two replacement that keeps one", () => {
+    const reviewed = { ...plan, blockers: [changed("a"), changed("b")] }
+    const latest = { ...plan, blockers: [changed("b"), changed("c")] }
+    expect(staleReasons(m, reviewed, latest)).toEqual([m.view_stale_count({ label: m.view_stale_blockers(), from: changedText("a"), to: changedText("c") })])
+  })
+
+  it("gives the counts for an N-for-M replacement", () => {
+    const reviewed = { ...plan, blockers: [changed("a"), changed("b")] }
+    const latest = { ...plan, blockers: [changed("c")] }
+    expect(staleReasons(m, reviewed, latest)).toEqual([m.view_stale_count({ label: m.view_stale_blockers(), from: "2", to: "1" })])
+  })
+
+  it("names nothing for a reorder alone", () => {
+    const entry = (name: string) => ({ path: path(`/p/View/${name}.fits`), source: { source: "light" as const, captureKey: name, assetId: name }, placement: { kind: "copy" as const }, sizeBytes: 1 })
+    const reviewed = { ...plan, entries: [entry("a"), entry("b")], blockers: [changed("a"), changed("b")] }
+    const latest = { ...plan, basisDigest: "b", entries: [entry("b"), entry("a")], blockers: [changed("b"), changed("a")] }
+    expect(staleReasons(m, reviewed, latest)).toEqual([m.view_stale_plan()])
+  })
+
+  it("compares 10,000 unchanged entries well inside the time budget", () => {
+    const entries = Array.from({ length: 10_000 }, (_, n) => ({ path: path(`/p/View/light-${n}.fits`), source: { source: "light" as const, captureKey: `c${n}`, assetId: `c${n}` }, placement: { kind: "copy" as const }, sizeBytes: 1 }))
+    const reviewed = { ...plan, entries }
+    const latest = { ...plan, desiredRevision: 5, entries: entries.map((e) => ({ ...e })) }
+    const start = performance.now()
+    const lines = staleReasons(m, reviewed, latest)
+    const elapsed = performance.now() - start
+    expect(lines).toEqual([m.view_stale_revision({ from: "4", to: "5" })])
+    // The quadratic scan took 2.8 to 3.0 s here; the Set pass takes a few milliseconds.
+    expect(elapsed).toBeLessThan(100)
+  })
 })
 
 describe("frames of an added session", () => {

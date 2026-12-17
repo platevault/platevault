@@ -8,7 +8,7 @@ import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import type { ApplyPreview_Serialize, NativePathWire, PendingChange_Serialize, PreviousItem_Serialize, ProjectInputs_Serialize, ProjectSummary } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
@@ -16,8 +16,15 @@ import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
+import { staleReasons } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, previousItemsQuery } from "./queries"
 import { kindText } from "./words"
+
+// The real comparison, observed: a re-render with the same reads must not run it again.
+vi.mock("./apply-words", async (original) => {
+  const words = await original<typeof import("./apply-words")>()
+  return { ...words, staleReasons: vi.fn(words.staleReasons) }
+})
 
 const P = "11111111-1111-1111-1111-111111111111"
 const S1 = "22222222-2222-2222-2222-222222222222"
@@ -404,5 +411,24 @@ describe("Apply sheet: leftovers and kept files (VSEL-FR-14, VSEL-FR-21; J25 S7c
     expect(within(dialog).getByText(m.view_stale_revision({ from: "4", to: "5" }))).toBeInTheDocument()
     expect(within(dialog).getByText(m.view_stale_count({ label: m.view_entries(), from: "0", to: "1" }))).toBeInTheDocument()
     expect(apply(dialog)).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("names the blocker a one-for-one replacement swapped, and compares once per pair of reads", async () => {
+    const changed = (name: string) => ({ blocker: "original_changed" as const, path: path(name), detail: "" })
+    let reads = 0
+    const client = (() => {
+      host({ project_apply_preview: () => (reads++ === 0 ? { ...basePreview, blockers: [changed("old-light.fits")] } : { ...basePreview, desiredRevision: 5, basisDigest: "d2", blockers: [changed("new-light.fits")] }) })
+      return renderAt("stage=view&apply=open")
+    })()
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByText(m.apply_blocker_original_changed({ path: "old-light.fits" }))
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    await within(dialog).findByText(m.view_sheet_stale())
+    expect(within(dialog).getByText(m.view_stale_count({ label: m.view_stale_blockers(), from: m.apply_blocker_original_changed({ path: "old-light.fits" }), to: m.apply_blocker_original_changed({ path: "new-light.fits" }) }))).toBeInTheDocument()
+    // The same data read again re-renders the sheet but runs no comparison.
+    const calls = vi.mocked(staleReasons).mock.calls.length
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    await act(() => client.refetchQueries({ queryKey: applyPreviewQuery(P).queryKey }))
+    expect(vi.mocked(staleReasons).mock.calls.length).toBe(calls)
   })
 })

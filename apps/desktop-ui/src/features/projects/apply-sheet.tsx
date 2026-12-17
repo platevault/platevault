@@ -16,7 +16,7 @@
  */
 import { hashKey, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
-import { useEffect, useReducer, useRef, useState } from "react"
+import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import type { ApplyPreview_Serialize, CorrectedValue_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { data, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
@@ -127,6 +127,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   if (reviewed && preview.status === "success" && !preview.isFetching && sameBasis(reviewed, preview.data) && !sameMissing(reviewed, preview.data)) setReviewed(preview.data)
   const shown = reviewed
   const stale = reviewed !== null && preview.data !== undefined && !sameBasis(reviewed, preview.data)
+  // The comparison runs once per pair of reads, not on every render: a re-render with the same data reuses the lines.
+  const reasons = useMemo(() => (stale && reviewed && preview.data ? staleReasons(m, reviewed, preview.data) : []), [m, stale, reviewed, preview.data])
   // Like the preview, the change list counts only when read after the sheet opened (or after Show latest).
   const { gate, read: readChanges } = useChangeGate(header.id)
   const changes = changeReview(m, gate, reviewed)
@@ -216,9 +218,9 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     }} title={m.common_apply_named({ name: header.name })} size="lg" confirm={apply}>
       {stale ? (
         <Notice tone="warning" title={m.view_sheet_stale()}>
-          {reviewed && preview.data ? (
+          {reasons.length > 0 ? (
             <ul>
-              {staleReasons(m, reviewed, preview.data).map((line) => (
+              {reasons.map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>
