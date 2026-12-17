@@ -1592,6 +1592,8 @@ fn into_masters(location: &Location) -> AdoptionDestination {
     }
 }
 
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn an_offered_master_is_reviewed_as_itself_and_adopted_verified() {
     let world = World::new().await;
@@ -1639,6 +1641,8 @@ async fn an_offered_master_is_reviewed_as_itself_and_adopted_verified() {
     refused(&again, "already adopted");
 }
 
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn an_offer_whose_bytes_changed_after_review_registers_nothing() {
     let world = World::new().await;
@@ -1658,6 +1662,8 @@ async fn an_offer_whose_bytes_changed_after_review_registers_nothing() {
     assert_eq!(world.offers().await[0].state, MasterOfferState::Offered, "the offer stays");
 }
 
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn an_offer_review_refuses_stale_bytes_and_an_occupied_destination() {
     let world = World::new().await;
@@ -1693,6 +1699,8 @@ async fn an_offer_review_refuses_stale_bytes_and_an_occupied_destination() {
 
 /// Two confirmations of one offer, reviewed for different destinations, overlap:
 /// exactly one master registers; the other registers nothing.
+#[cfg(unix)]
+// shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn two_overlapping_confirmations_of_one_offer_register_one_master() {
     let world = World::new().await;
@@ -1726,4 +1734,24 @@ async fn two_overlapping_confirmations_of_one_offer_register_one_master() {
         .await
         .unwrap();
     assert_eq!(registered.len(), 1, "{registered:#?}");
+}
+
+/// Off unix every adoption review is refused before it touches a file, so Windows
+/// keeps coverage of the refusal the gated tests above cannot exercise.
+#[cfg(not(unix))]
+#[tokio::test]
+async fn an_offer_review_is_refused_where_master_adoption_is_unsupported() {
+    let world = World::new().await;
+    let (calibration, root) = calibration_location(&world).await;
+    let (offer, _dark) = offered_dark(&world).await;
+
+    let error = world
+        .library
+        .calibration_review_adoption(&offer_source(&offer), &into_masters(&calibration))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), LibraryErrorCode::SourceUnavailable, "{error}");
+    assert!(error.to_string().contains("folder sync"), "{error}");
+    assert!(!root.join("masters/masterDark_300s.fit").exists(), "nothing is written");
+    assert_eq!(world.offers().await[0].state, MasterOfferState::Offered, "the offer stays");
 }
