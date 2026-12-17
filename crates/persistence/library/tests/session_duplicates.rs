@@ -154,10 +154,42 @@ async fn the_duplicates_filter_lists_sessions_with_extra_hashed_copies() {
     let filtered: BTreeSet<Uuid> =
         w.catalog.list_sessions(&query).await.unwrap().iter().map(|s| s.session.id).collect();
     assert_eq!(filtered, BTreeSet::from([w.s]));
+    assert_eq!(w.catalog.session_filter_counts(DiskProbe).await.unwrap().duplicates, 1);
 
     assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(two));
     assert_eq!(w.catalog.session(w.t).await.unwrap().summary.duplicates, None);
     assert_eq!((tree(&w.fx.root), tree(&w.root2)), before, "reading moves nothing");
+}
+
+/// LIB-FR-22: a Trashed copy neither counts nor lists. Trashing one of the
+/// second location's two copies leaves one extra copy; trashing both leaves
+/// none, so S drops off the filter and its count.
+#[tokio::test]
+async fn a_trashed_copy_counts_no_duplicate() {
+    let w = world().await;
+    w.hash().await;
+    let mut conn = raw(&w.fx.db).await;
+    // The second location's copies are the two newest asset rows.
+    let trash = |newest: i64| {
+        sqlx::query(
+            "UPDATE assets SET availability = 'trashed' \
+             WHERE rowid IN (SELECT rowid FROM assets ORDER BY rowid DESC LIMIT ?1)",
+        )
+        .bind(newest)
+    };
+
+    assert_eq!(trash(1).execute(&mut conn).await.unwrap().rows_affected(), 1);
+    let one = SessionDuplicates { copies: 1, bytes: w.frame_bytes };
+    assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, Some(one));
+    assert_eq!(w.duplicates().await.rows[0].duplicates, Some(one));
+    assert_eq!(w.catalog.session_filter_counts(DiskProbe).await.unwrap().duplicates, 1);
+
+    assert_eq!(trash(2).execute(&mut conn).await.unwrap().rows_affected(), 2);
+    assert_eq!(w.catalog.session(w.s).await.unwrap().summary.duplicates, None);
+    let browse = w.duplicates().await;
+    assert!(browse.rows.is_empty(), "{:#?}", browse.rows);
+    assert_eq!(browse.facets.status.duplicates, 0);
+    assert_eq!(w.catalog.session_filter_counts(DiskProbe).await.unwrap().duplicates, 0);
 }
 
 /// LIB-FR-22: a session whose only copy of a content is Missing or Retired

@@ -279,11 +279,13 @@ pub async fn filter_counts(
     let standing = Standing::read(conn, listed).await?;
     let count = |filter| listed.iter().filter(|id| standing.holds(filter, **id)).count() as u64;
     let needs_review = review_queue(conn, &standing, listed.to_vec()).await?.len();
+    let duplicates = storage_overview::session_duplicates(conn, listed).await?.len();
     Ok(SessionFilterCounts {
         needs_target: count(SessionFilter::NeedsTarget),
         needs_review: u64::try_from(needs_review).unwrap_or(u64::MAX),
         not_in_any_project: count(SessionFilter::NotInAnyProject),
         needs_calibration,
+        duplicates: u64::try_from(duplicates).unwrap_or(u64::MAX),
     })
 }
 
