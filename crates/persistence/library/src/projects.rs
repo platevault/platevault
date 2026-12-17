@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use super::admission;
 use super::project_inputs::{self, NewGroup};
+use super::rigs::cameras::load_session_camera;
 use super::{
     capture_quality, db_revision, from_json, from_text, json_ids, load_assets, load_equipment,
     load_target, measurements, next_revision, now, parse_uuid, require_revision, revision, to_json,
@@ -1407,8 +1408,14 @@ fn frame_of(
     }
 }
 
-/// The colour kind of the rig confirmed on `session`: `None` for no confirmed
-/// rig, a rig without a kind, or confirmed rigs that disagree.
+/// The colour kind of the camera `session` was captured with, never of a
+/// rig's current camera: the camera its raw set reads, else the camera of the
+/// rig version the session recorded ([`load_session_camera`]), so a later
+/// camera swap on the rig leaves its history alone. Only a session with no
+/// resolvable camera falls back to the rig's own stored kind, as before
+/// camera-aware matching: `None` for no confirmed rig, a rig without a kind,
+/// or confirmed rigs that disagree. A camera of no kind also reads the rig's
+/// own kind, as a rig does.
 async fn session_kind(
     conn: &mut SqliteConnection,
     kinds: &mut HashMap<Uuid, Option<ColorKind>>,
@@ -1417,21 +1424,31 @@ async fn session_kind(
     if let Some(kind) = kinds.get(&session) {
         return Ok(*kind);
     }
-    let rigs: Vec<String> = sqlx::query_scalar(
-        "SELECT equipment_id FROM associations \
-         WHERE session_id = ?1 AND kind = 'equipment' AND state = 'confirmed'",
+    let camera_kind =
+        load_session_camera(conn, session).await?.and_then(|camera| camera.color_kind);
+    let kind = match camera_kind {
+        Some(kind) => Some(kind),
+        None => rig_own_kind(conn, session).await?,
+    };
+    kinds.insert(session, kind);
+    Ok(kind)
+}
+
+/// The kind stored on the rigs confirmed on `session`, not read through any
+/// camera: the one kind they all agree on, else `None`.
+async fn rig_own_kind(conn: &mut SqliteConnection, session: Uuid) -> Result<Option<ColorKind>> {
+    let kinds: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT e.color_kind FROM associations a JOIN equipment e ON e.id = a.equipment_id \
+         WHERE a.session_id = ?1 AND a.kind = 'equipment' AND a.state = 'confirmed'",
     )
     .bind(session.to_string())
     .fetch_all(&mut *conn)
     .await?;
-    let mut found = Vec::new();
-    for rig in rigs {
-        found.push(load_equipment(conn, parse_uuid(&rig)?).await?.color_kind);
-    }
-    let kind =
-        found.first().copied().flatten().filter(|first| found.iter().all(|k| *k == Some(*first)));
-    kinds.insert(session, kind);
-    Ok(kind)
+    let kinds: Vec<Option<ColorKind>> = kinds
+        .iter()
+        .map(|kind| kind.as_deref().map(from_text).transpose())
+        .collect::<Result<_>>()?;
+    Ok(kinds.first().copied().flatten().filter(|first| kinds.iter().all(|k| *k == Some(*first))))
 }
 
 /// A median FWHM in arcseconds: an arcsecond value as recorded, a pixel value

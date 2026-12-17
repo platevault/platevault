@@ -26,17 +26,20 @@ use persistence_library::{
 };
 use platevault_model::EvidenceItem;
 use platevault_model::{
-    reasons, Asset, AssociationState, CaptureMetadata, ColorKind, DecodedBasis, Equipment,
-    FrameChoice, GoalInput, GoalProgress, GoalSpec, GoalTally, ImageFormat, InputBasis, Location,
-    LocationRole, MaskCounts, MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId,
-    MetricValue, Microseconds, NativePath, PlaneBasis, Project, ProjectInput, ProjectLifecycle,
-    Provenance, Quality, QualityCriterion, RunState, SampleFormat, SaturationBasis,
+    reasons, Asset, AssociationState, Camera, CaptureKey, CaptureMetadata, ColorKind, DecodedBasis,
+    Equipment, FrameChoice, GoalInput, GoalProgress, GoalSpec, GoalTally, GroupingResult,
+    ImageFormat, InputBasis, Location, LocationRole, MaskCounts, MeasurementMethod,
+    MeasurementOutcome, MeasurementRecord, MetricId, MetricValue, Microseconds, NativePath,
+    OpticsSignature, PlaneBasis, Project, ProjectInput, ProjectLifecycle, Provenance, Quality,
+    QualityCriterion, RigVersion, RotatorPresence, RunState, SampleFormat, SaturationBasis,
     SaturationSource, Scaling, ScanFile, ScanObservation, ScanProgress, ScanState, Session,
-    SubjectInput, TargetRecord, Units, VolumeKind,
+    SessionCandidate, SubjectInput, TargetRecord, Units, VolumeKind,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
 use support::*;
+use time::macros::date;
+use time::Date;
 use uuid::Uuid;
 
 const HA: [&str; 4] = ["Ha_001.fits", "Ha_002.fits", "Ha_003.fits", "Ha_004.fits"];
@@ -195,6 +198,17 @@ async fn scan_folder(
     root: &Path,
     files: &[(&str, CaptureMetadata)],
 ) {
+    scan_folder_grouped(catalog, location, root, files, group).await;
+}
+
+/// [`scan_folder`] with the sessions its `grouping` forms.
+async fn scan_folder_grouped(
+    catalog: &Catalog,
+    location: &Location,
+    root: &Path,
+    files: &[(&str, CaptureMetadata)],
+    grouping: fn(&[Asset]) -> GroupingResult,
+) {
     let operation = catalog.begin_scan(location.id, None).await.unwrap();
     let files = files
         .iter()
@@ -220,7 +234,7 @@ async fn scan_folder(
             operation.id,
             &observation,
             |location| DiskProbe.root_identity(location),
-            group,
+            grouping,
         )
         .await
         .unwrap();
@@ -878,6 +892,221 @@ async fn a_filterless_light_counts_by_its_sessions_confirmed_rig_kind() {
     for (name, kind, header, other, expected) in cases {
         let (captured, in_project) = unfiltered_light(kind, header, other).await;
         assert_eq!((captured, in_project), (expected, expected), "{name}");
+    }
+}
+
+/// Grouping in the `capture-v1` key shape: frame type, observing night,
+/// filter and camera, so each night is its own session.
+fn night_group(assets: &[Asset]) -> GroupingResult {
+    let mut sessions: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+    for asset in assets {
+        let meta = &asset.effective;
+        let night = meta.date_local.as_deref().map_or_else(
+            || "night?".to_owned(),
+            |text| format!("night={}@date-loc-noon", &text[..10]),
+        );
+        let key = format!(
+            "capture-v1|type={}|{night}|filter={}|camera={}",
+            meta.image_type.as_deref().unwrap_or_default(),
+            meta.filter.as_deref().unwrap_or_default(),
+            meta.camera.as_deref().unwrap_or_default(),
+        );
+        sessions.entry(key).or_default().push(asset.id);
+    }
+    GroupingResult {
+        sessions: sessions
+            .into_iter()
+            .map(|(key, mut asset_ids)| {
+                asset_ids.sort_unstable();
+                SessionCandidate {
+                    key: CaptureKey(key),
+                    asset_ids,
+                    provisional: Vec::new(),
+                    date_basis: Some("date-loc-noon".into()),
+                    framing: None,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// A rig whose camera changes over time, with one filterless 300 s light per
+/// night, each confirmed to the rig, held by one Project and counted by the
+/// Project's filterless goal.
+struct History {
+    fx: Fixture,
+    catalog: Catalog,
+    location: Location,
+    target: TargetRecord,
+    rig: Equipment,
+    project: Project,
+    lights: Vec<(String, CaptureMetadata)>,
+}
+
+impl History {
+    /// A rig with no camera version and `kind` as its own stored kind.
+    async fn new(kind: Option<ColorKind>) -> Self {
+        let fx = Fixture::new();
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let location = register_folder(&catalog, &fx.root, "Captures").await;
+        let target = catalog.save_target(&target("NGC 7000", "ngc 7000"), None).await.unwrap();
+        let rig = Equipment { color_kind: kind, ..equipment("Swap", "ASI", 250.0, 3.76) };
+        let rig = catalog.save_equipment(&rig, None).await.unwrap();
+        let input = ProjectInput {
+            name: "Swap".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+            rig_ids: vec![rig.id],
+            goals: vec![GoalInput {
+                target_id: target.candidate.id,
+                group_id: None,
+                goal: GoalSpec::Integration {
+                    channel: None,
+                    goal_seconds: 3600,
+                    quality_bars: Vec::new(),
+                },
+            }],
+        };
+        let project = catalog.create_project(&input).await.unwrap();
+        Self { fx, catalog, location, target, rig, project, lights: Vec::new() }
+    }
+
+    async fn camera(&self, model: &str, kind: Option<ColorKind>) -> Camera {
+        let camera = Camera {
+            id: Uuid::new_v4(),
+            model: model.into(),
+            alias: None,
+            no_darks: false,
+            no_bias: false,
+            color_kind: kind,
+            pixel_size_um: None,
+            sensor_width_px: None,
+            sensor_height_px: None,
+            revision: 0,
+        };
+        self.catalog.save_cameras(&[camera]).await.unwrap().remove(0)
+    }
+
+    /// Mount `camera` on the rig from `from`.
+    async fn mount(&self, camera: &Camera, from: Date) {
+        let version = RigVersion {
+            id: Uuid::new_v4(),
+            rig_id: self.rig.id,
+            valid_from: from,
+            optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
+            rotator: RotatorPresence::Absent,
+        };
+        self.catalog.add_rig_version(&version).await.unwrap();
+    }
+
+    /// A light taken on `night` (`YYYY-MM-DD`), with no camera in its header,
+    /// confirmed to the rig as it stands now and held by the Project.
+    async fn capture(&mut self, night: &str) {
+        let name = format!("Light_{night}.fits");
+        self.fx.write(&name, name.as_bytes());
+        let metadata = CaptureMetadata {
+            image_type: Some("LIGHT".into()),
+            exposure_seconds: Some(300.0),
+            date_local: Some(format!("{night}T23:00:00")),
+            ..CaptureMetadata::default()
+        };
+        self.lights.push((name.clone(), metadata));
+        let files: Vec<(&str, CaptureMetadata)> =
+            self.lights.iter().map(|(name, metadata)| (name.as_str(), metadata.clone())).collect();
+        scan_folder_grouped(&self.catalog, &self.location, &self.fx.root, &files, night_group)
+            .await;
+        let assets = self.catalog.location_assets(self.location.id).await.unwrap();
+        let asset = by_name(&assets, &name).id;
+        let session = session_holding(&self.catalog, asset).await;
+        let target = self.target.candidate.id;
+        self.catalog.associate_target(&[expected_session(&session)], target).await.unwrap();
+        let session = session_holding(&self.catalog, asset).await;
+        self.catalog.confirm_equipment(&[expected_session(&session)], self.rig.id).await.unwrap();
+        hold(&self.catalog, self.project.id, session.id, self.rig.id).await;
+    }
+
+    /// The filterless goal's tally; captured and in project always agree.
+    async fn tally(&self) -> GoalTally {
+        let basis = self.catalog.project_progress_basis(self.project.id, &method()).await.unwrap();
+        let goal = &basis.goals[0];
+        assert_eq!(goal.captured, goal.in_project);
+        goal.in_project
+    }
+}
+
+/// A later camera swap never reclassifies an earlier capture: each light is
+/// judged by the camera its own session was taken with, not by the rig's
+/// latest version.
+#[tokio::test]
+async fn a_later_camera_swap_leaves_earlier_captures_on_their_own_camera() {
+    let mono = Some(ColorKind::Mono);
+    let osc = Some(ColorKind::Osc);
+    let mut history = History::new(None).await;
+    let (a, b) = (history.camera("CamA", mono).await, history.camera("CamB", osc).await);
+    history.mount(&a, date!(2026 - 01 - 01)).await;
+    history.capture("2026-09-12").await;
+    assert_eq!(history.tally().await, GoalTally::default(), "mono capture");
+
+    history.mount(&b, date!(2026 - 09 - 20)).await;
+    assert_eq!(history.tally().await, GoalTally::default(), "after the swap to osc");
+    history.capture("2026-09-25").await;
+    assert_eq!(history.tally().await, frames(1), "the osc capture counts, the mono one still not");
+
+    history.mount(&a, date!(2026 - 10 - 05)).await;
+    assert_eq!(history.tally().await, frames(1), "after the swap back to mono");
+    history.capture("2026-10-10").await;
+    assert_eq!(history.tally().await, frames(1), "the second mono capture adds nothing");
+    history.catalog.close().await.unwrap();
+}
+
+/// The reverse swap: an OSC capture keeps counting after the rig moves to a
+/// mono camera, and a new mono capture does not.
+#[tokio::test]
+async fn a_swap_to_mono_leaves_an_osc_capture_counting() {
+    let mut history = History::new(None).await;
+    let osc = history.camera("CamB", Some(ColorKind::Osc)).await;
+    let mono = history.camera("CamA", Some(ColorKind::Mono)).await;
+    history.mount(&osc, date!(2026 - 01 - 01)).await;
+    history.capture("2026-09-12").await;
+    history.mount(&mono, date!(2026 - 09 - 20)).await;
+    history.capture("2026-09-25").await;
+    assert_eq!(history.tally().await, frames(1));
+    history.catalog.close().await.unwrap();
+}
+
+/// Renaming the camera (model and alias) changes no kind, so no tally moves.
+#[tokio::test]
+async fn renaming_a_camera_changes_no_tally() {
+    let mut history = History::new(None).await;
+    let mono = history.camera("CamA", Some(ColorKind::Mono)).await;
+    let osc = history.camera("CamB", Some(ColorKind::Osc)).await;
+    history.mount(&mono, date!(2026 - 01 - 01)).await;
+    history.capture("2026-09-12").await;
+    history.mount(&osc, date!(2026 - 09 - 20)).await;
+    history.capture("2026-09-25").await;
+    let before = history.tally().await;
+    assert_eq!(before, frames(1));
+    let renamed = Camera { model: "CamA 2".into(), alias: Some("Old mono".into()), ..mono };
+    history.catalog.save_cameras(&[renamed]).await.unwrap();
+    let renamed = Camera { model: "CamB 2".into(), alias: Some("Colour".into()), ..osc };
+    history.catalog.save_cameras(&[renamed]).await.unwrap();
+    assert_eq!(history.tally().await, before);
+    history.catalog.close().await.unwrap();
+}
+
+/// A capture with no camera recorded (the rig has no version) reads the
+/// rig's own stored kind.
+#[tokio::test]
+async fn a_capture_with_no_camera_recorded_reads_the_rigs_own_kind() {
+    for (kind, expected) in [
+        (Some(ColorKind::Mono), GoalTally::default()),
+        (Some(ColorKind::Osc), frames(1)),
+        (None, frames(1)),
+    ] {
+        let mut history = History::new(kind).await;
+        history.capture("2026-09-12").await;
+        assert_eq!(history.tally().await, expected, "{kind:?}");
+        history.catalog.close().await.unwrap();
     }
 }
 
