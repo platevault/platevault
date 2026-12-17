@@ -1708,11 +1708,9 @@ async fn plan_review_gives_each_band_its_own_windows_per_night() {
     let save_oiii = |distance_deg: f64| {
         let library = library.clone();
         async move {
-            let record = library.workflow_settings().await.unwrap();
-            let mut settings = record.settings;
-            let curve = MoonAvoidanceCurve { distance_deg, width_days: 7.0 };
-            settings.moon_avoidance.set(Band::Oiii, curve);
-            library.save_workflow_settings(record.revision, &settings).await.unwrap();
+            let mut moon = library_moon(&library).await;
+            moon.set(Band::Oiii, MoonAvoidanceCurve { distance_deg, width_days: 7.0 });
+            save_moon(&library, &moon).await;
         }
     };
     save_oiii(60.0).await;
