@@ -16,7 +16,7 @@ use platevault_model::{
     EntryEvidence, EntryInput, EntryKind, EntryName, EntryPlacement, EntrySource, Evaluation,
     ExclusionBasis, ExpectedTree, FileIdentity, ForeignItem, ForeignItemState, GroupKeywords,
     GroupName, GroupOrigin, InclusionBasis, InputKind, InputRef, LifecycleTransition,
-    ManifestEntry, ManifestState, MasterBasis, MasterEvidence, MasterOfferState,
+    ManifestEntry, ManifestState, MasterBasis, MasterEvidence, MasterOfferState, MoonAvoidance,
     MoonAvoidanceCurve, NativePath, ObservationFingerprint, OpticsSignature, OutputKind,
     OutputObservation, OutputOrigin, OutputState, PathSensitivity, PendingChange, PinHealth,
     PinOrigin, PinState, PinTarget, PinnedFile, PreviousItem, PreviousItemReason,
@@ -418,15 +418,6 @@ fn workflow_defaults_are_the_owner_approved_starting_values() {
             "keywords": {"group": "GROUP", "panel": "PANEL"},
             "viewMode": "symlinks",
             "calibration": {"keepRawFrames": false, "oldMasterAfterDays": 90},
-            "moonAvoidance": {
-                "L": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "R": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "G": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "B": {"distanceDeg": 120.0, "widthDays": 14.0},
-                "Ha": {"distanceDeg": 60.0, "widthDays": 7.0},
-                "SII": {"distanceDeg": 60.0, "widthDays": 7.0},
-                "OIII": {"distanceDeg": 110.0, "widthDays": 10.0},
-            },
             "storage": {"lowSpacePercent": 10, "defaultArchive": null},
         })
     );
@@ -466,20 +457,17 @@ fn calibration_settings_refuse_a_zero_day_old_master_threshold() {
 /// separation `distance / (1 + (age / width)^2)` greatest at full Moon.
 #[test]
 fn each_band_has_its_own_moon_avoidance_curve() {
-    let mut settings = WorkflowSettings::default();
-    let curves = &settings.moon_avoidance;
+    let mut curves = MoonAvoidance::default();
     assert_eq!(curves.curve(Band::Ha), MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 });
     assert_eq!(curves.curve(Band::Oiii).min_separation_deg(0.0), 110.0);
     assert!((curves.curve(Band::L).min_separation_deg(14.0) - 60.0).abs() < 1e-9);
     assert_eq!(curves.curve(Band::Sii).min_separation_deg(-1.0), 60.0, "age clamps at full");
 
-    settings
-        .moon_avoidance
-        .set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 2.0 });
-    settings.validate().unwrap();
-    assert_eq!(settings.moon_avoidance.curve(Band::Oiii).distance_deg, 30.0);
-    assert_eq!(settings.moon_avoidance.curve(Band::Ha).distance_deg, 60.0, "only OIII changed");
-    round_trip(&settings);
+    curves.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 2.0 });
+    curves.validate().unwrap();
+    assert_eq!(curves.curve(Band::Oiii).distance_deg, 30.0);
+    assert_eq!(curves.curve(Band::Ha).distance_deg, 60.0, "only OIII changed");
+    round_trip(&curves);
 
     for curve in [
         MoonAvoidanceCurve { distance_deg: -1.0, width_days: 7.0 },
@@ -488,22 +476,22 @@ fn each_band_has_its_own_moon_avoidance_curve() {
         MoonAvoidanceCurve { distance_deg: 60.0, width_days: 0.4 },
         MoonAvoidanceCurve { distance_deg: 60.0, width_days: 31.0 },
     ] {
-        let mut invalid = WorkflowSettings::default();
-        invalid.moon_avoidance.set(Band::Sii, curve);
+        let mut invalid = MoonAvoidance::default();
+        invalid.set(Band::Sii, curve);
         let refused = invalid.validate().unwrap_err().to_string();
         assert!(refused.contains("SII"), "the refusal names the band: {refused}");
     }
     let missing = serde_json::json!({"L": {"distanceDeg": 120.0, "widthDays": 14.0}});
-    assert!(
-        serde_json::from_value::<platevault_model::MoonAvoidance>(missing).is_err(),
-        "every band has a curve"
-    );
+    assert!(serde_json::from_value::<MoonAvoidance>(missing).is_err(), "every band has a curve");
 }
 
 #[test]
 fn group_keywords_are_wbpp_keyword_names_distinct_from_each_other_and_the_reserved_ones() {
     GroupKeywords::new("GROUP", "PANEL").unwrap();
     GroupKeywords::new("SET", "TILE").unwrap();
+    // STO-IMP-FR-09, STO-IMP-AC-12: a hyphen is a keyword character.
+    GroupKeywords::new("GROUP", "MOSAIC-PANEL").unwrap();
+    GroupKeywords::new("GROUP", "PANEL-2").unwrap();
     for (group, panel, field) in [
         ("GROUP", "group", "panel"),
         ("NIGHT", "PANEL", "group"),
@@ -511,13 +499,51 @@ fn group_keywords_are_wbpp_keyword_names_distinct_from_each_other_and_the_reserv
         ("Offset", "PANEL", "group"),
         ("GR OUP", "PANEL", "group"),
         ("GROUP_A", "PANEL", "group"),
+        ("GROUP", "MOSAIC_PANEL", "panel"),
+        ("GROUP", "2PANEL", "panel"),
+        ("GROUP", "-PANEL", "panel"),
         ("", "PANEL", "group"),
     ] {
         assert_eq!(named(GroupKeywords::new(group, panel)), field, "{group} / {panel}");
     }
-    let parsed: Result<GroupKeywords, _> =
-        serde_json::from_str(r#"{"group":"NIGHT","panel":"PANEL"}"#);
-    assert!(parsed.is_err(), "deserializing validates too");
+    // WBPP would read another keyword inside these at the hyphen.
+    for (group, panel, read) in [
+        ("GROUP", "SET-GROUP", "GROUP"),
+        ("GROUP", "NIGHT-SET", "NIGHT"),
+        ("GROUP", "TILE-gain-2", "GAIN"),
+        ("MOSAIC-PANEL", "PANEL", "PANEL"),
+        // A whole compound keyword is read at the hyphens, in either field.
+        ("MOSAIC-PANEL", "SET-MOSAIC-PANEL", "MOSAIC-PANEL"),
+        ("SET-MOSAIC-PANEL", "MOSAIC-PANEL", "MOSAIC-PANEL"),
+        ("mosaic-panel-2", "Mosaic-Panel", "Mosaic-Panel"),
+    ] {
+        let error = GroupKeywords::new(group, panel).unwrap_err().to_string();
+        assert!(error.contains(read) && error.contains("WBPP"), "{group} / {panel}: {error}");
+    }
+    // Runs of parts that only share some of the other keyword's parts pass.
+    GroupKeywords::new("MOSAIC-PANEL", "MOSAIC-TILE").unwrap();
+    GroupKeywords::new("MOSAIC-PANEL", "PANEL-MOSAIC").unwrap();
+    GroupKeywords::new("MOSAIC-PANEL", "MOSAICPANEL").unwrap();
+    // Decoding takes a recorded or sent keyword-shaped name; the save path
+    // applies the WBPP rules through validate.
+    let parsed: GroupKeywords =
+        serde_json::from_str(r#"{"group":"GROUP","panel":"2PANEL"}"#).unwrap();
+    assert!(parsed.validate().is_err(), "2PANEL reads back but does not save");
+    let parsed: GroupKeywords =
+        serde_json::from_str(r#"{"group":"NIGHT","panel":"PANEL"}"#).unwrap();
+    let refused = parsed.validate().unwrap_err();
+    assert_eq!(refused.field().map(platevault_model::FieldPath::as_str), Some("group"));
+    // Any string decodes, so the save names the field and WBPP; the shape
+    // check refuses it for a stored read.
+    for name in ["MOSAIC_PANEL", "../x", "", "GR OUP"] {
+        let parsed: GroupKeywords =
+            serde_json::from_value(serde_json::json!({ "group": "GROUP", "panel": name })).unwrap();
+        let refused = parsed.validate().unwrap_err();
+        assert_eq!(refused.field().map(platevault_model::FieldPath::as_str), Some("panel"));
+        assert!(refused.to_string().contains("WBPP"), "{name}: {refused}");
+        let stored = parsed.check_recorded().unwrap_err();
+        assert_eq!(stored.field().map(platevault_model::FieldPath::as_str), Some("panel"));
+    }
     round_trip(&GroupKeywords::default());
     round_trip(&ProjectViewSettings {
         mode: ViewMode::Copies,
@@ -859,6 +885,10 @@ fn cameras_need_unique_aliases_once_two_share_a_model() {
         alias: alias.map(Into::into),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 1,
     };
     Camera::validate_all(&[camera(1, "ASI2600MM", None), camera(2, "ASI533MC", None)], &[])

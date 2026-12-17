@@ -129,9 +129,17 @@ async fn top_line_counts_match_session_filters() {
         SessionQuery { filter: Some(SessionFilter::NeedsCalibration), ..SessionQuery::default() };
     let needs_calibration = catalog.list_sessions(&query).await.unwrap().len() as u64;
     assert!(needs_calibration > 0, "no calibration was ingested, so sessions wait for it");
+    let query =
+        SessionQuery { filter: Some(SessionFilter::NeedsReview), ..SessionQuery::default() };
+    let needs_review = catalog.list_sessions(&query).await.unwrap().len() as u64;
     assert_eq!(
         counts,
-        SessionFilterCounts { needs_target: 3, not_in_any_project: 4, needs_calibration }
+        SessionFilterCounts {
+            needs_target: 3,
+            needs_review,
+            not_in_any_project: 4,
+            needs_calibration
+        }
     );
     let home = dashboard(&indexed.library).await;
     assert_eq!(home.top_line, counts);

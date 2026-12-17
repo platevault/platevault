@@ -221,6 +221,9 @@ pub enum CleanUpOutcome {
     Trashed,
     /// Left in place, naming why.
     Kept { reason: ItemReason },
+    /// Where the entry is was not proven: the reason names where it was last
+    /// known and claims no current place.
+    Uncertain { reason: ItemReason },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -450,6 +453,19 @@ pub struct ArchiveDestination {
     pub is_default: bool,
 }
 
+/// What an archive does with each original once its copy verifies
+/// (D-W174). `Trash` is the default: the original goes to the OS Trash.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ArchiveOriginals {
+    /// Move each original to the OS Trash once its copy verifies.
+    #[default]
+    Trash,
+    /// Leave each original where it is; the catalog record moves to the copy.
+    Keep,
+}
+
 /// What the confirmed archive moves.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -458,6 +474,9 @@ pub struct ArchiveSelection {
     pub destination: Uuid,
     pub sessions: Vec<Uuid>,
     pub digest: String,
+    /// Keep or trash the originals; absent reads as `Trash`.
+    #[serde(default)]
+    pub originals: ArchiveOriginals,
 }
 
 /// Close project…: Archive's Proceed. With no session selected it closes with
@@ -471,11 +490,27 @@ pub struct CloseRequest {
     pub archive: Option<ArchiveSelection>,
 }
 
+/// What an archive refused a file at, so its reason names its real subject.
+/// Recorded beside the move, not on the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveRefused {
+    /// The file: its verified copy, its original or its archive name.
+    File,
+    /// Its archive copy while it was written, before it verified.
+    UnverifiedCopy,
+    /// One of its kept-View links.
+    ViewLink,
+    /// The archive folder: its registered root or a folder below it.
+    ArchiveFolder,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum ArchiveMoveOutcome {
-    /// Copied, verified, every link repointed and the source retired.
+    /// Copied, verified, every link repointed and the source retired, or
+    /// left in place when the archive keeps originals.
     Archived,
     /// The record and links moved to the verified copy, but the source stays:
     /// its retirement was refused or a link could not be repointed.
@@ -645,7 +680,9 @@ pub struct LibraryCleanupReport {
     /// Trash takes one file at a time, so a frame is never moved atomically.
     pub partial: Vec<TrashRefusal>,
     /// Items whose recorded state cannot prove where the file is: it may be
-    /// in place or already in the OS Trash.
+    /// in place or already in the OS Trash, or it could not be put back, and
+    /// the reason's detail names where it was last known. The clean-up
+    /// stopped at the first put-back that failed.
     pub uncertain: Vec<TrashRefusal>,
     /// Copies that reached the OS Trash but whose reviewed record the
     /// catalog refused to mark Trashed, with its reason; a rescan settles them.

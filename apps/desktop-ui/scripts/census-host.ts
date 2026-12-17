@@ -41,6 +41,7 @@ const LIBRARY_SESSION: LibrarySession_Serialize = {
     lineage: [],
   },
   targetAssessments: [{ candidate: M31, state: "suggested", evidence: [{ kind: "alias", normalized: "m31", agrees: true }], provenance: { source: "user" } }],
+  currentTarget: null,
 }
 
 const PROFILE: Profile = { id: "prof-1", name: "PixInsight", kind: "wbpp", executable: path("/Applications/PixInsight.app"), args: ["{view}"], correctionRoute: "patched_copies", capabilityEvidence: {}, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }
@@ -98,7 +99,7 @@ const TONIGHT: Tonight_Serialize = {
   unavailableReason: null,
 }
 const DASHBOARD: HomeDashboard_Serialize = {
-  topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
   actions: ["import", "new_project", "plan_tonight"],
   projects: [],
   newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -144,11 +145,12 @@ const ADMISSION: SessionAdmission_Serialize = {
   intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 6, changedFrames: 0 },
   calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
   health: { bias: "intact", dark: "intact", flat: "intact" },
+  offline: [],
   blockers: [{ blocker: "not_ready", readiness: "needs_review" }],
 }
 
 const PREFERENCES: PreferencesView = {
-  preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
+  preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
   fallbacks: [],
 }
 
@@ -167,13 +169,13 @@ const ANSWERS: LibraryAnswers = {
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
-  library_session_filter_counts: () => ({ needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }),
+  library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }),
   library_session: () => LIBRARY_SESSION,
   project_list: () => [PROJECT],
   project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
-  project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [] }),
+  project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [], deadlines: [] }),
   // Wrap up… in the Project menu (D-W180): an open Project at its first step.
   project_wrap_up_status: () => ({ projectId: PROJECT_ID, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }) satisfies WrapUpStatus,
   // Its first step's review: one copy in the View, ticked.
@@ -243,6 +245,7 @@ const ANSWERS: LibraryAnswers = {
 const SHELL_ANSWERS: Record<string, () => unknown> = {
   "plugin:app|version": () => "0.0.0-census",
   library_native_menu_set_labels: () => null,
+  library_reminder_open_take: () => null,
 }
 
 /** The rejection review-host gives a command it has no case for. */
@@ -259,6 +262,8 @@ export function handle(command: string, args?: unknown): unknown {
   const fields = (args ?? {}) as Record<string, unknown>
   if (command === "plugin:event|listen") return fields.handler ?? 1
   if (command === "plugin:event|unlisten") return null
+  // The library window's boot-ready and the splash's replay request (spec 057) need no answer.
+  if (command === "plugin:event|emit") return null
   const own = (ANSWERS as Record<string, ((args: Record<string, unknown>) => unknown) | undefined>)[command] ?? SHELL_ANSWERS[command]
   if (own) return own(fields)
   if (command.startsWith("pix_")) {

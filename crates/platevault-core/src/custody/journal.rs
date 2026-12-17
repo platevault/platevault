@@ -113,7 +113,8 @@ impl Library {
 
     /// Run or resume a recorded operation until every item has an outcome,
     /// then settle it. Items that are blocked or uncertain do not stop the
-    /// others.
+    /// others, except an item whose put-back failed: the items after it
+    /// settle Blocked for [`ReasonCode::Stopped`] without moving.
     ///
     /// # Errors
     /// As [`Self::step_storage_operation`].
@@ -151,6 +152,7 @@ async fn step(
         }
         advance(catalog, id, operation.kind, item, trash, check).await?;
         operation = catalog.storage_operation(id).await?;
+        stop_after_failed_put_back(catalog, id, &mut operation).await?;
     }
     if operation.items.iter().all(|item| item.outcome.is_some()) {
         return catalog.settle_storage_operation(id).await;
@@ -160,6 +162,35 @@ async fn step(
 
 fn change(item: &StorageItem, phase: ItemPhase) -> ItemChange {
     ItemChange { phase, outcome: None, reason: None, written: item.written.clone() }
+}
+
+/// Once an item could not put back an entry that took its path, settle every
+/// open item Blocked without moving it: an entry is out of place, and the
+/// user recovers it before anything else moves.
+async fn stop_after_failed_put_back(
+    catalog: &Catalog,
+    id: Uuid,
+    operation: &mut StorageOperation,
+) -> Result<(), LibraryError> {
+    let Some(failed) = operation.items.iter().find(|item| {
+        item.reason.as_ref().is_some_and(|reason| reason.code == ReasonCode::PutBackFailed)
+    }) else {
+        return Ok(());
+    };
+    let why = ItemReason::new(
+        ReasonCode::Stopped,
+        format!("{} could not put back an entry", failed.source.path.display()),
+    );
+    let open: Vec<StorageItem> =
+        operation.items.iter().filter(|item| item.outcome.is_none()).cloned().collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    for item in &open {
+        record(catalog, id, item, &settled(item, ItemOutcome::Blocked, Some(why.clone()))).await?;
+    }
+    *operation = catalog.storage_operation(id).await?;
+    Ok(())
 }
 
 fn settled(item: &StorageItem, outcome: ItemOutcome, reason: Option<ItemReason>) -> ItemChange {
@@ -297,6 +328,9 @@ async fn retire(
         (_, Retirement::Unsupported(reason) | Retirement::Blocked(reason)) => {
             settled(&item, ItemOutcome::Blocked, Some(reason))
         }
+        // A failed put-back cannot prove where the reviewed entry is, and the
+        // entry that took its path is out of place: the item is uncertain with
+        // `PutBackFailed`, which stops the operation after this item.
         (_, Retirement::Uncertain(reason)) => settled(&item, ItemOutcome::Uncertain, Some(reason)),
     };
     Ok((next, item))
