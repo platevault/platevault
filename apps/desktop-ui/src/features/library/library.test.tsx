@@ -106,6 +106,7 @@ function admission(over: Partial<SessionAdmission_Serialize["intake"]> = {}): Se
     intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: false, rigId: null, reviewFinished: false, unreviewedFrames: 3, changedFrames: 0, ...over },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
+    offline: [],
     blockers: [{ blocker: "not_ready", readiness: over.targetConfirmed ? "needs_review" : "needs_target" }],
   } as SessionAdmission_Serialize
 }
@@ -139,7 +140,7 @@ function renderAt(path: string) {
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/behind", component: Behind, validateSearch: loose }),
     importRoute(root, () => behind()),
-    createRoute({ getParentRoute: () => root, path: "/sessions", component: SessionsPage, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/sessions", component: () => <SessionsPage newProject={() => null} />, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/sessions/$sessionId", component: () => <SessionPage review={StandInReview} />, validateSearch: loose }),
   ])
   // An import test starts on an empty page, so Home's own reads stay out of its host.
@@ -982,9 +983,6 @@ describe("Home", () => {
     expect(host.calls).not.toContain("planning_calendar")
     expect(asked).toEqual([{ tonight: {} }])
     expect(host.calls).toContain("planning_home_criteria")
-    // Pending work and Open work come from the same read, criteria or not.
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_pending_work() }))).toBeNull()
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_open_work() }))).toBeNull()
     await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
     const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
     const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
@@ -1117,9 +1115,7 @@ describe("Home", () => {
     expect(await screen.findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
     expect(screen.getByText(m.home_tonight_at({ site: "Backyard" }))).toBeInTheDocument()
     expect(screen.queryByText(m.home_criteria_unreadable())).toBeNull()
-    for (const what of [m.home_pending_work(), m.home_open_work(), m.home_tonight(), m.home_jobs()]) {
-      expect(screen.queryByText(m.home_unavailable({ what }))).toBeNull()
-    }
+    expect(screen.queryByText(/available yet/i)).toBeNull()
     expect(screen.getByRole("button", { name: m.home_edit_criteria() })).toBeInTheDocument()
   })
 
@@ -1662,6 +1658,63 @@ describe("Sessions › ?issues=with-issues&severity= (J38 S2)", () => {
     host()
     renderAt("/sessions?issues=with-issues&severity=warning&library=1")
     await waitFor(async () => expect(await shown()).toHaveLength(2))
+  })
+})
+
+describe("Sessions › Add to Project reads each session's current Target", () => {
+  const T_CONTAINED = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  const T_CONFIRMED = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+  const ids = ["44444444-4444-4444-4444-444444444444", "55555555-5555-5555-5555-555555555555"] as const
+  const [S4, S5] = ids
+
+  /** Two listed sessions: `current` names each one's resolved Target; only S5 has a stored confirmed association. */
+  function host(current: Record<string, string | null>) {
+    const base = librarySession().detail
+    const summaries = ids.map((id, i) => ({ ...base.summary, session: { ...base.summary.session, id, key: base.summary.session.key.replace("Ha", ["Ha", "OIII"][i] ?? "Ha") } }))
+    const added: Record<string, unknown>[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return summaries
+      if (command === "library_session") {
+        const id = (args as { sessionId: string }).sessionId
+        const summary = summaries.find((s) => s.session.id === id)
+        const associations = id === S5 ? [{ sessionId: id, kind: "target", subjectId: T_CONFIRMED, state: "confirmed" }] : []
+        return summary ? { ...librarySession(), detail: { ...base, summary, associations }, currentTarget: current[id] ?? null } : null
+      }
+      if (command === "project_list") return [{ id: "p-1", name: "Cygnus", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }]
+      if (command === "project_add_sessions") {
+        added.push(args)
+        return {}
+      }
+      return emptyHome(command)
+    })
+    return added
+  }
+
+  async function openAdd() {
+    const { user } = renderAt("/sessions")
+    const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
+    expect(rows).toHaveLength(2)
+    for (const row of rows) await user.click(within(row).getByRole("checkbox"))
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.session_add_to_project()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    return { user, add: await within(dialog).findByRole("button", { name: m.sessions_add_count({ count: 2 }) }) }
+  }
+
+  it("adds a session whose Target only the pointing resolves, on that Target", async () => {
+    const added = host({ [S4]: T_CONTAINED, [S5]: T_CONFIRMED })
+    const { user, add } = await openAdd()
+    await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(add)
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect(added[0]).toMatchObject({ projectId: "p-1", expectedRevision: 3, sessions: [{ sessionId: S4, targetId: T_CONTAINED }, { sessionId: S5, targetId: T_CONFIRMED }] })
+  })
+
+  it("keeps Add unavailable while a selected session has no Target at all", async () => {
+    const added = host({ [S4]: null, [S5]: T_CONFIRMED })
+    const { user, add } = await openAdd()
+    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    await user.click(add)
+    expect(added).toHaveLength(0)
   })
 })
 

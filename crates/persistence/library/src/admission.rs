@@ -108,9 +108,9 @@ async fn admission_from(
     intake: SessionIntake,
 ) -> Result<SessionAdmission> {
     let calibration = read_calibration(conn, intake.session_id).await?;
-    let health = calibration::read_health(conn, &calibration).await?;
+    let (health, offline) = calibration::read_observations(conn, &calibration).await?;
     let blockers = session_blockers(&intake, &calibration);
-    Ok(SessionAdmission { intake, calibration, health, blockers })
+    Ok(SessionAdmission { intake, calibration, health, offline, blockers })
 }
 
 /// The admission rule inside the caller's transaction. A membership writer

@@ -863,6 +863,8 @@
   "session_no_target": "Sem Alvo",
   "session_add_session": "Adicionar sessão",
   "session_added_to_project": "{session} adicionada a {project}",
+  "sessions_add_count": "Adicionar {count} sessões",
+  "sessions_added_to_project": "{count} sessões adicionadas a {project}",
   "session_no_target_chosen": "nenhum Alvo escolhido",
   "session_target_for": "Alvo de {name}",
   "session_choose_a_target": "Escolha um Alvo",
@@ -1766,7 +1768,6 @@
       }
     }
   ],
-  "targets_add_to_plan": "Adicionar ao Plano",
   "targets_remove_from_plan": "Remover do Plano",
   "target_no_open_project": "Nenhum Projeto aberto",
   "target_no_available_session": "Nenhuma sessão disponível: todas as cópias estão offline",
@@ -1986,7 +1987,6 @@
   "activity_empty": "Nenhuma atividade",
   "activity_filter_operations": "Operações",
   "activity_empty_operations": "Nenhuma operação",
-  "activity_filter_refusals": "Recusas",
   "activity_empty_refusals": "Nenhuma recusa",
   "activity_empty_not_saved": "Nenhuma falha ao salvar",
   "activity_empty_saved": "Nenhum salvamento",
@@ -6725,6 +6725,7 @@
   "calibration_choice_pinned": "Fixado",
   "calibration_choice_suggested": "Sugerido",
   "calibration_choice_waiting": "Aguardando",
+  "calibration_pin_read_failed": "Não foi possível ler",
   "calibration_link_camera": "Vincular câmera",
   "calibration_linked_camera": "Câmera vinculada",
   "calibration_match_by_model": "Corresponder pelo modelo",
@@ -7909,7 +7910,6 @@
   "import_block_unreadable": "O arquivo não pode ser lido",
   "import_block_source_missing": "O arquivo não está mais na origem",
   "import_block_duplicate_unproven": "Pode coincidir com um frame da biblioteca que não pôde ser verificado",
-  "home_unavailable": "{what} ainda não está disponível.",
   "home_read_failed": "Não foi possível ler da biblioteca.",
   "home_order_reset": "Ordem redefinida",
   "home_reset_order": "Redefinir ordem",
@@ -7970,7 +7970,6 @@
   ],
   "calendar_moon_phase": "Lua {phase}",
   "calendar_plan_unknown": "plano ainda não disponível",
-  "home_planned_unavailable": "Os alvos no plano ainda não estão disponíveis.",
   "sessions_no_match_query": "Nenhuma sessão corresponde a “{query}”",
   "sessions_first_count": "Primeiras {count} sessões de luz",
   "session_replaced_title": "Um reagrupamento substituiu esta sessão",
@@ -8477,7 +8476,6 @@
   "view_open_unavailable": "O PlateVault ainda não abre a View em um aplicativo",
   "wrapup_closing_state": "Encerrando: o arquivamento termina ou é retomado na próxima abertura do PlateVault",
   "wrapup_close_title": "Encerrar",
-  "project_edit_unavailable": "A edição disto ainda não está disponível",
   "project_reason_write_failed": "Não foi possível gravar lá: nada foi substituído",
   "project_record_failed": "Não foi possível ler os detalhes do Projeto",
   "targets_reason_no_site": "Sem local de planejamento",
@@ -8784,5 +8782,10 @@
   "projects_wrap_up_close_without_archive": "Fechar sem arquivar",
   "projects_wrap_up_archive_and_close": "Arquivar e fechar",
   "projects_wrap_up_step_done": "Etapa {step}: concluída. Use Reabrir etapa para executá-la de novo.",
-  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la."
+  "projects_wrap_up_step_skipped": "Etapa {step}: pulada. Use Reabrir etapa para executá-la.",
+  "splash_starting": "Iniciando",
+  "splash_opening_window": "Abrindo a janela da biblioteca",
+  "splash_loading_interface": "Carregando a interface",
+  "splash_starting_interface": "Desenhando a primeira página",
+  "catalogue_frame_splash": "Tela de abertura"
 }

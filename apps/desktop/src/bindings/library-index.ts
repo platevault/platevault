@@ -100,6 +100,18 @@ export const commands = {
 	 */
 	librarySession: (sessionId: string) => typedError<LibrarySession_Serialize, ErrorResponse>(__TAURI_INVOKE("library_session", { sessionId })),
 	/**
+	 *  Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
+	 *  name then reads as the derived label. Works whichever Project holds the
+	 *  session, a Closed or Archived one included; only a Trashed session is
+	 *  refused. The edit does not change the session's decision revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision or a superseded session; `NotFound` for an
+	 *  unknown session; `InvalidInput` for a Trashed session or a name or notes
+	 *  text past its limit.
+	 */
+	librarySessionUpdate: (sessionId: string, expectedDecisionRevision: number, name: string | null, notes: string | null) => typedError<Session, ErrorResponse>(__TAURI_INVOKE("library_session_update", { sessionId, expectedDecisionRevision, name, notes })),
+	/**
 	 *  Durable correction plan setting `field` to `value` on every expected asset;
 	 *  proposed sessions/lineage are computed without changing the catalog.
 	 * 
@@ -2354,9 +2366,10 @@ export const commands = {
 	 *  Save the whole settings document over `expected_revision`.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid setting, `Conflict` for a stale revision and
-	 *  a retryable `PersistenceFailure` when the save did not commit; nothing is
-	 *  stored on any of them.
+	 *  `InvalidInput` for an invalid setting or a document carrying
+	 *  `moonAvoidance`, `Conflict` for a stale revision and a retryable
+	 *  `PersistenceFailure` when the save did not commit; nothing is stored on
+	 *  any of them.
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
 	/**
@@ -2504,6 +2517,8 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const BOOT_READY_EVENT = "library_boot_ready" as const;
+
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
@@ -2513,6 +2528,10 @@ export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
+
+export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
+
+export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
 
 /* Types */
 /**  A committed settings edit's value before and after, each as JSON text. */
@@ -6975,11 +6994,23 @@ export type LibrarySession = LibrarySession_Serialize | LibrarySession_Deseriali
 export type LibrarySession_Deserialize = {
 	detail: SessionDetail_Deserialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 export type LibrarySession_Serialize = {
 	detail: SessionDetail_Serialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 /**  One lifecycle move from a Project's current state. */
@@ -7297,34 +7328,6 @@ export type MetricValue = {
 	state: MetricState,
 	reason: string | null,
 	source: ValueSource,
-};
-
-/**
- *  The Moon-avoidance curve of every band the Filters strip grades
- *  (PLAN-FR-02, PLAN-TGT-FR-06), keyed by the band's wire name. The
- *  defaults are spec 047 D4's: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII
- *  110°/10 d.
- */
-export type MoonAvoidance = {
-	L: MoonAvoidanceCurve,
-	R: MoonAvoidanceCurve,
-	G: MoonAvoidanceCurve,
-	B: MoonAvoidanceCurve,
-	Ha: MoonAvoidanceCurve,
-	SII: MoonAvoidanceCurve,
-	OIII: MoonAvoidanceCurve,
-};
-
-/**
- *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
- *  ACP and Target Scheduler, so the separation it requires from the Moon is
- *  `distance` at full Moon and shrinks with `width` as the Moon dims.
- */
-export type MoonAvoidanceCurve = {
-	/**  The separation required at full Moon, in [0, 180] degrees. */
-	distanceDeg: number | null,
-	/**  The half width in days from full Moon, in [0.5, 30]. */
-	widthDays: number | null,
 };
 
 /**
@@ -10247,6 +10250,10 @@ export type Session = {
 	dateBasis: string | null,
 	/**  The framing the session was split by at intake; `None` without pointing. */
 	framing?: SessionFraming | null,
+	/**  The user's name for the session (LIB-FR-28); `None` reads as the derived label. */
+	name?: string | null,
+	/**  The user's notes; `None` is no notes. */
+	notes?: string | null,
 };
 
 /**  A new-sessions row's one-click action (PRJ-FR-17 section 2, PRJ-FR-19). */
@@ -10285,6 +10292,11 @@ export type SessionAdmission_Deserialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Deserialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
 };
 
@@ -10296,6 +10308,11 @@ export type SessionAdmission_Serialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Serialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
 };
 
@@ -10841,6 +10858,15 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
+
+/**  A real startup stage, in the order they happen. */
+export type StartupStage = 
+/**  The library is open; its window is being created. */
+"opening_window" | 
+/**  The library window is loading the interface. */
+"loading_interface" | 
+/**  The interface has loaded and is drawing its first page. */
+"starting_interface";
 
 /**  The Status facet's six options' counts. */
 export type StatusCounts = {
@@ -12290,7 +12316,6 @@ export type WorkflowSettings_Deserialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.
@@ -12308,7 +12333,6 @@ export type WorkflowSettings_Serialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.
