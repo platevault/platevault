@@ -777,6 +777,45 @@ pub struct AdoptionOperation {
     pub master: Option<AdoptedMaster>,
 }
 
+/// The review of moving `PlateVault`'s own unregistered copy at an adoption
+/// destination to the OS Trash (CAL-FR-07, STO-FR-04/05). It moves nothing;
+/// confirming echoes `digest`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OwnCopyTrashReview {
+    /// The adoption operation that left the copy.
+    pub operation_id: Uuid,
+    /// Absolute path of the copy.
+    pub path: NativePath,
+    pub size_bytes: u64,
+    /// The digest the copy holds, which the adoption's review recorded.
+    pub sha256: String,
+    pub support: crate::TrashSupport,
+    pub digest: String,
+}
+
+/// How moving the own copy to the OS Trash ended.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum OwnCopyTrashOutcome {
+    /// The copy is in the OS Trash; adoption can be reviewed again.
+    Trashed,
+    /// The copy stayed in place.
+    Kept { reason: crate::ItemReason },
+    /// The move cannot be proven from the copy's path.
+    Uncertain { reason: crate::ItemReason },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct OwnCopyTrashReport {
+    pub path: NativePath,
+    pub result: OwnCopyTrashOutcome,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]

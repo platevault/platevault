@@ -78,6 +78,7 @@ fn every_variant() -> Vec<LibraryError> {
             }),
             detail: text(),
         },
+        LibraryError::OwnCopy { operation_id: id, detail: text() },
     ];
     let variant = |error: &LibraryError| match error {
         LibraryError::InvalidInput(_) => 0,
@@ -103,9 +104,10 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::ViewDrift { .. } => 20,
         LibraryError::ApprovalRefused { .. } => 21,
         LibraryError::StalePrefill { .. } => 22,
+        LibraryError::OwnCopy { .. } => 23,
     };
     let seen: BTreeSet<usize> = errors.iter().map(variant).collect();
-    assert_eq!(seen, (0..=22).collect(), "one error per variant");
+    assert_eq!(seen, (0..=23).collect(), "one error per variant");
     errors
 }
 
@@ -130,6 +132,7 @@ const fn code_index(code: LibraryErrorCode) -> usize {
         LibraryErrorCode::CorrectionFormatUnpatchable => 15,
         LibraryErrorCode::SessionNotReady => 16,
         LibraryErrorCode::InputWriteRisk => 17,
+        LibraryErrorCode::OwnCopy => 18,
     }
 }
 
@@ -213,7 +216,7 @@ fn every_library_error_has_a_code_every_catalogue_words() {
         );
         codes.insert(code_index(code));
     }
-    assert_eq!(codes, (0..=17).collect(), "every code is some variant's");
+    assert_eq!(codes, (0..=18).collect(), "every code is some variant's");
 }
 
 /// One stop per [`ApplyStop`] variant. The match makes a new variant fail to

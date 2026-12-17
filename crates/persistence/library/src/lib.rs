@@ -273,7 +273,7 @@ use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, CalibrationPreview, DraftInput, DraftKind,
-    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead,
+    DraftLight, HeldLight, InputCopy, InputGroup, InputMember, InputQuery, OfferRead, OwnCopyBasis,
     ProjectDarkBasis, Receiver, Receiving, StoredMaster,
 };
 #[cfg(all(test, unix))]

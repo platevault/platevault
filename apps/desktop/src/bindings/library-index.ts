@@ -1352,10 +1352,33 @@ export const commands = {
 	 *  master, or `failed` with the phase and error and no master.
 	 * 
 	 *  # Errors
-	 *  `Conflict` for a stale or adopted review; `IdentityConflict` for an
-	 *  occupied destination that is not the recorded installed copy.
+	 *  `Conflict` for a stale or adopted review, or one whose operation failed
+	 *  because the source changed (spent: review the current bytes again, naming
+	 *  the leftover copy as its scope); `OwnCopy` for `PlateVault`'s own unregistered
+	 *  copy at the destination (its identity names the adoption operation that
+	 *  left it); `IdentityConflict` for any other occupant of the destination.
 	 */
 	calibrationAdopt: (reviewId: string, expectedRevision: number) => typedError<AdoptionOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("calibration_adopt", { reviewId, expectedRevision })),
+	/**
+	 *  The review of moving `PlateVault`'s own unregistered copy at an adoption
+	 *  destination to the OS Trash (CAL-FR-07, STO-FR-04/05), for the adoption
+	 *  operation an `own_copy` refusal names. Moves nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown operation; `InvalidInput` when it left no
+	 *  unregistered copy; `IdentityConflict` when the file at the destination is
+	 *  no longer that copy.
+	 */
+	calibrationReviewOwnCopyTrash: (operationId: string) => typedError<OwnCopyTrashReview, ErrorResponse>(__TAURI_INVOKE("calibration_review_own_copy_trash", { operationId })),
+	/**
+	 *  Move the reviewed own copy to the OS Trash, re-verified first. Adoption is
+	 *  reviewed again afterwards; the copy is never reused or registered.
+	 * 
+	 *  # Errors
+	 *  `Conflict` when the review moved since; the errors of
+	 *  `calibration_review_own_copy_trash`.
+	 */
+	calibrationTrashOwnCopy: (operationId: string, digest: string) => typedError<OwnCopyTrashReport, ErrorResponse>(__TAURI_INVOKE("calibration_trash_own_copy", { operationId, digest })),
 	/**
 	 *  Durable adoption operations, including `interrupted` ones after restart.
 	 * 
@@ -7644,7 +7667,12 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  *  The Project's profile isn't evidenced read-only, so Symlinks is
  *  refused and Copies offered.
  */
-"input_write_risk";
+"input_write_risk" | 
+/**
+ *  Adoption met `PlateVault`'s own unregistered copy at the destination; a
+ *  reviewed Move to Trash for that copy is offered.
+ */
+"own_copy";
 
 /**  The library's stored criteria at their revision. */
 export type LibraryPlanCriteria = {
@@ -8525,6 +8553,37 @@ export type OutputState =
 "settling" | "settled" | 
 /**  Its folder couldn't be read: unknown, never removed. */
 "unreadable";
+
+/**  How moving the own copy to the OS Trash ended. */
+export type OwnCopyTrashOutcome = 
+/**  The copy is in the OS Trash; adoption can be reviewed again. */
+{ outcome: "trashed" } | 
+/**  The copy stayed in place. */
+{ outcome: "kept"; reason: ItemReason } | 
+/**  The move cannot be proven from the copy's path. */
+{ outcome: "uncertain"; reason: ItemReason };
+
+export type OwnCopyTrashReport = {
+	path: NativePathWire,
+	result: OwnCopyTrashOutcome,
+};
+
+/**
+ *  The review of moving `PlateVault`'s own unregistered copy at an adoption
+ *  destination to the OS Trash (CAL-FR-07, STO-FR-04/05). It moves nothing;
+ *  confirming echoes `digest`.
+ */
+export type OwnCopyTrashReview = {
+	/**  The adoption operation that left the copy. */
+	operationId: string,
+	/**  Absolute path of the copy. */
+	path: NativePathWire,
+	sizeBytes: number,
+	/**  The digest the copy holds, which the adoption's review recorded. */
+	sha256: string,
+	support: TrashSupport,
+	digest: string,
+};
 
 /**  A mosaic panel group, by its framing, with its own goals' gaps. */
 export type PanelGaps = {

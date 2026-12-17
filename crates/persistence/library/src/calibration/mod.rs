@@ -36,7 +36,7 @@ use super::{
     path_from_key, revision, Catalog, Result, MAX_PAGE,
 };
 
-pub use adoption::{recover_adoptions, OfferRead};
+pub use adoption::{recover_adoptions, OfferRead, OwnCopyBasis};
 pub use process::StoredMaster;
 pub use sessions::{
     calibration_arrived, calibration_queue, master_adopted, read_observations, rig_recorded,

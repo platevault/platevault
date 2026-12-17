@@ -6,15 +6,21 @@
 //! composes one catalog method with the calibration [`Rules`] and, where
 //! files are hashed, the disk probe.
 
+use std::sync::Arc;
+
 use persistence_library::{CalibrationInputDetail, CalibrationInputSummary, InputQuery};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::calibration::Rules;
-use crate::library::{InventoryProbe, Library};
+use crate::custody::trash::{retire, OsTrash, Retirement};
+use crate::custody::{observe_source, same_identity};
+use crate::library::{blocking, InventoryProbe, Library};
 use crate::{
     AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
-    AdoptionState, BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError,
-    Revision, SessionCalibration,
+    AdoptionState, BetterMatch, CandidateRef, CustodyFact, EntryEvidence, EntryKind, InputKind,
+    InputRef, LibraryError, OwnCopyTrashOutcome, OwnCopyTrashReport, OwnCopyTrashReview, Revision,
+    SessionCalibration,
 };
 
 impl Library {
@@ -217,5 +223,94 @@ impl Library {
 fn log_matching(matched: Result<Vec<Uuid>, LibraryError>) {
     if let Err(error) = matched {
         tracing::warn!(%error, "calibration matching failed; the sessions stay pending");
+    }
+}
+
+impl Library {
+    /// Review moving `PlateVault`'s own unregistered copy, left at an adoption
+    /// destination by adoption `operation_id`, to the OS Trash (CAL-FR-07,
+    /// STO-FR-04/05). Moves and records nothing.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown operation; `InvalidInput` for one that left
+    /// no unregistered copy; `IdentityConflict` when the file at the
+    /// destination is no longer the copy the adoption installed and its
+    /// review hashed, or a master is registered there.
+    pub async fn calibration_review_own_copy_trash(
+        &self,
+        operation_id: Uuid,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<OwnCopyTrashReview, LibraryError> {
+        Ok(self.own_copy_offer(operation_id, trash).await?.0)
+    }
+
+    /// Move the own copy the review named to the OS Trash, re-verified first
+    /// (D19): only the file that still holds the recorded identity and the
+    /// reviewed digest moves. The copy is never registered or reused; the
+    /// caller reviews adoption again afterwards, with every check re-run.
+    ///
+    /// # Errors
+    /// `Conflict` when the review moved since; the errors of
+    /// [`Self::calibration_review_own_copy_trash`].
+    pub async fn calibration_trash_own_copy(
+        &self,
+        operation_id: Uuid,
+        digest: &str,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<OwnCopyTrashReport, LibraryError> {
+        let (review, evidence) = self.own_copy_offer(operation_id, Arc::clone(&trash)).await?;
+        if review.digest != digest {
+            return Err(LibraryError::Conflict {
+                id: operation_id,
+                current: 0,
+                successors: Vec::new(),
+            });
+        }
+        let retired =
+            blocking(move || Ok(retire(trash.as_ref(), &evidence, &[], || Ok(())))).await?;
+        let result = match retired {
+            Retirement::Moved => OwnCopyTrashOutcome::Trashed,
+            Retirement::Unsupported(reason) | Retirement::Blocked(reason) => {
+                OwnCopyTrashOutcome::Kept { reason }
+            }
+            Retirement::Uncertain(reason) => OwnCopyTrashOutcome::Uncertain { reason },
+        };
+        Ok(OwnCopyTrashReport { path: review.path, result })
+    }
+
+    async fn own_copy_offer(
+        &self,
+        operation_id: Uuid,
+        trash: Arc<dyn OsTrash>,
+    ) -> Result<(OwnCopyTrashReview, EntryEvidence), LibraryError> {
+        let basis = self.catalog().own_copy_basis(operation_id).await?;
+        blocking(move || {
+            let root = basis.root.to_path_buf()?;
+            let path = root.join(basis.relative.relative_path()?);
+            let evidence = observe_source(&root, &path)?;
+            let ours = evidence.kind == EntryKind::File
+                && same_identity(&evidence.fingerprint.identity, &basis.installed.identity)
+                && evidence.sha256.as_deref() == Some(basis.sha256.as_str());
+            if !ours {
+                return Err(LibraryError::IdentityConflict(format!(
+                    "{} is no longer the copy adoption {operation_id} left; nothing moves",
+                    path.display()
+                )));
+            }
+            let size_bytes = evidence.fingerprint.size_bytes;
+            let support = trash.support(&path, size_bytes);
+            let encoded = serde_json::to_vec(&(operation_id, &evidence, &support))
+                .map_err(|error| LibraryError::PersistenceFailure(error.to_string()))?;
+            let review = OwnCopyTrashReview {
+                operation_id,
+                path: evidence.path.clone(),
+                size_bytes,
+                sha256: basis.sha256,
+                support,
+                digest: hex::encode(Sha256::digest(encoded)),
+            };
+            Ok((review, evidence))
+        })
+        .await
     }
 }
