@@ -152,7 +152,7 @@ function UpdateStatusRow({ status, includeCandidates }: { status: UpdateStatus; 
   )
 }
 
-function PreferenceSwitch({ field, label, help, view }: { field: "automaticUpdateChecks" | "releaseCandidates"; label: string; help: string; view: PreferencesView }) {
+function PreferenceSwitch({ field, label, view }: { field: "automaticUpdateChecks" | "releaseCandidates"; label: string; view: PreferencesView }) {
   const m = useMessages()
   const client = useQueryClient()
   const change = async (enabled: boolean) => {
@@ -161,7 +161,7 @@ function PreferenceSwitch({ field, label, help, view }: { field: "automaticUpdat
     if (result.ok) client.setQueryData(PREFERENCES_KEY, result.data)
     else toast({ message: failureMessage(m, result.failure) })
   }
-  return <SwitchField label={label} description={help} checked={view.preferences[field]} onChange={(enabled) => void change(enabled)} />
+  return <SwitchField label={label} checked={view.preferences[field]} onChange={(enabled) => void change(enabled)} />
 }
 
 export function SoftwareUpdatePage() {
@@ -193,8 +193,8 @@ export function SoftwareUpdatePage() {
         )}
         {preferences.data ? (
           <>
-            <PreferenceSwitch field="automaticUpdateChecks" label={m.updates_automatic()} help={m.updates_automatic_help()} view={preferences.data} />
-            <PreferenceSwitch field="releaseCandidates" label={m.updates_candidates()} help={m.updates_candidates_help()} view={preferences.data} />
+            <PreferenceSwitch field="automaticUpdateChecks" label={m.updates_automatic()} view={preferences.data} />
+            <PreferenceSwitch field="releaseCandidates" label={m.updates_candidates()} view={preferences.data} />
           </>
         ) : null}
       </SettingsSection>
