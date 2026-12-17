@@ -10,21 +10,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use persistence_library::{Catalog, SubscriptionWrite};
+use persistence_library::{Catalog, ReadSnapshot, SubscriptionWrite, LIBRARY_CRITERIA_ID};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::library::{blocking, Library};
 use crate::notifier::{Clock, Notifier, SystemClock};
 use crate::reminders::{self, ReminderScheduler};
+use crate::targets_list::{curves_of, library_band_curves, strip_bands_in};
 use crate::{
     calendar, planning, AppClosedDelivery, BandNight, CalendarExportOutcome, CalendarExportReview,
-    CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EnableReminders, ExportSelection,
-    HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
-    ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview, PlanCriteria,
-    PlanNight, PlannedBands, PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime,
-    ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved,
-    SiteSaved, SubscriptionState, UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
+    CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EffectivePlanCriteria,
+    EnableReminders, ExportSelection, LibraryError, NativePath, NightMoonLimit, NightSky,
+    ObservingSite, ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview,
+    PlanNight, PlannedBands, PlannedTarget, PlanningSites, ReminderCriteria, ReminderInput,
+    ReminderLeadTime, ReminderReview, ReminderStatus, ReminderSubscription, Revision, RigSelection,
+    SiteInput, SiteRemoved, SiteSaved, SubscriptionState, UnavailableReason, WindowMoonSeparation,
+    WindowQuery, WindowSet,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -192,36 +194,6 @@ impl Library {
         Ok(removed)
     }
 
-    /// Home's stored criteria (PLAN-FR-11/12); none at revision 0 until the
-    /// user sets them.
-    ///
-    /// # Errors
-    /// See [`Catalog::home_criteria`].
-    pub async fn home_criteria(&self) -> Result<HomeCriteria, LibraryError> {
-        self.catalog().home_criteria().await
-    }
-
-    /// Home's criteria for the criteria dialog: unreadable recorded criteria
-    /// read as none at the row's own revision, so the dialog can repair them.
-    ///
-    /// # Errors
-    /// See [`Catalog::editable_home_criteria`].
-    pub async fn editable_home_criteria(&self) -> Result<HomeCriteria, LibraryError> {
-        self.catalog().editable_home_criteria().await
-    }
-
-    /// Save Home's criteria over revision `expected` (0 when never saved).
-    ///
-    /// # Errors
-    /// See [`Catalog::save_home_criteria`].
-    pub async fn save_home_criteria(
-        &self,
-        expected: Revision,
-        criteria: &PlanCriteria,
-    ) -> Result<HomeCriteria, LibraryError> {
-        self.catalog().save_home_criteria(expected, criteria).await
-    }
-
     /// The default reminder lead time (PLAN-FR-06) a new reminder starts
     /// from; 12 hours at revision 0 until the user changes it.
     ///
@@ -247,9 +219,11 @@ impl Library {
     /// Observing windows of a saved Target at a saved site, computed off the
     /// async workers. Read-only: it writes nothing and starts nothing.
     ///
-    /// With `moon_curves`, each night's Moon limit comes from the saved
-    /// Moon-avoidance curves of that rig selection's Filters strip bands, as
-    /// the Targets list's Img time does (PLAN-FR-02).
+    /// Each night's Moon limit comes from the effective Moon-avoidance curves
+    /// of that rig selection's Filters strip bands (all seven without
+    /// `moon_curves`), as the Targets list's Img time does (PLAN-FR-02). The
+    /// criteria are the query's, else the effective criteria of its Project,
+    /// else the library's.
     ///
     /// # Errors
     /// `InvalidInput` for an invalid query; `NotFound` for an unknown Target,
@@ -268,12 +242,16 @@ impl Library {
         query.validate()?;
         let target = self.catalog().target(query.target_id).await?;
         let site = self.catalog().site(query.site_id).await?;
-        let curves = match query.moon_curves {
-            Some(rigs) => self.strip_curves(rigs).await?,
-            None => Vec::new(),
-        };
+        let mut snapshot = self.catalog().read_snapshot().await?;
+        let context = window_context(&mut snapshot, query).await;
+        snapshot.release().await?;
+        let (criteria, bands) = context?;
+        let curves = curves_of(&criteria.values.moon, &bands);
         let query = query.clone();
-        blocking(move || planning::compute_windows_under(&target, &site, &query, &curves)).await
+        blocking(move || {
+            planning::compute_windows_under(&target, &site, &query, &criteria, &curves)
+        })
+        .await
     }
 
     /// The Moon and the darkness window of one night at a saved site, the
@@ -312,10 +290,14 @@ impl Library {
         let permission = self.permission().await;
         let now = self.now().await;
         let designation = target.candidate.designation.clone();
-        let query = reminders::schedule_query(input.target_id, &site, input.criteria, now)?;
+        let criteria =
+            self.catalog().effective_plan_criteria(input.project_id, Some(&input.criteria)).await?;
+        let reminder_criteria = ReminderCriteria::MoonCurves { criteria };
+        let query = reminders::schedule_query(input.target_id, &site, now)?;
         let windows = {
             let site = site.clone();
-            blocking(move || planning::compute_windows(&target, &site, &query)).await?
+            blocking(move || reminders::compute_for(&target, &site, &query, &reminder_criteria))
+                .await?
         };
         Ok(ReminderReview {
             target_id: input.target_id,
@@ -323,12 +305,18 @@ impl Library {
             site: site.basis(),
             time_zone: site.time_zone.clone(),
             settings_revision: sites.settings_revision,
-            criteria: input.criteria,
+            criteria: reminder_criteria,
             lead_minutes: input.lead_minutes,
             permission,
             app_closed_delivery: AppClosedDelivery::UNAVAILABLE,
             subscription_revision: subscription.map(|subscription| subscription.revision),
-            upcoming: reminders::prospective_reminders(input, &site, &windows, now),
+            upcoming: reminders::prospective_reminders(
+                input,
+                &reminder_criteria,
+                &site,
+                &windows,
+                now,
+            ),
         })
     }
 
@@ -349,6 +337,30 @@ impl Library {
     ) -> Result<ReminderSubscription, LibraryError> {
         request.reminder.validate().map_err(|error| error.within_field("reminder"))?;
         default_site(&self.catalog().list_sites().await?)?;
+        // The reviewed criteria must still be the current ones: the library
+        // first, then the Project's override. Nothing is stored otherwise.
+        let criteria = self
+            .catalog()
+            .effective_plan_criteria(request.reminder.project_id, Some(&request.reminder.criteria))
+            .await?;
+        if criteria.library_revision != request.library_revision {
+            return Err(LibraryError::Conflict {
+                id: LIBRARY_CRITERIA_ID,
+                current: criteria.library_revision,
+                successors: Vec::new(),
+            });
+        }
+        if let Some((project, current)) =
+            request.reminder.project_id.zip(criteria.override_revision)
+        {
+            if request.override_revision != Some(current) {
+                return Err(LibraryError::Conflict {
+                    id: project,
+                    current,
+                    successors: Vec::new(),
+                });
+            }
+        }
         let permission = self.activation_permission().await;
         let (state, block_reason) = match permission.block_reason() {
             None => (SubscriptionState::Enabled, None),
@@ -361,7 +373,7 @@ impl Library {
                 site_id: request.site_id,
                 site_revision: request.site_revision,
                 settings_revision: request.settings_revision,
-                criteria: request.reminder.criteria,
+                criteria: ReminderCriteria::MoonCurves { criteria },
                 lead_minutes: request.reminder.lead_minutes,
                 expected: request.expected_revision,
                 state,
@@ -570,8 +582,11 @@ impl Library {
             let selection = ExportSelection { query: windows, window_keys: keys };
             snapshots.push(self.review_calendar_export(&selection).await?.snapshot);
         }
+        let criteria =
+            self.catalog().effective_plan_criteria(None, query.criteria.as_ref()).await?;
         let snapshot_digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
             plans.iter().collect::<Vec<_>>(),
+            &criteria,
             &snapshots,
         ))?));
         let site_record = self.catalog().site(query.site_id).await?;
@@ -587,7 +602,7 @@ impl Library {
             }
         }
         let (first_night, count, level) =
-            (query.first_night, query.nights, query.criteria.darkness);
+            (query.first_night, query.nights, criteria.values.darkness);
         let night_site = site_record.clone();
         let nights = blocking(move || {
             let mut listed = Vec::new();
@@ -610,6 +625,7 @@ impl Library {
         let suggested_file_name =
             format!("Plan-{}-{}-to-{}.ics", slug(&site), query.first_night, last);
         Ok(PlanCalendarReview {
+            criteria,
             planned,
             snapshots,
             snapshot_digest,
@@ -635,10 +651,14 @@ impl Library {
         // The digest first: a plan cleared after review is a stale review,
         // so the dialog refreshes, not a refused export.
         if review.snapshot_digest != digest {
+            // An empty recomputed batch names the library criteria, whose
+            // save may be what emptied it.
             let (id, current) = review
                 .snapshots
                 .first()
-                .map_or((Uuid::nil(), 0), |first| (first.target_id, first.target_revision));
+                .map_or((LIBRARY_CRITERIA_ID, review.criteria.library_revision), |first| {
+                    (first.target_id, first.target_revision)
+                });
             return Err(LibraryError::Conflict { id, current, successors: Vec::new() });
         }
         if review.snapshots.is_empty() {
@@ -781,4 +801,27 @@ fn suggested_file_name(snapshot: &CalendarSnapshot) -> String {
         snapshot.first_night,
         snapshot.last_night
     )
+}
+
+/// The effective criteria and the Filters strip bands a window query is
+/// planned under, read in `snapshot`: the query's criteria over the
+/// effective criteria of its Project (or the Project its rig selection
+/// names), else over the library's; the strip's bands, or all seven without
+/// a rig selection.
+async fn window_context(
+    snapshot: &mut ReadSnapshot,
+    query: &WindowQuery,
+) -> Result<(EffectivePlanCriteria, Vec<crate::Band>), LibraryError> {
+    let project = query.project_id.or(match query.moon_curves {
+        Some(RigSelection::Project { project_id }) => Some(project_id),
+        _ => None,
+    });
+    let criteria = snapshot.effective_plan_criteria(project, query.criteria.as_ref()).await?;
+    let bands = match query.moon_curves {
+        Some(selection) => strip_bands_in(snapshot, selection).await?,
+        None => {
+            library_band_curves(&criteria.values.moon).into_iter().map(|(band, _)| band).collect()
+        }
+    };
+    Ok((criteria, bands))
 }

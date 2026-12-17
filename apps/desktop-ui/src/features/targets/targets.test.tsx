@@ -19,7 +19,7 @@ import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatCount, formatNight } from "@/lib/format"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
-import { candidate, CRITERIA, DARKNESS, host as answers, NIGHT, refuse, row, SITE, targetDetail, targetsPage } from "./__fixtures__/targets-host"
+import { candidate, DARKNESS, EFFECTIVE, host as answers, NIGHT, refuse, row, SITE, targetDetail, targetsPage } from "./__fixtures__/targets-host"
 import { TargetPage } from "./target"
 import { TargetsPage } from "./targets"
 
@@ -37,11 +37,11 @@ function planWindow(targetId: string, night: string, startUtc: string, endUtc: s
   return { key: `${targetId}-${startUtc}`, startUtc, endUtc, startLocal: startUtc, endLocal: endUtc, timeZone: "Europe/Amsterdam", durationMinutes: 290, night, siteName: "Backyard", peakAltitudeDeg: 71.4 }
 }
 function snapshot(targetId: string, designation: string, windows: ReturnType<typeof planWindow>[]) {
-  return { targetId, targetRevision: 1, designation, site: SITE, timeZone: "Europe/Amsterdam", firstNight: NIGHT, lastNight: "2026-11-04", criteria: CRITERIA, windows, moonLimits: [] }
+  return { targetId, targetRevision: 1, designation, site: SITE, timeZone: "Europe/Amsterdam", firstNight: NIGHT, lastNight: "2026-11-04", criteria: EFFECTIVE, windows, moonLimits: [] }
 }
 function planReview(planned: { targetId: string; designation: string }[], snapshots: ReturnType<typeof snapshot>[]) {
   const nights = Array.from({ length: 7 }, (_, i) => ({ night: new Date(Date.parse(`${NIGHT}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10), darkness: null }))
-  return { planned, snapshots, snapshotDigest: "plan-digest", suggestedFileName: "Plan-Backyard-2026-10-29-to-2026-11-04.ics", nights, moonSeparations: [] }
+  return { criteria: EFFECTIVE, planned, snapshots, snapshotDigest: "plan-digest", suggestedFileName: "Plan-Backyard-2026-10-29-to-2026-11-04.ics", nights, moonSeparations: [] }
 }
 function reminderReview(targetId: string) {
   return {
@@ -50,7 +50,7 @@ function reminderReview(targetId: string) {
     site: SITE,
     timeZone: "Europe/Amsterdam",
     settingsRevision: 5,
-    criteria: CRITERIA,
+    criteria: { kind: "moon_curves", criteria: EFFECTIVE },
     leadMinutes: 720,
     permission: { state: "granted" },
     appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
@@ -66,7 +66,7 @@ function blockedSubscription() {
     siteName: SITE.name,
     siteRevision: SITE.revision,
     settingsRevision: 5,
-    criteria: CRITERIA,
+    criteria: { kind: "moon_curves", criteria: EFFECTIVE },
     leadMinutes: 720,
     state: "blocked",
     blockReason: "permission_denied",
@@ -383,7 +383,7 @@ describe("Targets list", () => {
       const lib = host({ planning_target_rows: () => targetsPage([row(M31)]), planning_review_plan_calendar_export: () => planReview([], []) })
       renderAt("/targets?view=planned")
       expect(await screen.findByText(m.targets_planned_empty())).toBeInTheDocument()
-      expect(lib.sent("planning_review_plan_calendar_export")[0]?.args).toEqual({ query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } } })
+      expect(lib.sent("planning_review_plan_calendar_export")[0]?.args).toEqual({ query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: EFFECTIVE.values, moonCurves: { kind: "none" } } })
       for (const name of [`${m.plan_export_calendar()}…`, `${m.targets_enable_notifications()}…`]) {
         const button = screen.getByRole("button", { name })
         expect(button).toHaveAttribute("aria-disabled", "true")
@@ -457,7 +457,7 @@ describe("Targets list", () => {
       await user.click(within(dialog).getByRole("button", { name: m.plan_export_calendar() }))
       await waitFor(() => expect(lib.sent("planning_export_plan_calendar")).toHaveLength(1))
       expect(lib.sent("planning_export_plan_calendar")[0]?.args).toEqual({
-        query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: CRITERIA, moonCurves: { kind: "none" } },
+        query: { siteId: SITE.id, firstNight: NIGHT, nights: 7, criteria: EFFECTIVE.values, moonCurves: { kind: "none" } },
         snapshotDigest: "plan-digest",
       })
     },
@@ -1151,8 +1151,8 @@ describe("Targets filter bar", () => {
       expect(within(await bar()).getByText(count(2))).toBeInTheDocument()
       await user.click(within(await bar()).getByRole("combobox", { name: new RegExp(m.criteria_darkness()) }))
       await user.click(await screen.findByRole("option", { name: m.criteria_darkness_civil() }))
-      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...CRITERIA, minAltitudeDeg: 50, darkness: "civil" }))
-      expect(lib.sent("planning_save_home_criteria")).toEqual([])
+      await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, minAltitudeDeg: 50, darkness: "civil" }))
+      expect(lib.sent("planning_save_library_criteria")).toEqual([])
       // Out of range is marked invalid with no message, and the request carries no criteria.
       await user.clear(altitude)
       await user.type(altitude, "95")
@@ -1165,8 +1165,8 @@ describe("Targets filter bar", () => {
   it(
     "starts the criteria at the list's stored ones when opened from a Project",
     async () => {
-      const project = { minAltitudeDeg: 45, darkness: "nautical", moon: { kind: "none" }, minDurationMinutes: 90 } as const
-      const lib = host({ planning_target_rows: () => targetsPage([row(M31)], { storedCriteria: project }), planning_home_criteria: () => ({ criteria: CRITERIA, revision: 3 }) })
+      const project = { ...EFFECTIVE, values: { ...EFFECTIVE.values, minAltitudeDeg: 45, darkness: "nautical", minDurationMinutes: 90 } } as const
+      const lib = host({ planning_target_rows: () => targetsPage([row(M31)], { criteria: project }) })
       renderAt("/targets?project=prj_cygnus")
       const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
       await waitFor(() => expect(altitude).toHaveValue(45))
@@ -1177,12 +1177,10 @@ describe("Targets filter bar", () => {
   )
 
   it(
-    "starts the criteria at Home's while the library stores none for the list",
+    "starts the criteria at the library's while no site plans the list",
     async () => {
-      host({
-        planning_target_rows: () => targetsPage([row(M31)], { basis: null, planningUnavailable: "no_site", storedCriteria: null }),
-        planning_home_criteria: () => ({ criteria: { minAltitudeDeg: 25, darkness: "nautical", moon: { kind: "none" }, minDurationMinutes: 45 }, revision: 3 }),
-      })
+      const library = { ...EFFECTIVE, values: { ...EFFECTIVE.values, minAltitudeDeg: 25, darkness: "nautical", minDurationMinutes: 45 } } as const
+      host({ planning_target_rows: () => targetsPage([row(M31)], { basis: null, planningUnavailable: "no_site", criteria: library }) })
       renderAt("/targets")
       const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
       await waitFor(() => expect(altitude).toHaveValue(25))

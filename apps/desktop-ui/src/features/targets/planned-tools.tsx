@@ -34,7 +34,9 @@ import {
   type PermissionState,
   type PlanCalendarQuery_Deserialize,
   type PlanCriteria,
+  type PlanCriteriaValues,
   type PlannedTarget,
+  type ReminderCriteria,
   type ReminderInput,
   type ReminderSubscription,
 } from "@/api/ipc"
@@ -86,7 +88,25 @@ function siteDateTime(iso: string, timeZone: string): string {
   return `${formatDateTime(iso, timeZone)} ${zoneAbbreviation(iso, timeZone)}`
 }
 
-function criteriaText(m: Messages, c: PlanCriteria): string {
+/** The fields a criteria line shows, whichever shape the criteria have: effective values, a reminder's, or a legacy reminder's flat ones. */
+type CriteriaLine = Pick<PlanCriteria, "minAltitudeDeg" | "darkness" | "minDurationMinutes">
+
+/** The line's fields of a reminder's criteria: the reviewed values, or a legacy subscription's own flat ones. */
+function reminderLine(c: ReminderCriteria): CriteriaLine {
+  return c.kind === "moon_curves" ? c.criteria.values : c.criteria
+}
+
+/**
+ * The criteria revisions a review merged from, which enabling repeats so a
+ * library or Project save since the review is refused as `conflict`. A review
+ * always reads `moon_curves`; the legacy shape names revision 0, which no
+ * stored library row has, so it is refused the same way.
+ */
+function reviewedRevisions(c: ReminderCriteria): { libraryRevision: number; overrideRevision: number | null } {
+  return c.kind === "moon_curves" ? { libraryRevision: c.criteria.libraryRevision, overrideRevision: c.criteria.overrideRevision } : { libraryRevision: 0, overrideRevision: null }
+}
+
+function criteriaText(m: Messages, c: CriteriaLine): string {
   const darkness = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }[c.darkness]
   const parts = [darkness, m.tonight_criteria_duration({ minutes: c.minDurationMinutes })]
   if (c.minAltitudeDeg !== null) parts.unshift(m.tonight_criteria_altitude({ altitude: c.minAltitudeDeg }))
@@ -108,24 +128,25 @@ function permissionText(m: Messages, permission: PermissionState): string {
 
 // Enable notifications… ---------------------------------------------------------
 
-export function RemindersDialog({ targetId, criteria, open, onOpenChange, onManageSites }: { targetId: string; criteria: PlanCriteria; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
+export function RemindersDialog({ targetId, projectId, criteria, open, onOpenChange, onManageSites }: { targetId: string; projectId: string | null; criteria: PlanCriteriaValues; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
   const m = useMessages()
-  return <TargetsRemindersDialog targets={[{ targetId, designation: "" }]} title={m.targets_enable_notifications_title()} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
+  return <TargetsRemindersDialog targets={[{ targetId, designation: "" }]} title={m.targets_enable_notifications_title()} projectId={projectId} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
 }
 
 /**
  * The Planned view's Enable notifications…: one lead time for every Planned
  * Target, each reviewed and enabled as a Target's own reminders are.
  */
-export function PlanRemindersDialog({ targets, criteria, open, onOpenChange, onManageSites }: { targets: PlannedTarget[]; criteria: PlanCriteria; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
+export function PlanRemindersDialog({ targets, criteria, open, onOpenChange, onManageSites }: { targets: PlannedTarget[]; criteria: PlanCriteriaValues; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
   const m = useMessages()
-  return <TargetsRemindersDialog targets={targets} listed title={m.targets_plan_notifications_title()} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
+  return <TargetsRemindersDialog targets={targets} listed title={m.targets_plan_notifications_title()} projectId={null} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
 }
 
 function TargetsRemindersDialog({
   targets,
   listed = false,
   title,
+  projectId,
   criteria,
   open,
   onOpenChange,
@@ -134,7 +155,8 @@ function TargetsRemindersDialog({
   targets: PlannedTarget[]
   listed?: boolean
   title: string
-  criteria: PlanCriteria
+  projectId: string | null
+  criteria: PlanCriteriaValues
   open: boolean
   onOpenChange: (open: boolean) => void
   onManageSites: () => void
@@ -148,7 +170,7 @@ function TargetsRemindersDialog({
   const lead = stored.isSuccess ? leadMinutes(values.amount, values.unit) : null
   const noDefaultSite = sites.data ? sites.data.defaultSiteId === null : false
   const ready = lead !== null && open && sites.data && !noDefaultSite
-  const reminders: ReminderInput[] = ready ? targets.map((t) => ({ targetId: t.targetId, criteria, leadMinutes: lead })) : []
+  const reminders: ReminderInput[] = ready ? targets.map((t) => ({ targetId: t.targetId, projectId, criteria, leadMinutes: lead })) : []
   const reviews = useQueries({ queries: reminders.map((reminder) => libraryQueryWhen("planningReviewReminders", [reminder])) })
   const failed = reviews.find((r) => r.isError)
   const all = reviews.map((r) => r.data).filter((d): d is NonNullable<typeof d> => d !== undefined && d.leadMinutes === lead)
@@ -182,7 +204,8 @@ function TargetsRemindersDialog({
           return targetsWrite(client, async () => {
             let result: Awaited<ReturnType<typeof library.planningEnableReminders>> | undefined
             for (const [i, r] of reviewed.entries()) {
-              result = await library.planningEnableReminders(reminders[i]!, r.site.id, r.site.revision, r.settingsRevision, r.subscriptionRevision)
+              const { libraryRevision, overrideRevision } = reviewedRevisions(r.criteria)
+              result = await library.planningEnableReminders(reminders[i]!, r.site.id, r.site.revision, r.settingsRevision, libraryRevision, overrideRevision, r.subscriptionRevision)
               if (!result.ok) return result
             }
             return result!
@@ -229,7 +252,7 @@ function TargetsRemindersDialog({
         <KeyValueList
           items={[
             { label: m.plan_reminders_site(), value: `${first.site.name} · ${first.timeZone}` },
-            { label: m.tonight_criteria(), value: criteriaText(m, first.criteria) },
+            { label: m.tonight_criteria(), value: criteriaText(m, reminderLine(first.criteria)) },
             { label: m.plan_reminder_lead(), value: leadText(m, first.leadMinutes) },
             { label: m.targets_permission(), value: permissionText(m, first.permission) },
             { label: m.targets_app_closed(), value: first.appClosedDelivery.available ? m.targets_app_closed_yes() : m.plan_reminders_while_open() },
@@ -329,8 +352,18 @@ export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean
 }
 
 /** Retry: the same request with the values and revisions the user confirmed; the library asks the OS again. */
-function retryEnable(sub: ReminderSubscription) {
-  return library.planningEnableReminders({ targetId: sub.targetId, criteria: sub.criteria, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, sub.revision)
+async function retryEnable(sub: ReminderSubscription) {
+  const stored = sub.criteria
+  if (stored.kind === "moon_curves") {
+    const { values, projectId, libraryRevision, overrideRevision } = stored.criteria
+    return library.planningEnableReminders({ targetId: sub.targetId, projectId, criteria: values, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, libraryRevision, overrideRevision, sub.revision)
+  }
+  // A subscription from before criteria sources were recorded keeps one flat Moon limit; retrying confirms its other fields over the library's curves.
+  const libraryRead = await library.planningLibraryCriteria()
+  if (!libraryRead.ok) return libraryRead
+  const { minAltitudeDeg, darkness, minDurationMinutes } = stored.criteria
+  const criteria = { minAltitudeDeg: minAltitudeDeg ?? libraryRead.data.criteria.minAltitudeDeg, darkness, minDurationMinutes, moon: libraryRead.data.criteria.moon }
+  return library.planningEnableReminders({ targetId: sub.targetId, projectId: null, criteria, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, libraryRead.data.revision, null, sub.revision)
 }
 
 function blockText(m: Messages, sub: ReminderSubscription): string {
@@ -361,7 +394,7 @@ export function ExportCalendarDialog({ selection, open, onOpenChange }: { select
           items={[
             { label: m.plan_reminders_site(), value: `${reviewed.site.name} · ${reviewed.timeZone}` },
             { label: m.tonight_night(), value: nights },
-            { label: m.tonight_criteria(), value: criteriaText(m, reviewed.criteria) },
+            { label: m.tonight_criteria(), value: criteriaText(m, reviewed.criteria.values) },
             { label: m.review_name_file(), value: reviewed.suggestedFileName },
           ]}
         />
@@ -438,7 +471,7 @@ export function ExportPlanCalendarDialog({ query, open, onOpenChange }: { query:
         <KeyValueList
           items={[
             { label: m.plan_reminders_site(), value: `${first.site.name} · ${first.timeZone}` },
-            { label: m.tonight_criteria(), value: criteriaText(m, first.criteria) },
+            { label: m.tonight_criteria(), value: criteriaText(m, first.criteria.values) },
             { label: m.targets_planned_windows(), value: m.targets_plan_windows_count({ count: windows, targets: reviewed.snapshots.length }) },
             { label: m.review_name_file(), value: reviewed.suggestedFileName },
           ]}

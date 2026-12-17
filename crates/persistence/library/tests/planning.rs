@@ -13,12 +13,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use persistence_library::{
-    Catalog, DeliveryClaim, DeliveryOutcome, SubscriptionWrite, HOME_CRITERIA_ID,
+    Catalog, DeliveryClaim, DeliveryOutcome, SubscriptionWrite, LIBRARY_CRITERIA_ID,
     PLANNING_SETTINGS_ID,
 };
 use platevault_model::{
-    BlockReason, Darkness, DeliveryState, HomeCriteria, LibraryError, MoonCriterion, ObservingSite,
-    PlanCriteria, RecoveryAction, Revision, SiteInput, SubscriptionState, TargetRecord, WindowKey,
+    BlockReason, Darkness, DeliveryState, LibraryError, MoonCriterion, ObservingSite, PlanCriteria,
+    PlanCriteriaValues, RecoveryAction, ReminderCriteria, Revision, SiteInput, SubscriptionState,
+    TargetRecord, WindowKey,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -134,7 +135,7 @@ fn write(target: &TargetRecord, site: &ObservingSite, settings: Revision) -> Sub
         site_id: site.id,
         site_revision: site.revision,
         settings_revision: settings,
-        criteria: criteria(),
+        criteria: ReminderCriteria::FixedMoon { criteria: criteria() },
         lead_minutes: 60,
         expected: None,
         state: SubscriptionState::Enabled,
@@ -705,18 +706,15 @@ async fn a_catalog_recorded_at_an_older_schema_version_is_refused_before_any_ddl
     assert_eq!(marks, [(mark, 1, 1)]);
 }
 
-/// Recorded library criteria Home reads that are not valid criteria fail the
-/// read as a `PersistenceFailure`; a save over them still checks its
-/// revision.
+/// Recorded library criteria that are not valid criteria fail the read as a
+/// `PersistenceFailure`; a save over them still checks its revision.
 #[tokio::test]
-async fn corrupt_home_criteria_fail_the_read() {
+async fn corrupt_library_criteria_fail_the_read() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
-    // Home stores no flat Moon rule.
-    let home = PlanCriteria { moon: MoonCriterion::None, ..criteria() };
-    catalog.save_home_criteria(1, &home).await.unwrap();
-    let stale = catalog.save_home_criteria(1, &home).await.unwrap_err();
-    conflict_at(&stale, HOME_CRITERIA_ID, 2);
+    catalog.save_library_plan_criteria(1, &PlanCriteriaValues::SEED).await.unwrap();
+    let stale = catalog.save_library_plan_criteria(1, &PlanCriteriaValues::SEED).await.unwrap_err();
+    conflict_at(&stale, LIBRARY_CRITERIA_ID, 2);
     catalog.close().await.unwrap();
     for stored in [r#""not a curve set""#, "[]"] {
         let mut conn = raw(&fx.db).await;
@@ -727,10 +725,9 @@ async fn corrupt_home_criteria_fail_the_read() {
             .unwrap();
         conn.close().await.unwrap();
         let catalog = Catalog::open(&fx.db).await.unwrap();
-        let error = catalog.home_criteria().await.unwrap_err();
+        let error = catalog.library_plan_criteria().await.unwrap_err();
         assert!(matches!(error, LibraryError::PersistenceFailure(_)), "{stored}: {error:?}");
-        let repair = catalog.editable_home_criteria().await.unwrap();
-        assert_eq!(repair, HomeCriteria { criteria: None, revision: 2 }, "{stored}");
+        assert!(catalog.library_criteria_corrupt().await.unwrap(), "{stored}");
         catalog.close().await.unwrap();
     }
 }

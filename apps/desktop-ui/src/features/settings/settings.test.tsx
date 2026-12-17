@@ -20,7 +20,7 @@ import { AppRoot } from "@/app/root"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { CRITERIA, WORKFLOW, catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
+import { WORKFLOW, catalog, location, nativePath, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
 import { argsText, parseArgs } from "./applications-page"
 import { roleTitle } from "./locations"
 import { endWalk, openWalk, resetWalkEndedForTests, walkIsOpen, walkStops } from "./walk"
@@ -1543,7 +1543,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   it(
     "adds a Captures location from the native picker in setup, and Cancel adds nothing",
     async () => {
-      const host = serve(catalog({ criteria: { criteria: CRITERIA, revision: 2 } }))
+      const host = serve(catalog())
       const { user } = renderAt("/setup")
       await user.click(await screen.findByRole("button", { name: named(m.location_role_captures_add()) }))
       const dialog = await screen.findByRole("dialog")
@@ -1617,7 +1617,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await user.click(start)
 
       await waitFor(() => expect(host.sent("library_start_scan")).toEqual([{ locationId: "loc-1" }, { locationId: "loc-2" }]))
-      expect(host.sent("planning_save_home_criteria")).toEqual([])
+      expect(host.sent("planning_save_library_criteria")).toEqual([])
       await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])

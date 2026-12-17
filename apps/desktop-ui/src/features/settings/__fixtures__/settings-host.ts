@@ -5,10 +5,9 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, HomeCriteria, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteria, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
-export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "below_horizon" }, minDurationMinutes: 60 }
 
 export function nativePath(display: string): NativePathWire {
   return { encoding: "unix-bytes", payload: Array.from(new TextEncoder().encode(display)), display }
@@ -137,7 +136,6 @@ export interface Catalog {
   unread: Record<string, NativePathWire[]>
   /** What `library_location_footprints` answers. */
   footprints: LocationFootprint[]
-  criteria: HomeCriteria
   workflow: WorkflowSettingsRecord_Serialize
   libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
@@ -172,7 +170,6 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     scans: [],
     unread: {},
     footprints: [],
-    criteria: { criteria: null, revision: 0 },
     workflow: structuredClone(WORKFLOW),
     libraryCriteria: structuredClone(LIBRARY_CRITERIA),
     rigs: [structuredClone(RIG)],
@@ -315,12 +312,6 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         state.scans = [started, ...state.scans]
         return started
       }
-      case "planning_home_criteria":
-        return state.criteria
-      case "planning_save_home_criteria":
-        if (a.expectedRevision !== state.criteria.revision) throw refusal("conflict", "review", state.criteria.revision)
-        state.criteria = { criteria: a.criteria as PlanCriteria, revision: state.criteria.revision + 1 }
-        return state.criteria
       case "lookup_provider_get":
         return state.lookup
       case "lookup_provider_save":

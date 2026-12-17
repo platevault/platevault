@@ -20,16 +20,17 @@ use persistence_library::{Catalog, SubscriptionWrite};
 use platevault_core::notifier::{
     Clock, NoticeOpens, Notifier, NotifierFuture, ReminderNotice, SubmitOutcome,
 };
-use platevault_core::planning::compute_windows;
+use platevault_core::planning::compute_windows_fixed;
 use platevault_core::reminders::{
     due_reminders, notice, scheduled_windows, startup_notice, upcoming_reminders,
     ReminderScheduler, RECHECK_INTERVAL,
 };
 use platevault_core::{
     BlockReason, Darkness, DeliveryState, MoonCriterion, ObservingSite, ObservingWindow,
-    PermissionState, PlanCriteria, Provenance, RecoveryAction, ReminderSubscription, SiteInput,
-    SkyCoordinates, SubscriptionState, TargetAlias, TargetCandidate, TargetRecord, WindowKey,
-    WindowQuery, WindowSet, MAX_LEAD_MINUTES, MIN_LEAD_MINUTES,
+    PermissionState, PlanCriteria, Provenance, RecoveryAction, ReminderCriteria,
+    ReminderSubscription, SiteInput, SkyCoordinates, SubscriptionState, TargetAlias,
+    TargetCandidate, TargetRecord, WindowKey, WindowQuery, WindowSet, MAX_LEAD_MINUTES,
+    MIN_LEAD_MINUTES,
 };
 use time::macros::date;
 use time::{Date, Duration, OffsetDateTime};
@@ -301,7 +302,7 @@ impl Planning {
                 site_id: self.backyard.id,
                 site_revision: self.backyard.revision,
                 settings_revision: self.settings_revision,
-                criteria,
+                criteria: ReminderCriteria::FixedMoon { criteria },
                 lead_minutes,
                 expected: None,
                 state: SubscriptionState::Enabled,
@@ -352,10 +353,11 @@ fn windows_at(
         site_id: site.id,
         first_night,
         nights,
-        criteria,
+        criteria: None,
+        project_id: None,
         moon_curves: None,
     };
-    compute_windows(target, site, &query).unwrap()
+    compute_windows_fixed(target, site, &query, &criteria).unwrap()
 }
 
 /// The first window of `night`, or of the first night after it that has one.
@@ -529,7 +531,7 @@ async fn windows_at_the_second_site_never_become_upcoming_or_due() {
     }
     // Windows computed with other criteria than the subscribed ones are not
     // this subscription's schedule either.
-    let other = PlanCriteria { moon: MoonCriterion::None, ..criteria() };
+    let other = PlanCriteria { min_altitude_deg: 35.0, ..criteria() };
     let backyard = windows_at(&planning.ngc, &planning.backyard, other, NIGHT, 1);
     let window = first_window(&backyard, NIGHT);
     assert_eq!(

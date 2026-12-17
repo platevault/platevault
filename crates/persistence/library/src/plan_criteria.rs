@@ -89,6 +89,21 @@ impl Catalog {
         self.save_library_plan_criteria(expected, &PlanCriteriaValues::SEED).await
     }
 
+    /// The criteria a planning read plans under, as [`effective_in`] reads
+    /// them from one snapshot.
+    ///
+    /// # Errors
+    /// As [`effective_in`].
+    pub async fn effective_plan_criteria(
+        &self,
+        project: Option<Uuid>,
+        request: Option<&PlanCriteriaValues>,
+    ) -> Result<EffectivePlanCriteria> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        effective_in(&mut snapshot, project, request).await
+    }
+
     /// A Project's override, its revision and its effective criteria, read
     /// from one snapshot.
     ///
@@ -229,18 +244,6 @@ fn repair_moon(moon: &serde_json::Value) -> MoonAvoidance {
     repaired
 }
 
-/// The library row's Moon curves for a save that repairs the row: a band
-/// whose recorded curve is not valid takes the seed's, a valid band keeps
-/// its own, and a missing row or a document that is not JSON reads the seed.
-///
-/// # Errors
-/// `PersistenceFailure` for an unreadable catalog.
-pub async fn repaired_library_moon(conn: &mut SqliteConnection) -> Result<MoonAvoidance> {
-    Ok(stored_json(conn, "SELECT moon FROM library_plan_criteria WHERE id = 1")
-        .await?
-        .map_or(PlanCriteriaValues::SEED.moon, |moon| repair_moon(&moon)))
-}
-
 /// Each of Home's scalar criteria that is valid on its own replaces the
 /// seed's; its flat Moon criterion has no per-band meaning and is dropped.
 fn carry_home_fields(seed: &mut PlanCriteriaValues, home: &serde_json::Value) {
@@ -333,8 +336,6 @@ pub enum LibraryRow {
     Missing,
     /// The row's revision is valid and its values are not: the repairable case.
     Invalid {
-        /// The row's own revision, for a save that replaces it.
-        revision: Revision,
         /// Why the values are not valid, as a `PersistenceFailure`.
         error: LibraryError,
     },
@@ -362,7 +363,7 @@ pub async fn library_row(conn: &mut SqliteConnection) -> Result<LibraryRow> {
     let revision = revision(row.try_get("revision")?)?;
     Ok(match library_values(&row) {
         Ok(criteria) => LibraryRow::Valid(LibraryPlanCriteria { criteria, revision }),
-        Err(error) => LibraryRow::Invalid { revision, error },
+        Err(error) => LibraryRow::Invalid { error },
     })
 }
 
@@ -387,6 +388,33 @@ async fn override_revision(conn: &mut SqliteConnection, project: Uuid) -> Result
     .fetch_optional(&mut *conn)
     .await?;
     value.map_or(Ok(0), revision)
+}
+
+/// The criteria a planning read plans under, in the caller's transaction:
+/// the Project's effective values when `project` is set, else the library's,
+/// then the caller's `request` values for this read only, each changed field
+/// with source `request`.
+///
+/// # Errors
+/// `InvalidInput` naming `criteria.<field>` for invalid request values;
+/// `NotFound` for an unknown Project; `PersistenceFailure` for recorded rows
+/// that are not valid.
+pub async fn effective_in(
+    conn: &mut SqliteConnection,
+    project: Option<Uuid>,
+    request: Option<&PlanCriteriaValues>,
+) -> Result<EffectivePlanCriteria> {
+    if let Some(request) = request {
+        request.validate().map_err(|error| error.within_field("criteria"))?;
+    }
+    let base = match project {
+        Some(project) => {
+            require_project(conn, project).await?;
+            read_project(conn, project).await?.effective
+        }
+        None => EffectivePlanCriteria::library(&read_library(conn).await?),
+    };
+    Ok(request.map_or(base, |request| base.with_request(request)))
 }
 
 /// A Project's override and its effective criteria in the caller's

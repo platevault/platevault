@@ -37,6 +37,7 @@ import {
   failureOf,
   type AngularSize,
   type DarknessWindow_Serialize,
+  type EffectivePlanCriteria,
   type GoalGap,
   type NightMoon_Serialize,
   type NightPlan_Serialize,
@@ -109,11 +110,12 @@ export function TargetPage() {
     )
   }
   if (!detail) return <DetailSkeleton label={m.common_loading()} />
-  return <TargetBody row={detail.row} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
+  return <TargetBody row={detail.row} criteria={detail.criteria} basis={detail.basis} moon={detail.moon} darkness={detail.darkness} rigs={parseRigs(search)} context={targetContext(search)} path={path} />
 }
 
 function TargetBody({
   row,
+  criteria,
   basis,
   moon,
   darkness,
@@ -122,6 +124,8 @@ function TargetBody({
   path,
 }: {
   row: TargetRow_Serialize
+  /** The criteria the page planned under; the Plan area windows and reminders take them. */
+  criteria: EffectivePlanCriteria
   basis: TargetsBasis_Serialize | null
   moon: NightMoon_Serialize | null
   darkness: DarknessWindow_Serialize | null
@@ -137,7 +141,7 @@ function TargetBody({
   const runner = useAction()
   const target = row.target
   const [dialog, setDialog] = useState<"reminders" | "export" | "project" | null>(null)
-  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: basis.criteria, moonCurves: rigs } : null
+  const windowQuery = basis ? { targetId: target.id, siteId: basis.site.id, firstNight: basis.night, nights: PLAN_NIGHTS, criteria: criteria.values, projectId: criteria.projectId, moonCurves: rigs } : null
   const windows = useQuery(libraryQueryWhen("planningComputeWindows", windowQuery ? [windowQuery] : null))
   const gaps = useQuery(gapsQuery(target.id))
   // One read per saved rig: the Target's Fit on every rig, whichever rig the list selected (PLAN-TGT-FR-11).
@@ -237,7 +241,7 @@ function TargetBody({
       />
       {runner.dialog}
       {open.length > 0 ? <AddToProjectDialog projects={open} coverage={coverage} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
-      {basis ? <RemindersDialog targetId={target.id} criteria={basis.criteria} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
+      {basis ? <RemindersDialog targetId={target.id} projectId={criteria.projectId} criteria={criteria.values} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>
   )

@@ -2024,24 +2024,6 @@ export const commands = {
 	 */
 	planningRemoveSite: (siteId: string, expectedRevision: number, expectedSettingsRevision: number, expectedNextDefaultId: string | null) => typedError<SiteRemoved, ErrorResponse>(__TAURI_INVOKE("planning_remove_site", { siteId, expectedRevision, expectedSettingsRevision, expectedNextDefaultId })),
 	/**
-	 *  Home's stored criteria at their revision, for the criteria dialogs: none
-	 *  at revision 0 until the user sets them, because no criterion has a
-	 *  default, and none at the row's own revision when the recorded criteria are
-	 *  not valid, so the dialog can save over them.
-	 * 
-	 *  # Errors
-	 *  `PersistenceFailure` when the catalog can't be read.
-	 */
-	planningHomeCriteria: () => typedError<HomeCriteria, ErrorResponse>(__TAURI_INVOKE("planning_home_criteria")),
-	/**
-	 *  Save Home's criteria over `expected_revision` (0 when never saved).
-	 * 
-	 *  # Errors
-	 *  `InvalidInput` naming an invalid criterion and `Conflict` for a stale
-	 *  revision; nothing is stored on either.
-	 */
-	planningSaveHomeCriteria: (criteria: PlanCriteria, expectedRevision: number) => typedError<HomeCriteria, ErrorResponse>(__TAURI_INVOKE("planning_save_home_criteria", { criteria, expectedRevision })),
-	/**
 	 *  The default reminder lead time a new reminder starts from, at its
 	 *  revision: 12 hours at revision 0 until the user changes it.
 	 * 
@@ -2111,7 +2093,7 @@ export const commands = {
 	 *  `InvalidInput` for invalid values or naming `defaultSite` when none is set;
 	 *  `Conflict` when the site is not the default or a revision moved.
 	 */
-	planningEnableReminders: (reminder: ReminderInput, siteId: string, siteRevision: number, settingsRevision: number, expectedRevision: number | null) => typedError<ReminderSubscription, ErrorResponse>(__TAURI_INVOKE("planning_enable_reminders", { reminder, siteId, siteRevision, settingsRevision, expectedRevision })),
+	planningEnableReminders: (reminder: ReminderInput, siteId: string, siteRevision: number, settingsRevision: number, libraryRevision: number, overrideRevision: number | null, expectedRevision: number | null) => typedError<ReminderSubscription, ErrorResponse>(__TAURI_INVOKE("planning_enable_reminders", { reminder, siteId, siteRevision, settingsRevision, libraryRevision, overrideRevision, expectedRevision })),
 	/**
 	 *  Disable a Target's reminders; the scheduler stops when none stays enabled.
 	 * 
@@ -2264,11 +2246,12 @@ export const commands = {
 	text?: string | null,
 	/**
 	 *  Criteria the filter bar edited, never saved: the rows plan under them
-	 *  instead of the stored ones, and only rows with at least their minimum
-	 *  time (or unknown planning values) stay, before paging. Absent: the
-	 *  stored criteria and no time filter.
+	 *  instead of the effective ones, and only rows with at least their
+	 *  minimum time (or unknown planning values) stay, before paging. Absent:
+	 *  the effective criteria of `projectId` when set, else the library's, and
+	 *  no time filter.
 	 */
-	criteria?: PlanCriteria | null,
+	criteria?: PlanCriteriaValues | null,
 } | null) => typedError<TargetDetail_Serialize, ErrorResponse>(__TAURI_INVOKE("targets_get", { targetId, context })),
 	/**
 	 *  One Targets list page: My targets or Browse catalogues with tonight's
@@ -4095,12 +4078,11 @@ export type CalendarSnapshot_Deserialize = {
 	timeZone: string,
 	firstNight: string,
 	lastNight: string,
-	criteria: PlanCriteria,
+	criteria: EffectivePlanCriteria,
 	windows: ObservingWindow_Deserialize[],
 	/**
 	 *  The Moon limit of each night planned under a saved Moon-avoidance
-	 *  curve (PLAN-FR-02), by night. A night not listed is planned under
-	 *  `criteria`'s Moon criterion.
+	 *  curve (PLAN-FR-02), by night; empty with no band in context.
 	 */
 	moonLimits?: NightMoonLimit_Deserialize[],
 };
@@ -4118,12 +4100,11 @@ export type CalendarSnapshot_Serialize = {
 	timeZone: string,
 	firstNight: string,
 	lastNight: string,
-	criteria: PlanCriteria,
+	criteria: EffectivePlanCriteria,
 	windows: ObservingWindow_Serialize[],
 	/**
 	 *  The Moon limit of each night planned under a saved Moon-avoidance
-	 *  curve (PLAN-FR-02), by night. A night not listed is planned under
-	 *  `criteria`'s Moon criterion.
+	 *  curve (PLAN-FR-02), by night; empty with no band in context.
 	 */
 	moonLimits: NightMoonLimit_Serialize[],
 };
@@ -6173,19 +6154,6 @@ export type HeldFrameState =
 
 /**  Home's first section (PRJ-FR-17 section 1). */
 export type HomeAction = "import" | "new_project" | "plan_tonight";
-
-/**
- *  Home's stored planning criteria (PLAN-FR-11/12, PRJ-FR-17): what Home's
- *  Tonight and calendar compute under. No spec gives a value for every field
- *  and [`PlanCriteria`] has no defaults, so a catalog that never saved them
- *  reads none at revision 0 and Home asks the user to set them. The revision
- *  is their own, so saving them never stales a reminder review's planning
- *  settings revision.
- */
-export type HomeCriteria = {
-	criteria: PlanCriteria | null,
-	revision: number,
-};
 
 /**
  *  Home (PRJ-FR-17, root FR-020): the top line, then its six sections in
@@ -8860,7 +8828,8 @@ export type PlanCalendarQuery_Deserialize = {
 	siteId: string,
 	firstNight: string,
 	nights: number,
-	criteria: PlanCriteria,
+	/**  Absent, the library's criteria (the Planned view has no Project). */
+	criteria?: PlanCriteriaValues | null,
 	/**  As [`WindowQuery::moon_curves`]. */
 	moonCurves?: RigSelection | null,
 };
@@ -8873,7 +8842,8 @@ export type PlanCalendarQuery_Serialize = {
 	siteId: string,
 	firstNight: string,
 	nights: number,
-	criteria: PlanCriteria,
+	/**  Absent, the library's criteria (the Planned view has no Project). */
+	criteria: PlanCriteriaValues | null,
 	/**  As [`WindowQuery::moon_curves`]. */
 	moonCurves: RigSelection | null,
 };
@@ -8891,6 +8861,11 @@ export type PlanCalendarReview = PlanCalendarReview_Serialize | PlanCalendarRevi
  *  as one `.ics`. Export repeats the request with its digest.
  */
 export type PlanCalendarReview_Deserialize = {
+	/**
+	 *  The criteria the export was planned under, present with or without
+	 *  snapshots.
+	 */
+	criteria: EffectivePlanCriteria,
 	/**  Every Planned Target, with a window in these nights or not, in id order. */
 	planned: PlannedTarget[],
 	/**  One per Planned Target with a window; each snapshot's windows in time order. */
@@ -8917,6 +8892,11 @@ export type PlanCalendarReview_Deserialize = {
  *  as one `.ics`. Export repeats the request with its digest.
  */
 export type PlanCalendarReview_Serialize = {
+	/**
+	 *  The criteria the export was planned under, present with or without
+	 *  snapshots.
+	 */
+	criteria: EffectivePlanCriteria,
 	/**  Every Planned Target, with a window in these nights or not, in id order. */
 	planned: PlannedTarget[],
 	/**  One per Planned Target with a window; each snapshot's windows in time order. */
@@ -9143,7 +9123,8 @@ export type PlanningCalendar = PlanningCalendar_Serialize | PlanningCalendar_Des
 export type PlanningCalendar_Deserialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
-	criteria: PlanCriteria | null,
+	/**  The library criteria, every source `library`. */
+	criteria: EffectivePlanCriteria,
 	nights: CalendarNight_Deserialize[],
 	method: string,
 	unavailableReason: HomePlanningUnavailable | null,
@@ -9157,7 +9138,8 @@ export type PlanningCalendar_Deserialize = {
 export type PlanningCalendar_Serialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
-	criteria: PlanCriteria | null,
+	/**  The library criteria, every source `library`. */
+	criteria: EffectivePlanCriteria,
 	nights: CalendarNight_Serialize[],
 	method: string,
 	unavailableReason: HomePlanningUnavailable | null,
@@ -9825,34 +9807,42 @@ export type ProjectPlanning = ProjectPlanning_Serialize | ProjectPlanning_Deseri
 /**
  *  What a Project page plans: the Project, the planning site (absent, the
  *  default site), the first night by its site-local evening date, the number
- *  of nights and explicit criteria, as in a Plan area window query.
+ *  of nights and optional caller criteria, as in a Plan area window query.
  */
 export type ProjectPlanningQuery = ProjectPlanningQuery_Serialize | ProjectPlanningQuery_Deserialize;
 
 /**
  *  What a Project page plans: the Project, the planning site (absent, the
  *  default site), the first night by its site-local evening date, the number
- *  of nights and explicit criteria, as in a Plan area window query.
+ *  of nights and optional caller criteria, as in a Plan area window query.
  */
 export type ProjectPlanningQuery_Deserialize = {
 	projectId: string,
 	siteId?: string | null,
 	firstNight: string,
 	nights: number,
-	criteria: PlanCriteria,
+	/**
+	 *  Caller criteria for this read, never stored; absent, the Project's
+	 *  effective criteria.
+	 */
+	criteria?: PlanCriteriaValues | null,
 };
 
 /**
  *  What a Project page plans: the Project, the planning site (absent, the
  *  default site), the first night by its site-local evening date, the number
- *  of nights and explicit criteria, as in a Plan area window query.
+ *  of nights and optional caller criteria, as in a Plan area window query.
  */
 export type ProjectPlanningQuery_Serialize = {
 	projectId: string,
 	siteId: string | null,
 	firstNight: string,
 	nights: number,
-	criteria: PlanCriteria,
+	/**
+	 *  Caller criteria for this read, never stored; absent, the Project's
+	 *  effective criteria.
+	 */
+	criteria: PlanCriteriaValues | null,
 };
 
 /**
@@ -9867,6 +9857,8 @@ export type ProjectPlanning_Deserialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
 	unavailableReason: PlanningUnknownReason | null,
+	/**  The criteria the windows were planned under, with each field's source. */
+	criteria: EffectivePlanCriteria,
 	/**  In subject order. */
 	subjects: SubjectPlanning_Deserialize[],
 	planner: PlannerContext,
@@ -9884,6 +9876,8 @@ export type ProjectPlanning_Serialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
 	unavailableReason: PlanningUnknownReason | null,
+	/**  The criteria the windows were planned under, with each field's source. */
+	criteria: EffectivePlanCriteria,
 	/**  In subject order. */
 	subjects: SubjectPlanning_Serialize[],
 	planner: PlannerContext,
@@ -10092,6 +10086,11 @@ export type Project_Deserialize = {
 	rigIds: string[],
 	/**  In order. */
 	goals: ProjectGoal[],
+	/**
+	 *  The planning criteria this Project plans under, with each field's
+	 *  source: its overrides over the library default (D-W175).
+	 */
+	planCriteria: EffectivePlanCriteria,
 };
 
 /**
@@ -10115,6 +10114,11 @@ export type Project_Serialize = {
 	rigIds: string[],
 	/**  In order. */
 	goals: ProjectGoal[],
+	/**
+	 *  The planning criteria this Project plans under, with each field's
+	 *  source: its overrides over the library default (D-W175).
+	 */
+	planCriteria: EffectivePlanCriteria,
 };
 
 export type Provenance = { source: "seed"; dataset: string } | { source: "user" } | { source: "provider"; name: string; id: string | null } | { source: "observed"; fields: string[] } | { source: "inferred"; rule: string };
@@ -10354,6 +10358,21 @@ export type RemapReview_Serialize = {
 	blocked: RemapBlock[],
 };
 
+/**
+ *  What a reminder subscription keeps: the criteria the user confirmed at
+ *  activation (PLAN-FR-06). A legacy subscription kept one fixed Moon
+ *  criterion and no provenance; a new one keeps the reviewed curves with
+ *  their sources and revisions. Neither shape is rewritten into the other.
+ */
+export type ReminderCriteria = 
+/**  Activated before D-W175: one Moon separation every night. */
+{ kind: "fixed_moon"; criteria: PlanCriteria } | 
+/**
+ *  Activated under D-W175: one curve per band, with the sources and
+ *  revisions the user reviewed.
+ */
+{ kind: "moon_curves"; criteria: EffectivePlanCriteria };
+
 /**  The durable record of one window identity's reminder. */
 export type ReminderDelivery = ReminderDelivery_Serialize | ReminderDelivery_Deserialize;
 
@@ -10395,7 +10414,12 @@ export type ReminderDelivery_Serialize = {
  */
 export type ReminderInput = {
 	targetId: string,
-	criteria: PlanCriteria,
+	/**
+	 *  The Project whose effective criteria the values merge over; absent,
+	 *  the library's.
+	 */
+	projectId?: string | null,
+	criteria: PlanCriteriaValues,
 	leadMinutes: number,
 };
 
@@ -10428,7 +10452,7 @@ export type ReminderReview_Deserialize = {
 	site: SiteBasis,
 	timeZone: string,
 	settingsRevision: number,
-	criteria: PlanCriteria,
+	criteria: ReminderCriteria,
 	leadMinutes: number,
 	permission: PermissionState,
 	appClosedDelivery: AppClosedDelivery,
@@ -10444,7 +10468,7 @@ export type ReminderReview_Serialize = {
 	site: SiteBasis,
 	timeZone: string,
 	settingsRevision: number,
-	criteria: PlanCriteria,
+	criteria: ReminderCriteria,
 	leadMinutes: number,
 	permission: PermissionState,
 	appClosedDelivery: AppClosedDelivery,
@@ -10485,7 +10509,7 @@ export type ReminderSubscription = {
 	siteName: string,
 	siteRevision: number,
 	settingsRevision: number,
-	criteria: PlanCriteria,
+	criteria: ReminderCriteria,
 	leadMinutes: number,
 	state: SubscriptionState,
 	blockReason: BlockReason | null,
@@ -12033,6 +12057,8 @@ export type TargetDetail = TargetDetail_Serialize | TargetDetail_Deserialize;
  */
 export type TargetDetail_Deserialize = {
 	row: TargetRow_Deserialize,
+	/**  The criteria the page planned under, as [`TargetsPage::criteria`]. */
+	criteria: EffectivePlanCriteria,
 	basis: TargetsBasis_Deserialize | null,
 	moon: NightMoon_Deserialize | null,
 	darkness: DarknessWindow_Deserialize | null,
@@ -12046,6 +12072,8 @@ export type TargetDetail_Deserialize = {
  */
 export type TargetDetail_Serialize = {
 	row: TargetRow_Serialize,
+	/**  The criteria the page planned under, as [`TargetsPage::criteria`]. */
+	criteria: EffectivePlanCriteria,
 	basis: TargetsBasis_Serialize | null,
 	moon: NightMoon_Serialize | null,
 	darkness: DarknessWindow_Serialize | null,
@@ -12173,14 +12201,14 @@ export type TargetStatus = {
 /**
  *  What a page's planning values were computed for: the site, the night by
  *  its site-local evening date and its bounds, local noon to the next local
- *  noon, which the altitude samples span, and Home's stored criteria.
+ *  noon, which the altitude samples span.
  */
 export type TargetsBasis = TargetsBasis_Serialize | TargetsBasis_Deserialize;
 
 /**
  *  What a page's planning values were computed for: the site, the night by
  *  its site-local evening date and its bounds, local noon to the next local
- *  noon, which the altitude samples span, and Home's stored criteria.
+ *  noon, which the altitude samples span.
  */
 export type TargetsBasis_Deserialize = {
 	site: SiteBasis,
@@ -12188,14 +12216,13 @@ export type TargetsBasis_Deserialize = {
 	night: string,
 	nightStartUtc: string,
 	nightEndUtc: string,
-	criteria: PlanCriteria,
 	method: string,
 };
 
 /**
  *  What a page's planning values were computed for: the site, the night by
  *  its site-local evening date and its bounds, local noon to the next local
- *  noon, which the altitude samples span, and Home's stored criteria.
+ *  noon, which the altitude samples span.
  */
 export type TargetsBasis_Serialize = {
 	site: SiteBasis,
@@ -12203,7 +12230,6 @@ export type TargetsBasis_Serialize = {
 	night: string,
 	nightStartUtc: string,
 	nightEndUtc: string,
-	criteria: PlanCriteria,
 	method: string,
 };
 
@@ -12239,11 +12265,12 @@ export type TargetsPage_Deserialize = {
 	total: number,
 	rows: TargetRow_Deserialize[],
 	/**
-	 *  The criteria the list plans under without the query's `criteria`:
-	 *  the Project's basis with `projectId`, else Home's stored ones. Absent
-	 *  while none are stored. The filter bar starts from these.
+	 *  The criteria the list planned under, with each field's source: the
+	 *  query's `criteria` over the effective criteria of `projectId`, else the
+	 *  library's. Present with or without a site. The filter bar starts from
+	 *  these.
 	 */
-	storedCriteria: PlanCriteria | null,
+	criteria: EffectivePlanCriteria,
 	/**  The selected rigs, in selector order; empty with no rig. */
 	rigs: TargetsRig[],
 	/**
@@ -12277,11 +12304,12 @@ export type TargetsPage_Serialize = {
 	total: number,
 	rows: TargetRow_Serialize[],
 	/**
-	 *  The criteria the list plans under without the query's `criteria`:
-	 *  the Project's basis with `projectId`, else Home's stored ones. Absent
-	 *  while none are stored. The filter bar starts from these.
+	 *  The criteria the list planned under, with each field's source: the
+	 *  query's `criteria` over the effective criteria of `projectId`, else the
+	 *  library's. Present with or without a site. The filter bar starts from
+	 *  these.
 	 */
-	storedCriteria: PlanCriteria | null,
+	criteria: EffectivePlanCriteria,
 	/**  The selected rigs, in selector order; empty with no rig. */
 	rigs: TargetsRig[],
 	/**
@@ -12358,11 +12386,12 @@ export type TargetsQuery_Deserialize = {
 	text?: string | null,
 	/**
 	 *  Criteria the filter bar edited, never saved: the rows plan under them
-	 *  instead of the stored ones, and only rows with at least their minimum
-	 *  time (or unknown planning values) stay, before paging. Absent: the
-	 *  stored criteria and no time filter.
+	 *  instead of the effective ones, and only rows with at least their
+	 *  minimum time (or unknown planning values) stay, before paging. Absent:
+	 *  the effective criteria of `projectId` when set, else the library's, and
+	 *  no time filter.
 	 */
-	criteria?: PlanCriteria | null,
+	criteria?: PlanCriteriaValues | null,
 };
 
 /**
@@ -12409,11 +12438,12 @@ export type TargetsQuery_Serialize = {
 	text: string | null,
 	/**
 	 *  Criteria the filter bar edited, never saved: the rows plan under them
-	 *  instead of the stored ones, and only rows with at least their minimum
-	 *  time (or unknown planning values) stay, before paging. Absent: the
-	 *  stored criteria and no time filter.
+	 *  instead of the effective ones, and only rows with at least their
+	 *  minimum time (or unknown planning values) stay, before paging. Absent:
+	 *  the effective criteria of `projectId` when set, else the library's, and
+	 *  no time filter.
 	 */
-	criteria: PlanCriteria | null,
+	criteria: PlanCriteriaValues | null,
 };
 
 /**  A selected rig as the Targets page plans for it. */
@@ -12630,8 +12660,12 @@ export type Tonight_Deserialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
 	night?: string | null,
-	/**  Home's stored criteria, as computed under. */
-	criteria: PlanCriteria | null,
+	/**
+	 *  The library criteria, as computed under, every source `library`. When
+	 *  the recorded criteria are unreadable nothing is computed and these
+	 *  are the seed's placeholder ([`unreadable_criteria`]).
+	 */
+	criteria: EffectivePlanCriteria,
 	/**
 	 *  Every unfinished goal of an open Project graded for tonight, best
 	 *  first; the criteria's Moon limit gives way to each band's curve.
@@ -12665,8 +12699,12 @@ export type Tonight_Serialize = {
 	site: SiteBasis | null,
 	timeZone: string | null,
 	night: string | null,
-	/**  Home's stored criteria, as computed under. */
-	criteria: PlanCriteria | null,
+	/**
+	 *  The library criteria, as computed under, every source `library`. When
+	 *  the recorded criteria are unreadable nothing is computed and these
+	 *  are the seed's placeholder ([`unreadable_criteria`]).
+	 */
+	criteria: EffectivePlanCriteria,
 	/**
 	 *  Every unfinished goal of an open Project graded for tonight, best
 	 *  first; the criteria's Moon limit gives way to each band's curve.
@@ -13148,7 +13186,7 @@ export type WindowBasis = {
 	designation: string,
 	site: SiteBasis,
 	timeZone: string,
-	criteria: PlanCriteria,
+	criteria: EffectivePlanCriteria,
 	method: string,
 };
 
@@ -13175,12 +13213,17 @@ export type WindowQuery_Deserialize = {
 	siteId: string,
 	firstNight: string,
 	nights: number,
-	criteria: PlanCriteria,
+	/**
+	 *  Caller criteria for this read, never stored: absent, the effective
+	 *  criteria of `project_id` when set, else the library's.
+	 */
+	criteria?: PlanCriteriaValues | null,
+	/**  The Project whose effective criteria a read without `criteria` uses. */
+	projectId?: string | null,
 	/**
 	 *  The Plan area's rig selection (PLAN-FR-02): when present, each night's
 	 *  Moon limit is the saved Moon-avoidance curve, of the bands this
-	 *  selection's Filters strip shows, that leaves the most window time, and
-	 *  `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+	 *  selection's Filters strip shows. Absent, it plans all seven bands.
 	 */
 	moonCurves?: RigSelection | null,
 };
@@ -13195,12 +13238,17 @@ export type WindowQuery_Serialize = {
 	siteId: string,
 	firstNight: string,
 	nights: number,
-	criteria: PlanCriteria,
+	/**
+	 *  Caller criteria for this read, never stored: absent, the effective
+	 *  criteria of `project_id` when set, else the library's.
+	 */
+	criteria: PlanCriteriaValues | null,
+	/**  The Project whose effective criteria a read without `criteria` uses. */
+	projectId: string | null,
 	/**
 	 *  The Plan area's rig selection (PLAN-FR-02): when present, each night's
 	 *  Moon limit is the saved Moon-avoidance curve, of the bands this
-	 *  selection's Filters strip shows, that leaves the most window time, and
-	 *  `criteria`'s Moon criterion plans no night. Absent, it plans them all.
+	 *  selection's Filters strip shows. Absent, it plans all seven bands.
 	 */
 	moonCurves: RigSelection | null,
 };

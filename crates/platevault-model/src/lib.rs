@@ -50,6 +50,8 @@ pub use planning::*;
 mod plan_criteria;
 pub use plan_criteria::*;
 mod calibration;
+#[cfg(feature = "wire")]
+pub mod plan_criteria_ts;
 pub use calibration::*;
 mod calibration_process;
 pub use calibration_process::*;

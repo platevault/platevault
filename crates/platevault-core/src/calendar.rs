@@ -182,7 +182,7 @@ fn local_text(at: OffsetDateTime) -> String {
 }
 
 fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String {
-    let criteria = &snapshot.criteria;
+    let criteria = &snapshot.criteria.values;
     let darkness = match criteria.darkness {
         Darkness::Civil => "civil darkness (Sun below -6 degrees)",
         Darkness::Nautical => "nautical darkness (Sun below -12 degrees)",
@@ -197,7 +197,7 @@ fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String 
                 band_name(limit.band)
             )
         }
-        None => moon_text(criteria.moon),
+        None => moon_text(MoonCriterion::None),
     };
     format!(
         "{} from {} ({:.6}, {:.6}), time zone {}. Local {} to {} ({} minutes). \

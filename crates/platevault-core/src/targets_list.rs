@@ -5,8 +5,8 @@
 //! facade: My targets (★ favourites, qualifying current session Targets, and
 //! the subjects of open Projects, with their badges, D-W60/D-W125), Browse
 //! catalogues, unified search over My targets, the bundled catalogues and
-//! SIMBAD, the night's planning columns under Home's stored criteria (the
-//! one source, [`Library::home_criteria`]), Sessions and Captured per channel
+//! SIMBAD, the night's planning columns under the effective criteria (the
+//! Project's override over the library default, or the caller's), Sessions and Captured per channel
 //! over frames outside the Trash, built-in and saved presets, and
 //! rig-dependent Fit, Filters and presets. Planning values and the altitude
 //! samples come from [`planning::target_night`]; each Filters band is graded
@@ -20,7 +20,7 @@ use persistence_library::ReadSnapshot;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::goal_grades::{band_grade, stored_criteria, MoonKey};
+use crate::goal_grades::{band_grade, MoonKey};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext, TargetNight};
 use crate::rig::rig_in;
@@ -74,27 +74,28 @@ impl Library {
             RigSelection::None => error,
         })?;
         let (rigs, strip) = rigs;
-        let stored = self.planning_criteria(context.project_id).await?;
-        let planning =
-            self.targets_planning(context.site_id, stored).await.map_err(|error| match context
-                .site_id
-            {
+        let criteria = self
+            .catalog()
+            .effective_plan_criteria(context.project_id, context.criteria.as_ref())
+            .await?;
+        let planning = self
+            .targets_planning(context.site_id, criteria.values.with_moon(MoonCriterion::None))
+            .await
+            .map_err(|error| match context.site_id {
                 Some(site_id) => error.concerning(site_id),
                 None => error,
             })?;
         let planning_unavailable = planning.as_ref().err().copied();
         let marks = self.catalog().my_target_marks().await?;
         let activity = self.catalog().target_activity().await?;
-        let avoidance = self.effective_moon(context.project_id).await?;
-        let curves: Vec<(Band, MoonAvoidanceCurve)> =
-            strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
+        let curves = curves_of(&criteria.values.moon, &strip);
         let night = context.night;
         let (sky, (record, planned)) = blocking(move || {
-            let (site, criteria) = match planning {
+            let (site, flat) = match planning {
                 Ok(planning) => planning,
                 Err(reason) => return Ok((None, (record, Err(reason)))),
             };
-            let (context, sky) = night_plan(&site, night, criteria)?;
+            let (context, sky) = night_plan(&site, night, flat)?;
             let planned = graded_night(&context, &record, &site, &curves)?;
             Ok((Some(sky), (record, planned)))
         })
@@ -104,7 +105,7 @@ impl Library {
             Some((basis, moon, darkness)) => (Some(basis), Some(moon), darkness),
             None => (None, None, None),
         };
-        Ok(TargetDetail { row, basis, moon, darkness, planning_unavailable })
+        Ok(TargetDetail { row, criteria, basis, moon, darkness, planning_unavailable })
     }
 
     /// One Targets list page: the rows of the Show mode, catalogues and preset
@@ -124,9 +125,13 @@ impl Library {
         query.validate()?;
         let (rigs, strip) = self.targets_rigs(query.rigs).await?;
         query.preset.map_or(Ok(()), |preset| offer(preset, &rigs, &strip))?;
-        let stored_criteria = self.planning_criteria(query.project_id).await?;
-        let planning =
-            self.targets_planning(query.site_id, query.criteria.unwrap_or(stored_criteria)).await?;
+        let criteria = self
+            .catalog()
+            .effective_plan_criteria(query.project_id, query.criteria.as_ref())
+            .await?;
+        let planning = self
+            .targets_planning(query.site_id, criteria.values.with_moon(MoonCriterion::None))
+            .await?;
         let planning_unavailable = planning.as_ref().err().copied();
         if query.show == TargetsShow::Browse
             && query.catalogues.is_empty()
@@ -140,7 +145,7 @@ impl Library {
                 needs_catalogue_or_preset: true,
                 total: 0,
                 rows: Vec::new(),
-                stored_criteria: Some(stored_criteria),
+                criteria,
                 rigs,
                 bands: strip,
                 band_separations: Vec::new(),
@@ -152,13 +157,11 @@ impl Library {
         // The filter bar narrows the records before they are planned and paged.
         records.retain(|record| bar_keeps(query, &record.candidate));
         let activity = self.catalog().target_activity().await?;
-        let avoidance = self.effective_moon(query.project_id).await?;
-        let curves: Vec<(Band, MoonAvoidanceCurve)> =
-            strip.iter().map(|band| (*band, avoidance.curve(*band))).collect();
+        let curves = curves_of(&criteria.values.moon, &strip);
         let night = query.night;
         let planned_curves = curves.clone();
         let (sky, computed) = blocking(move || {
-            let (site, criteria) = match planning {
+            let (site, flat) = match planning {
                 Ok(planning) => planning,
                 Err(reason) => {
                     let rows: Vec<Computed> =
@@ -166,7 +169,7 @@ impl Library {
                     return Ok((None, rows));
                 }
             };
-            let (context, sky) = night_plan(&site, night, criteria)?;
+            let (context, sky) = night_plan(&site, night, flat)?;
             let nights = nights_of(&context, &records, &site, &planned_curves)?;
             let rows: Vec<Computed> = records.into_iter().zip(nights).collect();
             Ok((Some(sky), rows))
@@ -213,23 +216,11 @@ impl Library {
             needs_catalogue_or_preset: false,
             total,
             rows: rows.into_iter().skip(offset).take(limit).map(|listed| listed.row).collect(),
-            stored_criteria: Some(stored_criteria),
+            criteria,
             rigs,
             bands: strip,
             band_separations,
         })
-    }
-
-    /// The library criteria's Moon-avoidance curve of each band the selection's Filters
-    /// strip shows, with its band, in strip order, from one snapshot.
-    pub(crate) async fn strip_curves(
-        &self,
-        selection: RigSelection,
-    ) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
-        let mut snapshot = self.catalog().read_snapshot().await?;
-        let curves = strip_curves_in(&mut snapshot, selection).await?;
-        snapshot.release().await?;
-        Ok(curves)
     }
 
     /// The rigs a selection names, each with its bands and field of view,
@@ -479,32 +470,6 @@ impl Library {
             .ok_or(PlanningUnknownReason::NoSite))
     }
 
-    /// The saved Moon curves a list grades under: the library's, as Tonight
-    /// reads them, merged with a Project's override when one is given. The
-    /// query's flat `criteria` carry no curves, so they leave these alone.
-    async fn effective_moon(
-        &self,
-        project_id: Option<Uuid>,
-    ) -> Result<MoonAvoidance, LibraryError> {
-        Ok(match project_id {
-            Some(project_id) => {
-                self.catalog().project_plan_criteria(project_id).await?.effective.values.moon
-            }
-            None => self.catalog().library_plan_criteria().await?.criteria.moon,
-        })
-    }
-
-    /// The stored criteria a list plans under: Home's, for a Project's list
-    /// too. shortcut: a Project keeps no criteria of its own yet; read its
-    /// per-field overrides here once astro_plan-irgkn stores them
-    /// (astro_plan-rpc8e), and the Project page and the filter bar follow.
-    async fn planning_criteria(
-        &self,
-        _project_id: Option<Uuid>,
-    ) -> Result<PlanCriteria, LibraryError> {
-        stored_criteria(self.home_criteria().await?.criteria)
-    }
-
     /// The Show mode's records: My targets' saved records, else the chosen
     /// catalogues' candidates (every catalogue when none is chosen), a saved
     /// record in place of its candidate.
@@ -668,7 +633,6 @@ fn night_plan(
         night,
         night_start_utc: bounds.start,
         night_end_utc: bounds.end,
-        criteria,
         method: planning::METHOD.into(),
     };
     Ok((context, (basis, sky.moon, sky.darkness)))
@@ -1066,23 +1030,21 @@ pub(crate) fn library_band_curves(avoidance: &MoonAvoidance) -> Vec<(Band, MoonA
     BANDS.iter().map(|band| (*band, avoidance.curve(*band))).collect()
 }
 
-/// [`Library::strip_curves`] read in `snapshot`: a Project's effective
-/// curves, else the library's.
-pub(crate) async fn strip_curves_in(
+/// The Filters strip bands of a rig selection, read in `snapshot`: all seven
+/// with no rig, else the union of the rigs' bands.
+pub(crate) async fn strip_bands_in(
     snapshot: &mut ReadSnapshot,
     selection: RigSelection,
-) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
-    let (_, strip) = targets_rigs_in(snapshot, selection).await?;
-    // A Project's override wins per band; the library fills the rest.
-    let avoidance = match selection {
-        RigSelection::Project { project_id } => {
-            snapshot.project_plan_criteria(project_id).await?.effective.values.moon
-        }
-        RigSelection::None | RigSelection::Rig { .. } => {
-            snapshot.library_plan_criteria().await?.criteria.moon
-        }
-    };
-    Ok(strip.iter().map(|band| (*band, avoidance.curve(*band))).collect())
+) -> Result<Vec<Band>, LibraryError> {
+    Ok(targets_rigs_in(snapshot, selection).await?.1)
+}
+
+/// `avoidance`'s curve of each of `bands`, with its band, in `bands` order.
+pub(crate) fn curves_of(
+    avoidance: &MoonAvoidance,
+    bands: &[Band],
+) -> Vec<(Band, MoonAvoidanceCurve)> {
+    bands.iter().map(|band| (*band, avoidance.curve(*band))).collect()
 }
 
 /// The rigs a selection names, each with its bands and field of view, and

@@ -44,13 +44,8 @@ async fn site(library: &Library, name: &str) -> Uuid {
     library.save_site(None, None, &input).await.unwrap().site.id
 }
 
-fn criteria() -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: 30.0,
-        darkness: Darkness::Astronomical,
-        moon: MoonCriterion::None,
-        min_duration_minutes: 30,
-    }
+fn criteria() -> PlanCriteriaValues {
+    PlanCriteriaValues { min_duration_minutes: 30, ..PlanCriteriaValues::SEED }
 }
 
 fn planning_query(project_id: Uuid, site_id: Option<Uuid>) -> ProjectPlanningQuery {
@@ -59,7 +54,7 @@ fn planning_query(project_id: Uuid, site_id: Option<Uuid>) -> ProjectPlanningQue
         site_id,
         first_night: NIGHT,
         nights: 2,
-        criteria: criteria(),
+        criteria: Some(criteria()),
     }
 }
 
@@ -165,7 +160,8 @@ async fn project_planning_lists_only_its_subjects() {
             site_id: backyard,
             first_night: NIGHT,
             nights: 2,
-            criteria: criteria(),
+            criteria: Some(criteria()),
+            project_id: None,
             moon_curves: Some(RigSelection::Project { project_id: summer.id }),
         };
         let plan_area = library.compute_windows(&query).await.unwrap();
@@ -228,8 +224,10 @@ async fn project_windows_use_the_projects_moon_override() {
     override_.moon.set(Band::Ha, Some(strict));
     catalog.save_project_plan_criteria(project.id, 0, &override_).await.unwrap();
 
+    // No caller criteria: the Project's effective ones, its overridden Ha curve included.
     let query = ProjectPlanningQuery {
         first_night: date!(2026 - 10 - 25),
+        criteria: None,
         ..planning_query(project.id, Some(backyard))
     };
     let planning = library.project_planning(&query).await.unwrap();
@@ -242,11 +240,21 @@ async fn project_windows_use_the_projects_moon_override() {
         site_id: backyard,
         first_night: query.first_night,
         nights: query.nights,
-        criteria: criteria(),
+        criteria: None,
+        project_id: Some(project.id),
         moon_curves: None,
     };
+    let effective_criteria = catalog.effective_plan_criteria(Some(project.id), None).await.unwrap();
     let under = |curves: &[(Band, MoonAvoidanceCurve)]| {
-        planning::compute_windows_under(&target, &site_record, &window_query, curves).unwrap().0
+        planning::compute_windows_under(
+            &target,
+            &site_record,
+            &window_query,
+            &effective_criteria,
+            curves,
+        )
+        .unwrap()
+        .0
     };
     let effective = under(&[(Band::Ha, strict), (Band::Oiii, oiii)]);
     let library_only = under(&[(Band::Ha, loose), (Band::Oiii, oiii)]);

@@ -9,7 +9,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
-import type { NoWindowReason, PlanCriteria, PlanningSites, ProjectInputs_Serialize, ProjectPlanning_Serialize, ProjectSummary, TargetsPage_Serialize } from "@/api/ipc"
+import type { NoWindowReason, PlanningSites, ProjectInputs_Serialize, ProjectPlanning_Serialize, ProjectSummary, TargetsPage_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
@@ -19,6 +19,7 @@ import { formatNight } from "@/lib/format"
 import { LOCALES, m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { ProjectPage } from "./project-page"
+import { EFFECTIVE } from "@/test/plan-criteria"
 
 const P = "11111111-1111-1111-1111-111111111111"
 const TZ = "Europe/Amsterdam"
@@ -37,7 +38,6 @@ const INPUTS: ProjectInputs_Serialize = {
   heldFrames: [],
 }
 
-const criteria: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "min_separation", minSeparationDeg: 40 }, minDurationMinutes: 60 }
 
 const SITES: PlanningSites = {
   sites: [
@@ -52,11 +52,11 @@ const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.
 
 /** `planning_target_rows` scoped to the Project: the night's basis, Moon and darkness at `siteId`, or `no_site` without one. */
 function nightPage(siteId: string | null): TargetsPage_Serialize {
-  const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [], storedCriteria: null }
+  const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [], criteria: EFFECTIVE }
   if (!siteId) return { ...base, basis: null, moon: null, darkness: null, bandSeparations: [], planningUnavailable: "no_site" }
   return {
     ...base,
-    basis: { site: site(siteId), timeZone: TZ, night: "2026-12-09", nightStartUtc: "2026-12-09T12:00:00Z", nightEndUtc: "2026-12-10T12:00:00Z", criteria, method: "m" },
+    basis: { site: site(siteId), timeZone: TZ, night: "2026-12-09", nightStartUtc: "2026-12-09T12:00:00Z", nightEndUtc: "2026-12-10T12:00:00Z", method: "m" },
     moon: { illumination: 0.42, phase: "waxing_crescent", ageDays: 6.8, riseUtc: null, setUtc: "2026-12-09T21:00:00Z" },
     darkness: { startUtc: "2026-12-09T17:30:00Z", endUtc: "2026-12-10T05:30:00Z", startLocal: "", endLocal: "" },
     bandSeparations: [],
@@ -81,6 +81,7 @@ function planning(siteId: string): ProjectPlanning_Serialize {
   return {
     projectId: P,
     projectName: "NGC 7000 HOO",
+    criteria: EFFECTIVE,
     revision: 4,
     site: site(siteId),
     timeZone: TZ,
@@ -104,7 +105,7 @@ function planning(siteId: string): ProjectPlanning_Serialize {
           },
         ],
         windows: {
-          basis: { targetId: "t-ngc7000", targetRevision: 1, designation: "NGC 7000", site: site(siteId), timeZone: TZ, criteria, method: "m" },
+          basis: { targetId: "t-ngc7000", targetRevision: 1, designation: "NGC 7000", site: site(siteId), timeZone: TZ, criteria: EFFECTIVE, method: "m" },
           unavailableReason: null,
           nights: [
             { night: "2026-12-09", windows: [win("2026-12-09", "2026-12-09T17:40:00Z", "2026-12-09T21:10:00Z", 210, 71)], noWindowReason: null },
@@ -121,7 +122,7 @@ function planning(siteId: string): ProjectPlanning_Serialize {
         panels: [],
         gaps: [],
         windows: {
-          basis: { targetId: "t-m31", targetRevision: 1, designation: "M 31", site: site(siteId), timeZone: TZ, criteria, method: "m" },
+          basis: { targetId: "t-m31", targetRevision: 1, designation: "M 31", site: site(siteId), timeZone: TZ, criteria: EFFECTIVE, method: "m" },
           unavailableReason: null,
           nights: [
             { night: "2026-12-09", windows: [], noWindowReason: "moon_excluded" },
@@ -237,7 +238,7 @@ describe("Planning box", { timeout: TEST_MS }, () => {
       expect(within(planningBox).getByText(/42%/)).toBeInTheDocument()
       expect(within(planningBox).getByText(m.tonight_moon_sets({ time: siteTime("2026-12-09T21:00:00Z", TZ) }), { exact: false })).toBeInTheDocument()
       // The windows are read for the basis the Moon and darkness came from: the picked site, its tonight and Home's criteria.
-      await waitFor(() => expect(sent("planning_project_windows").at(-1)?.args.query).toEqual({ projectId: P, siteId: "backyard", firstNight: "2026-12-09", nights: 7, criteria }))
+      await waitFor(() => expect(sent("planning_project_windows").at(-1)?.args.query).toEqual({ projectId: P, siteId: "backyard", firstNight: "2026-12-09", nights: 7, criteria: null }))
       expect(sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ projectId: P, siteId: "backyard", limit: 1 })
       cleanup()
       clearMocks()

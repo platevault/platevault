@@ -74,8 +74,8 @@ export const calendarQuery = (firstNight: string, nights: number) => libraryQuer
 /** The reads a session or import write can change, by command. */
 const LIBRARY_READS: readonly LibraryCommand[] = [
   "homeDashboard",
-  // Home's criteria: a save or a conflict re-reads them, so the next save names the current revision.
-  "planningHomeCriteria",
+  // The library criteria: a save or a conflict re-reads them, so the next save names the current revision.
+  "planningLibraryCriteria",
   "planningCalendar",
   // The Targets list reads Home's stored criteria and the sessions' Targets, so either write moves its rows.
   "planningTargetRows",

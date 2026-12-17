@@ -12,7 +12,7 @@
 import type { CleanUpReview, Profile, HomeDashboard_Serialize, LibraryCommand, LibraryData, LibrarySession_Serialize, NativePathWire, PlanningCalendar_Serialize, PreferencesView, Project, ProjectInputs_Serialize, ProjectSummary, SessionAdmission_Serialize, WrapUpStatus, Tonight_Serialize, WindowSet_Serialize } from "@/api/ipc"
 import { reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
 import { catalog, refusal, settingsHost } from "@/features/settings/__fixtures__/settings-host"
-import { candidate, CRITERIA, DARKNESS, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
+import { candidate, DARKNESS, EFFECTIVE, NIGHT, row, SITE, targetDetail, targetsPage, host as targetsHost } from "@/features/targets/__fixtures__/targets-host"
 
 /** The detail pages the census measures, by the records this host serves. */
 export const PROJECT_ID = "prj_cygnus"
@@ -70,7 +70,7 @@ const TONIGHT: Tonight_Serialize = {
   site: SITE,
   timeZone: "Europe/Amsterdam",
   night: "2026-10-29",
-  criteria: CRITERIA,
+  criteria: EFFECTIVE,
   goals: [],
   nextGoodNight: { state: "no_gradable_goal" },
   windows: [
@@ -121,7 +121,7 @@ const homeDashboard = () => ((globalThis as { __PV_CENSUS_HOME__?: string }).__P
 const CALENDAR: PlanningCalendar_Serialize = {
   site: SITE,
   timeZone: "Europe/Amsterdam",
-  criteria: CRITERIA,
+  criteria: EFFECTIVE,
   nights: [
     { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
     { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
@@ -131,7 +131,7 @@ const CALENDAR: PlanningCalendar_Serialize = {
 }
 
 const WINDOWS: WindowSet_Serialize = {
-  basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: CRITERIA, method: "skymath" },
+  basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: EFFECTIVE, method: "skymath" },
   nights: [
     { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null },
     { night: "2026-10-30", windows: [], noWindowReason: "never_dark" },
@@ -172,7 +172,7 @@ const ANSWERS: LibraryAnswers = {
   library_session_filter_counts: () => ({ needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 }),
   library_session: () => LIBRARY_SESSION,
   project_list: () => [PROJECT],
-  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [] }) satisfies Project,
+  project_get: () => ({ id: PROJECT_ID, name: PROJECT.name, notes: null, lifecycle: "open", closedAt: null, revision: 4, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", subjects: [], rigIds: [], goals: [], planCriteria: EFFECTIVE }) satisfies Project,
   project_rows: () => [{ ...PROJECT, work: null }],
   project_inputs: () => INPUTS,
   project_progress: () => ({ projectId: PROJECT_ID, revision: 4, goals: [], warnings: [], deadlines: [] }),
@@ -200,6 +200,7 @@ const ANSWERS: LibraryAnswers = {
     site: SITE,
     timeZone: "Europe/Amsterdam",
     unavailableReason: null,
+    criteria: EFFECTIVE,
     planner: { projectId: PROJECT_ID, projectName: PROJECT.name, targetIds: [TARGET_ID], rigIds: [] },
     subjects: [],
   }),

@@ -8,7 +8,7 @@
 
 use platevault_model::{
     Darkness, GoalInput, GoalSpec, LibraryError, LibraryErrorCode, MoonCriterion, PlanCriteria,
-    ProjectInput, SubjectInput, WindowQuery,
+    PlanCriteriaValues, ProjectInput, SubjectInput, WindowQuery,
 };
 use uuid::Uuid;
 
@@ -51,8 +51,11 @@ fn an_enclosing_value_names_the_field_from_its_own_value_down() {
         site_id: Uuid::new_v4(),
         first_night: time::Date::from_calendar_date(2026, time::Month::October, 29).expect("date"),
         nights: 1,
-        criteria: PlanCriteria { min_altitude_deg: -1.0, ..criteria() },
-
+        criteria: Some(PlanCriteriaValues {
+            min_altitude_deg: -1.0,
+            ..platevault_model::PlanCriteriaValues::SEED
+        }),
+        project_id: None,
         moon_curves: None,
     };
     assert_eq!(field(query.validate()), "criteria.minAltitudeDeg");
@@ -108,7 +111,8 @@ fn a_project_without_a_subject_or_rig_names_the_list() {
 fn reminder_lead_time_names_its_field() {
     let reminder = platevault_model::ReminderInput {
         target_id: Uuid::new_v4(),
-        criteria: criteria(),
+        project_id: None,
+        criteria: platevault_model::PlanCriteriaValues::SEED,
         lead_minutes: 0,
     };
     assert_eq!(field(reminder.validate()), "leadMinutes");

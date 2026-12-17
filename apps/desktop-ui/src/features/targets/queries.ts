@@ -16,7 +16,7 @@
  * keeps the reads and the draft as they are.
  */
 import { type QueryClient, type QueryKey, queryOptions, skipToken } from "@tanstack/react-query"
-import { type ActionResult, data, library, type LibraryArgs, type LibraryCommand, type PlanCriteria, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
+import { type ActionResult, data, library, type LibraryArgs, type LibraryCommand, type PlanCriteriaValues, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 
 /** `libraryQuery` while its arguments are known; until then the query waits and reads nothing. */
@@ -42,7 +42,7 @@ export const equipmentQuery = () => libraryQuery("libraryListEquipment")
 export const targetRowsQuery = (query: TargetsQuery_Deserialize) => libraryQuery("planningTargetRows", query)
 export const presetsQuery = (rigs: RigSelection) => libraryQuery("targetsPresetsList", rigs)
 export const searchQuery = (text: string) => libraryQuery("targetsSearch", text)
-export const windowsQuery = (targetId: string, siteId: string, firstNight: string, criteria: PlanCriteria, moonCurves: RigSelection) =>
+export const windowsQuery = (targetId: string, siteId: string, firstNight: string, criteria: PlanCriteriaValues | null, moonCurves: RigSelection) =>
   libraryQuery("planningComputeWindows", { targetId, siteId, firstNight, nights: PLAN_NIGHTS, criteria, moonCurves })
 export const gapsQuery = (targetId: string) => libraryQuery("planningTargetGaps", targetId)
 export const tonightQuery = (night: string | null) => libraryQuery("planningTonight", { night })

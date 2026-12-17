@@ -15,14 +15,14 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::goal_grades::{
-    grade_night, open_project_goals, stored_criteria, unfinished_goals, GoalGrade,
-    HomePlanningUnavailable, NightGrade,
+    grade_night, open_project_goals, unfinished_goals, GoalGrade, HomePlanningUnavailable,
+    NightGrade,
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
 use crate::{
-    DarknessWindow, GoalProgress, LibraryError, NightMoon, ObservingSite, PlanCriteria, Project,
-    SiteBasis, MAX_NIGHTS,
+    DarknessWindow, EffectivePlanCriteria, GoalProgress, LibraryError, MoonCriterion, NightMoon,
+    ObservingSite, PlanCriteria, Project, SiteBasis, MAX_NIGHTS,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -72,7 +72,9 @@ pub struct CalendarNight {
 pub struct PlanningCalendar {
     pub site: Option<SiteBasis>,
     pub time_zone: Option<String>,
-    pub criteria: Option<PlanCriteria>,
+    /// The library criteria, every source `library`.
+    #[cfg_attr(feature = "wire", specta(type = platevault_model::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     pub nights: Vec<CalendarNight>,
     pub method: String,
     pub unavailable_reason: Option<HomePlanningUnavailable>,
@@ -126,19 +128,15 @@ impl Library {
         // meanwhile cannot pair one commit's rows with another's.
         let mut snapshot = self.catalog().read_snapshot().await?;
         let inputs = snapshot.calendar_inputs(first_night, last_night).await?;
-        let criteria = stored_criteria(inputs.criteria.criteria);
-        let (site, criteria, planning) = match (inputs.site, criteria, inputs.planning) {
-            (Some(site), Ok(criteria), Some(planning)) => (site, criteria, planning),
-            (None, Ok(criteria), _) => {
+        let criteria = EffectivePlanCriteria::library(&inputs.criteria);
+        let (site, criteria, planning) = match (inputs.site, inputs.planning) {
+            (Some(site), Some(planning)) => (site, criteria, planning),
+            (None, _) => {
                 snapshot.release().await?;
-                return Ok(unavailable(HomePlanningUnavailable::NoSite, Some(criteria)));
+                return Ok(unavailable(HomePlanningUnavailable::NoSite, criteria));
             }
-            (_, Err(error), _) => {
-                snapshot.release().await?;
-                return Err(error);
-            }
-            // Plans are read exactly when the site and criteria are set.
-            (Some(_), Ok(_), None) => {
+            // Plans are read exactly when the site is set.
+            (Some(_), None) => {
                 snapshot.release().await?;
                 return Err(LibraryError::PersistenceFailure(
                     "the calendar's plans were not read".into(),
@@ -154,6 +152,7 @@ impl Library {
         let avoidance = planning.moon_avoidance;
         let mut planned = planning.planned;
         let basis = (site.basis(), site.time_zone.clone());
+        let flat = criteria.values.with_moon(MoonCriterion::None);
         let nights = blocking(move || {
             let mut listed = Vec::new();
             let mut night = first_night;
@@ -161,10 +160,10 @@ impl Library {
                 if index > 0 {
                     night = next_night(night)?;
                 }
-                let context = NightContext::new(&site, night, &criteria)?;
+                let context = NightContext::new(&site, night, &flat)?;
                 let graded = grade_night(&goals, &site, &context, &avoidance)?;
                 let targets = planned.remove(&night).unwrap_or_default();
-                listed.push(calendar_night(&site, &context, night, criteria, graded, targets)?);
+                listed.push(calendar_night(&site, &context, night, flat, graded, targets)?);
             }
             Ok(listed)
         })
@@ -172,7 +171,7 @@ impl Library {
         Ok(PlanningCalendar {
             site: Some(basis.0),
             time_zone: Some(basis.1),
-            criteria: Some(criteria),
+            criteria,
             nights,
             method: planning::METHOD.into(),
             unavailable_reason: None,
@@ -225,8 +224,8 @@ mod tests {
     use crate::library::Library;
     use crate::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
     use crate::{
-        AssociationState, ColorKind, Darkness, Equipment, GoalInput, GoalSpec, MoonCriterion,
-        PlanCriteria, ProjectInput, Provenance, SiteInput, SkyCoordinates, SubjectInput,
+        AssociationState, ColorKind, Equipment, GoalInput, GoalSpec, PlanCriteriaValues,
+        ProjectInput, Provenance, SiteInput, SkyCoordinates, SubjectInput,
     };
 
     async fn saved(library: &Library, designation: &str) -> Uuid {
@@ -265,14 +264,13 @@ mod tests {
         };
         let site = catalog.save_site(None, None, &site).await.unwrap().site;
         catalog.set_default_site(Some(site.id), 0).await.unwrap();
-        let criteria = PlanCriteria {
-            min_altitude_deg: 30.0,
-            darkness: Darkness::Astronomical,
-            moon: MoonCriterion::None,
-            min_duration_minutes: 30,
-        };
+        let mut criteria = PlanCriteriaValues::SEED;
+        criteria.min_duration_minutes = 30;
         catalog
-            .save_home_criteria(catalog.home_criteria().await.unwrap().revision, &criteria)
+            .save_library_plan_criteria(
+                catalog.library_plan_criteria().await.unwrap().revision,
+                &criteria,
+            )
             .await
             .unwrap();
         let subject = saved(&library, "Subject").await;

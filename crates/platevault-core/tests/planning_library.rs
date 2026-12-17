@@ -218,13 +218,14 @@ fn athens_input() -> SiteInput {
     }
 }
 
-fn criteria() -> PlanCriteria {
-    PlanCriteria {
-        min_altitude_deg: 30.0,
-        darkness: Darkness::Astronomical,
-        moon: MoonCriterion::MinSeparation { min_separation_deg: 30.0 },
-        min_duration_minutes: 60,
+/// The seed's scalars under one lenient curve for every band (30° at full
+/// Moon, a narrow window), so the Moon seldom limits a night.
+fn criteria() -> PlanCriteriaValues {
+    let mut values = PlanCriteriaValues::SEED;
+    for band in [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii] {
+        values.moon.set(band, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 0.5 });
     }
+    values
 }
 
 /// The indexed worked subset with NGC 7000 saved and the HOO Project.
@@ -289,7 +290,12 @@ impl Worked {
     }
 
     fn reminder(&self, lead_minutes: u32) -> ReminderInput {
-        ReminderInput { target_id: self.target.candidate.id, criteria: criteria(), lead_minutes }
+        ReminderInput {
+            target_id: self.target.candidate.id,
+            project_id: None,
+            criteria: criteria(),
+            lead_minutes,
+        }
     }
 
     async fn enable(
@@ -307,25 +313,35 @@ impl Worked {
         expected: Option<Revision>,
     ) -> ReminderSubscription {
         let settings = self.library.catalog().list_sites().await.unwrap().settings_revision;
+        let library_revision =
+            self.library.catalog().library_plan_criteria().await.unwrap().revision;
         self.library
             .enable_reminders(&EnableReminders {
                 reminder: self.reminder(lead_minutes),
                 site_id: site.id,
                 site_revision: site.revision,
                 settings_revision: settings,
+                library_revision,
+                override_revision: None,
                 expected_revision: expected,
             })
             .await
             .unwrap()
     }
 
-    fn query(&self, site: &ObservingSite, nights: u32, criteria: PlanCriteria) -> WindowQuery {
+    fn query(
+        &self,
+        site: &ObservingSite,
+        nights: u32,
+        criteria: PlanCriteriaValues,
+    ) -> WindowQuery {
         WindowQuery {
             target_id: self.target.candidate.id,
             site_id: site.id,
             first_night: date!(2026 - 10 - 21),
             nights,
-            criteria,
+            criteria: Some(criteria),
+            project_id: None,
             moon_curves: None,
         }
     }
@@ -475,6 +491,8 @@ async fn reminder_review_and_activation_need_a_default_site_and_explicit_values(
         site_id: backyard.id,
         site_revision: backyard.revision,
         settings_revision: 0,
+        library_revision: 1,
+        override_revision: None,
         expected_revision: None,
     };
     let error = library.enable_reminders(&request).await.unwrap_err();
@@ -506,7 +524,13 @@ async fn reminder_review_and_activation_need_a_default_site_and_explicit_values(
         (review.time_zone.as_str(), review.settings_revision),
         ("Europe/Amsterdam", settings.revision)
     );
-    assert_eq!((review.criteria, review.lead_minutes), (criteria(), 60));
+    let library_criteria = library.catalog().library_plan_criteria().await.unwrap();
+    let expected = platevault_core::EffectivePlanCriteria::library(&library_criteria)
+        .with_request(&criteria());
+    assert_eq!(
+        (review.criteria, review.lead_minutes),
+        (platevault_core::ReminderCriteria::MoonCurves { criteria: expected }, 60)
+    );
     assert_eq!(review.permission, PermissionState::Granted);
     assert_eq!(review.app_closed_delivery, AppClosedDelivery::UNAVAILABLE);
     assert_eq!(review.subscription_revision, None);
@@ -726,7 +750,7 @@ async fn calendar_export_writes_exactly_the_reviewed_snapshot() {
         (snapshot.first_night, snapshot.last_night),
         (date!(2026 - 10 - 21), date!(2026 - 10 - 27))
     );
-    assert_eq!(snapshot.criteria, criteria());
+    assert_eq!(snapshot.criteria.values, criteria());
     assert_eq!(review.snapshot_digest, calendar::snapshot_digest(snapshot).unwrap());
     assert_eq!(review.suggested_file_name, "NGC-7000-Backyard-2026-10-21-to-2026-10-27.ics");
     assert_eq!(worked.planning_rows().await, rows, "a review writes nothing");
@@ -774,7 +798,7 @@ async fn calendar_export_writes_exactly_the_reviewed_snapshot() {
     assert_eq!(kind(&error), "conflict", "{error}");
 
     // New criteria give another snapshot; the written file stays as it was.
-    let wider = PlanCriteria { min_altitude_deg: 20.0, ..criteria() };
+    let wider = PlanCriteriaValues { min_altitude_deg: 20.0, ..criteria() };
     let recomputed = library.compute_windows(&worked.query(&edited.site, 7, wider)).await.unwrap();
     let first = recomputed.windows().next().unwrap().key;
     let other =
@@ -829,7 +853,7 @@ async fn a_plan_calendar_export_holds_every_planned_targets_windows_in_one_file(
         site_id: backyard.id,
         first_night: date!(2026 - 10 - 21),
         nights: 2,
-        criteria: criteria(),
+        criteria: Some(criteria()),
         moon_curves: None,
     };
     let planned = [worked.target.candidate.id, m31.candidate.id];
@@ -931,7 +955,7 @@ async fn a_plan_calendar_export_gives_a_target_only_the_nights_whose_plan_holds_
         site_id: backyard.id,
         first_night: first,
         nights: 2,
-        criteria: criteria(),
+        criteria: Some(criteria()),
         moon_curves: None,
     };
     let windows = |set: WindowSet, night| -> Vec<ObservingWindow> {
@@ -1031,7 +1055,7 @@ async fn clearing_every_reviewed_plan_is_a_conflict_not_an_empty_export() {
         site_id: backyard.id,
         first_night: first,
         nights: 2,
-        criteria: criteria(),
+        criteria: Some(criteria()),
         moon_curves: None,
     };
     let target = worked.target.candidate.id;
@@ -1045,6 +1069,12 @@ async fn clearing_every_reviewed_plan_is_a_conflict_not_an_empty_export() {
     let error =
         library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
     assert_eq!(kind(&error), "conflict", "{error}");
+    // An emptied batch names the library criteria and their revision.
+    assert!(
+        matches!(error, LibraryError::Conflict { id, current, .. }
+            if id == persistence_library::LIBRARY_CRITERIA_ID && current == review.criteria.library_revision),
+        "{error:?}"
+    );
 
     // Re-reviewed, the empty plans' own digest is still refused as empty.
     let empty = library.review_plan_calendar_export(&query).await.unwrap();

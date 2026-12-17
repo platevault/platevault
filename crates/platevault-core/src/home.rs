@@ -131,7 +131,7 @@ impl Library {
             site: site.as_ref().map(ObservingSite::basis),
             time_zone: site.as_ref().map(|site| site.time_zone.clone()),
             night: None,
-            criteria: None,
+            criteria: crate::tonight::unreadable_criteria(),
             goals: Vec::new(),
             next_good_night: None,
             windows: Vec::new(),
@@ -186,7 +186,7 @@ impl Library {
         }
         // Tonight reads its own goals, names and badges in one snapshot, so
         // a rename after the Projects above cannot give it two names.
-        let tonight = if catalog.home_criteria_corrupt().await? {
+        let tonight = if catalog.library_criteria_corrupt().await? {
             self.criteria_unreadable_tonight().await?
         } else {
             self.tonight(tonight).await?
@@ -558,9 +558,8 @@ mod tests {
     use crate::targets::{user_target, ObjectType, UserTargetInput, ICRS_FRAME};
     use crate::tonight::TonightQuery;
     use crate::{
-        AssociationState, ColorKind, Darkness, Equipment, GoalInput, GoalSpec, MoonCriterion,
-        PlanCriteria, Project, ProjectInput, Provenance, SiteInput, SkyCoordinates,
-        SubjectDeadline, SubjectInput,
+        AssociationState, ColorKind, Equipment, GoalInput, GoalSpec, PlanCriteriaValues, Project,
+        ProjectInput, Provenance, SiteInput, SkyCoordinates, SubjectDeadline, SubjectInput,
     };
 
     /// A Library with a default site, Home criteria and one open Project
@@ -578,14 +577,13 @@ mod tests {
         };
         let site = catalog.save_site(None, None, &site).await.unwrap().site;
         catalog.set_default_site(Some(site.id), 0).await.unwrap();
-        let criteria = PlanCriteria {
-            min_altitude_deg: 30.0,
-            darkness: Darkness::Astronomical,
-            moon: MoonCriterion::None,
-            min_duration_minutes: 30,
-        };
+        let mut criteria = PlanCriteriaValues::SEED;
+        criteria.min_duration_minutes = 30;
         catalog
-            .save_home_criteria(catalog.home_criteria().await.unwrap().revision, &criteria)
+            .save_library_plan_criteria(
+                catalog.library_plan_criteria().await.unwrap().revision,
+                &criteria,
+            )
             .await
             .unwrap();
         let candidate = user_target(&UserTargetInput {

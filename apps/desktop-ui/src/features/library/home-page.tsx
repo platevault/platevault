@@ -133,7 +133,7 @@ export function HomePage() {
       count: data && !data.tonight.unavailableReason ? data.tonight.goals.length : undefined,
       flush: data !== null,
       actions: [
-        ...(editCriteria && data?.tonight.criteria ? [{ id: "home-edit-criteria", label: m.home_edit_criteria(), run: editCriteria }] : []),
+        ...(editCriteria && data ? [{ id: "home-edit-criteria", label: m.home_edit_criteria(), run: editCriteria }] : []),
         ...(data ? allAction(m, follow, "home-tonight", data.tonight.goals.length, { to: "/targets" }) : []),
       ],
       content: dashboardBody((d) => <TonightGoals tonight={d.tonight} follow={follow} onSetCriteria={editCriteria} />),
@@ -153,7 +153,7 @@ export function HomePage() {
           record={criteria.data}
           open={editing}
           onOpenChange={setEditing}
-          save={(next, expectedRevision) => homeWrite(client, () => library.planningSaveHomeCriteria(next, expectedRevision))}
+          save={(next, expectedRevision) => homeWrite(client, () => library.planningSaveLibraryCriteria(next, expectedRevision))}
         />
       ) : null}
     </>

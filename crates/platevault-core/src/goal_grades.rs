@@ -63,17 +63,6 @@ pub enum HomePlanningUnavailable {
     CriteriaUnreadable,
 }
 
-/// The library criteria Home plans under, as a read returned them. The
-/// seeded row always holds them, so none is a broken catalog: a typed error,
-/// never a reason to plan under the seed.
-pub(crate) fn stored_criteria(
-    criteria: Option<PlanCriteria>,
-) -> Result<PlanCriteria, LibraryError> {
-    criteria.ok_or_else(|| {
-        LibraryError::PersistenceFailure("the library planning criteria are missing".into())
-    })
-}
-
 /// Why a goal has no grade.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]

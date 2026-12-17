@@ -264,7 +264,7 @@ mod snapshot;
 mod submissions;
 pub use planning::{
     night_plan_id, CalendarInputs, CalendarPlanning, DeliveryClaim, DeliveryOutcome,
-    SubscriptionWrite, HOME_CRITERIA_ID, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
+    SubscriptionWrite, PLANNING_SETTINGS_ID, REMINDER_LEAD_TIME_ID,
 };
 pub use snapshot::ReadSnapshot;
 pub use submissions::Submission;

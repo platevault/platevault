@@ -42,7 +42,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteria, type PlanCriteriaValues, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
@@ -89,7 +89,7 @@ import {
   targetsQuery,
   viewSearch,
 } from "./targets-model"
-import { initialCriteria, sameCriteria } from "./targets-filter"
+import { initialCriteria, sameCriteria, valuesOf } from "./targets-filter"
 import { TargetsFilterBar, useCriteriaFilter } from "./targets-filter-bar"
 import { activePreset, parsePresetId, presetItems, RenamePresetDialog, usePresetWrites } from "./targets-presets"
 
@@ -128,20 +128,22 @@ export function TargetsPage() {
   const criteriaEdits = useCriteriaFilter()
   // The criteria the bar last started from: edits equal to them filter nothing.
   const startedFrom = useRef<PlanCriteria | null>(null)
+  // The values the page planned under: edited criteria change the bar's three fields and keep the Moon curves.
+  const pageValues = useRef<PlanCriteriaValues | null>(null)
   const edited = criteriaEdits.whole && !sameCriteria(criteriaEdits.whole, startedFrom.current) ? criteriaEdits.whole : null
   // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
-  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null, favourite: null } : {}) }
+  const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited && pageValues.current ? valuesOf(edited, pageValues.current) : null, ...(planned ? { limit: null, favourite: null } : {}) }
   // The previous page stays while a filter change reads the next one.
   const page = useQuery({ ...libraryQueryWhen("planningTargetRows", searching ? null : [listQuery]), placeholderData: keepPreviousData })
   const pageBasis = page.data?.basis ?? null
   const planQuery: PlanCalendarQuery_Deserialize | null =
-    planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
+    planned && pageBasis && page.data ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: page.data.criteria.values, moonCurves: state.rigs } : null
   const plan = useQuery(libraryQueryWhen("planningReviewPlanCalendarExport", planQuery ? [planQuery] : null))
   // With a Project, the Planned view reads its name and each subject's goal gaps (J29 S12).
   const projectPlan = useQuery(
     libraryQueryWhen(
       "planningProjectWindows",
-      planned && state.projectId && pageBasis ? [{ projectId: state.projectId, siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: 1, criteria: pageBasis.criteria }] : null,
+      planned && state.projectId && pageBasis && page.data ? [{ projectId: state.projectId, siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: 1, criteria: page.data.criteria.values }] : null,
     ),
   )
   const presets = useQuery(presetsQuery(state.rigs))
@@ -168,9 +170,9 @@ export function TargetsPage() {
 
   const data: TargetsPage_Serialize | undefined = page.data
   const rows = data?.rows ?? []
-  const home = useQuery(libraryQueryWhen("planningHomeCriteria", data && !data.storedCriteria ? [] : null))
-  const initial = initialCriteria({ page: data ?? null, home: home.data?.criteria ?? null })
+  const initial = initialCriteria({ page: data ?? null })
   startedFrom.current = initial
+  pageValues.current = data?.criteria.values ?? null
   const criteria = criteriaEdits.bind(initial)
   const searchBox = useSearchBox(search.q ?? "", (q) => setParams({ q: q || undefined }))
   const shown: RowView[] = rows.map((row, position) => ({ row, position }))
@@ -341,10 +343,10 @@ export function TargetsPage() {
       ) : null}
       {activeSaved ? <RenamePresetDialog preset={activeSaved} open={dialog === "rename"} onOpenChange={(open) => setDialog(open ? "rename" : null)} /> : null}
       {planQuery ? <ExportPlanCalendarDialog query={planQuery} open={dialog === "plan-export"} onOpenChange={(open) => setDialog(open ? "plan-export" : null)} /> : null}
-      {planQuery && plan.data ? (
+      {planQuery && plan.data && page.data ? (
         <PlanRemindersDialog
           targets={plan.data.planned}
-          criteria={planQuery.criteria}
+          criteria={page.data.criteria.values}
           open={dialog === "plan-reminders"}
           onOpenChange={(open) => setDialog(open ? "plan-reminders" : null)}
           onManageSites={() => void navigate({ to: "/settings/sites" })}
@@ -616,7 +618,7 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
   columns.push(
     { id: "type", header: m.targets_type(), truncate: true, sortValue: order, cell: (v) => v.row.target.objectType },
     // The library sorts by the peak (Max alt), not by the curve, so Altitude is static.
-    { id: "altitude", header: m.tonight_altitude(), static: true, cell: (v) => altitudeCell(basis, darkness, v.row) },
+    { id: "altitude", header: m.tonight_altitude(), static: true, cell: (v) => altitudeCell(basis, data?.criteria.values.minAltitudeDeg ?? null, darkness, v.row) },
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
@@ -646,12 +648,11 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
 }
 
 /** The row's altitude across the page's night from the library's samples, darkness shaded and the criteria's altitude limit dashed; unknown with the row's reason without them. */
-function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, row: TargetRow_Serialize) {
+function altitudeCell(basis: TargetsBasis_Serialize | null, limit: number | null, darkness: Darkness, row: TargetRow_Serialize) {
   const unknown = <Unknown reason={row.unknownReason} />
   if (!basis) return unknown
   const grid = sparkNight(basis, row.altitudeSamplesDeg.length)
   const sky = sparkOf(grid, darkness, row)
-  const limit = basis.criteria.minAltitudeDeg
   if (!sky || limit === null) return unknown
   return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
 }

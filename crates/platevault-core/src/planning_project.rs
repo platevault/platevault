@@ -24,19 +24,19 @@ use uuid::Uuid;
 
 use crate::library::{blocking, Library};
 use crate::planning;
-use crate::targets_list::strip_curves_in;
+use crate::targets_list::{curves_of, strip_bands_in};
 use crate::{
-    Band, FramingEvidence, GoalProgress, GoalSpec, GoalTally, GroupName, LibraryError,
-    MeasurementMethod, Microseconds, MoonAvoidanceCurve, ObservingSite, PlanCriteria,
-    PlanningUnknownReason, Project, ProjectDesired, ProjectGoal, ProjectSubject, Revision,
-    RigSelection, SiteBasis, TargetRecord, WindowQuery, WindowSet,
+    Band, EffectivePlanCriteria, FramingEvidence, GoalProgress, GoalSpec, GoalTally, GroupName,
+    LibraryError, MeasurementMethod, Microseconds, MoonAvoidanceCurve, ObservingSite,
+    PlanCriteriaValues, PlanningUnknownReason, Project, ProjectDesired, ProjectGoal,
+    ProjectSubject, Revision, RigSelection, SiteBasis, TargetRecord, WindowQuery, WindowSet,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 
 /// What a Project page plans: the Project, the planning site (absent, the
 /// default site), the first night by its site-local evening date, the number
-/// of nights and explicit criteria, as in a Plan area window query.
+/// of nights and optional caller criteria, as in a Plan area window query.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -48,7 +48,11 @@ pub struct ProjectPlanningQuery {
     #[serde(with = "iso_date")]
     pub first_night: Date,
     pub nights: u32,
-    pub criteria: PlanCriteria,
+    /// Caller criteria for this read, never stored; absent, the Project's
+    /// effective criteria.
+    #[serde(default)]
+    #[cfg_attr(feature = "wire", specta(type = Option<platevault_model::plan_criteria_ts::Values>))]
+    pub criteria: Option<PlanCriteriaValues>,
 }
 
 /// The label a gap amount carries (D-W36).
@@ -174,6 +178,9 @@ pub struct ProjectPlanning {
     pub site: Option<SiteBasis>,
     pub time_zone: Option<String>,
     pub unavailable_reason: Option<PlanningUnknownReason>,
+    /// The criteria the windows were planned under, with each field's source.
+    #[cfg_attr(feature = "wire", specta(type = platevault_model::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     /// In subject order.
     pub subjects: Vec<SubjectPlanning>,
     pub planner: PlannerContext,
@@ -209,6 +216,7 @@ impl Library {
             first_night: query.first_night,
             nights: query.nights,
             criteria: query.criteria,
+            project_id: Some(query.project_id),
             moon_curves: None,
         };
         probe.validate()?;
@@ -217,11 +225,14 @@ impl Library {
         let mut snapshot = self.catalog().read_snapshot().await?;
         let inputs = planning_inputs(&mut snapshot, query).await;
         snapshot.release().await?;
-        let PlanningInputs { site, project, subjects, targets, curves } = inputs?;
+        let PlanningInputs { site, project, subjects, targets, curves, criteria } = inputs?;
         let windows = match &site {
             Some(site) => {
                 let (site, query) = (site.clone(), query.clone());
-                Some(blocking(move || subject_windows(&targets, &site, &query, &curves)).await?)
+                Some(
+                    blocking(move || subject_windows(&targets, &site, &query, &criteria, &curves))
+                        .await?,
+                )
             }
             None => None,
         };
@@ -238,6 +249,7 @@ impl Library {
             project_name: project.name.clone(),
             revision: project.revision,
             unavailable_reason: site.is_none().then_some(PlanningUnknownReason::NoSite),
+            criteria,
             site: site.as_ref().map(ObservingSite::basis),
             time_zone: site.map(|site| site.time_zone),
             subjects,
@@ -287,6 +299,7 @@ struct PlanningInputs {
     subjects: Vec<SubjectGaps>,
     targets: Vec<TargetRecord>,
     curves: Vec<(Band, MoonAvoidanceCurve)>,
+    criteria: EffectivePlanCriteria,
 }
 
 async fn planning_inputs(
@@ -302,14 +315,18 @@ async fn planning_inputs(
     for subject in &project.subjects {
         targets.push(snapshot.target(subject.target_id).await?);
     }
+    let criteria =
+        snapshot.effective_plan_criteria(Some(project.id), query.criteria.as_ref()).await?;
     // The curves only compute windows, which need a site.
     let curves = match site {
         Some(_) => {
-            strip_curves_in(snapshot, RigSelection::Project { project_id: project.id }).await?
+            let bands =
+                strip_bands_in(snapshot, RigSelection::Project { project_id: project.id }).await?;
+            curves_of(&criteria.values.moon, &bands)
         }
         None => Vec::new(),
     };
-    Ok(PlanningInputs { site, project, subjects, targets, curves })
+    Ok(PlanningInputs { site, project, subjects, targets, curves, criteria })
 }
 
 /// Each open Project with `target_id` as a subject, with its subjects' gaps,
@@ -424,6 +441,7 @@ fn subject_windows(
     targets: &[crate::TargetRecord],
     site: &ObservingSite,
     query: &ProjectPlanningQuery,
+    criteria: &EffectivePlanCriteria,
     curves: &[(Band, MoonAvoidanceCurve)],
 ) -> Result<Vec<WindowSet>, LibraryError> {
     targets
@@ -434,10 +452,12 @@ fn subject_windows(
                 site_id: site.id,
                 first_night: query.first_night,
                 nights: query.nights,
-                criteria: query.criteria,
+                criteria: None,
+                project_id: Some(query.project_id),
                 moon_curves: Some(RigSelection::Project { project_id: query.project_id }),
             };
-            planning::compute_windows_under(target, site, &query, curves).map(|(set, ..)| set)
+            planning::compute_windows_under(target, site, &query, criteria, curves)
+                .map(|(set, ..)| set)
         })
         .collect()
 }

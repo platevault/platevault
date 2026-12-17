@@ -13,8 +13,8 @@ use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
-    Band, BandGrade, Catalogue, DarknessWindow, FieldOfView, LibraryError, NightMoon, PlanCriteria,
-    Revision, SiteBasis, TargetCandidate, TargetRecord,
+    Band, BandGrade, Catalogue, DarknessWindow, EffectivePlanCriteria, FieldOfView, LibraryError,
+    NightMoon, PlanCriteriaValues, Revision, SiteBasis, TargetCandidate, TargetRecord,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -212,11 +212,13 @@ pub struct TargetsQuery {
     #[serde(default)]
     pub text: Option<String>,
     /// Criteria the filter bar edited, never saved: the rows plan under them
-    /// instead of the stored ones, and only rows with at least their minimum
-    /// time (or unknown planning values) stay, before paging. Absent: the
-    /// stored criteria and no time filter.
+    /// instead of the effective ones, and only rows with at least their
+    /// minimum time (or unknown planning values) stay, before paging. Absent:
+    /// the effective criteria of `projectId` when set, else the library's, and
+    /// no time filter.
     #[serde(default)]
-    pub criteria: Option<PlanCriteria>,
+    #[cfg_attr(feature = "wire", specta(type = Option<crate::plan_criteria_ts::Values>))]
+    pub criteria: Option<PlanCriteriaValues>,
 }
 
 /// The toolbar's rig selector (PLAN-TGT-FR-11): no rig (the default), one rig
@@ -245,7 +247,10 @@ impl TargetsQuery {
                 "limit must be at least 1 when given",
             ));
         }
-        self.criteria.as_ref().map_or(Ok(()), PlanCriteria::validate)
+        self.criteria
+            .as_ref()
+            .map_or(Ok(()), PlanCriteriaValues::validate)
+            .map_err(|error| error.within_field("criteria"))
     }
     /// The sort in effect.
     #[must_use]
@@ -530,7 +535,7 @@ pub struct RigFit {
 
 /// What a page's planning values were computed for: the site, the night by
 /// its site-local evening date and its bounds, local noon to the next local
-/// noon, which the altitude samples span, and Home's stored criteria.
+/// noon, which the altitude samples span.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -546,7 +551,6 @@ pub struct TargetsBasis {
     #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
     #[serde(with = "time::serde::rfc3339")]
     pub night_end_utc: OffsetDateTime,
-    pub criteria: PlanCriteria,
     pub method: String,
 }
 
@@ -569,10 +573,12 @@ pub struct TargetsPage {
     /// Rows before paging.
     pub total: u32,
     pub rows: Vec<TargetRow>,
-    /// The criteria the list plans under without the query's `criteria`:
-    /// the Project's basis with `projectId`, else Home's stored ones. Absent
-    /// while none are stored. The filter bar starts from these.
-    pub stored_criteria: Option<PlanCriteria>,
+    /// The criteria the list planned under, with each field's source: the
+    /// query's `criteria` over the effective criteria of `projectId`, else the
+    /// library's. Present with or without a site. The filter bar starts from
+    /// these.
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     /// The selected rigs, in selector order; empty with no rig.
     pub rigs: Vec<TargetsRig>,
     /// The Filters strip: all seven bands with no rig, else the union of the
@@ -601,6 +607,9 @@ pub struct BandSeparation {
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct TargetDetail {
     pub row: TargetRow,
+    /// The criteria the page planned under, as [`TargetsPage::criteria`].
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::Effective))]
+    pub criteria: EffectivePlanCriteria,
     pub basis: Option<TargetsBasis>,
     pub moon: Option<NightMoon>,
     pub darkness: Option<DarknessWindow>,

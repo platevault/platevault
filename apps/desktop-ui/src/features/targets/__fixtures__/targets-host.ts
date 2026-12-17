@@ -6,6 +6,9 @@
 import type { PlanCriteria, TargetCandidate, TargetDetail_Serialize, TargetRow_Serialize, TargetsBasis_Serialize, TargetsPage_Serialize } from "@/api/ipc"
 
 export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 }
+import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
+
+export { EFFECTIVE, VALUES }
 export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0 }
 export const NIGHT = "2026-10-29"
 /** The night's bounds, local noon to local noon in Amsterdam (CET), and its astronomical darkness. */
@@ -46,7 +49,7 @@ export function row(target: TargetCandidate, over: Partial<TargetRow_Serialize> 
   }
 }
 
-export const BASIS: TargetsBasis_Serialize = { site: SITE, timeZone: "Europe/Amsterdam", night: NIGHT, nightStartUtc: NIGHT_START, nightEndUtc: NIGHT_END, criteria: CRITERIA, method: "skymath" }
+export const BASIS: TargetsBasis_Serialize = { site: SITE, timeZone: "Europe/Amsterdam", night: NIGHT, nightStartUtc: NIGHT_START, nightEndUtc: NIGHT_END, method: "skymath" }
 
 const BANDS: TargetsPage_Serialize["bands"] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
@@ -62,15 +65,15 @@ export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPa
     rigs: [],
     bands: BANDS,
     bandSeparations: (over.bands ?? BANDS).map((band) => ({ band, requiredSeparationDeg: null })),
-    storedCriteria: CRITERIA,
+    criteria: EFFECTIVE,
     ...over,
   }
 }
 
 /** One Target's `targets_get` answer: its row with the night `targetsPage` carries. */
 export function targetDetail(row: TargetRow_Serialize, over: Partial<TargetDetail_Serialize> = {}): TargetDetail_Serialize {
-  const { basis, moon, darkness, planningUnavailable } = targetsPage([row])
-  return { row, basis, moon, darkness, planningUnavailable, ...over }
+  const { basis, criteria, moon, darkness, planningUnavailable } = targetsPage([row])
+  return { row, criteria, basis, moon, darkness, planningUnavailable, ...over }
 }
 
 export type Answer = (args: Record<string, unknown>) => unknown
@@ -92,8 +95,8 @@ export function host(answers: Record<string, Answer> = {}) {
     switch (command) {
       case "library_issues":
         return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
-      case "planning_home_criteria":
-        return { criteria: CRITERIA, revision: 3 }
+      case "planning_library_criteria":
+        return { criteria: VALUES, revision: 3 }
       case "planning_reminder_lead_time":
         return { leadMinutes: 720, revision: 0 }
       case "planning_list_sites":

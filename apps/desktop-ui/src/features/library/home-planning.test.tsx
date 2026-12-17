@@ -16,7 +16,6 @@ import type {
   HomeDashboard_Serialize,
   NextGoodNight_Serialize,
   ObservingWindow_Serialize,
-  PlanCriteria,
   PlanningCalendar_Serialize,
   Tonight_Serialize,
 } from "@/api/ipc"
@@ -27,6 +26,7 @@ import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatCount, formatHours, formatList, formatNight } from "@/lib/format"
 import { type Locale, LOCALES, m } from "@/lib/i18n"
 import { HomePage } from "./home-page"
+import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 const ZONE = "Europe/Amsterdam"
 /** A Thursday. */
@@ -36,7 +36,6 @@ const NIGHTS_FROM_THURSDAY: Record<Locale, number> = { "en-GB": 32, "pt-BR": 31 
 /** The library's refusal when a read fails. */
 const PERSISTENCE = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 const SITE = { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 }
-const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 30 }
 
 const WINDOW: ObservingWindow_Serialize = {
   key: "t-ngc7000/site-1/2026-10-29T18:30Z",
@@ -82,7 +81,7 @@ function tonight(over: Partial<Tonight_Serialize> = {}): Tonight_Serialize {
     site: SITE,
     timeZone: ZONE,
     night: TONIGHT,
-    criteria: CRITERIA,
+    criteria: EFFECTIVE,
     goals: [NGC_HA],
     nextGoodNight: { state: "tonight" },
     windows: [],
@@ -131,7 +130,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
 ]
 
 function calendar(over: Partial<PlanningCalendar_Serialize> = {}): PlanningCalendar_Serialize {
-  return { site: SITE, timeZone: ZONE, criteria: CRITERIA, nights: NIGHTS, method: "skymath", unavailableReason: null, ...over }
+  return { site: SITE, timeZone: ZONE, criteria: EFFECTIVE, nights: NIGHTS, method: "skymath", unavailableReason: null, ...over }
 }
 
 /** The Targets the plans name, by id; the calendar lists their designations. */
@@ -165,7 +164,7 @@ function renderHome(t: Tonight_Serialize, cal: PlanningCalendar_Serialize | (() 
     if (command === "plugin:event|listen") return (args as { handler: number }).handler
     if (command === "plugin:event|unlisten") return null
     if (command === "home_dashboard") return dashboard(t)
-    if (command === "planning_home_criteria") return { criteria: t.criteria, revision: t.criteria ? 1 : 0 }
+    if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
     if (command === "planning_target_rows") {
       if (rowsRead === "fail") throw PERSISTENCE
       return { rows: rowsRead === "partial" ? PLANNED_ROWS.slice(1) : PLANNED_ROWS }

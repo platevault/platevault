@@ -1,10 +1,8 @@
 /**
- * Home's stored planning criteria (PLAN-FR-11/12): the one source Home's
- * Tonight and calendar are computed with. The library reads them on its
- * side (`home_dashboard`, `planning_calendar`); Home only reads and saves
- * them here. They read `null` until the user sets them: `PlanCriteria` has
- * no defaults by design and no spec gives every criterion a value, so Home
- * asks for them (`no_criteria`).
+ * The library's default planning criteria (PLAN-FR-11/12, D-W175): the one
+ * source Home's Tonight and calendar are computed with. The library reads
+ * them on its side (`home_dashboard`, `planning_calendar`); Home only reads
+ * and saves them here. A new library holds the seed, so they always read.
  *
  * The form checks the ranges the library refuses (`PlanCriteria::validate`)
  * on their field before it saves. Refusal paths are mapped by the shared
@@ -15,7 +13,7 @@ import { libraryQuery } from "@/api/query"
 import type { FieldErrors } from "@/components/app/form-dialog"
 import type { Messages } from "@/lib/i18n"
 
-export const homeCriteriaQuery = () => libraryQuery("planningHomeCriteria")
+export const homeCriteriaQuery = () => libraryQuery("planningLibraryCriteria")
 
 /** The Moon limit's kind, or `""` before the user chooses one. */
 export type MoonKind = PlanCriteria["moon"]["kind"] | ""
