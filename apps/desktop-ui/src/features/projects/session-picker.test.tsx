@@ -42,6 +42,8 @@ interface Fixture {
   overlapPercent?: number
   /** A session of another rig: not a suggestion, and its add brings the rig. */
   other?: boolean
+  /** A session of another Target: its add brings the Target. */
+  target?: { id: string; designation: string }
 }
 
 const SESSIONS: Fixture[] = [
@@ -52,30 +54,37 @@ const SESSIONS: Fixture[] = [
   { id: "s-21-esprit", night: "2026-09-21", filter: "Ha", frames: 1, framing: { raDeg: 316, decDeg: 45, skyAngleDeg: 20 }, fov: "header", separationDeg: 1.3, other: true },
 ]
 
+/** A settled session with no pointing, of a Target the Project does not have yet. */
+const NEW_TARGET: Fixture = { id: "s-22-m31", night: "2026-09-22", filter: "Ha", frames: 1, framing: null, target: { id: "t-m31", designation: "M 31" }, other: true }
+let withNewTarget = false
+let pickerFails = false
+let detailFails: string | null = null
+const library = () => (withNewTarget ? [...SESSIONS, NEW_TARGET] : SESSIONS)
+
 const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
 
 /** The Library's picker row: the Project's suggestions first, then other rigs, each in geometry order. */
 const readRow = (f: Fixture) => ({
   sessionId: f.id,
-  targetId: "t-ngc7000",
-  targetDesignation: "NGC 7000",
+  targetId: f.target?.id ?? "t-ngc7000",
+  targetDesignation: f.target?.designation ?? "NGC 7000",
   rigId: f.other ? "rig-esprit" : "rig-redcat",
   rigName: f.other ? "Esprit" : "RedCat",
   suggested: !f.other,
-  addsTarget: false,
+  addsTarget: f.target !== undefined,
   addsRig: f.other === true,
   basis: { groupingRevision: 1, calibrationGeneration: 2 },
   blockers: f.blockers ?? [],
   fov: f.fov ? { field: { widthDeg: 5.38, heightDeg: 3.6 }, provenance: f.fov } : null,
   separationDeg: f.separationDeg ?? null,
   overlapPercent: f.overlapPercent ?? null,
-  joins: f.other ? { groupId: null, name: "Esprit · Framing 1", framingUnknown: false } : { groupId: G1, name: "RedCat · Framing 1", framingUnknown: f.framing === null },
+  joins: f.other ? { groupId: null, name: "Esprit · Framing 1", framingUnknown: f.framing === null } : { groupId: G1, name: "RedCat · Framing 1", framingUnknown: f.framing === null },
 })
 
 /** The read's order: suggestions, then the rest; footprint, then pointing only, then Position unknown. */
 function pickerRead() {
   const tier = (f: Fixture) => (f.other ? 10 : 0) + (f.overlapPercent !== undefined ? 0 : f.separationDeg !== undefined ? 1 : 2)
-  const live = SESSIONS.filter((f) => !withdrawn.includes(f.id))
+  const live = library().filter((f) => !withdrawn.includes(f.id))
   return { projectId: P, rows: [...live].sort((a, b) => tier(a) - tier(b) || (b.overlapPercent ?? 0) - (a.overlapPercent ?? 0) || (a.separationDeg ?? 0) - (b.separationDeg ?? 0)).map(readRow) }
 }
 
@@ -107,7 +116,7 @@ function inputs(): ProjectInputs_Serialize {
 const key = (f: Fixture) => `capture-v1|type=light|night=${f.night}|filter=${f.filter}|exposure_s=300`
 
 function session(id: string) {
-  const f = SESSIONS.find((s) => s.id === id)!
+  const f = [...SESSIONS, NEW_TARGET].find((s) => s.id === id)!
   const availability = f.availability ?? "available"
   const assets = Array.from({ length: f.frames }, (_, i) => ({ id: `${id}-a${i}`, availability, effective: { object: "NGC 7000", width: 6248, height: 4176, binningX: 1, gain: 100, offset: 50, setTemperatureC: -10, dateObs: `${f.night}T21:00:00Z` } }))
   return {
@@ -148,8 +157,10 @@ function host() {
       case "project_progress":
         return { projectId: P, revision: 4, goals: [], warnings: [] }
       case "project_session_picker":
+        if (pickerFails) throw new Error("picker read failed")
         return pickerRead()
       case "library_session":
+        if (fields.sessionId === detailFails) throw new Error("detail read failed")
         return session(String(fields.sessionId))
       case "rig_filters_get":
         return rig
@@ -188,6 +199,9 @@ afterEach(() => {
   cleanup()
   clearMocks()
   withdrawn = []
+  withNewTarget = false
+  pickerFails = false
+  detailFails = null
   resetApplyRuns()
   act(() => setLocale("en-GB"))
 })
@@ -329,5 +343,56 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
         { sessionId: "s-19-oiii", expected: { groupingRevision: 1, calibrationGeneration: 2 } },
       ],
     })
+  })
+
+  it("adds a settled session without pointing of another Target, showing the Target note and Position unknown", async () => {
+    withNewTarget = true
+    const { sent } = host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    // The calibration-blocked unpointed session stays disabled; the settled one does not.
+    expect(within(dialog).getByRole("checkbox", { name: /20 Sep/ })).toHaveAttribute("aria-disabled", "true")
+    const row = (await within(dialog).findByRole("rowheader", { name: /22 Sep/ })).closest("tr")!
+    expect(within(row).getByText(m.project_add_adds_target({ target: "M 31" }))).toBeInTheDocument()
+    expect(within(row).getByText(m.project_search_position_unknown())).toBeInTheDocument()
+    expect(within(row).queryByText(/0\.00/)).toBeNull()
+    expect(within(row).getByText(new RegExp(m.project_framing_unknown()))).toBeInTheDocument()
+    const box = within(dialog).getByRole("checkbox", { name: /22 Sep/ })
+    expect(box).not.toHaveAttribute("aria-disabled", "true")
+    await user.click(box)
+    await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 1, n: "1" }) }))
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+    expect(sent("project_add_sessions")[0]!.args).toMatchObject({
+      sessions: [{ sessionId: "s-22-m31", expected: { groupingRevision: 1, calibrationGeneration: 2 }, targetId: "t-m31" }],
+    })
+  })
+
+  it("shows a failed picker read as an error with Retry, not as an empty list, and recovers on Retry", async () => {
+    pickerFails = true
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    expect(within(dialog).queryByText(m.project_add_none())).toBeNull()
+    pickerFails = false
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /18 Sep/ })
+    expect(within(dialog).queryByRole("button", { name: m.verb_retry() })).toBeNull()
+  })
+
+  it("shows a failed session detail read as an error with Retry instead of dropping the row", async () => {
+    detailFails = "s-19-oiii"
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const retry = await within(dialog).findByRole("button", { name: m.verb_retry() })
+    expect(within(dialog).queryByRole("rowheader")).toBeNull()
+    detailFails = null
+    await user.click(retry)
+    await within(dialog).findByRole("rowheader", { name: /19 Sep/ })
   })
 })

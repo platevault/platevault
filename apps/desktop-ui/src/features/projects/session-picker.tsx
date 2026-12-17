@@ -18,7 +18,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import type { ActionResult, Availability, PickerRow as ReadRow, ProjectSuggestion } from "@/api/ipc"
+import { type ActionResult, type Availability, failureOf, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
@@ -28,6 +28,7 @@ import { SwitchField } from "@/components/app/fields"
 import { FilterControls, useFacetChips } from "@/components/app/filter-bar"
 import { FormDialog } from "@/components/app/form-dialog"
 import { useFollowLink } from "@/components/app/links"
+import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { sessionLabel } from "@/components/domain/session-label"
 import { formatCount, formatDateTime, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
@@ -92,7 +93,12 @@ export function SessionPicker(props: SessionPickerProps) {
     if (!detail) return
     ordered.push(pickerRow({ read, detail, label: sessionLabel(m, detail.summary.session), blocked: blockerText(m, read) ?? (detail.summary.availability === "retired" ? m.status_retired() : null) }))
   })
-  const loading = picker.isPending || (ordered.length < reads.length && details.some((d) => d.isPending))
+  const failed = picker.error ?? details.find((d) => d.error)?.error
+  const retry = () => {
+    if (picker.error) void picker.refetch()
+    for (const d of details) if (d.error) void d.refetch()
+  }
+  const loading = !failed && (picker.isPending || (ordered.length < reads.length && details.some((d) => d.isPending)))
   const rigNames = new Map(ordered.map((r) => [r.rigId, r.rigName]))
   const rigName = (rigId: string) => rigNames.get(rigId) ?? rigId
 
@@ -266,6 +272,7 @@ export function SessionPicker(props: SessionPickerProps) {
         getRowId={(r) => r.sessionId}
         rowLabel={(r) => r.label}
         loading={loading}
+        error={failed ? { message: failureOf(failed) ? readFailureMessage(m, failureOf(failed)!) : m.home_read_failed(), onRetry: retry } : undefined}
         activeRowId={highlighted}
         onRowClick={(r) => setHighlighted(r.sessionId)}
         expand={{ render: provenance }}
