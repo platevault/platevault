@@ -239,10 +239,10 @@ export const commands = {
 	 */
 	libraryUpdateLocation: (locationId: string, displayName: string, expectedDecisionRevision: number) => typedError<Location, ErrorResponse>(__TAURI_INVOKE("library_update_location", { locationId, displayName, expectedDecisionRevision })),
 	/**
-	 *  Record and start a new scan of a failed relative subtree.
+	 *  Record and start a new scan of a failed scope; the root rescans the whole location.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for the root or an escaping scope, or when a scan is running.
+	 *  `InvalidInput` for an escaping scope, or when a scan is running.
 	 */
 	libraryRetryScope: (locationId: string, scope: NativePathWire) => typedError<ScanOperation, ErrorResponse>(__TAURI_INVOKE("library_retry_scope", { locationId, scope })),
 	/**
@@ -1753,6 +1753,31 @@ export const commands = {
 	 *  session; `Conflict` for a stale revision.
 	 */
 	importChooseTarget: (id: string, expectedRevision: number, seq: number, targetId: string | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_target", { id, expectedRevision, seq, targetId })),
+	/**
+	 *  Confirm, refuse or postpone the suggested `kind` calibration for the
+	 *  session holding item `seq` (LIB-FR-24); `null` leaves it to matching.
+	 *  Accept names in `shown` the input the review showed.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an item in no session or an Accept without `shown`;
+	 *  `Conflict` for a stale revision or a suggestion that is no longer `shown`.
+	 */
+	importChooseCalibration: (id: string, expectedRevision: number, seq: number, kind: InputKind, choice: "accept" | "no" | "later" | null, shown: {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured?: string | null,
+} | null) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_calibration", { id, expectedRevision, seq, kind, choice, shown })),
+	/**
+	 *  Tick or untick one library session to repin to the raw set that
+	 *  calibration item `seq` belongs to (LIB-FR-25, LIB-FR-29).
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for a session the review does not offer; `Conflict` for a
+	 *  stale revision.
+	 */
+	importChooseRepin: (id: string, expectedRevision: number, seq: number, sessionId: string, ticked: boolean) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_choose_repin", { id, expectedRevision, seq, sessionId, ticked })),
 	/**
 	 *  Choose which of several cameras of one model the darks or bias `seqs`
 	 *  were taken with; once indexed, their sessions match by that camera.
@@ -6285,6 +6310,43 @@ export type ImportBlock =
 /**  A library frame may hold these bytes but could not be hashed to prove it. */
 { kind: "duplicate_unproven"; assetId: string; detail: string };
 
+/**
+ *  What the user chose for one calibration kind of a new light session in
+ *  import review (LIB-FR-24): confirm its suggestion, set it to No, or leave
+ *  it for later, when the session waits in "Needs calibration".
+ */
+export type ImportCalibrationChoice = "accept" | "no" | "later";
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput = ImportCalibrationInput_Serialize | ImportCalibrationInput_Deserialize;
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput_Deserialize = {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured?: string | null,
+};
+
+/**
+ *  The calibration a new light session's kind will use: a library input, or
+ *  a raw set this import brings in (its `items`).
+ */
+export type ImportCalibrationInput_Serialize = {
+	/**  The library input's id; `None` for a raw set of this import. */
+	inputId: string | null,
+	/**  The import's items forming it; empty for a library input. */
+	items: number[],
+	captured: string | null,
+};
+
 /**  A camera import review offers, named by its alias. */
 export type ImportCameraOption = {
 	cameraId: string,
@@ -6366,7 +6428,51 @@ export type ImportDuplicate =
 export type ImportFormat = "subframe_selector_csv";
 
 /**  One source file of an import. */
-export type ImportItem = {
+export type ImportItem = ImportItem_Serialize | ImportItem_Deserialize;
+
+/**  Where an item stands, from the preview through execution. */
+export type ImportItemPhase = 
+/**  Routed; starting the import approves it. */
+"ready" | 
+/**  No frame type: held until the user sets one; never imported untyped. */
+"unclassified" | 
+/**
+ *  Size or modification time still changing: held until both stay
+ *  unchanged across consecutive checks.
+ */
+"settling" | 
+/**
+ *  Skipped: its SHA-256 matches a frame already in the library, an
+ *  earlier file of this import or one imported from this source.
+ */
+"duplicate" | 
+/**  Held: the named block must be resolved first. */
+"blocked" | 
+/**  Left out by the user. */
+"excluded" | 
+/**  Approved; its verified transfer has not finished. */
+"pending" | 
+/**
+ *  Move only: the destination verified; the source awaits its re-verified
+ *  move to the OS Trash.
+ */
+"landed" | 
+/**  The destination verified; the source is untouched. */
+"copied" | 
+/**  The destination verified and the re-verified source went to the OS Trash. */
+"moved" | 
+/**
+ *  The destination verified; the source stayed (no OS Trash, immediate
+ *  deletion, or a source or destination that failed its re-verification).
+ */
+"source_kept" | 
+/**  Not imported; the reason names why. */
+"failed" | 
+/**  An interruption left a state the recorded evidence cannot prove. */
+"uncertain";
+
+/**  One source file of an import. */
+export type ImportItem_Deserialize = {
 	seq: number,
 	/**  Absolute path of the source file. */
 	sourcePath: NativePathWire,
@@ -6392,6 +6498,18 @@ export type ImportItem = {
 	 *  `None` keeps the one its pointing matches (D-W129).
 	 */
 	targetChoice?: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice?: ImportKindChoice_Deserialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns?: ImportRepinOptIn_Deserialize[],
 	/**
 	 *  The Target the light's session files under, as its route named
 	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
@@ -6437,46 +6555,158 @@ export type ImportItem = {
 	indexed: boolean,
 };
 
-/**  Where an item stands, from the preview through execution. */
-export type ImportItemPhase = 
-/**  Routed; starting the import approves it. */
-"ready" | 
-/**  No frame type: held until the user sets one; never imported untyped. */
-"unclassified" | 
-/**
- *  Size or modification time still changing: held until both stay
- *  unchanged across consecutive checks.
- */
-"settling" | 
-/**
- *  Skipped: its SHA-256 matches a frame already in the library, an
- *  earlier file of this import or one imported from this source.
- */
-"duplicate" | 
-/**  Held: the named block must be resolved first. */
-"blocked" | 
-/**  Left out by the user. */
-"excluded" | 
-/**  Approved; its verified transfer has not finished. */
-"pending" | 
-/**
- *  Move only: the destination verified; the source awaits its re-verified
- *  move to the OS Trash.
- */
-"landed" | 
-/**  The destination verified; the source is untouched. */
-"copied" | 
-/**  The destination verified and the re-verified source went to the OS Trash. */
-"moved" | 
-/**
- *  The destination verified; the source stayed (no OS Trash, immediate
- *  deletion, or a source or destination that failed its re-verification).
- */
-"source_kept" | 
-/**  Not imported; the reason names why. */
-"failed" | 
-/**  An interruption left a state the recorded evidence cannot prove. */
-"uncertain";
+/**  One source file of an import. */
+export type ImportItem_Serialize = {
+	seq: number,
+	/**  Absolute path of the source file. */
+	sourcePath: NativePathWire,
+	/**  The same path below the source folder. */
+	relativePath: NativePathWire,
+	sizeBytes: number,
+	/**  SHA-256 of the settled source snapshot. */
+	sha256: string | null,
+	/**  The header IMAGETYP as read. */
+	imageType: string | null,
+	/**  The frame type the header gives; `None` is Unclassified. */
+	classification: NamingFrameType | null,
+	/**  The frame type the user set; it overrides the header. */
+	userType: NamingFrameType | null,
+	/**
+	 *  The framing label a merge in import review gave the light: lights with
+	 *  one label form one session. Indexing records it as the frame's
+	 *  [`crate::FRAMING_LABEL_FIELD`] correction (LIB-FR-24, D-W107).
+	 */
+	framingLabel: string | null,
+	/**
+	 *  The Target the user chose for the light's session in import review;
+	 *  `None` keeps the one its pointing matches (D-W129).
+	 */
+	targetChoice: ImportTargetChoice | null,
+	/**
+	 *  What the user chose in import review for each calibration kind of
+	 *  the light's session (LIB-FR-24); a kind not listed is left to
+	 *  matching.
+	 */
+	calibrationChoice: ImportKindChoice_Serialize[],
+	/**
+	 *  The library sessions the user ticked to repin to the raw set this
+	 *  calibration frame forms: an "Also use for" or "Better for" opt-in
+	 *  (LIB-FR-25, LIB-FR-29), each with the state the user reviewed.
+	 */
+	repinOptIns: ImportRepinOptIn_Serialize[],
+	/**
+	 *  The Target the light's session files under, as its route named
+	 *  `{target}` from it; `None` is Unclassified. Never OBJECT.
+	 */
+	targetId: string | null,
+	/**
+	 *  The camera the user chose for a dark or bias whose header model names
+	 *  several cameras of the rigs (LIB-FR-26, D-W104). Indexing confirms it
+	 *  on the session the frame forms.
+	 */
+	cameraChoice: string | null,
+	/**
+	 *  The "which camera?" question import review asks for such a frame;
+	 *  `None` when its model names one camera, none, or it isn't a dark or
+	 *  bias.
+	 */
+	camera: ImportCameraQuestion | null,
+	excluded: boolean,
+	role: LocationRole | null,
+	destinationLocationId: string | null,
+	/**
+	 *  Below the destination location: the templated folder and the source's
+	 *  own basename.
+	 */
+	destinationPath: NativePathWire | null,
+	/**  Template tokens that resolved to their fallback. */
+	fallbacks: NamingFallback[],
+	/**
+	 *  Template tokens left out of `destination_path` for having no value, in
+	 *  template order (STO-IMP-FR-07). Empty on records written before it.
+	 */
+	omitted: string[],
+	rig: ImportRig | null,
+	unknownFilter: UnknownFilter | null,
+	phase: ImportItemPhase,
+	duplicate: ImportDuplicate | null,
+	block: ImportBlock | null,
+	/**  Custody reason of a failed, kept or uncertain transfer. */
+	reason: ItemReason | null,
+	/**  The destination holds a verified copy. */
+	landed: boolean,
+	/**  The landed copy is indexed in the library (LIB-FR-16). */
+	indexed: boolean,
+};
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice = ImportKindChoice_Serialize | ImportKindChoice_Deserialize;
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Deserialize = {
+	kind: InputKind,
+	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed?: ImportCalibrationInput_Deserialize | null,
+};
+
+/**  One kind's choice, as a light records it. */
+export type ImportKindChoice_Serialize = {
+	kind: InputKind,
+	choice: ImportCalibrationChoice,
+	/**
+	 *  The input review showed when the user chose Accept: Start confirms
+	 *  only a suggestion of this input, never one that replaced it.
+	 */
+	reviewed: ImportCalibrationInput_Serialize | null,
+};
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview = ImportKindReview_Serialize | ImportKindReview_Deserialize;
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview_Deserialize = {
+	kind: InputKind,
+	state: ImportKindState_Deserialize,
+	/**  The user's answer; `None` leaves the kind to matching. */
+	choice: ImportCalibrationChoice | null,
+};
+
+/**  One calibration kind of a new light session in import review. */
+export type ImportKindReview_Serialize = {
+	kind: InputKind,
+	state: ImportKindState_Serialize,
+	/**  The user's answer; `None` leaves the kind to matching. */
+	choice: ImportCalibrationChoice | null,
+};
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState = ImportKindState_Serialize | ImportKindState_Deserialize;
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState_Deserialize = 
+/**  Pinned automatically once imported. */
+({ state: "pinned"; input: ImportCalibrationInput_Deserialize }) & { cautions?: never; origin?: never } | 
+/**  Suggested for the user to confirm, with why it is not pinned. */
+({ state: "suggested"; input: ImportCalibrationInput_Deserialize; cautions: MatchCaution[] }) & { origin?: never } | 
+/**  Nothing matches: add calibration files, choose No, or leave it. */
+({ state: "not_found" }) & { cautions?: never; input?: never; origin?: never } | 
+/**  No by a camera's "Don't use" setting. */
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; input?: never };
+
+/**  How one kind of a new light session reads in import review (LIB-FR-24). */
+export type ImportKindState_Serialize = 
+/**  Pinned automatically once imported. */
+({ state: "pinned"; input: ImportCalibrationInput_Serialize }) & { cautions?: never; origin?: never } | 
+/**  Suggested for the user to confirm, with why it is not pinned. */
+({ state: "suggested"; input: ImportCalibrationInput_Serialize; cautions: MatchCaution[] }) & { origin?: never } | 
+/**  Nothing matches: add calibration files, choose No, or leave it. */
+({ state: "not_found" }) & { cautions?: never; input?: never; origin?: never } | 
+/**  No by a camera's "Don't use" setting. */
+({ state: "declined"; origin: DeclineOrigin }) & { cautions?: never; input?: never };
 
 /**  One started import with its durable state and exact counts. */
 export type ImportListEntry = {
@@ -6522,7 +6752,7 @@ export type ImportOperation_Deserialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Deserialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -6530,6 +6760,11 @@ export type ImportOperation_Deserialize = {
 	 *  until the import starts.
 	 */
 	sessions: ImportSession_Deserialize[],
+	/**
+	 *  What each raw set this import brings in will calibrate (LIB-FR-25,
+	 *  LIB-FR-29).
+	 */
+	receiving?: ImportReceiving_Deserialize[],
 	/**
 	 *  The centre and rotation limits the sessions split with: the import's
 	 *  own when `split_overridden`, else the Settings default (CF2).
@@ -6558,7 +6793,7 @@ export type ImportOperation_Serialize = {
 	 *  items shown at this revision.
 	 */
 	revision: number,
-	items: ImportItem[],
+	items: ImportItem_Serialize[],
 	destinations: ImportDestination[],
 	summary: ImportSummary,
 	/**
@@ -6566,6 +6801,11 @@ export type ImportOperation_Serialize = {
 	 *  until the import starts.
 	 */
 	sessions: ImportSession_Serialize[],
+	/**
+	 *  What each raw set this import brings in will calibrate (LIB-FR-25,
+	 *  LIB-FR-29).
+	 */
+	receiving: ImportReceiving_Serialize[],
 	/**
 	 *  The centre and rotation limits the sessions split with: the import's
 	 *  own when `split_overridden`, else the Settings default (CF2).
@@ -6575,6 +6815,99 @@ export type ImportOperation_Serialize = {
 	createdAt: string,
 	updatedAt: string,
 	settledAt: string | null,
+};
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver = ImportReceiver_Serialize | ImportReceiver_Deserialize;
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver_Deserialize = {
+	sessionId: string,
+	filter: string | null,
+	night?: string | null,
+};
+
+/**  A library session an incoming raw set is offered to, as "Ha · 12 Oct". */
+export type ImportReceiver_Serialize = {
+	sessionId: string,
+	filter: string | null,
+	night: string | null,
+};
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving = ImportReceiving_Serialize | ImportReceiving_Deserialize;
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving_Deserialize = {
+	kind: InputKind,
+	/**  The items forming the raw set; the first stands for it in an opt-in. */
+	items: number[],
+	/**  "Used for: …". */
+	usedFor: ImportReceiver_Deserialize[],
+	/**  Matches outside the window or with unknown rotation. */
+	suggestedFor: ImportReceiver_Deserialize[],
+	/**  "Also use for these sessions", unticked unless opted in. */
+	alsoUseFor: ImportReceiver_Deserialize[],
+	/**  "Better for: …", unticked unless opted in. */
+	betterFor: ImportReceiver_Deserialize[],
+	/**  The sessions the user ticked. */
+	optedIn: string[],
+};
+
+/**
+ *  What one raw set this import brings in will calibrate (LIB-FR-25,
+ *  LIB-FR-29): the waiting library sessions it will pin and those it only
+ *  suggests itself to, and the unticked opt-ins to repin sessions set to No
+ *  or pinned to a strictly worse match. A pin never changes silently.
+ */
+export type ImportReceiving_Serialize = {
+	kind: InputKind,
+	/**  The items forming the raw set; the first stands for it in an opt-in. */
+	items: number[],
+	/**  "Used for: …". */
+	usedFor: ImportReceiver_Serialize[],
+	/**  Matches outside the window or with unknown rotation. */
+	suggestedFor: ImportReceiver_Serialize[],
+	/**  "Also use for these sessions", unticked unless opted in. */
+	alsoUseFor: ImportReceiver_Serialize[],
+	/**  "Better for: …", unticked unless opted in. */
+	betterFor: ImportReceiver_Serialize[],
+	/**  The sessions the user ticked. */
+	optedIn: string[],
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn = ImportRepinOptIn_Serialize | ImportRepinOptIn_Deserialize;
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Deserialize = {
+	sessionId: string,
+	reviewed: PinState_Deserialize,
+};
+
+/**
+ *  A library session ticked to repin, with the kind's state the user
+ *  reviewed: a change to that state since leaves the session as it is.
+ */
+export type ImportRepinOptIn_Serialize = {
+	sessionId: string,
+	reviewed: PinState_Serialize,
 };
 
 /**  A durable import proposal, or the confirmed import. */
@@ -6715,6 +7048,8 @@ export type ImportSession_Deserialize = {
 	 *  preselected and nothing files under it until the user chooses it.
 	 */
 	recommended: ImportSessionTarget | null,
+	/**  Its darks, flats and bias (LIB-FR-24). */
+	calibration?: ImportKindReview_Deserialize[],
 };
 
 /**
@@ -6759,6 +7094,8 @@ export type ImportSession_Serialize = {
 	 *  preselected and nothing files under it until the user chooses it.
 	 */
 	recommended: ImportSessionTarget | null,
+	/**  Its darks, flats and bias (LIB-FR-24). */
+	calibration: ImportKindReview_Serialize[],
 };
 
 /**  The CSV file as read. */
@@ -10614,6 +10951,12 @@ export type ScanOperation = {
 	issues: ScanIssue[],
 	completeScopes: NativePathWire[],
 	incompleteScopes: NativePathWire[],
+	/**
+	 *  The scope to retry for a scan a restart stopped (spec 063 FR-039), else
+	 *  none: the scope it was running over, or the root when an incomplete scope
+	 *  lies outside that. It holds every incomplete scope, so one Retry resumes them all.
+	 */
+	interruptedScope?: NativePathWire | null,
 	startedAt: string,
 	finishedAt: string | null,
 };
