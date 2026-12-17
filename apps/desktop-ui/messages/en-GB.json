@@ -8070,6 +8070,7 @@
   "wrapup_choose_sessions": "Choose the sessions to archive",
   "wrapup_destination_refused": "{name} can't take the archive: {reason}",
   "wrapup_destination_not_online": "it isn't connected",
+  "wrapup_add_location": "Add a location",
   "wrapup_empty_no_sessions": "The Project has no sessions",
   "wrapup_empty_no_files": "No session has files at a registered location",
   "wrapup_empty_none_movable": "{kept} used by other Projects · {held} held",

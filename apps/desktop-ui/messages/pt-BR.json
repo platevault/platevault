@@ -8626,6 +8626,7 @@
   "wrapup_choose_sessions": "Escolha as sessões a arquivar",
   "wrapup_destination_refused": "{name} não pode receber o arquivamento: {reason}",
   "wrapup_destination_not_online": "não está conectado",
+  "wrapup_add_location": "Adicionar um local",
   "wrapup_empty_no_sessions": "O projeto não tem sessões",
   "wrapup_empty_no_files": "Nenhuma sessão tem arquivos em um local registrado",
   "wrapup_empty_none_movable": "{kept} usadas por outros projetos · {held} retidas",
