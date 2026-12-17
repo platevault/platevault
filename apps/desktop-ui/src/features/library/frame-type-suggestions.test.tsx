@@ -1,0 +1,122 @@
+/**
+ * Frame-type suggestion in session intake (spec 053 FR-001, FR-006 to FR-009,
+ * FR-012): the pass is opt-in, shows each suggestion with its confidence and
+ * measured reason, flags an IMAGETYP the measurement contradicts, and only
+ * ever sends the read-only `suggest_frame_type`: no frame is re-typed.
+ */
+import "@/test/jsdom-render"
+import { QueryClientProvider } from "@tanstack/react-query"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, describe, expect, it } from "vitest"
+import type { Asset, FrameSuggestionRow } from "@/api/ipc"
+import { createQueryClient } from "@/api/query"
+import { DEFAULT_LOCALE } from "@/lib/i18n"
+import { setLocale } from "@/app/preferences"
+import { FrameTypeSuggestions } from "./frame-type-suggestions"
+
+const TEST_MS = 20_000
+
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  setLocale(DEFAULT_LOCALE)
+})
+
+const asset = (id: string, name: string) => ({ id, relativePath: { encoding: "unix-bytes", payload: [], display: `night/${name}` } }) as unknown as Asset
+
+const ASSETS = [asset("a1", "flat_001.fits"), asset("a2", "light_001.fits"), asset("a3", "dwarf_001.fits"), asset("a4", "broken.fits")]
+
+const suggested = (over: Record<string, unknown>) => ({
+  kind: "suggested",
+  candidates: ["flat"],
+  masterOrProcessed: false,
+  confidence: "high",
+  confidenceScore: 0.9,
+  reason: "median 52% of full scale, 2.0 s",
+  medianFraction: 0.52,
+  preselect: true,
+  disagreesWithImagetyp: false,
+  ...over,
+})
+
+const FRAMES: FrameSuggestionRow[] = [
+  { assetId: "a1", imagetyp: { kind: "known", frameType: "light" }, suggestion: suggested({ disagreesWithImagetyp: true }) } as FrameSuggestionRow,
+  { assetId: "a2", imagetyp: { kind: "known", frameType: "light" }, suggestion: suggested({ candidates: ["light", "dark"], confidence: "low", confidenceScore: 0.3, reason: "median 4% of full scale, 300 s", medianFraction: 0.04, preselect: false }) } as FrameSuggestionRow,
+  { assetId: "a3", imagetyp: { kind: "absent" }, suggestion: suggested({ candidates: ["bias"], confidence: "medium", reason: "median 1% of full scale, 0.001 s", preselect: false }) } as FrameSuggestionRow,
+  { assetId: "a4", imagetyp: { kind: "unrecognised", text: "SKY" }, suggestion: { kind: "could_not_measure", reason: "file truncated" } } as FrameSuggestionRow,
+]
+
+function mount(sent: string[]) {
+  mockIPC((command) => {
+    sent.push(command)
+    if (command === "suggest_frame_type") return { sessionId: "s1", frames: FRAMES }
+    return null
+  })
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <FrameTypeSuggestions sessionId="s1" assets={ASSETS} />
+    </QueryClientProvider>,
+  )
+}
+
+const row = (name: string) => screen.getByRole("row", { name: new RegExp(name) })
+
+describe("Frame-type suggestion in session intake", () => {
+  it("reads nothing until the user asks", async () => {
+    const sent: string[] = []
+    mount(sent)
+    await screen.findByRole("button", { name: "Suggest frame types" })
+    expect(sent).toEqual([])
+  })
+
+  it("shows each suggestion with its confidence and measured reason, and sends only the read-only command", async () => {
+    const sent: string[] = []
+    mount(sent)
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest frame types" }))
+    await waitFor(() => expect(screen.getByText("flat_001.fits")).toBeTruthy(), { timeout: TEST_MS })
+    const flat = row("flat_001.fits")
+    expect(within(flat).getByText("Flat")).toBeTruthy()
+    expect(within(flat).getByText("High")).toBeTruthy()
+    expect(within(flat).getByText("median 52% of full scale, 2.0 s")).toBeTruthy()
+    // A frame the measurement cannot tell apart is shown as both, at low confidence.
+    const ambiguous = row("light_001.fits")
+    expect(within(ambiguous).getByText("Light / Dark")).toBeTruthy()
+    expect(within(ambiguous).getByText("Low")).toBeTruthy()
+    expect(within(row("dwarf_001.fits")).getByText("Bias")).toBeTruthy()
+    expect(within(row("dwarf_001.fits")).getByText("Medium")).toBeTruthy()
+    // A frame that cannot be measured is a row, never a fabricated type.
+    expect(within(row("broken.fits")).getByText("Not measured")).toBeTruthy()
+    expect(within(row("broken.fits")).getByText("file truncated")).toBeTruthy()
+    expect(new Set(sent)).toEqual(new Set(["suggest_frame_type"]))
+  }, 2 * TEST_MS)
+
+  it("flags a recorded IMAGETYP the measurement contradicts, and no other frame", async () => {
+    mount([])
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest frame types" }))
+    await waitFor(() => expect(screen.getByText("flat_001.fits")).toBeTruthy(), { timeout: TEST_MS })
+    // Labelled Light, measured Flat: flagged for review, the label untouched.
+    const flat = row("flat_001.fits")
+    expect(within(flat).getByText("Light")).toBeTruthy()
+    expect(within(flat).getByText("Disagrees")).toBeTruthy()
+    expect(screen.getAllByText("Disagrees")).toHaveLength(1)
+  }, 2 * TEST_MS)
+
+  it("shows an unrecognised IMAGETYP as written and a missing one as a dash", async () => {
+    mount([])
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest frame types" }))
+    await waitFor(() => expect(screen.getByText("broken.fits")).toBeTruthy(), { timeout: TEST_MS })
+    expect(within(row("broken.fits")).getByText("SKY")).toBeTruthy()
+    expect(within(row("dwarf_001.fits")).getAllByText("–").length).toBeGreaterThan(0)
+  }, 2 * TEST_MS)
+
+  it("reads again on a second request", async () => {
+    const sent: string[] = []
+    mount(sent)
+    const button = await screen.findByRole("button", { name: "Suggest frame types" })
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByText("flat_001.fits")).toBeTruthy(), { timeout: TEST_MS })
+    fireEvent.click(button)
+    await waitFor(() => expect(sent.filter((c) => c === "suggest_frame_type")).toHaveLength(2), { timeout: TEST_MS })
+  }, 2 * TEST_MS)
+})

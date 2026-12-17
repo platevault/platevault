@@ -49,6 +49,7 @@ import { readError } from "./parts"
 import { homeWrite, invalidateLibraryReads } from "./queries"
 import { nextInQueue, readReviewQueue } from "./review-queue"
 import { admissionReadiness } from "./words"
+import { FrameTypeSuggestions } from "./frame-type-suggestions"
 import { sessionLabel } from "@/components/domain/session-label"
 
 export const INTAKE_STEPS = ["target", "rig", "review"] as const
@@ -190,6 +191,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       // A later step stays read-only until the current one is confirmed (C3); the footer and the workspace name it.
       <>
         {current === null ? <ActionBar actions={[reopenReview]} /> : null}
+        <FrameTypeSuggestions sessionId={sessionId} assets={session.detail.assets} />
         <Review sessionId={sessionId} onFinished={onFinished} readOnly={reviewReadOnly} />
       </>
     )
