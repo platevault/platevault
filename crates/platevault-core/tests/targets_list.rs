@@ -586,8 +586,8 @@ fn serve_tap(basic: &'static str, ident: &'static str) -> String {
 #[tokio::test]
 async fn search_is_read_only_and_result_action_uses_current_membership() {
     let endpoint = serve_tap(
-        "oid\tmain_id\tra\tdec\totype_txt\tV\n\
-         9001\t\"PVQ  Nebula\"\t300.0\t40.0\t\"HII\"\t12.0\n",
+        "oid\tmain_id\tra\tdec\totype_txt\tV\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle\n\
+         9001\t\"PVQ  Nebula\"\t300.0\t40.0\t\"HII\"\t12.0\t\t\t\n",
         "id\n\"PVQ  Nebula\"\n",
     );
     let temp = tempfile::tempdir().unwrap();
