@@ -105,6 +105,7 @@ export function CalibrationChoiceBadge({ kind, choice, health = "ok" }: Calibrat
   if (health === "changed") return <StatusBadge kind="content" value="drifted" />
   if (health === "missing") return <StatusBadge kind="availability" value="absent" />
   if (health === "unreadable") return <StatusBadge kind="availability" value="offline" />
+  if (health === "read-failed") return <Pill tone="danger">{m.calibration_pin_read_failed()}</Pill>
   if (choice.state === "pinned") return <StatusBadge kind="assignment" value="accepted" label={choice.by === "matching" ? m.calibration_choice_pinned_auto() : say(m, CHOICE_STATE_NAME.pinned)} />
   if (choice.state === "suggested") return <StatusBadge kind="assignment" value="suggested" label={say(m, CHOICE_STATE_NAME.suggested)} />
   if (choice.state === "waiting") return <StatusBadge kind="assignment" value="unresolved" label={say(m, CHOICE_STATE_NAME.waiting)} />

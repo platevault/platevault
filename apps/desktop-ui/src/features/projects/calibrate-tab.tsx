@@ -159,6 +159,7 @@ function PlannedCalibration({ header, chrome }: Pick<ProjectTabProps, "header" |
       <CalibrationDiagram
         groups={diagram}
         mixedDarks={darks?.mixed ? { versions: darks.versions, sessionName } : undefined}
+        onRetryRead={(id) => void intake[held.indexOf(id)]?.refetch()}
         loading={inputs.isPending}
         error={inputs.error ? { message: diagramFailure ? readFailureMessage(m, diagramFailure) : m.action_failure_unreachable(), onRetry: () => void inputs.refetch() } : undefined}
       />

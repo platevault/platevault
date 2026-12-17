@@ -144,14 +144,17 @@ const SCHEMA: &str = schema_modules![
 /// to it.
 /// Version 35 adds the editable session name and notes (`sessions.name`,
 /// `sessions.notes`, LIB-FR-28): a version 34 catalog is upgraded to it
-/// (`session_edit::upgrade_from_34`), every name and note unset. Every schema
+/// (`session_edit::upgrade_from_34`), every name and note unset. Version 36
+/// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
+/// camera no rig mounts keeps them (J15 S2); a version 35 catalog is upgraded
+/// to it (`rigs::cameras::upgrade_from_35`). Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 35;
+pub const SCHEMA_VERSION: i64 = 36;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -266,7 +269,7 @@ use calibration::pinned_calibration_kinds;
 
 pub use calibration::{
     CalibrationInputDetail, CalibrationInputSummary, HeldLight, InputCopy, InputGroup, InputMember,
-    InputQuery, ProjectDarkBasis, StoredMaster,
+    InputQuery, OfferRead, ProjectDarkBasis, StoredMaster,
 };
 #[cfg(all(test, unix))]
 extern crate self as persistence_library;
@@ -2931,6 +2934,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
                 .await?;
         }
         34 => session_edit::upgrade_from_34(conn).await?,
+        35 => rigs::cameras::upgrade_from_35(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
@@ -6516,24 +6520,51 @@ fn validate_equipment(equipment: &Equipment) -> Result<()> {
     Ok(())
 }
 
+/// A rig whose latest version mounts a camera reads its kind and sensor from
+/// that camera, so its own value is a fallback the save keeps as stored, never
+/// read back: writing it must not change what the rig reads (§3.5).
+macro_rules! keep_if_mounted {
+    ($column:literal) => {
+        concat!(
+            "CASE WHEN (SELECT v.camera_id FROM rig_versions v \
+             WHERE v.equipment_id = excluded.id ORDER BY v.valid_from DESC LIMIT 1) \
+             IS NOT NULL THEN equipment.",
+            $column,
+            " ELSE excluded.",
+            $column,
+            " END"
+        )
+    };
+}
+
 async fn upsert_equipment(
     conn: &mut SqliteConnection,
     equipment: &Equipment,
     decision_revision: Revision,
 ) -> Result<()> {
-    sqlx::query(
+    sqlx::query(concat!(
         "INSERT INTO equipment (id, name, camera, telescope, focal_length_mm, pixel_size_um, \
          sensor_width_px, sensor_height_px, color_kind, state, provenance, decision_revision, \
          updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
          ON CONFLICT (id) DO UPDATE SET \
          name = excluded.name, camera = excluded.camera, telescope = excluded.telescope, \
-         focal_length_mm = excluded.focal_length_mm, pixel_size_um = excluded.pixel_size_um, \
-         sensor_width_px = excluded.sensor_width_px, sensor_height_px = excluded.sensor_height_px, \
-         color_kind = excluded.color_kind, \
+         focal_length_mm = excluded.focal_length_mm, \
+         pixel_size_um = ",
+        keep_if_mounted!("pixel_size_um"),
+        ", \
+         sensor_width_px = ",
+        keep_if_mounted!("sensor_width_px"),
+        ", \
+         sensor_height_px = ",
+        keep_if_mounted!("sensor_height_px"),
+        ", \
+         color_kind = ",
+        keep_if_mounted!("color_kind"),
+        ", \
          state = excluded.state, provenance = excluded.provenance, \
-         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at",
-    )
+         decision_revision = excluded.decision_revision, updated_at = excluded.updated_at"
+    ))
     .bind(equipment.id.to_string())
     .bind(equipment.name.trim())
     .bind(equipment.camera.as_deref())
@@ -6552,8 +6583,21 @@ async fn upsert_equipment(
     Ok(())
 }
 
+/// A rig row with the camera its latest version mounts: the camera's kind and
+/// sensor geometry are the source, and the rig's own values stand only where
+/// the camera has none or no version mounts a camera (PLAN-EQ-FR-02/05).
+macro_rules! equipment_select {
+    () => {
+        "SELECT e.*, c.color_kind AS camera_color_kind, \
+         c.pixel_size_um AS camera_pixel_size_um, c.sensor_width_px AS camera_sensor_width_px, \
+         c.sensor_height_px AS camera_sensor_height_px FROM equipment e \
+         LEFT JOIN cameras c ON c.id = (SELECT v.camera_id FROM rig_versions v \
+         WHERE v.equipment_id = e.id ORDER BY v.valid_from DESC LIMIT 1)"
+    };
+}
+
 async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipment> {
-    let row = sqlx::query("SELECT * FROM equipment WHERE id = ?1")
+    let row = sqlx::query(concat!(equipment_select!(), " WHERE e.id = ?1"))
         .bind(id.to_string())
         .fetch_optional(&mut *conn)
         .await?
@@ -6563,8 +6607,9 @@ async fn load_equipment(conn: &mut SqliteConnection, id: Uuid) -> Result<Equipme
 
 /// Every saved rig, by name and then id.
 async fn load_all_equipment(conn: &mut SqliteConnection) -> Result<Vec<Equipment>> {
-    let rows =
-        sqlx::query("SELECT * FROM equipment ORDER BY name, id").fetch_all(&mut *conn).await?;
+    let rows = sqlx::query(concat!(equipment_select!(), " ORDER BY e.name, e.id"))
+        .fetch_all(&mut *conn)
+        .await?;
     rows.iter().map(equipment_from_row).collect()
 }
 
@@ -6575,11 +6620,10 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         camera: row.try_get("camera")?,
         telescope: row.try_get("telescope")?,
         focal_length_mm: row.try_get("focal_length_mm")?,
-        pixel_size_um: row.try_get("pixel_size_um")?,
-        sensor_width_px: row.try_get("sensor_width_px")?,
-        sensor_height_px: row.try_get("sensor_height_px")?,
-        color_kind: row
-            .try_get::<Option<String>, _>("color_kind")?
+        pixel_size_um: camera_or_rig(row, "pixel_size_um")?,
+        sensor_width_px: camera_or_rig(row, "sensor_width_px")?,
+        sensor_height_px: camera_or_rig(row, "sensor_height_px")?,
+        color_kind: camera_or_rig::<String>(row, "color_kind")?
             .as_deref()
             .map(from_text)
             .transpose()?,
@@ -6587,6 +6631,19 @@ fn equipment_from_row(row: &SqliteRow) -> Result<Equipment> {
         state: from_text(&row.try_get::<String, _>("state")?)?,
         provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
     })
+}
+
+/// A rig field from `equipment_select!`: the mounted camera's value, else
+/// the rig's own.
+fn camera_or_rig<'r, T>(row: &'r SqliteRow, column: &str) -> Result<Option<T>>
+where
+    T: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    let camera: Option<T> = row.try_get(format!("camera_{column}").as_str())?;
+    match camera {
+        Some(value) => Ok(Some(value)),
+        None => Ok(row.try_get(column)?),
+    }
 }
 
 const fn kind_text(kind: AssociationKind) -> &'static str {

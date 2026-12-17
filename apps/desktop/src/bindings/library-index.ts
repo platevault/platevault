@@ -1801,14 +1801,14 @@ export const commands = {
 	 */
 	libraryListCameras: () => typedError<Camera[], ErrorResponse>(__TAURI_INVOKE("library_list_cameras")),
 	/**
-	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged.
+	 *  Create a camera or edit it at its expected revision, leaving every rig version and calibration link unchanged. Its kind and sensor geometry are saved on the camera, mounted or not, and are what every rig whose latest version mounts it reads.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for invalid camera fields, an alias/model collision or an edit without an id;
 	 *  `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown camera.
 	 */
-	librarySaveCamera: (input: CameraSaveInput, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
+	librarySaveCamera: (input: CameraSaveInput_Deserialize, expectedRevision: number | null, submissionId: string) => typedError<Camera, ErrorResponse>(__TAURI_INVOKE("library_save_camera", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a camera nothing refers to; nothing cascades.
 	 * 
@@ -2367,9 +2367,10 @@ export const commands = {
 	 *  Save the whole settings document over `expected_revision`.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid setting, `Conflict` for a stale revision and
-	 *  a retryable `PersistenceFailure` when the save did not commit; nothing is
-	 *  stored on any of them.
+	 *  `InvalidInput` for an invalid setting or a document carrying
+	 *  `moonAvoidance`, `Conflict` for a stale revision and a retryable
+	 *  `PersistenceFailure` when the save did not commit; nothing is stored on
+	 *  any of them.
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
 	/**
@@ -2768,22 +2769,25 @@ export type AdoptionReview_Serialize = {
 };
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
 export type AdoptionSource = AdoptionSource_Serialize | AdoptionSource_Deserialize;
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
-export type AdoptionSource_Deserialize = { assetId: string; expected: ExpectedAsset_Deserialize };
+export type AdoptionSource_Deserialize = ({ assetId: string; expected: ExpectedAsset_Deserialize }) & { expectedSha256?: never; offerId?: never } | ({ offerId: string; expectedSha256: string }) & { assetId?: never; expected?: never };
 
 /**
- *  The file a review adopts: an indexed asset at its expected revision.
- *  Adopting a master `Processing/` offered is an open CAL item.
+ *  The file a review adopts: an indexed asset at its expected revision, or
+ *  a generated master a Project's `Processing/` offered, with the digest the
+ *  offer showed. An offer is never an asset: its ID names the offer.
  */
-export type AdoptionSource_Serialize = { assetId: string; expected: ExpectedAsset_Serialize };
+export type AdoptionSource_Serialize = ({ assetId: string; expected: ExpectedAsset_Serialize }) & { expectedSha256?: never; offerId?: never } | ({ offerId: string; expectedSha256: string }) & { assetId?: never; expected?: never };
 
 export type AdoptionState = "running" | "completed" | "failed" | "interrupted";
 
@@ -4131,7 +4135,11 @@ export type CalibrationSettings = {
 	oldMasterAfterDays: number,
 };
 
-/**  One physical camera body. */
+/**
+ *  One physical camera body. Its Mono or OSC kind and sensor geometry belong
+ *  to the camera, so a camera no rig mounts yet still has them (J15 S2,
+ *  PLAN-EQ-FR-02/05); `None` while unknown.
+ */
 export type Camera = {
 	id: string,
 	model: string,
@@ -4141,16 +4149,54 @@ export type Camera = {
 	noDarks: boolean,
 	/**  "Don't use bias": its sessions start settled as No bias. */
 	noBias: boolean,
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 	revision: number,
 };
 
 /**  Editable fields for one camera create or update. */
-export type CameraSaveInput = {
+export type CameraSaveInput = CameraSaveInput_Serialize | CameraSaveInput_Deserialize;
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Deserialize = {
 	id: string | null,
 	model: string,
 	alias: string | null,
 	noDarks: boolean,
 	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 36 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
+};
+
+/**  Editable fields for one camera create or update. */
+export type CameraSaveInput_Serialize = {
+	id: string | null,
+	model: string,
+	alias: string | null,
+	noDarks: boolean,
+	noBias: boolean,
+	/**
+	 *  Mono or OSC. Each geometry field is three-way: absent keeps what the
+	 *  camera holds (a new camera holds none), `null` clears it, and a value
+	 *  sets it. An absent field stays out of the request, so a save sent
+	 *  before version 36 replays as the same one, and a clear is a different
+	 *  request from a keep.
+	 */
+	colorKind?: ColorKind | null,
+	pixelSizeUm?: number | null,
+	sensorWidthPx?: number | null,
+	sensorHeightPx?: number | null,
 };
 
 /**  Any listed input, reusable or not. */
@@ -7158,8 +7204,13 @@ export type MasterOfferState = "offered" |
  */
 "dismissed" | "adopted";
 
-/**  Where a master came from (R17): an indexed file, its location and path. */
-export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire };
+/**
+ *  Where a master came from (R17): an indexed file, its location and path,
+ *  or a generated master a Project's `Processing/` offered (CAL-FR-06).
+ */
+export type MasterOrigin = { kind: "location"; locationId: string; locationName: string; relativePath: NativePathWire } | 
+/**  `relative_path` is below the Project's `Processing/`. */
+{ kind: "processing"; projectId: string; projectName: string; offerId: string; relativePath: NativePathWire };
 
 export type MasterProvenance = MasterProvenance_Serialize | MasterProvenance_Deserialize;
 
@@ -7323,34 +7374,6 @@ export type MetricValue = {
 	state: MetricState,
 	reason: string | null,
 	source: ValueSource,
-};
-
-/**
- *  The Moon-avoidance curve of every band the Filters strip grades
- *  (PLAN-FR-02, PLAN-TGT-FR-06), keyed by the band's wire name. The
- *  defaults are spec 047 D4's: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII
- *  110°/10 d.
- */
-export type MoonAvoidance = {
-	L: MoonAvoidanceCurve,
-	R: MoonAvoidanceCurve,
-	G: MoonAvoidanceCurve,
-	B: MoonAvoidanceCurve,
-	Ha: MoonAvoidanceCurve,
-	SII: MoonAvoidanceCurve,
-	OIII: MoonAvoidanceCurve,
-};
-
-/**
- *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
- *  ACP and Target Scheduler, so the separation it requires from the Moon is
- *  `distance` at full Moon and shrinks with `width` as the Moon dims.
- */
-export type MoonAvoidanceCurve = {
-	/**  The separation required at full Moon, in [0, 180] degrees. */
-	distanceDeg: number | null,
-	/**  The half width in days from full Moon, in [0.5, 30]. */
-	widthDays: number | null,
 };
 
 /**
@@ -7766,6 +7789,19 @@ export type OfferChannel =
  *  or closed it, or it was withdrawn.
  */
 "in-app";
+
+/**
+ *  A Processing offer a review read (CAL-FR-06/07): the offer, its Project,
+ *  and the `Processing/` folder with the identity it had at review, so a
+ *  confirmation reads the same folder or refuses.
+ */
+export type OfferedSource = {
+	offerId: string,
+	projectId: string,
+	/**  The absolute `Processing/` folder `relative_path` is below. */
+	folder: NativePathWire,
+	folderIdentity: FileIdentity,
+};
 
 /**
  *  One running, waiting or failed process for Home's Open work (PRJ-FR-17
@@ -9922,22 +9958,39 @@ export type ReviewedFrames_Serialize = {
 	running: MeasurementRun | null,
 };
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource = ReviewedSource_Serialize | ReviewedSource_Deserialize;
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource_Deserialize = {
 	assetId?: string | null,
-	locationId: string,
+	locationId?: string | null,
+	offer?: OfferedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Deserialize,
 	sha256: string,
 };
 
-/**  The reviewed source bytes: identity, path and the SHA-256 hashed at review. */
+/**
+ *  The reviewed source bytes: identity, path and the SHA-256 hashed at review.
+ *  The file is in exactly one place: a registered location (`location_id`,
+ *  with `relative_path` below its root) or a Project's `Processing/` folder
+ *  that offered it (`offer`, with `relative_path` below that folder).
+ */
 export type ReviewedSource_Serialize = {
 	assetId?: string | null,
-	locationId: string,
+	locationId?: string | null,
+	offer?: OfferedSource | null,
 	relativePath: NativePathWire,
 	fingerprint: ObservationFingerprint_Serialize,
 	sha256: string,
@@ -10315,6 +10368,11 @@ export type SessionAdmission_Deserialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Deserialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
 };
 
@@ -10326,6 +10384,11 @@ export type SessionAdmission_Serialize = {
 	intake: SessionIntake,
 	calibration: SessionCalibration_Serialize,
 	health: CalibrationHealth,
+	/**
+	 *  The pinned kinds with a file on an offline drive; their health is not
+	 *  read from it.
+	 */
+	offline: InputKind[],
 	blockers: AdmissionBlocker[],
 };
 
@@ -12329,7 +12392,6 @@ export type WorkflowSettings_Deserialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.
@@ -12347,7 +12409,6 @@ export type WorkflowSettings_Serialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.

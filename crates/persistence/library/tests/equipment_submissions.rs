@@ -140,6 +140,10 @@ async fn a_repeated_create_is_one_record_and_a_fresh_identical_one_is_two() {
         alias: Some(alias.into()),
         no_darks: false,
         no_bias: false,
+        color_kind: None,
+        pixel_size_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
         revision: 0,
     };
     let (c1, c2) = (Uuid::new_v4(), Uuid::new_v4());

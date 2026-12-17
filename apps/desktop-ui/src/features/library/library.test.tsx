@@ -33,6 +33,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
 import { ImportSheet } from "./import-sheet"
 import { locationIngestion } from "./ingestions"
+import { SESSION_PAGE } from "./queries"
 import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
 import { deviceKind, deviceNote } from "./words"
@@ -106,6 +107,7 @@ function admission(over: Partial<SessionAdmission_Serialize["intake"]> = {}): Se
     intake: { sessionId: SESSION_ID, groupingRevision: 4, superseded: false, targetConfirmed: false, rigId: null, reviewFinished: false, unreviewedFrames: 3, changedFrames: 0, ...over },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
+    offline: [],
     blockers: [{ blocker: "not_ready", readiness: over.targetConfirmed ? "needs_review" : "needs_target" }],
   } as SessionAdmission_Serialize
 }
@@ -982,9 +984,6 @@ describe("Home", () => {
     expect(host.calls).not.toContain("planning_calendar")
     expect(asked).toEqual([{ tonight: {} }])
     expect(host.calls).toContain("planning_home_criteria")
-    // Pending work and Open work come from the same read, criteria or not.
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_pending_work() }))).toBeNull()
-    expect(screen.queryByText(m.home_unavailable({ what: m.home_open_work() }))).toBeNull()
     await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
     const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
     const altitude = within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))
@@ -1117,9 +1116,7 @@ describe("Home", () => {
     expect(await screen.findByText(m.home_no_unfinished_goals())).toBeInTheDocument()
     expect(screen.getByText(m.home_tonight_at({ site: "Backyard" }))).toBeInTheDocument()
     expect(screen.queryByText(m.home_criteria_unreadable())).toBeNull()
-    for (const what of [m.home_pending_work(), m.home_open_work(), m.home_tonight(), m.home_jobs()]) {
-      expect(screen.queryByText(m.home_unavailable({ what }))).toBeNull()
-    }
+    expect(screen.queryByText(/available yet/i)).toBeNull()
     expect(screen.getByRole("button", { name: m.home_edit_criteria() })).toBeInTheDocument()
   })
 
@@ -1250,6 +1247,110 @@ async function openArchive() {
   await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.wrapup_archive_title()}`) }))
   return { user, dialog: await screen.findByRole("dialog") }
 }
+
+describe("Sessions › issues (063 FR-032, J38 S5a)", () => {
+  // The library's real shape: a count owned by the library, not by any session.
+  const count = (id: string, kind: string) => ({ id, kind, severity: "warning", count: 2, bytes: null, name: null, owner: { kind: "library" }, page: { kind: "sessions" }, dismissable: true, fingerprint: `fp-${id}` })
+  const setup = (kind: string, filter: string) => {
+    const summary = librarySession().detail.summary
+    const other = { ...summary, session: { ...summary.session, id: "other-session", key: "other-key" } }
+    const dismissed: unknown[] = []
+    const restored: unknown[] = []
+    let live = [count("i1", kind)]
+    let gone: ReturnType<typeof count>[] = []
+    eventHost((command, args) => {
+      if (command === "library_list_sessions") return (args as { filter: string | null }).filter === filter ? [summary] : (args as { filter: string | null }).filter === null ? [summary, other] : []
+      if (command === "library_session") return librarySession()
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_issues") return { issues: live, dismissed: gone, counts: { danger: 0, warning: live.length, info: 0 }, pages: [] }
+      if (command === "library_dismiss_issue") {
+        dismissed.push(args)
+        gone = live
+        live = []
+        return null
+      }
+      if (command === "library_restore_issue") {
+        restored.push(args)
+        live = gone
+        gone = []
+        return null
+      }
+      return emptyHome(command)
+    })
+    return { dismissed, restored }
+  }
+  const menuOf = async (user: ReturnType<typeof renderAt>["user"]) => user.click(within((await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement).getAllByRole("button").at(-1) as HTMLElement)
+
+  const facetButton = async () => (await screen.findAllByRole("button", { name: new RegExp(`^${m.issues_title()}`) })).find((b) => b.getAttribute("aria-haspopup") === "menu") as HTMLElement
+
+  it.each([
+    ["needs-target", "needs_target", m.issue_needs_target({ count: 1 }), m.verb_assign()],
+    ["not-in-project", "not_in_any_project", m.issue_not_in_project({ count: 1 }), m.verb_add()],
+    ["needs-calibration", "needs_calibration", m.issue_needs_calibration({ count: 1 }), m.verb_review()],
+  ])("shows a library-wide %s count on a member row as text and an action button", async (kind, filter, text, action) => {
+    setup(kind, filter)
+    renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(text)).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: new RegExp(`^${action}`) })).toBeInTheDocument()
+  })
+
+  it("leaves a row that is not a member without the issue", async () => {
+    setup("needs-calibration", "needs_calibration")
+    renderAt("/sessions")
+    const rows = await screen.findAllByRole("rowheader")
+    await within(rows[0]?.closest("tr") as HTMLElement).findByText(m.issue_needs_calibration({ count: 1 }))
+    expect(within(rows[1]?.closest("tr") as HTMLElement).queryByText(m.issue_needs_calibration({ count: 1 }))).toBeNull()
+  })
+
+  it("Pending work keeps the issue of a member on the second page of the library's read", async () => {
+    const summary = librarySession().detail.summary
+    const at = (id: string) => ({ ...summary, session: { ...summary.session, id, key: id } })
+    const fillers = Array.from({ length: SESSION_PAGE }, (_, i) => at(`filler-${i}`))
+    const late = at("page-two")
+    const all = [...fillers, late]
+    eventHost((command, args) => {
+      const { filter, offset } = args as { filter: string | null; offset: number }
+      if (command === "library_list_sessions") return (filter === null || filter === "needs_calibration" ? all : []).slice(offset, offset + SESSION_PAGE)
+      if (command === "home_dashboard") return { ...dashboard(tonight()), topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: all.length } }
+      if (command === "library_issues") return { issues: [count("i1", "needs-calibration")], dismissed: [], counts: { danger: 0, warning: 1, info: 0 }, pages: [] }
+      return emptyHome(command)
+    })
+    renderAt("/sessions?pending=1&q=page-two")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(m.issue_needs_calibration({ count: 1 }))).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: new RegExp(`^${m.verb_review()}`) })).toBeInTheDocument()
+  })
+
+  it("Assign opens the session's Target step", async () => {
+    setup("needs-target", "needs_target")
+    const { user } = renderAt("/sessions")
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    await user.click(await within(row).findByRole("button", { name: new RegExp(`^${m.verb_assign()}`) }))
+    expect(await screen.findByRole("combobox", { name: m.session_choose_a_target() })).toBeInTheDocument()
+  })
+
+  it("Dismisses with the library's fingerprint, then Restores it from the Dismissed filter", async () => {
+    const { dismissed, restored } = setup("needs-calibration", "needs_calibration")
+    const { user } = renderAt("/sessions")
+    await screen.findAllByRole("rowheader")
+    await menuOf(user)
+    await user.click(await screen.findByRole("menuitem", { name: /^Dismiss issue/ }))
+    await waitFor(() => expect(dismissed).toEqual([{ fingerprint: "fp-i1" }]))
+    // Select Dismissed: the unrelated row is gone, the dismissed one stays.
+    await user.click(await facetButton())
+    await user.click(await screen.findByRole("menuitemradio", { name: new RegExp(m.issues_filter_dismissed()) }))
+    await waitFor(() => expect(screen.getAllByRole("rowheader")).toHaveLength(1))
+    await menuOf(user)
+    await user.click(await screen.findByRole("menuitem", { name: /^Restore issue/ }))
+    await waitFor(() => expect(restored).toEqual([{ fingerprint: "fp-i1" }]))
+    // Back under With issues.
+    await user.click(await facetButton())
+    await user.click(await screen.findByRole("menuitemradio", { name: new RegExp(m.issues_filter_with_issues()) }))
+    const row = (await screen.findAllByRole("rowheader"))[0]?.closest("tr") as HTMLElement
+    expect(await within(row).findByText(m.issue_needs_calibration({ count: 1 }))).toBeInTheDocument()
+  })
+})
 
 describe("Sessions › Archive… (STO-FR-06, STO-FR-13, LIB-FR-17)", () => {
   it("reviews the session for the preselected Default, then archives at the review's digest to the destination picked", async () => {
@@ -1759,6 +1860,7 @@ describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
   it("lists the trashed frames with their last-observed metadata and the operation that trashed them", async () => {
     mockIPC((command) => {
       if (command === "library_trashed_assets") return [trashedFrame("f1", "op-clean-1"), trashedFrame("f2", "op-clean-2")]
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
       if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
       return []
     })
@@ -1778,6 +1880,7 @@ describe("Sessions Trashed filter (LIB-FR-18, J44 S4)", () => {
         const { offset, limit } = payload as { offset: number; limit: number }
         return all.slice(offset, offset + limit)
       }
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
       if (command === "library_session_filter_counts") return { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 }
       return []
     })

@@ -137,10 +137,12 @@ impl Shell {
                 desktop_shell::commands::project_wrap_up::project_wrap_up_archive_review,
                 desktop_shell::commands::workflow_settings::workflow_settings_get,
                 desktop_shell::commands::workflow_settings::workflow_settings_save,
+                desktop_shell::commands::plan_criteria::planning_library_criteria,
                 desktop_shell::commands::lookup_provider::lookup_provider_get,
                 desktop_shell::commands::lookup_provider::lookup_provider_save,
                 desktop_shell::commands::setup::library_setup_state,
                 desktop_shell::commands::setup::library_leave_setup,
+                desktop_shell::commands::rigs::library_list_cameras,
                 desktop_shell::commands::rigs::library_save_camera,
                 desktop_shell::commands::rigs::library_list_telescopes,
                 desktop_shell::commands::rigs::library_save_telescope,
@@ -895,10 +897,12 @@ fn wrap_up_archive_review_family_lays_out_for_a_destination() {
     assert!(review["digest"].as_str().is_some_and(|digest| digest.len() == 64), "{review}");
 }
 
-/// The library's workflow settings (D-W114; CAL-FR-15, J36 S8, PLAN-FR-02):
+/// The library's workflow settings (D-W114; CAL-FR-15, J36 S8):
 /// the defaults at revision 0, a save of non-defaults with its expected
 /// revision, a stale save refused naming the settings, and an invalid one
-/// refused naming the settings and the field that failed.
+/// refused naming the settings and the field that failed. The Moon curves
+/// are the library planning criteria (D-W175): the document carries no
+/// `moonAvoidance`, and a save naming it is refused with nothing stored.
 #[test]
 fn workflow_settings_family_reads_and_saves_with_revisions() {
     let shell = Shell::new();
@@ -908,12 +912,11 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
     assert_eq!(read["settings"]["viewMode"], json!("symlinks"));
     assert_eq!(read["settings"]["calibration"]["keepRawFrames"], json!(false));
     assert_eq!(read["settings"]["calibration"]["oldMasterAfterDays"], json!(90));
-    assert_eq!(read["settings"]["moonAvoidance"]["OIII"]["distanceDeg"], json!(110.0));
+    assert!(read["settings"].get("moonAvoidance").is_none(), "{read}");
 
     let mut changed = read["settings"].clone();
     changed["viewMode"] = json!("copies");
     changed["calibration"] = json!({"keepRawFrames": true, "oldMasterAfterDays": 30});
-    changed["moonAvoidance"]["Ha"] = json!({"distanceDeg": 45.0, "widthDays": 5.0});
     let saved =
         shell.call("workflow_settings_save", &json!({"settings": changed, "expectedRevision": 0}));
     assert_eq!(saved, json!({"settings": changed, "revision": 1}));
@@ -926,15 +929,29 @@ fn workflow_settings_family_reads_and_saves_with_revisions() {
         settings,
     );
     let mut invalid = changed.clone();
-    invalid["moonAvoidance"]["SII"] = json!({"distanceDeg": 60.0, "widthDays": 0.0});
+    invalid["calibration"]["oldMasterAfterDays"] = json!(0);
     let refused = shell.refusal(
         "workflow_settings_save",
         &json!({"settings": invalid, "expectedRevision": 1}),
         LibraryErrorCode::InvalidInput,
         settings,
     );
-    assert_eq!(refused["field"], json!("moonAvoidance.SII.widthDays"), "{refused}");
+    assert_eq!(refused["field"], json!("calibration.oldMasterAfterDays"), "{refused}");
     assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing else stored");
+
+    let criteria = shell.call("planning_library_criteria", &json!({}));
+    let mut moon = changed.clone();
+    moon["moonAvoidance"] = criteria["criteria"]["moon"].clone();
+    moon["moonAvoidance"]["Ha"] = json!({"distanceDeg": 45.0, "widthDays": 5.0});
+    let refused = shell.refusal(
+        "workflow_settings_save",
+        &json!({"settings": moon, "expectedRevision": 1}),
+        LibraryErrorCode::InvalidInput,
+        settings,
+    );
+    assert_eq!(refused["field"], json!("moonAvoidance"), "{refused}");
+    assert_eq!(shell.call("workflow_settings_get", &json!({})), saved, "nothing stored");
+    assert_eq!(shell.call("planning_library_criteria", &json!({})), criteria, "no Moon write");
 }
 
 /// The Target lookup provider (064 LIB-FR-13): online off with CDS Sesame at
@@ -1146,6 +1163,67 @@ fn library_save_camera_uses_camera_revisions_and_validation() {
     assert_eq!(refusal["field"], json!("alias"), "{refusal}");
     assert_eq!(refusal["identity"], json!(aliased_request), "{refusal}");
 }
+
+/// An edit that leaves a camera's kind and sensor geometry out keeps them;
+/// an edit that sends one of them as `null` clears that one alone, and the
+/// two edits are different requests to a reused submission id.
+#[test]
+fn library_save_camera_keeps_omitted_geometry_and_clears_null() {
+    let shell = Shell::new();
+    let camera = Uuid::new_v4();
+    let created = shell.call(
+        "library_save_camera",
+        &json!({
+            "input": {
+                "id": camera, "model": "ASI2600MM", "alias": null,
+                "noDarks": false, "noBias": false,
+                "colorKind": "mono", "pixelSizeUm": 3.76,
+                "sensorWidthPx": 6248, "sensorHeightPx": 4176,
+            },
+            "expectedRevision": null,
+            "submissionId": Uuid::new_v4(),
+        }),
+    );
+    assert_eq!(created["colorKind"], json!("mono"), "{created}");
+
+    let alias_only = Uuid::new_v4();
+    let edit = |submission: Uuid| {
+        json!({
+            "input": {
+                "id": camera, "model": "ASI2600MM", "alias": "Main",
+                "noDarks": false, "noBias": false,
+            },
+            "expectedRevision": 1,
+            "submissionId": submission,
+        })
+    };
+    let renamed = shell.call("library_save_camera", &edit(alias_only));
+    assert_eq!(renamed["alias"], json!("Main"));
+    assert_eq!(renamed["colorKind"], json!("mono"), "{renamed}");
+    assert_eq!(renamed["pixelSizeUm"], json!(3.76), "{renamed}");
+    assert_eq!(renamed["sensorWidthPx"], json!(6248), "{renamed}");
+    assert_eq!(renamed["sensorHeightPx"], json!(4176), "{renamed}");
+
+    let mut cleared_args = edit(Uuid::new_v4());
+    cleared_args["expectedRevision"] = json!(2);
+    cleared_args["input"]["pixelSizeUm"] = Value::Null;
+    let cleared = shell.call("library_save_camera", &cleared_args);
+    assert_eq!(cleared["pixelSizeUm"], Value::Null, "{cleared}");
+    assert_eq!(cleared["colorKind"], json!("mono"), "{cleared}");
+    assert_eq!(cleared["sensorWidthPx"], json!(6248), "{cleared}");
+    assert_eq!(cleared["sensorHeightPx"], json!(4176), "{cleared}");
+    assert_eq!(cleared["revision"], json!(3));
+    let listed = shell.call("library_list_cameras", &json!({}));
+    assert_eq!(listed, json!([cleared]));
+
+    // The alias-only edit's submission id, reused with an explicit clear, is
+    // a different request, so it is not answered with the first receipt.
+    let mut reused = edit(alias_only);
+    reused["input"]["pixelSizeUm"] = Value::Null;
+    let error = shell.invoke("library_save_camera", &reused).expect_err("a changed request");
+    assert_eq!(error["code"], json!(LibraryErrorCode::InvalidInput), "{error}");
+}
+
 /// A standalone create sent with `id: null` mints its record id on each call,
 /// so only the submission id tells a retry from a new submit: the same
 /// submission sent again is one telescope and answers the recorded one, a

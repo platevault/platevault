@@ -29,9 +29,9 @@ use std::path::Path;
 
 use persistence_library::{Catalog, InputQuery, SessionBrowseQuery, SessionFilter, SessionQuery};
 use platevault_model::{
-    AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState, EvidenceItem, ExpectedAsset,
-    InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle, ProjectOperationKind, Quality,
-    SessionReadiness,
+    AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState, Availability, EvidenceItem,
+    ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
+    ProjectOperationKind, Quality, SessionReadiness,
 };
 use project_state_support::{ha_frames, world, World};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -341,8 +341,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 35);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 35);
+    assert_eq!(version, 36);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 36);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -357,6 +357,13 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
         .unwrap();
     for column in ["lifecycle", "closed_at", "view_mode", "group_keyword", "panel_keyword"] {
         assert!(columns.iter().any(|name| name == column), "projects.{column}");
+    }
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('cameras')")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    for column in ["color_kind", "pixel_size_um", "sensor_width_px", "sensor_height_px"] {
+        assert!(columns.iter().any(|name| name == column), "cameras.{column}");
     }
     // PRJ-FR-03, D-W90: each goal carries its own quality bars; the
     // per-subject quality-bar goal kind is gone.
@@ -472,6 +479,66 @@ async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::Pa
         .await
         .unwrap();
     (flats, root)
+}
+
+/// A pinned flat on an unplugged drive reads intact for health and is named
+/// offline beside it, so the diagram can show Offline instead of Pinned.
+#[tokio::test]
+async fn a_pinned_flat_on_an_offline_drive_is_named_offline() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let before = catalog.session_admission(session).await.unwrap();
+    assert!(before.offline.is_empty(), "an online pin is not offline");
+    catalog.mark_location_unavailable(flats.id, Availability::Offline, "unplugged").await.unwrap();
+    let admission = catalog.session_admission(session).await.unwrap();
+    assert!(matches!(admission.calibration.flat, PinState::Pinned { .. }), "the pin stays");
+    assert_eq!(admission.health.flat, PinHealth::Intact);
+    assert_eq!(admission.offline, vec![InputKind::Flat]);
+}
+
+/// Health and offline come from one observation of each pin: while a scan
+/// flips the pinned flat between offline and missing, admission reads either
+/// Offline or Missing, never an intact pin that is not offline (Pinned).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_and_offline_are_one_observation_of_the_pin() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let mut writer = raw(&f4.world.fx.db).await;
+    let location = flats.id.to_string();
+    ok(
+        &mut writer,
+        "UPDATE assets SET availability = 'offline' WHERE location_id = ?1",
+        &[&location],
+    )
+    .await;
+    let flips = tokio::spawn(async move {
+        for _ in 0..400 {
+            ok(
+                &mut writer,
+                "UPDATE assets SET availability = CASE availability \
+                 WHEN 'offline' THEN 'missing' ELSE 'offline' END WHERE location_id = ?1",
+                &[&location],
+            )
+            .await;
+            tokio::task::yield_now().await;
+        }
+    });
+    let catalog = &f4.world.catalog;
+    while !flips.is_finished() {
+        let admission = catalog.session_admission(session).await.unwrap();
+        assert!(
+            admission.health.flat != PinHealth::Intact || admission.offline == [InputKind::Flat],
+            "an intact flat that is not offline reads Pinned: {:?} {:?}",
+            admission.health.flat,
+            admission.offline
+        );
+    }
+    flips.await.unwrap();
 }
 
 /// D-W113, LIB-FR-23: a settled session whose pinned flat changed or went
@@ -1028,6 +1095,10 @@ async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
          ALTER TABLE associations DROP COLUMN recorded; \
          ALTER TABLE sessions DROP COLUMN name; \
          ALTER TABLE sessions DROP COLUMN notes; \
+         ALTER TABLE cameras DROP COLUMN color_kind; \
+         ALTER TABLE cameras DROP COLUMN pixel_size_um; \
+         ALTER TABLE cameras DROP COLUMN sensor_width_px; \
+         ALTER TABLE cameras DROP COLUMN sensor_height_px; \
          UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
     )
     .execute(&mut f4.conn)

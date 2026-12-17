@@ -36,10 +36,10 @@ use super::{
     path_from_key, revision, Catalog, Result, MAX_PAGE,
 };
 
-pub use adoption::recover_adoptions;
+pub use adoption::{recover_adoptions, OfferRead};
 pub use process::StoredMaster;
 pub use sessions::{
-    calibration_arrived, calibration_queue, master_adopted, read_health, rig_recorded,
+    calibration_arrived, calibration_queue, master_adopted, read_observations, rig_recorded,
     session_ingested, session_needs, sessions_needs, HeldLight, ProjectDarkBasis,
 };
 
