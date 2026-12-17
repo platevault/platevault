@@ -1651,6 +1651,7 @@ export const commands = {
 	 *  `Conflict` for a stale revision; `SourceUnavailable` while offline.
 	 */
 	importRecheck: (id: string, expectedRevision: number) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_recheck", { id, expectedRevision })),
+	importAddFolder: (id: string, expectedRevision: number, path: NativePathWire) => typedError<ImportOperation_Serialize, ErrorResponse>(__TAURI_INVOKE("import_add_folder", { id, expectedRevision, path })),
 	/**
 	 *  Set or clear a preview item's frame type.
 	 * 

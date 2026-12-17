@@ -9,7 +9,8 @@
 //! only suggest itself to, or may be opted in for.
 
 use platevault_model::{
-    DeclineOrigin, InputKind, KindMatch, PinState, RigVersion, SessionInput, SessionLight,
+    CameraBasis, CameraLink, DeclineOrigin, InputKind, KindMatch, PinState, RigVersion,
+    SessionInput, SessionLight,
 };
 use sqlx::Connection;
 use time::Date;
@@ -34,11 +35,15 @@ pub struct DraftLight {
 }
 
 /// A raw set the import brings in, not yet in the catalog. Its `camera` is
-/// resolved from `camera_model`.
+/// resolved from `camera_choice` when the user chose one, else from
+/// `camera_model`.
 #[derive(Clone, Debug)]
 pub struct DraftInput {
     pub input: SessionInput,
     pub camera_model: Option<String>,
+    /// The camera the user chose for a dark or bias whose model names several
+    /// cameras: confirmed, as indexing will confirm it on the raw set.
+    pub camera_choice: Option<Uuid>,
 }
 
 /// A library session an incoming raw set is offered to, with the
@@ -107,7 +112,10 @@ impl Catalog {
             .iter()
             .map(|draft| {
                 let mut input = draft.input.clone();
-                input.camera = match_camera(&facts.cameras, None, draft.camera_model.as_deref());
+                let link = draft
+                    .camera_choice
+                    .map(|camera_id| CameraLink { camera_id, basis: CameraBasis::Confirmed });
+                input.camera = match_camera(&facts.cameras, link, draft.camera_model.as_deref());
                 input
             })
             .collect();
@@ -122,6 +130,16 @@ impl Catalog {
                 let versions = load_rig_versions(&mut snapshot, rig_id).await?;
                 let version = RigVersion::for_night(&versions, light.night).cloned();
                 light.rig = Some(LightRig { rig_id, version, versions });
+                // As `session_light` reads a session once indexed: the camera
+                // its rig version recorded is the light's, not a model match.
+                if let Some(camera_id) = light
+                    .rig
+                    .as_ref()
+                    .and_then(|rig| rig.version.as_ref())
+                    .and_then(|version| version.optics.camera_id)
+                {
+                    light.camera = platevault_model::MatchCamera::Known { camera_id };
+                }
             }
             let camera = match light.camera {
                 platevault_model::MatchCamera::Known { camera_id } => {

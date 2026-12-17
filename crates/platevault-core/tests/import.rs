@@ -3461,7 +3461,7 @@ async fn index_captures(fixture: &Fixture) {
 
 /// An indexed session from this camera and telescope, confirmed to the
 /// `RedCat` rig, so import routing confirms that rig for its lights.
-async fn confirmed_redcat(fixture: &Fixture) {
+async fn confirmed_redcat(fixture: &Fixture) -> Uuid {
     light(
         &fixture.captures.join("earlier/NGC7000_OIII_000.fits"),
         Some("NGC7000"),
@@ -3499,6 +3499,7 @@ async fn confirmed_redcat(fixture: &Fixture) {
         decision_revision: session.decision_revision,
     };
     fixture.library.catalog().confirm_equipment(&[expected], redcat.id).await.unwrap();
+    redcat.id
 }
 
 /// The light session of `preview` holding the light at `path`.
@@ -3878,6 +3879,171 @@ async fn a_kind_left_for_later_lands_the_session_in_needs_calibration() {
         !waiting.needs.contains(&CalibrationNeed::Unsettled { kind: InputKind::Bias }),
         "{waiting:#?}"
     );
+}
+
+/// Whether a session's kind is pinned or suggested, rather than not found.
+fn offered(session: &ImportSession, kind: InputKind) -> bool {
+    matches!(
+        kind_review(session, kind).state,
+        ImportKindState::Pinned { .. } | ImportKindState::Suggested { .. }
+    )
+}
+
+/// STO-IMP-AC-11: the alias chosen for darks and bias of a shared model
+/// drives what each new light session is offered. Two nights of lights sit on
+/// a rig whose camera changed between them (A, then B), so a dark of A is
+/// no match for the second night and a dark of B none for the first.
+#[tokio::test]
+async fn the_chosen_alias_decides_which_darks_and_bias_each_night_is_offered() {
+    let fixture = Fixture::new().await;
+    let rig_id = confirmed_redcat(&fixture).await;
+    let (a, b) = two_cameras(&fixture.library).await;
+    for (from, camera) in
+        [(time::macros::date!(2026 - 01 - 01), &a), (time::macros::date!(2026 - 04 - 13), &b)]
+    {
+        let version = RigVersion {
+            id: Uuid::new_v4(),
+            rig_id,
+            valid_from: from,
+            optics: OpticsSignature::new(Some(camera.id), None, Some(250.0), None).unwrap(),
+            rotator: RotatorPresence::Absent,
+        };
+        fixture.library.catalog().add_rig_version(&version).await.unwrap();
+    }
+    let card = &fixture.card;
+    let full = |path: &str, kind: &str, exposure: &str, start: &str| {
+        let (kind, start) = (format!("'{kind}'"), format!("'{start}'"));
+        let mut keywords = vec![
+            ("IMAGETYP", kind.as_str()),
+            ("EXPTIME", exposure),
+            ("GAIN", "100"),
+            ("DATE-OBS", start.as_str()),
+            ("INSTRUME", CAMERA),
+            ("XBINNING", "1"),
+            ("YBINNING", "1"),
+        ];
+        if kind == "'LIGHT'" {
+            keywords.extend([
+                ("FILTER", "'Ha'"),
+                ("OBJECT", "'NGC7000'"),
+                ("TELESCOP", TELESCOPE),
+                ("FOCALLEN", "250"),
+                ("ROTATANG", "0.0"),
+            ]);
+        }
+        frame(&card.join(path), &keywords);
+    };
+    full("lights/first.fits", "LIGHT", "300", "2026-04-12T22:00:00");
+    full("lights/second.fits", "LIGHT", "300", "2026-04-14T22:00:00");
+    full("darks/dark_1.fits", "DARK", "300", "2026-04-13T12:00:00");
+    full("bias/bias_1.fits", "BIAS", "0", "2026-04-13T12:05:00");
+
+    let preview = fixture.preview().await;
+    assert!(item(&preview, "lights/first.fits").rig.is_some(), "routing confirms RedCat");
+    let calibration = seqs(&preview, &["darks/dark_1.fits", "bias/bias_1.fits"]);
+    assert!(item(&preview, "darks/dark_1.fits").camera.is_some(), "the shared model asks");
+    assert!(item(&preview, "bias/bias_1.fits").camera.is_some(), "bias asks too");
+
+    let chosen = fixture
+        .library
+        .choose_import_camera(preview.id, preview.revision, &calibration, a.id)
+        .await
+        .unwrap();
+    let (first, second) =
+        (session_of(&chosen, "lights/first.fits"), session_of(&chosen, "lights/second.fits"));
+    for kind in [InputKind::Dark, InputKind::Bias] {
+        assert!(
+            offered(first, kind),
+            "A's {kind:?} suit the night A shot: {:?}",
+            first.calibration
+        );
+        assert!(
+            !offered(second, kind),
+            "A's {kind:?} are another camera's for the night B shot: {:?}",
+            second.calibration
+        );
+    }
+
+    let chosen = fixture
+        .library
+        .choose_import_camera(chosen.id, chosen.revision, &calibration, b.id)
+        .await
+        .unwrap();
+    let (first, second) =
+        (session_of(&chosen, "lights/first.fits"), session_of(&chosen, "lights/second.fits"));
+    for kind in [InputKind::Dark, InputKind::Bias] {
+        assert!(!offered(first, kind), "B's {kind:?} are no match for the night A shot");
+        assert!(offered(second, kind), "B's {kind:?} suit the night B shot");
+    }
+}
+
+/// STO-IMP-FR-03: a flat from another folder joins the same import, and a No
+/// answered for flats before it stays recorded.
+#[tokio::test]
+async fn flats_from_another_folder_join_the_same_import() {
+    let fixture = Fixture::new().await;
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    assert_eq!(kind_review(&preview.sessions[0], InputKind::Flat).state, ImportKindState::NotFound);
+    let seq = preview.sessions[0].items[0];
+    let no_flats = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let elsewhere = fixture.temp.path().join("flats-elsewhere");
+    flat(&elsewhere.join("flat_Ha_001.fits"), "Ha", "2026-04-12T21:00:00");
+    let stale = fixture
+        .library
+        .add_import_folder(no_flats.id, preview.revision, native(&elsewhere), CHECK)
+        .await;
+    assert!(matches!(stale, Err(LibraryError::Conflict { .. })), "{stale:?}");
+    let inside = fixture
+        .library
+        .add_import_folder(no_flats.id, no_flats.revision, native(&fixture.card), CHECK)
+        .await;
+    assert!(matches!(inside, Err(LibraryError::InvalidInput(_))), "{inside:?}");
+    let added = fixture
+        .library
+        .add_import_folder(no_flats.id, no_flats.revision, native(&elsewhere), CHECK)
+        .await
+        .unwrap();
+    assert_eq!(added.id, preview.id, "the same import");
+    assert!(added.revision > no_flats.revision);
+    let flat_seq = item(&added, "flat_Ha_001.fits").seq;
+    assert_eq!(item(&added, "flat_Ha_001.fits").phase, ImportItemPhase::Ready);
+    match &kind_review(&added.sessions[0], InputKind::Flat).state {
+        ImportKindState::Pinned { input } | ImportKindState::Suggested { input, .. } => {
+            assert_eq!(input.items, [flat_seq], "the added flat is the matching input");
+        }
+        other => panic!("the added flat matches: {other:?}"),
+    }
+    assert_eq!(
+        kind_review(&added.sessions[0], InputKind::Flat).choice,
+        Some(ImportCalibrationChoice::No),
+        "the No for flats is still recorded"
+    );
+
+    let rechecked = fixture.library.recheck_import(added.id, added.revision, CHECK).await.unwrap();
+    assert_eq!(item(&rechecked, "flat_Ha_001.fits").phase, ImportItemPhase::Ready);
+    assert_eq!(item(&rechecked, "flat_Ha_001.fits").block, None, "a recheck keeps it");
+
+    let trash = fixture.trash();
+    let done = fixture.run(&rechecked, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled);
+    let landed = item(&done, "flat_Ha_001.fits");
+    assert!(landed.landed && landed.indexed, "{landed:?}");
+    assert!(fixture.destination(landed).is_file());
+    let (_, calibration) = session_flat(&fixture).await;
+    assert!(matches!(calibration.flat, PinState::Declined { .. }), "{:?}", calibration.flat);
 }
 
 #[tokio::test]

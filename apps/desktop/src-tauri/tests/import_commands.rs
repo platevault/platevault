@@ -101,6 +101,7 @@ impl Shell {
             .invoke_handler(tauri::generate_handler![
                 desktop_shell::commands::import::import_preview,
                 desktop_shell::commands::import::import_recheck,
+                desktop_shell::commands::import::import_add_folder,
                 desktop_shell::commands::import::import_status,
                 desktop_shell::commands::import::import_merge_sessions,
                 desktop_shell::commands::import::import_resplit_session,
@@ -295,6 +296,23 @@ fn a_camera_is_chosen_only_for_frames_that_ask_over_ipc() {
             "expectedRevision": preview["revision"],
             "seqs": [seq],
             "cameraId": Uuid::new_v4(),
+        }),
+        LibraryErrorCode::InvalidInput,
+        id,
+    );
+}
+
+#[test]
+fn a_folder_inside_the_source_is_refused_as_an_added_folder_over_ipc() {
+    let shell = Shell::new();
+    let preview = shell.preview();
+    let id = id_of(&preview);
+    shell.refuses(
+        "import_add_folder",
+        &json!({
+            "id": id,
+            "expectedRevision": preview["revision"],
+            "path": path_value(&shell.card),
         }),
         LibraryErrorCode::InvalidInput,
         id,

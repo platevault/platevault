@@ -324,6 +324,7 @@ macro_rules! library_commands {
             crate::commands::import::import_source_save,
             crate::commands::import::import_preview,
             crate::commands::import::import_recheck,
+            crate::commands::import::import_add_folder,
             crate::commands::import::import_set_type,
             crate::commands::import::import_set_excluded,
             crate::commands::import::import_choose_location,

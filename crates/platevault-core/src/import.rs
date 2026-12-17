@@ -223,6 +223,61 @@ impl Library {
         self.import_view(record).await
     }
 
+    /// Add the frames of another folder to this preview, so calibration the
+    /// review found missing can come from outside the source (STO-IMP-FR-03,
+    /// STO-IMP-AC-11). The folder's frames join the same import, settle and
+    /// route like the source's own, and the review reads them at once. A
+    /// recheck keeps them; it does not list their folder again.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale revision; `InvalidInput` once started, for a
+    /// folder inside the source or one with no new frame;
+    /// `SourceUnavailable` while either folder is offline.
+    // shortcut: the folder's frames are listed once; a file added to it later is not seen, add the folder again.
+    pub async fn add_import_folder(
+        &self,
+        id: Uuid,
+        expected_revision: u64,
+        folder: NativePath,
+        check: ImportCheck,
+    ) -> Result<ImportOperation, LibraryError> {
+        let record = self.preview_record(id, expected_revision).await?;
+        let (root, source_identity) = observe_source(&record.source_path).await?;
+        let (extra, _) = observe_source(&folder).await?;
+        if extra.starts_with(&root) {
+            return Err(LibraryError::InvalidInput(format!(
+                "{} is already part of the import source",
+                folder.display()
+            )));
+        }
+        let listing = extra.clone();
+        let listed = blocking(move || list_frames(&listing)).await?;
+        let margins = self.import_margins(&record).await?;
+        let mut items = record.items;
+        let known = items.len();
+        add_listed(&mut items, &extra, &listed)?;
+        if items.len() == known {
+            return Err(LibraryError::InvalidInput(format!(
+                "{} holds no frame the import does not have",
+                folder.display()
+            )));
+        }
+        let mut items = self.settle_source(&root, items, check).await?;
+        self.route(record.source_id, id, &record.choices, &margins, &mut items).await?;
+        let record = self
+            .catalog()
+            .revise_import(
+                id,
+                expected_revision,
+                &source_identity,
+                &record.choices,
+                record.split_override.as_ref(),
+                &items,
+            )
+            .await?;
+        self.import_view(record).await
+    }
+
     /// Set (or clear) the frame type of a preview item; an Unclassified frame
     /// is offered once it has one.
     ///
@@ -1127,20 +1182,15 @@ impl Library {
         let listed = blocking(move || list_frames(&listing)).await?;
         let listed_paths: HashSet<NativePath> =
             listed.iter().map(|relative| NativePath::from_path(&root.join(relative))).collect();
-        let known: HashSet<NativePath> =
-            items.iter().map(|record| record.item.source_path.clone()).collect();
-        for relative in &listed {
-            let source_path = NativePath::from_path(&root.join(relative));
-            if !known.contains(&source_path) {
-                let seq = u32::try_from(items.len())
-                    .map_err(|_| LibraryError::InvalidInput("too many source files".into()))?;
-                items.push(new_record(seq, source_path, NativePath::from_path(relative)));
-            }
-        }
+        add_listed(&mut items, root, &listed)?;
         let started = Instant::now();
         let mut second = Vec::new();
         for (index, record) in items.iter_mut().enumerate() {
-            if !listed_paths.contains(&record.item.source_path) {
+            // A file added from another folder is not in this listing; its
+            // own probe finds it missing.
+            let elsewhere =
+                record.item.source_path.to_path_buf().is_ok_and(|path| !path.starts_with(root));
+            if !elsewhere && !listed_paths.contains(&record.item.source_path) {
                 forget_evidence(record);
                 record.item.block = Some(ImportBlock::SourceMissing);
                 continue;
@@ -2250,6 +2300,26 @@ fn trimmed(value: Option<&str>) -> Option<String> {
 /// An import's margins: `defaults` with the import's own split limits.
 fn import_margins(defaults: &FramingMargins, record: &ImportRecord) -> FramingMargins {
     FramingMargins { split: record.split_override.unwrap_or(defaults.split), ..*defaults }
+}
+
+/// Add an item for each of `listed` (paths below `root`) the import does not
+/// hold yet.
+fn add_listed(
+    items: &mut Vec<ImportItemRecord>,
+    root: &Path,
+    listed: &[PathBuf],
+) -> Result<(), LibraryError> {
+    let known: HashSet<NativePath> =
+        items.iter().map(|record| record.item.source_path.clone()).collect();
+    for relative in listed {
+        let source_path = NativePath::from_path(&root.join(relative));
+        if !known.contains(&source_path) {
+            let seq = u32::try_from(items.len())
+                .map_err(|_| LibraryError::InvalidInput("too many source files".into()))?;
+            items.push(new_record(seq, source_path, NativePath::from_path(relative)));
+        }
+    }
+    Ok(())
 }
 
 fn new_record(seq: u32, source_path: NativePath, relative_path: NativePath) -> ImportItemRecord {

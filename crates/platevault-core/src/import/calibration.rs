@@ -14,6 +14,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use persistence_library::{CalibrationPreview, DraftInput, DraftKind, DraftLight, Receiver};
+use platevault_model::camera_choice_state;
 use uuid::Uuid;
 
 use super::review::{self, Formed};
@@ -21,7 +22,7 @@ use crate::calibration::Rules;
 use crate::grouping::{file_name, group_frames, Frame};
 use crate::library::{InventoryProbe, Library};
 use crate::{
-    CalibrationRules, CaptureEvidence, CaptureKey, CaptureMetadata, FramingMargins,
+    CalibrationRules, Camera, CaptureEvidence, CaptureKey, CaptureMetadata, FramingMargins,
     ImportCalibrationChoice, ImportCalibrationInput, ImportItemRecord, ImportKindChoice,
     ImportKindReview, ImportKindState, ImportReceiver, ImportReceiving, ImportRepinOptIn,
     ImportSession, InputKind, InputRef, LibraryError, MatchCamera, PinState, PinTarget, PinnedFile,
@@ -51,7 +52,11 @@ fn key_night(key: &CaptureKey) -> Option<String> {
 /// The raw calibration frames the import brings in, grouped as intake will
 /// group them. Masters are adopted, never matched as imported, and are left
 /// out.
-fn incoming(items: &[ImportItemRecord], margins: &FramingMargins) -> Vec<Incoming> {
+fn incoming(
+    items: &[ImportItemRecord],
+    margins: &FramingMargins,
+    cameras: &[Camera],
+) -> Vec<Incoming> {
     let raw: Vec<(&ImportItemRecord, InputKind, CaptureMetadata)> = items
         .iter()
         .filter(|record| review::imported_light(record))
@@ -81,7 +86,8 @@ fn incoming(items: &[ImportItemRecord], margins: &FramingMargins) -> Vec<Incomin
             let members: Vec<usize> =
                 candidate.asset_ids.iter().filter_map(|id| by_id.get(id).copied()).collect();
             let &lead = members.first()?;
-            let (_, kind, metadata) = &raw[lead];
+            let (lead_record, kind, metadata) = &raw[lead];
+            let camera_choice = camera_choice_state(lead_record, cameras).camera_id();
             let night = key_night(&candidate.key);
             let mut files = Vec::new();
             let mut rotator_deg = Vec::new();
@@ -123,6 +129,7 @@ fn incoming(items: &[ImportItemRecord], margins: &FramingMargins) -> Vec<Incomin
                         available: true,
                     },
                     camera_model: metadata.camera.clone(),
+                    camera_choice,
                 },
                 items: seqs,
             })
@@ -215,7 +222,7 @@ impl Library {
         formed: &[Formed],
         margins: &FramingMargins,
     ) -> Result<Shown, LibraryError> {
-        let incoming = incoming(items, margins);
+        let incoming = incoming(items, margins, &self.catalog().cameras().await?);
         let drafts: Vec<Option<DraftLight>> =
             formed.iter().map(|formed| draft_light(items, formed)).collect();
         let lights: Vec<DraftLight> = drafts.iter().flatten().cloned().collect();
