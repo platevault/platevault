@@ -106,6 +106,11 @@ pub enum ActivityKind {
     Refusal,
     /// A save that did not commit.
     FailedSave,
+    /// The kept-View links of one Closed or Archived Project that an archive
+    /// repointed to its verified copies (STO-FR-06).
+    ViewRepoint,
+    /// A settings save that committed a changed value.
+    SettingsEdit,
 }
 
 impl From<ProjectOperationKind> for ActivityKind {
@@ -142,6 +147,18 @@ pub struct ActivityOperation {
     pub subject: Option<ActivitySubject>,
     // How to try a refusal or failed save again; `None` when it has no retry.
     pub retry: Option<ActivityRetry>,
+    // The value a settings edit replaced and the one it committed; `None` for
+    // every other row.
+    pub change: Option<ActivityChange>,
+}
+
+/// A committed settings edit's value before and after, each as JSON text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ActivityChange {
+    pub before: String,
+    pub after: String,
 }
 
 /// Where an Import or transfer stands.
@@ -267,6 +284,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            change: None,
         }
     }
 
@@ -408,6 +426,33 @@ impl ActivityOperation {
         Self::settled_row(id, ActivityKind::Adoption, status, started_at, finished_at, reasons)
     }
 
+    /// The kept-View links of one Project one archive repointed (STO-FR-06):
+    /// `links` names each, and the row runs while the archive still moves
+    /// files, so a later link joins it.
+    #[must_use]
+    pub fn from_view_repoint(
+        id: Uuid,
+        project: ActivitySubject,
+        links: Vec<ActivityItemOutcome>,
+        running: bool,
+        started_at: String,
+        settled_at: String,
+    ) -> Self {
+        let status = if running { OperationStatus::Running } else { OperationStatus::Succeeded };
+        Self {
+            item_outcomes: links,
+            subject: Some(project),
+            ..Self::settled_row(
+                id,
+                ActivityKind::ViewRepoint,
+                status,
+                started_at,
+                Some(settled_at),
+                Vec::new(),
+            )
+        }
+    }
+
     /// A refusal or failed save: it ended where it began, Failed.
     #[must_use]
     pub fn from_record(id: Uuid, input: &ActivityRecordInput, recorded_at: String) -> Self {
@@ -426,6 +471,32 @@ impl ActivityOperation {
             action: Some(input.operation.clone()),
             subject: Some(input.subject.clone()),
             retry: input.retry.clone(),
+            change: None,
+        }
+    }
+
+    /// A committed settings edit: it ended where it began, Succeeded.
+    #[must_use]
+    pub fn from_settings_edit(
+        id: Uuid,
+        action: String,
+        subject: ActivitySubject,
+        change: ActivityChange,
+        recorded_at: String,
+    ) -> Self {
+        Self {
+            id,
+            kind: ActivityKind::SettingsEdit,
+            status: OperationStatus::Succeeded,
+            started_at: recorded_at.clone(),
+            settled_at: Some(recorded_at),
+            item_outcomes: Vec::new(),
+            progress: None,
+            reasons: Vec::new(),
+            action: Some(action),
+            subject: Some(subject),
+            retry: None,
+            change: Some(change),
         }
     }
 
@@ -451,6 +522,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            change: None,
         }
     }
 
@@ -470,6 +542,7 @@ impl ActivityOperation {
             action: None,
             subject: None,
             retry: None,
+            change: None,
         })
     }
 }
@@ -505,9 +578,17 @@ fn archive_reason(stop: ArchiveStop) -> String {
         (ReasonCode::SourceDrift, _) => "the original changed since its review",
         (ReasonCode::SourceUnavailable, _) => "the original could not be read",
         (ReasonCode::Interrupted, _) => "an interruption left the step unproven",
-        (ReasonCode::TrashUnsupported | ReasonCode::TrashFailed | ReasonCode::Protected, _) => {
-            "the file could not be moved"
-        }
+        (ReasonCode::CameraMismatch, _) => "its calibration set is held for another camera",
+        (
+            ReasonCode::TrashUnsupported
+            | ReasonCode::TrashFailed
+            | ReasonCode::Protected
+            | ReasonCode::PinnedByCalibration
+            | ReasonCode::InProjectView
+            | ReasonCode::PutBackFailed
+            | ReasonCode::Stopped,
+            _,
+        ) => "the file could not be moved",
     };
     match refused {
         Some(File) => format!("The archive stopped at a file: {why}"),
@@ -584,6 +665,7 @@ mod tests {
             issues,
             complete_scopes: Vec::new(),
             incomplete_scopes: Vec::new(),
+            interrupted_scope: None,
             started_at: "t0".into(),
             finished_at: (state != ScanState::Running).then(|| "t1".into()),
         }
