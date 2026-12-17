@@ -4840,6 +4840,12 @@ export type CorrectionOutcome_Deserialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences?: ProjectConsequence[],
 };
 
 /**  Result of applying (or proposing) catalog corrections plus their regroup. */
@@ -4851,6 +4857,12 @@ export type CorrectionOutcome_Serialize = {
 	/**  Superseded session records, preserved unchanged for traceability. */
 	predecessors: Session[],
 	lineage: SessionLineage | null,
+	/**
+	 *  What the regroup does to each Project holding a replaced session: carried
+	 *  into its successors, released, or kept by a frozen Project (D-W100). Empty
+	 *  in a plan stored before this field existed.
+	 */
+	projectConsequences: ProjectConsequence[],
 };
 
 /**  Durable reviewed correction plan; confirming it re-validates every input. */
@@ -9535,6 +9547,42 @@ export type ProjectCloseStatus =
 /**  The archive settled, with one outcome per reviewed file. */
 { state: "settled"; report: ArchiveProgress };
 
+/**
+ *  One Project's hold on a session a regroup replaced, and what becomes of it
+ *  (LIB-FR-12, D-W100). Read from the regroup's own carry, so a preview and
+ *  the confirmed correction cannot disagree.
+ */
+export type ProjectConsequence = {
+	projectId: string,
+	projectName: string,
+	lifecycle: ProjectLifecycle,
+	groupId: string,
+	groupName: string,
+	/**  The group is a panel of a mosaic Project. */
+	panel: boolean,
+	/**
+	 *  Why the replaced session sits in that group; a user move survives
+	 *  recomputation.
+	 */
+	placement: SessionPlacement,
+	/**  The replaced session the Project held. */
+	predecessorSessionId: string,
+	outcome: ProjectOutcome,
+	/**  Sessions that take the predecessor's place; empty unless carried. */
+	successorSessionIds: string[],
+	/**
+	 *  Digest of each successor's member frames and of the group, placement and
+	 *  Target it takes in the Project, sorted. It names the reviewed result:
+	 *  session ids are new on every run, the frames and placements are not.
+	 */
+	successorKeys: string[],
+	/**
+	 *  The Project reads the replaced session as Needs review until it is Ready
+	 *  again, and Apply waits (D-W100): true for a carried session.
+	 */
+	needsReview: boolean,
+};
+
 /**  Everything a Project holds as its intent, read in one snapshot. */
 export type ProjectDesired = ProjectDesired_Serialize | ProjectDesired_Deserialize;
 
@@ -9685,6 +9733,21 @@ export type ProjectOperationKind = "apply" | "copy_to_output" |
 "archive";
 
 export type ProjectOperationState = "active" | "settled";
+
+/**  What a regroup does to a Project's hold on one session it replaced. */
+export type ProjectOutcome = 
+/**
+ *  An open Project: the successors that took the session's frames now
+ *  hold its place in the same group (D-W100).
+ */
+"carried" | 
+/**
+ *  An open Project that held the session with no frames: it leaves the
+ *  Project and no successor takes its place.
+ */
+"released" | 
+/**  A Closing, Closed or Archived Project: it keeps the replaced session. */
+"kept";
 
 /**  The picker: rows in order, suggestions first. */
 export type ProjectPicker = {
