@@ -43,6 +43,8 @@ import {
   type NativePathWire,
   type ItemReason,
   type CleanUpReport,
+  type CleanUpReview,
+  data,
   failureOf,
   type KeptViewLink,
   library,
@@ -52,7 +54,7 @@ import {
   type WrapUpStatus,
   type WrapUpStep,
 } from "@/api/ipc"
-import { libraryQuery } from "@/api/query"
+import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
@@ -269,7 +271,7 @@ function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
 
 /** What a screen reader hears with the row's checkbox: its path and why it needs a look, when it does. */
 function entryLabel(m: Messages, entry: CleanUpEntry): string {
-  const detail = usedByText(m, entry) ?? (entry.retainedOriginal.evidence === "missing" ? m.wrapup_cleanup_original_missing() : null)
+  const detail = usedByText(m, entry) ?? (entry.retainedOriginal.evidence === "missing" ? m.wrapup_cleanup_original_missing() : entry.action.action === "blocked" ? reasonText(m, entry.action.reason.code) : null)
   return detail ? m.wrapup_cleanup_row_label({ path: entryId(entry), detail }) : entryId(entry)
 }
 
@@ -288,14 +290,25 @@ const isLink = (e: CleanUpEntry) => e.kind.kind === "placed" && e.kind.placement
 /** A placed copy or link with no original on record: Clean up would keep it, so it is never offered (J27 S7). A leftover the user adds needs none. */
 const refused = (e: CleanUpEntry) => e.kind.kind === "placed" && e.retainedOriginal.evidence === "missing"
 
+/** A row whose own review check failed (original drifted or unreadable, no safe Trash): it stays, with why. */
+const isBlocked = (e: CleanUpEntry) => e.action.action === "blocked"
+
+/**
+ * The one selectability rule: a row is offered only when its own check passed in this review session, so a refused or
+ * blocked row is never ticked, selected all or sent. This review is the session's own (see `useCleanUpAction`).
+ */
+const selectable = (e: CleanUpEntry) => !refused(e) && !isBlocked(e)
+
 /** A reviewed entry as the review lists it: the original it relies on, or that it has none. */
 function reviewRow(m: Messages, entry: CleanUpEntry, action: FileRow["action"]): FileRow {
   const original = entry.retainedOriginal
   const status = refused(entry)
     ? { label: isLink(entry) ? m.wrapup_cleanup_link_unproven() : reasonText(m, "kept_copy_unproven") }
-    : action === "keep"
-      ? undefined
-      : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
+    : entry.action.action === "blocked"
+      ? { label: reasonText(m, entry.action.reason.code) }
+      : action === "keep"
+        ? undefined
+        : { label: original.evidence === "missing" ? m.wrapup_cleanup_original_missing() : m.wrapup_cleanup_original_path({ path: pathText(original.path) }) }
   return { file: entryId(entry), from: entryId(entry), action, size: entry.sizeBytes, status }
 }
 
@@ -356,16 +369,25 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
 function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpActionView {
   const m = useMessages()
   const client = useQueryClient()
-  const read = useQuery({ ...libraryQuery("projectCleanUpReview", header.id), enabled })
-  const review = read.data
   // Null keeps the review's own preselection (Copies ticked, Symlinks and leftovers not) until the user ticks.
   const [ticked, setTicked] = useState<string[] | null>(null)
   const [report, setReport] = useState<CleanUpReport | null>(null)
-  // Each opening starts from the review's preselection.
-  useEffect(() => {
-    if (enabled) setTicked(null)
-  }, [enabled])
-  const offered = review?.entries.filter((e) => !refused(e)) ?? []
+  // Each opening is its own review session: its query key carries the session, so a reopened dialog starts with no
+  // review (the previous one, ticks included, is never offered) until this opening's own verification succeeds.
+  const [session, setSession] = useState(0)
+  const [wasEnabled, setWasEnabled] = useState(enabled)
+  if (enabled !== wasEnabled) {
+    setWasEnabled(enabled)
+    if (enabled) {
+      setSession(session + 1)
+      setTicked(null)
+    }
+  }
+  const key = libraryKey("projectCleanUpReview", header.id)
+  const read = useQuery<CleanUpReview>({ queryKey: [...key, session], queryFn: () => data(library.projectCleanUpReview(header.id)), enabled })
+  // Only this opening's own review counts: a failed re-verification leaves no review to select from.
+  const review = read.isSuccess ? read.data : undefined
+  const offered = review?.entries.filter(selectable) ?? []
   const selected = (ticked ?? offered.filter((e) => e.preselected).map(entryId)).filter((id) => offered.some((e) => entryId(e) === id))
   const chosen = offered.filter((e) => selected.includes(entryId(e)))
   const label = chosen.length > 0 ? m.wrapup_clean_up() : m.stepflow_skip()
@@ -419,7 +441,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
                       selected: selected.filter((id) => ids.includes(id)),
                       onChange: (inGroup) => setTicked([...selected.filter((id) => !ids.includes(id)), ...inGroup]),
                       rowLabel: (e) => entryLabel(m, e),
-                      isSelectable: (e) => !refused(e),
+                      isSelectable: selectable,
                     }}
                   />
                 </Fragment>

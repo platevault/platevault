@@ -44,7 +44,9 @@ impl Library {
     /// The Clean up step as it opens (STO-FR-01): every entry still in the
     /// installed View, Copies preselected, and every file `View (previous)/`
     /// still holds, unticked. Each row names what it relies on and whether
-    /// `trash` can take it (STO-FR-04/05). Read-only; it hashes no file.
+    /// `trash` can take it (STO-FR-04/05). Read-only; it re-verifies each
+    /// placed copy's retained original against its recorded digest (hashing
+    /// off the UI thread) and writes nothing.
     ///
     /// # Errors
     /// `InvalidInput` for a Project that is not open; `NotFound` for an
