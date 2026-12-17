@@ -14,30 +14,37 @@ import { ImportSheet } from "./import-sheet"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 
-const item = (excluded: boolean): ImportItem_Serialize =>
-  ({
-    seq: 1,
-    sourcePath: encode("/Volumes/Card-1/a.fits"),
-    relativePath: encode("a.fits"),
-    sizeBytes: 10,
-    sha256: null,
-    imageType: "Light",
-    classification: "light",
-    userType: null,
-    excluded,
-    role: null,
-    destinationLocationId: null,
-    destinationPath: null,
-    fallbacks: [],
-    rig: null,
-    unknownFilter: null,
-    phase: excluded ? "excluded" : "ready",
-    duplicate: null,
-    block: null,
-    reason: null,
-    landed: false,
-    indexed: false,
-  }) as unknown as ImportItem_Serialize
+const item = (excluded: boolean): ImportItem_Serialize => ({
+  seq: 1,
+  sourcePath: encode("/Volumes/Card-1/a.fits"),
+  relativePath: encode("a.fits"),
+  sizeBytes: 10,
+  sha256: null,
+  imageType: "Light",
+  classification: "light",
+  userType: null,
+  excluded,
+  role: null,
+  destinationLocationId: null,
+  destinationPath: null,
+  fallbacks: [],
+  rig: null,
+  framingLabel: null,
+  targetChoice: null,
+  targetId: null,
+  calibrationChoice: [],
+  repinOptIns: [],
+  cameraChoice: null,
+  camera: null,
+  omitted: [],
+  unknownFilter: null,
+  phase: excluded ? "excluded" : "ready",
+  duplicate: null,
+  block: null,
+  reason: null,
+  landed: false,
+  indexed: false,
+})
 
 function importOp(revision: number, excluded: boolean): ImportOperation_Serialize {
   return {
