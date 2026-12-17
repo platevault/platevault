@@ -117,6 +117,10 @@ impl Shell {
                 desktop_shell::commands::naming::naming_restore_defaults,
                 desktop_shell::commands::lookup_provider::lookup_provider_get,
                 desktop_shell::commands::lookup_provider::lookup_provider_save,
+                desktop_shell::commands::workflow_settings::workflow_settings_get,
+                desktop_shell::commands::workflow_settings::workflow_settings_save,
+                desktop_shell::commands::observing_plans::planning_reminder_lead_time,
+                desktop_shell::commands::observing_plans::planning_save_reminder_lead_time,
                 desktop_shell::commands::project_goals::project_get,
                 desktop_shell::commands::project_wrap_up::project_close,
                 desktop_shell::commands::library::activity_list_operations,
@@ -271,6 +275,70 @@ fn a_committed_lookup_change_is_one_edit_and_an_unchanged_save_is_none() {
     let after: Value =
         serde_json::from_str(rows[0]["change"]["after"].as_str().expect("after")).expect("JSON");
     assert_eq!(after, settings);
+}
+
+#[test]
+fn a_workflow_settings_save_is_one_edit_and_a_refused_one_keeps_its_text_out() {
+    let shell = Shell::new();
+    let stored = shell.call("workflow_settings_get", &json!({}));
+    let mut settings = stored["settings"].clone();
+    let kept = settings["calibration"]["keepRawFrames"].as_bool().expect("flag");
+    settings["calibration"]["keepRawFrames"] = json!(!kept);
+    let save = |settings: &Value, revision: &Value| json!({ "settings": settings, "expectedRevision": revision });
+    let first = shell.call("workflow_settings_save", &save(&settings, &stored["revision"]));
+    shell.call("workflow_settings_save", &save(&settings, &first["revision"]));
+    assert_eq!(shell.announced().len(), 1, "the edit alone is announced");
+
+    let mut refused = settings.clone();
+    refused["keywords"]["group"] = json!(MARKER);
+    refused["calibration"]["oldMasterAfterDays"] = json!(0);
+    let current = shell.call("workflow_settings_get", &json!({}))["revision"].clone();
+    shell
+        .invoke("workflow_settings_save", &save(&refused, &current))
+        .expect_err("an invalid document is refused");
+    assert_eq!(shell.announced().len(), 2, "the refusal is announced");
+
+    let shell = shell.restart();
+    let rows = shell.activity();
+    assert_eq!(rows.len(), 2, "one edit, none for the unchanged save, one refusal: {rows:?}");
+    let edit = rows.iter().find(|row| row["kind"] == json!("settings_edit")).expect("edit");
+    assert_eq!(edit["action"], json!("workflow_settings_save"));
+    let parse = |text: &Value| -> Value {
+        serde_json::from_str(text.as_str().expect("JSON text")).expect("JSON value")
+    };
+    assert_eq!(parse(&edit["change"]["before"])["calibration"]["keepRawFrames"], json!(kept));
+    assert_eq!(parse(&edit["change"]["after"])["calibration"]["keepRawFrames"], json!(!kept));
+    let refusal = rows.iter().find(|row| row["kind"] == json!("refusal")).expect("refusal");
+    assert_eq!(refusal["action"], json!("workflow_settings_save"));
+    assert_eq!(refusal["retry"], Value::Null, "the keywords are not kept to repeat");
+    assert!(!refusal.to_string().contains(MARKER), "the row holds typed text: {refusal}");
+}
+
+#[test]
+fn a_reminder_lead_time_save_is_one_edit_and_a_refused_one_is_one_refusal() {
+    let shell = Shell::new();
+    let stored = shell.call("planning_reminder_lead_time", &json!({}));
+    let first = shell.call(
+        "planning_save_reminder_lead_time",
+        &json!({ "leadMinutes": 90, "expectedRevision": stored["revision"] }),
+    );
+    shell
+        .invoke(
+            "planning_save_reminder_lead_time",
+            &json!({ "leadMinutes": 10, "expectedRevision": first["revision"] }),
+        )
+        .expect_err("a lead time of 30 minutes or less is refused");
+    assert_eq!(shell.announced().len(), 2);
+
+    let shell = shell.restart();
+    let rows = shell.activity();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let edit = rows.iter().find(|row| row["kind"] == json!("settings_edit")).expect("edit");
+    assert_eq!(edit["action"], json!("planning_save_reminder_lead_time"));
+    assert_eq!(edit["change"]["before"], json!(r#"{"leadMinutes":720}"#));
+    assert_eq!(edit["change"]["after"], json!(r#"{"leadMinutes":90}"#));
+    let refusal = rows.iter().find(|row| row["kind"] == json!("refusal")).expect("refusal");
+    assert_eq!(refusal["retry"]["command"], json!("planning_save_reminder_lead_time"));
 }
 
 #[test]

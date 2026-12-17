@@ -10,11 +10,12 @@
 //! transaction. Windows and upcoming reminders are never stored here.
 
 use platevault_model::{
-    validate_lead_minutes, BlockReason, DefaultSiteSaved, DeliveryState, HomeCriteria,
-    LibraryError, MoonAvoidance, MoonCriterion, ObservingSite, PlanCriteria, PlanCriteriaValues,
-    PlanRecord, PlanningSettings, PlanningSites, ReminderDelivery, ReminderInput, ReminderLeadTime,
-    ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState,
-    WindowKey, DEFAULT_REMINDER_LEAD_MINUTES, MISSED_WHILE_CLOSED,
+    validate_lead_minutes, ActivityChange, ActivityOperation, ActivitySubject, BlockReason,
+    DefaultSiteSaved, DeliveryState, HomeCriteria, LibraryError, MoonAvoidance, MoonCriterion,
+    ObservingSite, PlanCriteria, PlanCriteriaValues, PlanRecord, PlanningSettings, PlanningSites,
+    ReminderDelivery, ReminderInput, ReminderLeadTime, ReminderSubscription, Revision, SiteInput,
+    SiteRemoved, SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    MISSED_WHILE_CLOSED,
 };
 use std::collections::BTreeMap;
 
@@ -26,6 +27,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
+use super::settings_activity::{insert_settings_edit, SettingsAttempt, SETTINGS_SUBJECT};
 use super::{
     conflict, db_revision, from_json, load_target, next_revision, now, parse_uuid, plan_criteria,
     revision, to_json, Catalog, Result, MAX_PAGE,
@@ -510,24 +512,43 @@ impl Catalog {
         lead_minutes: u32,
     ) -> Result<ReminderLeadTime> {
         validate_lead_minutes(lead_minutes)?;
+        let saved = write_txn!(self, |conn| write_lead_time(conn, expected, lead_minutes).await?.1);
+        Ok(saved)
+    }
+
+    /// [`Self::save_reminder_lead_time`] that also records the edit for
+    /// Activity in the same transaction, with the lead time stored before it
+    /// read inside it. An edit that cannot be recorded is not saved; a save
+    /// that leaves the lead time as it was records nothing. The caller
+    /// announces the returned row after this commit.
+    ///
+    /// # Errors
+    /// As [`Self::save_reminder_lead_time`]; `PersistenceFailure` also when
+    /// the edit cannot be recorded, and then nothing is stored.
+    pub async fn save_reminder_lead_time_recorded(
+        &self,
+        expected: Revision,
+        lead_minutes: u32,
+        attempt: &SettingsAttempt,
+    ) -> Result<(ReminderLeadTime, Option<ActivityOperation>)> {
+        validate_lead_minutes(lead_minutes)?;
+        let subject = ActivitySubject {
+            kind: SETTINGS_SUBJECT.into(),
+            id: attempt.subject_id,
+            label: attempt.label.clone(),
+        };
         let saved = write_txn!(self, |conn| {
-            let current = load_lead_time(conn).await?.revision;
-            if current != expected {
-                return Err(conflict(REMINDER_LEAD_TIME_ID, current));
-            }
-            let next = current + 1;
-            sqlx::query(
-                "INSERT INTO reminder_lead_time (id, lead_minutes, revision, updated_at) \
-                 VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
-                 lead_minutes = excluded.lead_minutes, revision = excluded.revision, \
-                 updated_at = excluded.updated_at",
-            )
-            .bind(i64::from(lead_minutes))
-            .bind(db_revision(next)?)
-            .bind(now()?)
-            .execute(&mut *conn)
-            .await?;
-            ReminderLeadTime { lead_minutes, revision: next }
+            let (before, saved) = write_lead_time(conn, expected, lead_minutes).await?;
+            let row = if before == lead_minutes {
+                None
+            } else {
+                let change = ActivityChange {
+                    before: serde_json::json!({ "leadMinutes": before }).to_string(),
+                    after: serde_json::json!({ "leadMinutes": lead_minutes }).to_string(),
+                };
+                Some(insert_settings_edit(conn, &attempt.action, subject, change).await?)
+            };
+            (saved, row)
         });
         Ok(saved)
     }
@@ -1122,6 +1143,32 @@ fn home_view(values: &PlanCriteriaValues) -> PlanCriteria {
         moon: MoonCriterion::None,
         min_duration_minutes: values.min_duration_minutes,
     }
+}
+
+// Store `lead_minutes` over revision `expected`, returning the lead time it
+// replaced and the new record.
+async fn write_lead_time(
+    conn: &mut SqliteConnection,
+    expected: Revision,
+    lead_minutes: u32,
+) -> Result<(u32, ReminderLeadTime)> {
+    let stored = load_lead_time(conn).await?;
+    if stored.revision != expected {
+        return Err(conflict(REMINDER_LEAD_TIME_ID, stored.revision));
+    }
+    let next = stored.revision + 1;
+    sqlx::query(
+        "INSERT INTO reminder_lead_time (id, lead_minutes, revision, updated_at) \
+         VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
+         lead_minutes = excluded.lead_minutes, revision = excluded.revision, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(i64::from(lead_minutes))
+    .bind(db_revision(next)?)
+    .bind(now()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok((stored.lead_minutes, ReminderLeadTime { lead_minutes, revision: next }))
 }
 
 async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {

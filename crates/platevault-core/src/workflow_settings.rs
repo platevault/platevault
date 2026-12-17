@@ -9,7 +9,8 @@
 //! nothing already split, grouped or pinned.
 
 use crate::library::Library;
-use crate::{LibraryError, Revision, WorkflowSettings, WorkflowSettingsRecord};
+use crate::{ActivityOperation, LibraryError, Revision, WorkflowSettings, WorkflowSettingsRecord};
+use persistence_library::SettingsAttempt;
 
 impl Library {
     /// The workflow settings at their revision; the defaults at revision 0
@@ -37,5 +38,24 @@ impl Library {
     ) -> Result<WorkflowSettingsRecord, LibraryError> {
         let revision = self.catalog().save_workflow_settings(expected, settings).await?;
         Ok(WorkflowSettingsRecord { settings: settings.clone(), revision })
+    }
+
+    /// [`Self::save_workflow_settings`] that also records the edit for
+    /// Activity in the same transaction, with the settings stored before it
+    /// read inside it. The row is returned for the caller to announce after
+    /// the commit.
+    ///
+    /// # Errors
+    /// As [`Self::save_workflow_settings`]; `PersistenceFailure` also when
+    /// the edit cannot be recorded, and then nothing is saved.
+    pub async fn save_workflow_settings_recorded(
+        &self,
+        expected: Revision,
+        settings: &WorkflowSettings,
+        attempt: &SettingsAttempt,
+    ) -> Result<(WorkflowSettingsRecord, Option<ActivityOperation>), LibraryError> {
+        let (revision, row) =
+            self.catalog().save_workflow_settings_recorded(expected, settings, attempt).await?;
+        Ok((WorkflowSettingsRecord { settings: settings.clone(), revision }, row))
     }
 }

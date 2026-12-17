@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use persistence_library::{Catalog, SubscriptionWrite};
+use persistence_library::{Catalog, SettingsAttempt, SubscriptionWrite};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
@@ -18,13 +18,14 @@ use crate::library::{blocking, Library};
 use crate::notifier::{Clock, Notifier, SystemClock};
 use crate::reminders::{self, ReminderScheduler};
 use crate::{
-    calendar, planning, AppClosedDelivery, BandNight, CalendarExportOutcome, CalendarExportReview,
-    CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved, EnableReminders, ExportSelection,
-    HomeCriteria, LibraryError, NativePath, NightMoonLimit, NightSky, ObservingSite,
-    ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview, PlanCriteria,
-    PlanNight, PlannedBands, PlannedTarget, PlanningSites, ReminderInput, ReminderLeadTime,
-    ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput, SiteRemoved,
-    SiteSaved, SubscriptionState, UnavailableReason, WindowMoonSeparation, WindowQuery, WindowSet,
+    calendar, planning, ActivityOperation, AppClosedDelivery, BandNight, CalendarExportOutcome,
+    CalendarExportReview, CalendarFile, CalendarSnapshot, Darkness, DefaultSiteSaved,
+    EnableReminders, ExportSelection, HomeCriteria, LibraryError, NativePath, NightMoonLimit,
+    NightSky, ObservingSite, ObservingWindow, PermissionState, PlanCalendarQuery,
+    PlanCalendarReview, PlanCriteria, PlanNight, PlannedBands, PlannedTarget, PlanningSites,
+    ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus, ReminderSubscription,
+    Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState, UnavailableReason,
+    WindowMoonSeparation, WindowQuery, WindowSet,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -242,6 +243,21 @@ impl Library {
         lead_minutes: u32,
     ) -> Result<ReminderLeadTime, LibraryError> {
         self.catalog().save_reminder_lead_time(expected, lead_minutes).await
+    }
+
+    /// [`Self::save_reminder_lead_time`] that also records the edit for
+    /// Activity in the same transaction. The row is returned for the caller
+    /// to announce after the commit.
+    ///
+    /// # Errors
+    /// As [`Catalog::save_reminder_lead_time_recorded`].
+    pub async fn save_reminder_lead_time_recorded(
+        &self,
+        expected: Revision,
+        lead_minutes: u32,
+        attempt: &SettingsAttempt,
+    ) -> Result<(ReminderLeadTime, Option<ActivityOperation>), LibraryError> {
+        self.catalog().save_reminder_lead_time_recorded(expected, lead_minutes, attempt).await
     }
 
     /// Observing windows of a saved Target at a saved site, computed off the
