@@ -48,16 +48,16 @@ A step's `Trace:` line names the FR that owns it (FORMAT.md). These are the open
 
 | FR or step | Decision | Where |
 |---|---|---|
-| STO-FR-18 | Covered: J44 S7 opens Sessions › Clean up library… (PR #2346). | J44 S7 |
+| STO-FR-18 | Covered: J44 S7 ticks and moves a library-Unusable frame through Sessions › Clean up library… (PR #2346). | J44 S7 |
 | LIB-FR-30 | Covered: the naming preview's refusal names its field. | J41 S4 |
 | VSEL-FR-10 | Covered: S7c excludes a frame and S7d restores it. | J25 S7c, S7d |
-| VSEL-FR-21 | Out of scope until the owner names the change a step makes while the sheet is open. | J24 G13 |
-| PRJ-FR-11 | Out of scope: no fixture has lights and darks of different exposures. The warning is built (`apps/desktop-ui/src/features/projects/sessions-tab.tsx`, `crates/platevault-core/src/project_progress.rs`). | J20 G7 |
-| PIX-FR-09 | Out of scope: no fixture holds NaN, infinity or masked samples, and the plate shows no mask or invalid counts (`specs/067-frame-review/plan.md`, astro_plan-wmu9r). | J22 G3 |
+| VSEL-FR-21 | Part covered: J24 S18 loses a kept file while the sheet is open. The stale refusal has no step, because no step says what moves the plan under an open sheet. | J24 S18, G13 |
+| PRJ-FR-11 | Covered: J21 S9a reads the warning, on fixture values (P4). The warning is built (`apps/desktop-ui/src/features/projects/sessions-tab.tsx`, `crates/platevault-core/src/project_progress.rs`). | J21 S9a |
+| PIX-FR-09 | Covered: J22 S7c inspects a frame with NaN and masked samples, on fixture values (P8). The plate shows no mask or invalid counts yet (`specs/067-frame-review/plan.md`, astro_plan-wmu9r). | J22 S7c, G3 |
 | PREP-FR-21 | Not user-observable: it records what PixInsight's WBPP guide says about keywords. PREP-FR-20 owns the patched keywords in J23 S10 and S11, and J23 Δ8 cites PREP-FR-21 as evidence. No step. | J23 Δ8 |
 | LIB-FR-14 | Journey-free by design: the development MCP bridge is not a product surface. | none |
-| J36 S2, S3, S5 to S8 | No FR in 064 to 072 owns the stacking run. The steps trace the implementation in `crates/platevault-core/src/calibration_process/`. Owner question. | J36 G5, G6 |
-| J41 S14 | Traced to STO-FR-06, as J28 S1a does. STO-FR-06 does not itself name the Default archive location. | J41 S14 |
+| J36 S2, S3, S5 to S8 | Owned by CAL-FR-26 and CAL-FR-27 in spec 068, added by conductor ruling on 2026-12-17. | J36 |
+| J41 S14 | Traced to STO-FR-06, which now names the Default archive. | J41 S14 |
 | J17 S1 to S5 | Traced to spec 051 US10 in the front matter, with no per-step FR (astro_plan-clfuj). | J17 |
 | J38, J40 S7 to S9, J42 | Owned by unprefixed spec 063 FRs, which this table does not parse. | none |
 
