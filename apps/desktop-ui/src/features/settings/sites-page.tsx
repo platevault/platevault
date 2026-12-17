@@ -32,7 +32,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { TextField } from "@/components/app/fields"
+import { NumberField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { TipText } from "@/components/app/tips"
@@ -139,11 +139,14 @@ export function SitesPage() {
     <SettingsPage title={m.settings_sites()}>
       <Read query={sites} label={m.site_list()}>
         {(data) => (
-          <ListSection
-            title={m.site_list()}
-            add={{ id: "add-site", label: m.tonight_add_site(), icon: Plus, opensDialog: true, run: () => setEditing("new") }}
-            table={{ label: m.site_list(), rows: data.sites, columns: siteColumns(m, data.defaultSiteId), getRowId: (s) => s.id, rowLabel: (s) => s.name, rowActions: rowActions(data), empty: m.site_none() }}
-          />
+          <>
+            <ListSection
+              title={m.site_list()}
+              add={{ id: "add-site", label: m.tonight_add_site(), icon: Plus, opensDialog: true, run: () => setEditing("new") }}
+              table={{ label: m.site_list(), rows: data.sites, columns: siteColumns(m, data.defaultSiteId), getRowId: (s) => s.id, rowLabel: (s) => s.name, rowActions: rowActions(data), empty: m.site_none() }}
+            />
+            {data.sites.length > 0 && data.defaultSiteId === null ? <p>{m.site_no_default()}</p> : null}
+          </>
         )}
       </Read>
       <Section
@@ -156,7 +159,7 @@ export function SitesPage() {
         </Read>
       </Section>
       <ReminderSettings editing={settingLead} onEditing={setSettingLead} />
-      {editing === "new" || editedSite ? <SiteDialog site={editedSite ?? null} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
+      {editing === "new" || editedSite ? <SiteDialog site={editedSite ?? null} sites={sites.data?.sites ?? []} open onOpenChange={(open) => !open && setEditing(null)} /> : null}
       {criteria.data ? (
         <PlanCriteriaDialog
           record={criteria.data}
@@ -174,6 +177,7 @@ interface SiteDraft {
   latitudeDeg: number | null
   longitudeDeg: number | null
   elevationM: number | null
+  obstructionFloorDeg: number | null
   timeZone: string
 }
 const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
@@ -181,11 +185,12 @@ const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
   latitudeDeg: "latitudeDeg",
   longitudeDeg: "longitudeDeg",
   elevationM: "elevationM",
+  obstructionFloorDeg: "obstructionFloorDeg",
   timeZone: "timeZone",
 }
 
 
-function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite | null; sites: ObservingSite[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<SiteDraft>(open, () => ({
@@ -193,21 +198,23 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
     latitudeDeg: site?.latitudeDeg ?? null,
     longitudeDeg: site?.longitudeDeg ?? null,
     elevationM: site?.elevationM ?? null,
+    obstructionFloorDeg: site?.obstructionFloorDeg ?? null,
     timeZone: site?.timeZone ?? "",
   }))
   const label = site ? m.site_save_changes_button() : m.tonight_add_site()
   const within = (value: number | null, limit: number) => value !== null && Number.isFinite(value) && Math.abs(value) <= limit
   const errors = {
-    name: values.name.trim() ? undefined : m.site_error_name_empty(),
+    name: !values.name.trim() ? m.site_error_name_empty() : sites.some((s) => s.id !== site?.id && s.name === values.name.trim()) ? m.site_error_name_taken({ name: values.name.trim() }) : undefined,
     latitudeDeg: within(values.latitudeDeg, 90) ? undefined : m.site_error_latitude(),
     longitudeDeg: within(values.longitudeDeg, 180) ? undefined : m.site_error_longitude(),
     elevationM: values.elevationM === null || Number.isFinite(values.elevationM) ? undefined : m.site_error_elevation(),
+    obstructionFloorDeg: values.obstructionFloorDeg === null || (Number.isFinite(values.obstructionFloorDeg) && values.obstructionFloorDeg >= 0 && values.obstructionFloorDeg < 90) ? undefined : m.site_error_obstruction_floor(),
     timeZone: values.timeZone.trim() ? undefined : m.site_error_time_zone_empty(),
   }
   // Built only once both coordinates are set: Save is unavailable until then (`errors`).
   const input: SiteInput | null =
     values.latitudeDeg !== null && values.longitudeDeg !== null
-      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, timeZone: values.timeZone.trim() }
+      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, obstructionFloorDeg: values.obstructionFloorDeg, timeZone: values.timeZone.trim() }
       : null
   return (
     <FormDialog
@@ -228,6 +235,7 @@ function SiteDialog({ site, open, onOpenChange }: { site: ObservingSite | null; 
         onChange={(next) => set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation })}
         errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
       />
+      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} error={shown(errors, "obstructionFloorDeg")} />
       <TextField label={m.site_time_zone()} placeholder={m.site_time_zone_placeholder()} value={values.timeZone} onChange={(timeZone) => set({ timeZone })} error={shown(errors, "timeZone")} />
     </FormDialog>
   )

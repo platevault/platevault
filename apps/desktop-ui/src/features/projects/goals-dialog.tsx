@@ -22,7 +22,7 @@ import type { Action } from "@/components/app/contracts"
 import { ConfirmDialog } from "@/components/app/confirm-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { draftOfSpecs, type GoalDraft, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
 import { specOf } from "./goal-draft"
 import { projectWrite } from "./queries"
@@ -157,7 +157,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
           )
         })}
         {templates.error ? (
-          <ActionError message={m.newproject_templates_failed({ reason: templatesFailure ? failureMessage(m, templatesFailure) : m.action_failure_unreachable() })} onRetry={() => void templates.refetch()} />
+          <ActionError message={m.newproject_templates_failed({ reason: templatesFailure ? readFailureMessage(m, templatesFailure) : m.action_failure_unreachable() })} onRetry={() => void templates.refetch()} />
         ) : null}
       </FormDialog>
       {pending ? (

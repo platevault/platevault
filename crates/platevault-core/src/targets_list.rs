@@ -220,7 +220,7 @@ impl Library {
         })
     }
 
-    /// The saved Moon-avoidance curve of each band the selection's Filters
+    /// The library criteria's Moon-avoidance curve of each band the selection's Filters
     /// strip shows, with its band, in strip order, from one snapshot.
     pub(crate) async fn strip_curves(
         &self,
@@ -965,6 +965,7 @@ enum Key<'a> {
 fn key(row: &TargetRow, column: TargetsColumn) -> Option<Key<'_>> {
     match column {
         TargetsColumn::Designation => Some(Key::Text(&row.target.designation)),
+        TargetsColumn::Favourite => Some(Key::Number(f64::from(u8::from(row.favourite)))),
         TargetsColumn::Type => Some(Key::Text(&row.target.object_type)),
         TargetsColumn::MaxAlt => row.max_altitude_deg.map(Key::Number),
         TargetsColumn::Lunar => row.lunar_separation_deg.map(Key::Number),
@@ -1065,13 +1066,22 @@ pub(crate) fn library_band_curves(avoidance: &MoonAvoidance) -> Vec<(Band, MoonA
     BANDS.iter().map(|band| (*band, avoidance.curve(*band))).collect()
 }
 
-/// [`Library::strip_curves`] read in `snapshot`.
+/// [`Library::strip_curves`] read in `snapshot`: a Project's effective
+/// curves, else the library's.
 pub(crate) async fn strip_curves_in(
     snapshot: &mut ReadSnapshot,
     selection: RigSelection,
 ) -> Result<Vec<(Band, MoonAvoidanceCurve)>, LibraryError> {
     let (_, strip) = targets_rigs_in(snapshot, selection).await?;
-    let avoidance = snapshot.workflow_settings().await?.0.moon_avoidance;
+    // A Project's override wins per band; the library fills the rest.
+    let avoidance = match selection {
+        RigSelection::Project { project_id } => {
+            snapshot.project_plan_criteria(project_id).await?.effective.values.moon
+        }
+        RigSelection::None | RigSelection::Rig { .. } => {
+            snapshot.library_plan_criteria().await?.criteria.moon
+        }
+    };
     Ok(strip.iter().map(|band| (*band, avoidance.curve(*band))).collect())
 }
 

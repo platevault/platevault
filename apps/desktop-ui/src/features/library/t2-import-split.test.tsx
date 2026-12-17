@@ -31,6 +31,7 @@ const session = (first: number, items: number[], framing: number | null, object:
   target: null,
   targetChosen: false,
   recommended: null,
+  calibration: [],
 })
 
 const TWO = [session(1, [1, 2], 1, "M42"), session(3, [3, 4], 2, "M42")]
@@ -49,6 +50,7 @@ function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperatio
     destinations: [],
     summary: { ready: 4, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: TWO,
+    receiving: [],
     splitLimits: { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 },
     splitOverridden: false,
     createdAt: "2026-10-29T10:00:00Z",
@@ -273,5 +275,29 @@ describe("Import review split limits (LIB-FR-24)", () => {
     renderReview()
     // Core: `SplitLimits::validate` requires a centre offset in (0, 10800) arcminutes.
     expect(await centre()).toHaveAttribute("min", "0.5")
+  })
+})
+
+describe("Import review Files batch (J11 S2)", () => {
+  it("types several selected files with one Type as, chaining revisions", async () => {
+    const item = (seq: number) => ({ seq, relativePath: encode(`f${seq}.fits`), classification: "unclassified", userType: null, excluded: false, phase: "unclassified", sizeBytes: 10, block: null, duplicate: null, destinationPath: null, omitted: [] }) as unknown as ImportOperation_Serialize["items"][number]
+    const sets: { expectedRevision: number; seq: number; frameType: string }[] = []
+    mockIPC((command, args) => {
+      if (command === "import_status") return importOp({ items: [item(1), item(2)], sessions: [] })
+      if (command === "import_set_type") {
+        sets.push(args as (typeof sets)[number])
+        return importOp({ revision: 3 + sets.length })
+      }
+      return null
+    })
+    const user = renderReview()
+    const table = await screen.findByRole("table", { name: m.import_column_files() })
+    await user.click(within(table).getByRole("checkbox", { name: /f1\.fits/ }))
+    await user.click(within(table).getByRole("checkbox", { name: /f2\.fits/ }))
+    await user.click(await screen.findByRole("button", { name: m.common_more() }))
+    await user.click(await screen.findByRole("menuitem", { name: m.import_type_as() }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: m.import_type_dark() }))
+    await waitFor(() => expect(sets).toHaveLength(2))
+    expect(sets.map((s) => [s.seq, s.expectedRevision, s.frameType])).toEqual([[1, 3, "dark"], [2, 4, "dark"]])
   })
 })
