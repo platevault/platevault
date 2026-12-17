@@ -2366,9 +2366,10 @@ export const commands = {
 	 *  Save the whole settings document over `expected_revision`.
 	 * 
 	 *  # Errors
-	 *  `InvalidInput` for an invalid setting, `Conflict` for a stale revision and
-	 *  a retryable `PersistenceFailure` when the save did not commit; nothing is
-	 *  stored on any of them.
+	 *  `InvalidInput` for an invalid setting or a document carrying
+	 *  `moonAvoidance`, `Conflict` for a stale revision and a retryable
+	 *  `PersistenceFailure` when the save did not commit; nothing is stored on
+	 *  any of them.
 	 */
 	workflowSettingsSave: (settings: WorkflowSettings_Deserialize, expectedRevision: number) => typedError<WorkflowSettingsRecord_Serialize, ErrorResponse>(__TAURI_INVOKE("workflow_settings_save", { settings, expectedRevision })),
 	/**
@@ -7322,34 +7323,6 @@ export type MetricValue = {
 	state: MetricState,
 	reason: string | null,
 	source: ValueSource,
-};
-
-/**
- *  The Moon-avoidance curve of every band the Filters strip grades
- *  (PLAN-FR-02, PLAN-TGT-FR-06), keyed by the band's wire name. The
- *  defaults are spec 047 D4's: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII
- *  110°/10 d.
- */
-export type MoonAvoidance = {
-	L: MoonAvoidanceCurve,
-	R: MoonAvoidanceCurve,
-	G: MoonAvoidanceCurve,
-	B: MoonAvoidanceCurve,
-	Ha: MoonAvoidanceCurve,
-	SII: MoonAvoidanceCurve,
-	OIII: MoonAvoidanceCurve,
-};
-
-/**
- *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
- *  ACP and Target Scheduler, so the separation it requires from the Moon is
- *  `distance` at full Moon and shrinks with `width` as the Moon dims.
- */
-export type MoonAvoidanceCurve = {
-	/**  The separation required at full Moon, in [0, 180] degrees. */
-	distanceDeg: number | null,
-	/**  The half width in days from full Moon, in [0.5, 30]. */
-	widthDays: number | null,
 };
 
 /**
@@ -12338,7 +12311,6 @@ export type WorkflowSettings_Deserialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.
@@ -12356,7 +12328,6 @@ export type WorkflowSettings_Serialize = {
 	/**  The input mode a new Project starts with. */
 	viewMode: ViewMode,
 	calibration: CalibrationSettings,
-	moonAvoidance: MoonAvoidance,
 	/**
 	 *  The Settings › Locations storage values. A catalog row saved before
 	 *  they existed reads them as the defaults rather than being refused.
