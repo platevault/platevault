@@ -22,18 +22,19 @@ import type { Action } from "@/components/app/contracts"
 import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fields"
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { type GoalDraft, goalKindsError, GoalValuesEditor, NO_GOALS } from "@/components/domain/goal-fields"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { draftOf, goalInputsOf } from "./goal-draft"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
 
-export function NewProjectDialog({ open, onOpenChange, initialSubjects = [] }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[] }) {
-  return open ? <NewProjectForm initialSubjects={initialSubjects} onClose={() => onOpenChange(false)} /> : null
+/** `onCreated` replaces opening the new Project: the caller continues with the Project it just got, at its revision. */
+export function NewProjectDialog({ open, onOpenChange, initialSubjects = [], onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[]; onCreated?: (id: string, revision: number, name: string) => void }) {
+  return open ? <NewProjectForm initialSubjects={initialSubjects} onCreated={onCreated} onClose={() => onOpenChange(false)} /> : null
 }
 
-function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject[]; onClose: () => void }) {
+function NewProjectForm({ initialSubjects, onCreated, onClose }: { initialSubjects: Subject[]; onCreated?: (id: string, revision: number, name: string) => void; onClose: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
@@ -70,7 +71,10 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
           goalInputsOf(goals, subjects.map((s) => s.targetId)),
         ),
       )
-      if (result.ok) void navigate({ to: "/projects/$projectId", params: { projectId: result.data.id } })
+      if (result.ok) {
+        if (onCreated) onCreated(result.data.id, result.data.revision, result.data.name)
+        else void navigate({ to: "/projects/$projectId", params: { projectId: result.data.id } })
+      }
       return result
     },
   }
@@ -79,7 +83,7 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
       <TextField label={m.newproject_field_name()} value={name} onChange={setName} placeholder={m.newproject_name_placeholder()} autoFocus required />
       <SubjectsField subjects={subjects} onChange={setSubjects} />
       {rigs.error ? (
-        <ActionError message={rigsFailure ? failureMessage(m, rigsFailure) : m.action_failure_unreachable()} onRetry={() => void rigs.refetch()} />
+        <ActionError message={rigsFailure ? readFailureMessage(m, rigsFailure) : m.action_failure_unreachable()} onRetry={() => void rigs.refetch()} />
       ) : (
         <ChoiceListField
           label={m.project_rigs()}
@@ -97,7 +101,7 @@ function NewProjectForm({ initialSubjects, onClose }: { initialSubjects: Subject
       />
       {templates.error ? (
         <ActionError
-          message={m.newproject_templates_failed({ reason: templatesFailure ? failureMessage(m, templatesFailure) : m.action_failure_unreachable() })}
+          message={m.newproject_templates_failed({ reason: templatesFailure ? readFailureMessage(m, templatesFailure) : m.action_failure_unreachable() })}
           onRetry={() => void templates.refetch()}
         />
       ) : null}

@@ -14,7 +14,7 @@ import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { catalog, settingsHost } from "./__fixtures__/settings-host"
+import { catalog, scan, settingsHost } from "./__fixtures__/settings-host"
 
 const TEST_MS = 30_000
 
@@ -23,7 +23,7 @@ function site(id: string, name: string): ObservingSite {
 }
 
 function operation(over: Partial<ActivityOperation>): ActivityOperation {
-  return { id: "op-1", kind: "project_archive", status: "running", startedAt: "2026-12-11T08:00:00Z", settledAt: null, itemOutcomes: [], progress: null, reasons: [], action: null, subject: { kind: "project", id: "p1", label: "NGC 7000" }, retry: null, ...over }
+  return { id: "op-1", kind: "project_archive", status: "running", startedAt: "2026-12-11T08:00:00Z", settledAt: null, itemOutcomes: [], progress: null, reasons: [], action: null, subject: { kind: "project", id: "p1", label: "NGC 7000" }, retry: null, change: null, ...over }
 }
 
 const status: ReminderStatus_Serialize = {
@@ -73,8 +73,8 @@ function serve(over: { sites?: ObservingSite[]; defaultSiteId?: string | null; f
   return host
 }
 
-function renderAt(url: string) {
-  render(<AppRoot router={createAppRouter(createMemoryHistory({ initialEntries: [url] }))} client={createQueryClient()} />)
+function renderAt(url: string, history = createMemoryHistory({ initialEntries: [url] })) {
+  render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
   return userEvent.setup()
 }
 
@@ -148,6 +148,19 @@ describe("Activity and running work", () => {
   )
 
   it(
+    "shows no 'isn't available yet' notice on Activity",
+    async () => {
+      serve({ feed: [operation({})] })
+      renderAt("/activity")
+      await screen.findByRole("contentinfo")
+      await screen.findAllByText(/./)
+      expect(screen.queryByText(/available yet/i)).toBeNull()
+      expect(screen.queryByText("Refusals isn't available yet.")).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
     "names a running archive in the status bar and lists archives with their item counts and reminders as sent, not delivered (J28 S5, S6)",
     async () => {
       const interrupted = operation({
@@ -186,6 +199,40 @@ describe("Activity and running work", () => {
 
       const reminder = (await screen.findByText(new RegExp(m.activity_reminder()))).closest("tr") as HTMLElement
       expect(within(reminder).getByText(m.activity_reminder_submitted())).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers a ⋯ menu on an archive row that opens its project, and none on a row with no subject (J13 S3)",
+    async () => {
+      const transfer = operation({ id: "op-2", kind: "transfer", status: "succeeded", settledAt: "2026-12-11T08:05:00Z", subject: null })
+      serve({ feed: [operation({ status: "succeeded", settledAt: "2026-12-11T08:01:00Z" }), transfer] })
+      const history = createMemoryHistory({ initialEntries: ["/activity"] })
+      const user = renderAt("/activity", history)
+
+      const bare = (await screen.findByText(m.activity_transfer())).closest("tr") as HTMLElement
+      expect(within(bare).queryByRole("button", { name: /more|actions|⋯/i })).toBeNull()
+      const row = (await screen.findByText(m.op_archive_title({ name: "NGC 7000" }))).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /more|actions|⋯/i }))
+      await user.click(await screen.findByRole("menuitem", { name: m.verb_open() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/projects/p1"))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens the Locations page for that location from a scan row (J13 S3)",
+    async () => {
+      serve({ feed: [], scans: [scan("s1", "loc-9")] })
+      const history = createMemoryHistory({ initialEntries: ["/activity"] })
+      const user = renderAt("/activity", history)
+
+      const row = (await screen.findByText(m.op_index_title_one({ name: "–" }))).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /more|actions|⋯/i }))
+      await user.click(await screen.findByRole("menuitem", { name: m.verb_open() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/settings/locations"))
+      expect(new URLSearchParams(history.location.search).get("locationId")).toBe("loc-9")
     },
     TEST_MS,
   )
