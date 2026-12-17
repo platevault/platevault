@@ -28,15 +28,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use platevault_model::{
-    counts_as_confirmed, logical_quality, AdmissionBasis, ApplicableQuality, Asset,
-    AssociationState, Availability, BasisCapture, BasisGroup, BasisSession, CaptureInclusion,
-    CopyBasis, EvidenceItem, ExclusionBasis, FrameChoice, FramingEvidence, GroupKeywords,
-    GroupName, GroupOrigin, InclusionBasis, LibraryError, NativePath, OpticsSignature,
-    PendingChange, ProjectBasis, ProjectCandidate, ProjectCapture, ProjectDesired, ProjectGroup,
-    ProjectLifecycle, ProjectSessionMember, ProjectSuggestion, ProjectViewSettings, Revision,
-    SessionAdmission, SessionIntake, SessionLineage, SessionPlacement, SessionReadiness, ViewMode,
+    logical_quality, AdmissionBasis, ApplicableQuality, Asset, Availability, BasisCapture,
+    BasisGroup, BasisSession, CaptureInclusion, CopyBasis, ExclusionBasis, FrameChoice,
+    FramingEvidence, GroupKeywords, GroupName, GroupOrigin, InclusionBasis, LibraryError,
+    NativePath, OpticsSignature, PendingChange, PickerCandidate, ProjectBasis, ProjectCandidate,
+    ProjectCapture, ProjectDesired, ProjectGroup, ProjectLifecycle, ProjectSessionMember,
+    ProjectSuggestion, ProjectViewSettings, Revision, SessionAdmission, SessionIntake,
+    SessionLineage, SessionPlacement, SessionReadiness, ViewMode,
 };
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -62,13 +64,17 @@ pub struct NewGroup {
 }
 
 /// One whole session to add to `group_id`, at the admission basis the user
-/// saw (`None` takes the current one).
+/// saw (`None` takes the current one), on the Target the user saw it on
+/// (`target_id`). The add re-reads the session's current Target in its
+/// transaction and refuses another with `StalePrefill`: a Target edit
+/// (D-W124) need not change the basis, so `expected` cannot catch it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionAdd {
     pub session_id: Uuid,
     pub group_id: Uuid,
     pub placement: SessionPlacement,
     pub expected: Option<AdmissionBasis>,
+    pub target_id: Uuid,
 }
 
 impl Catalog {
@@ -96,7 +102,9 @@ impl Catalog {
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision, a superseded session (with
-    /// its successors) or a basis other than `expected`; `NotFound` for an
+    /// its successors) or a basis other than `expected`; `StalePrefill` for
+    /// a session whose current Target is not its add's `target_id`, which
+    /// refuses the whole batch; `NotFound` for an
     /// unknown Project, group or session; `InvalidInput` for a Project that
     /// isn't open, a session listed twice or already held, a capture or copy
     /// another held session holds, a group no add uses or a name another
@@ -130,7 +138,7 @@ impl Catalog {
         expected: Revision,
         sessions: &[Uuid],
     ) -> Result<ProjectDesired> {
-        require_distinct(sessions.iter().copied(), "session")?;
+        require_distinct(sessions.iter().copied(), "session", "sessions")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             for session in sessions {
@@ -159,7 +167,7 @@ impl Catalog {
         sessions: &[Uuid],
         group_id: Uuid,
     ) -> Result<ProjectDesired> {
-        require_distinct(sessions.iter().copied(), "session")?;
+        require_distinct(sessions.iter().copied(), "session", "sessions")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             move_sessions(conn, id, sessions, group_id).await?;
@@ -183,7 +191,7 @@ impl Catalog {
         group: &NewGroup,
         sessions: &[Uuid],
     ) -> Result<ProjectDesired> {
-        require_distinct(sessions.iter().copied(), "session")?;
+        require_distinct(sessions.iter().copied(), "session", "sessions")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             insert_group(conn, id, group).await?;
@@ -313,9 +321,9 @@ impl Catalog {
         choice: FrameChoice,
     ) -> Result<ProjectDesired> {
         if capture_keys.is_empty() {
-            return Err(LibraryError::InvalidInput("no frame chosen".into()));
+            return Err(LibraryError::invalid_field("captureKeys", "no frame chosen"));
         }
-        require_distinct(capture_keys.iter().copied(), "capture")?;
+        require_distinct(capture_keys.iter().copied(), "capture", "captureKeys")?;
         let desired = write_txn!(self, |conn| {
             let next = begin_edit(conn, id, expected).await?;
             let held = read_captures(conn, id).await?;
@@ -365,6 +373,13 @@ impl Catalog {
                 }
             }
             let keywords = settings.keywords.as_ref();
+            // STO-IMP-FR-09: keywords being saved meet the WBPP rules; the
+            // recorded ones a save keeps are not refused for an older rule.
+            if let Some(saving) = keywords {
+                if read_desired(conn, id).await?.settings.keywords.as_ref() != Some(saving) {
+                    saving.validate().map_err(|error| error.within_field("keywords"))?;
+                }
+            }
             sqlx::query(
                 "UPDATE projects SET view_mode = ?2, group_keyword = ?3, panel_keyword = ?4, \
                  profile_id = ?5, processing_parent = ?6 WHERE id = ?1",
@@ -513,6 +528,78 @@ impl Catalog {
     }
 }
 
+impl Catalog {
+    /// The sessions the Add sessions… picker lists for Project `id`
+    /// (VSEL-FR-03): current Ready sessions with a confirmed Target and rig
+    /// and a live frame, that the Project doesn't hold. A suggestion is one
+    /// whose Target is a subject and whose rig is on the Project's list. An
+    /// open Project only. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
+    /// record.
+    pub async fn project_picker_candidates(&self, id: Uuid) -> Result<Vec<PickerCandidate>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let found = picker_candidates(&mut snapshot, id).await?;
+        snapshot.rollback().await?;
+        Ok(found)
+    }
+}
+
+async fn picker_candidates(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<PickerCandidate>> {
+    if !read_lifecycle(conn, id).await?.is_open() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT s.id AS session_id, s.date_basis, ea.equipment_id AS rig_id, \
+         EXISTS (SELECT 1 FROM project_rigs pr WHERE pr.project_id = ?1 \
+         AND pr.equipment_id = ea.equipment_id) AS is_rig \
+         FROM sessions s \
+         JOIN associations ea ON ea.session_id = s.id AND ea.kind = 'equipment' \
+         AND ea.state = 'confirmed' \
+         WHERE s.superseded_by IS NULL \
+         AND EXISTS (SELECT 1 FROM live_assets a WHERE a.session_id = s.id) \
+         AND NOT EXISTS (SELECT 1 FROM project_sessions held WHERE held.project_id = ?1 \
+         AND held.session_id = s.id) \
+         ORDER BY s.date_basis, s.id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let subjects: BTreeSet<Uuid> =
+        sqlx::query("SELECT target_id FROM project_subjects WHERE project_id = ?1")
+            .bind(id.to_string())
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|row| parse_uuid(&row.try_get::<String, _>("target_id")?))
+            .collect::<Result<_>>()?;
+    let targets = crate::admission::CurrentTargets::read(conn).await?;
+    let mut found = Vec::new();
+    for row in &rows {
+        let session_id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let Some(target_id) =
+            crate::admission::session_target(conn, session_id, &targets).await?.target()
+        else {
+            continue;
+        };
+        let admission = admission::read_admission(conn, session_id).await?;
+        if admission.intake.superseded || admission.intake.readiness() != SessionReadiness::Ready {
+            continue;
+        }
+        found.push(PickerCandidate {
+            session_id,
+            target_id,
+            rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
+            date_basis: row.try_get("date_basis")?,
+            suggested: subjects.contains(&target_id) && row.try_get::<i64, _>("is_rig")? != 0,
+            admission,
+        });
+    }
+    Ok(found)
+}
+
 // ── Shared rules ─────────────────────────────────────────────────────────────
 
 /// The stored `(inclusion, basis)` columns of a capture's inclusion.
@@ -556,12 +643,35 @@ pub fn live_quality(live: &[&Asset]) -> Option<ApplicableQuality> {
     (!live.is_empty()).then(|| logical_quality(live))
 }
 
-fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str) -> Result<()> {
+/// Each of `ids` once; a repeat is refused at its position in `field`.
+pub fn require_distinct(ids: impl Iterator<Item = Uuid>, what: &str, field: &str) -> Result<()> {
     let mut seen = BTreeSet::new();
-    for id in ids {
+    for (index, id) in ids.enumerate() {
         if !seen.insert(id) {
-            return Err(LibraryError::InvalidInput(format!("{what} {id} is listed twice")));
+            return Err(LibraryError::invalid_field(
+                &format!("{field}.{index}"),
+                format!("{what} {id} is listed twice"),
+            ));
         }
+    }
+    Ok(())
+}
+
+/// Upgrade a version 32 catalog to version 33, in the schema transaction:
+/// drop the `project_sessions_admit_ready` trigger, which required an agreeing
+/// `OBJECT` alias and took qualified coordinates as geometry, so
+/// `project_inputs.sql` installs the footprint-only one in its place (D-W124,
+/// J28 S13); add the `targets` angular-size columns, empty, so a stored
+/// Target keeps its extent. Existing Project members and confirmations
+/// stay.
+pub async fn upgrade_from_32(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DROP TRIGGER IF EXISTS project_sessions_admit_ready").execute(&mut *conn).await?;
+    for statement in [
+        "ALTER TABLE targets ADD COLUMN size_major_arcmin REAL",
+        "ALTER TABLE targets ADD COLUMN size_minor_arcmin REAL",
+        "ALTER TABLE targets ADD COLUMN size_pa_deg REAL",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await?;
     }
     Ok(())
 }
@@ -788,9 +898,17 @@ pub async fn add_members(
     adds: &[SessionAdd],
 ) -> Result<()> {
     if adds.is_empty() {
-        return Err(LibraryError::InvalidInput("no session to add".into()));
+        return Err(LibraryError::invalid_field("sessions", "no session to add"));
     }
-    require_distinct(adds.iter().map(|add| add.session_id), "session")?;
+    // Placement may reorder the adds, so the list is named, not a position.
+    require_distinct(adds.iter().map(|add| add.session_id), "session", "sessions").map_err(
+        |error| match error {
+            LibraryError::InvalidField { message, .. } => {
+                LibraryError::invalid_field("sessions", message)
+            }
+            error => error,
+        },
+    )?;
     if let Some(group) = groups.iter().find(|group| adds.iter().all(|add| add.group_id != group.id))
     {
         return Err(LibraryError::InvalidInput(format!(
@@ -824,6 +942,7 @@ async fn add_session(conn: &mut SqliteConnection, project: Uuid, add: &SessionAd
             add.session_id
         )));
     }
+    session_filters::require_current_target(conn, add.session_id, add.target_id).await?;
     let basis = admission::require_admission(
         conn,
         project,
@@ -984,9 +1103,76 @@ pub async fn insert_capture(
 /// A held session's place in the Project, which its successors take.
 struct HeldPlace {
     session_id: Uuid,
+    project_name: String,
     group_id: Uuid,
+    group_name: String,
+    panel: bool,
     placement: SessionPlacement,
     target_id: Uuid,
+}
+
+/// What a regroup does to a Project's hold on one session it replaced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ProjectOutcome {
+    /// An open Project: the successors that took the session's frames now
+    /// hold its place in the same group (D-W100).
+    Carried,
+    /// An open Project that held the session with no frames: it leaves the
+    /// Project and no successor takes its place.
+    Released,
+    /// A Closing, Closed or Archived Project: it keeps the replaced session.
+    Kept,
+}
+
+/// One Project's hold on a session a regroup replaced, and what becomes of it
+/// (LIB-FR-12, D-W100). Read from the regroup's own carry, so a preview and
+/// the confirmed correction cannot disagree.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ProjectConsequence {
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub lifecycle: ProjectLifecycle,
+    pub group_id: Uuid,
+    pub group_name: String,
+    /// The group is a panel of a mosaic Project.
+    pub panel: bool,
+    /// Why the replaced session sits in that group; a user move survives
+    /// recomputation.
+    pub placement: SessionPlacement,
+    /// The replaced session the Project held.
+    pub predecessor_session_id: Uuid,
+    pub outcome: ProjectOutcome,
+    /// Sessions that take the predecessor's place; empty unless carried.
+    pub successor_session_ids: Vec<Uuid>,
+    /// Digest of each successor's member frames and of the group, placement and
+    /// Target it takes in the Project, sorted. It names the reviewed result:
+    /// session ids are new on every run, the frames and placements are not.
+    pub successor_keys: Vec<String>,
+    /// The Project reads the replaced session as Needs review until it is Ready
+    /// again, and Apply waits (D-W100): true for a carried session.
+    pub needs_review: bool,
+}
+
+/// Digest of the frames a session holds and the place it takes in the Project,
+/// stable across runs.
+async fn successor_key(
+    conn: &mut SqliteConnection,
+    session: Uuid,
+    place: &HeldPlace,
+) -> Result<String> {
+    let members = super::current_members(conn, session).await?;
+    let mut digest = Sha256::new();
+    for asset in members {
+        digest.update(asset.as_bytes());
+    }
+    digest.update(place.group_id.as_bytes());
+    digest.update(to_text(&place.placement)?.as_bytes());
+    digest.update(place.target_id.as_bytes());
+    Ok(hex::encode(digest.finalize()))
 }
 
 /// A regroup that replaced sessions an open Project holds keeps their frames
@@ -1002,11 +1188,16 @@ struct HeldPlace {
 /// # Errors
 /// `PersistenceFailure` for a held capture none of whose copies went to a
 /// successor.
-pub async fn carry_regrouped(conn: &mut SqliteConnection, lineage: &SessionLineage) -> Result<()> {
+pub async fn carry_regrouped(
+    conn: &mut SqliteConnection,
+    lineage: &SessionLineage,
+) -> Result<Vec<ProjectConsequence>> {
     let predecessors: BTreeSet<Uuid> = lineage.predecessors.iter().copied().collect();
     let rows = sqlx::query(
-        "SELECT ps.project_id, ps.session_id, ps.group_id, ps.placement, ps.target_id \
+        "SELECT ps.project_id, p.name AS project_name, ps.session_id, ps.group_id, \
+         pg.name AS group_name, pg.panel, ps.placement, ps.target_id \
          FROM project_sessions ps JOIN projects p ON p.id = ps.project_id \
+         JOIN project_groups pg ON pg.id = ps.group_id AND pg.project_id = ps.project_id \
          WHERE p.lifecycle = 'open' AND ps.session_id IN (SELECT value FROM json_each(?1)) \
          ORDER BY ps.project_id, ps.added_at, ps.session_id",
     )
@@ -1018,16 +1209,99 @@ pub async fn carry_regrouped(conn: &mut SqliteConnection, lineage: &SessionLinea
         held.entry(parse_uuid(&row.try_get::<String, _>("project_id")?)?).or_default().push(
             HeldPlace {
                 session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+                project_name: row.try_get("project_name")?,
                 group_id: parse_uuid(&row.try_get::<String, _>("group_id")?)?,
+                group_name: row.try_get("group_name")?,
+                panel: row.try_get::<i64, _>("panel")? == 1,
                 placement: from_text(&row.try_get::<String, _>("placement")?)?,
                 target_id: parse_uuid(&row.try_get::<String, _>("target_id")?)?,
             },
         );
     }
+    let mut consequences = Vec::new();
     for (project, places) in held {
-        carry_into(conn, project, &places, lineage).await?;
+        consequences.extend(carry_into(conn, project, &places, lineage).await?);
     }
-    Ok(())
+    consequences.extend(kept_by_frozen(conn, &predecessors).await?);
+    consequences.sort_by_key(|item| (item.project_id, item.predecessor_session_id));
+    Ok(consequences)
+}
+
+/// The Closing, Closed and Archived Projects that keep a replaced session.
+async fn kept_by_frozen(
+    conn: &mut SqliteConnection,
+    predecessors: &BTreeSet<Uuid>,
+) -> Result<Vec<ProjectConsequence>> {
+    let rows = sqlx::query(
+        "SELECT ps.project_id, p.name AS project_name, p.lifecycle, ps.session_id, \
+         ps.group_id, ps.placement, pg.name AS group_name, pg.panel \
+         FROM project_sessions ps JOIN projects p ON p.id = ps.project_id \
+         JOIN project_groups pg ON pg.id = ps.group_id AND pg.project_id = ps.project_id \
+         WHERE p.lifecycle <> 'open' AND ps.session_id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY ps.project_id, ps.added_at, ps.session_id",
+    )
+    .bind(super::json_ids(predecessors)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ProjectConsequence {
+                project_id: parse_uuid(&row.try_get::<String, _>("project_id")?)?,
+                project_name: row.try_get("project_name")?,
+                lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
+                group_id: parse_uuid(&row.try_get::<String, _>("group_id")?)?,
+                group_name: row.try_get("group_name")?,
+                panel: row.try_get::<i64, _>("panel")? == 1,
+                placement: from_text(&row.try_get::<String, _>("placement")?)?,
+                predecessor_session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+                outcome: ProjectOutcome::Kept,
+                successor_session_ids: Vec::new(),
+                successor_keys: Vec::new(),
+                needs_review: false,
+            })
+        })
+        .collect()
+}
+
+/// The open Project's consequences, one per held predecessor: carried into the
+/// successors that took frames from it, or released when none did.
+fn carried_consequences(
+    project: Uuid,
+    places: &[HeldPlace],
+    contributions: &BTreeMap<Uuid, BTreeSet<Uuid>>,
+    keys: &BTreeMap<Uuid, String>,
+) -> Vec<ProjectConsequence> {
+    places
+        .iter()
+        .map(|place| {
+            let successors: Vec<Uuid> = contributions
+                .get(&place.session_id)
+                .map(|taken| taken.iter().copied().collect())
+                .unwrap_or_default();
+            let mut successor_keys: Vec<String> =
+                successors.iter().map(|successor| keys[successor].clone()).collect();
+            successor_keys.sort();
+            let outcome = if successors.is_empty() {
+                ProjectOutcome::Released
+            } else {
+                ProjectOutcome::Carried
+            };
+            ProjectConsequence {
+                project_id: project,
+                project_name: place.project_name.clone(),
+                lifecycle: ProjectLifecycle::Open,
+                group_id: place.group_id,
+                group_name: place.group_name.clone(),
+                panel: place.panel,
+                placement: place.placement,
+                predecessor_session_id: place.session_id,
+                outcome,
+                successor_session_ids: successors,
+                successor_keys,
+                needs_review: outcome == ProjectOutcome::Carried,
+            }
+        })
+        .collect()
 }
 
 /// [`carry_regrouped`] for one Project: the successors join first, while
@@ -1038,7 +1312,7 @@ async fn carry_into(
     project: Uuid,
     places: &[HeldPlace],
     lineage: &SessionLineage,
-) -> Result<()> {
+) -> Result<Vec<ProjectConsequence>> {
     let mut held = read_captures(conn, project).await?;
     let mut moving = Vec::new();
     for place in places {
@@ -1052,6 +1326,9 @@ async fn carry_into(
         .collect();
     let session_of = super::current_session_of(conn, &copies).await?;
     let mut joins: BTreeMap<Uuid, &HeldPlace> = BTreeMap::new();
+    // Which successors took frames from each predecessor, whichever placement
+    // the successor ends up with.
+    let mut contributions: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
     let mut carried = Vec::with_capacity(moving.len());
     for (place, capture) in moving {
         let successor = capture
@@ -1067,8 +1344,14 @@ async fn carry_into(
                 ))
             })?;
         joins.entry(successor).or_insert(place);
+        contributions.entry(place.session_id).or_default().insert(successor);
         carried.push((successor, capture));
     }
+    let mut keys: BTreeMap<Uuid, String> = BTreeMap::new();
+    for (successor, place) in &joins {
+        keys.insert(*successor, successor_key(conn, *successor, place).await?);
+    }
+    let consequences = carried_consequences(project, places, &contributions, &keys);
     for (successor, place) in joins {
         let basis = AdmissionBasis {
             grouping_revision: lineage.grouping_revision,
@@ -1101,7 +1384,8 @@ async fn carry_into(
         .await?;
     }
     let next = require_project(conn, project).await? + 1;
-    commit_revision(conn, project, next).await
+    commit_revision(conn, project, next).await?;
+    Ok(consequences)
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────────
@@ -1125,7 +1409,7 @@ pub async fn read_desired(conn: &mut SqliteConnection, id: Uuid) -> Result<Proje
         row.try_get::<Option<String>, _>("group_keyword")?,
         row.try_get::<Option<String>, _>("panel_keyword")?,
     ) {
-        (Some(group), Some(panel)) => Some(GroupKeywords::new(&group, &panel)?),
+        (Some(group), Some(panel)) => Some(GroupKeywords::recorded(&group, &panel)?),
         _ => None,
     };
     let settings = ProjectViewSettings {
@@ -1357,7 +1641,79 @@ pub async fn pending_changes(conn: &mut SqliteConnection, id: Uuid) -> Result<Ve
         return Ok(Vec::new());
     }
     let Some(applied) = installed_basis(conn, id).await? else { return Ok(Vec::new()) };
-    changes_against(conn, &desired, &applied).await
+    let mut changes = changes_against(conn, &desired, &applied).await?;
+    changes.extend(corrected_since_build(conn, &desired).await?);
+    Ok(changes)
+}
+
+/// Each correction recorded on a held copy after the installed View's
+/// build read the catalog, the latest per held frame and field, one per distinct value in a session
+/// (PREP-FR-03): the Library's change, which the View carries only after
+/// the next Apply. The build reads the catalog in the transaction that
+/// records its manifest, so a correction recorded after `created_at` is one
+/// the View doesn't carry.
+/// shortcut: compares RFC 3339 wall-clock stamps; a clock set back between
+/// the build and a correction hides that correction until the next Apply.
+async fn corrected_since_build(
+    conn: &mut SqliteConnection,
+    desired: &ProjectDesired,
+) -> Result<Vec<PendingChange>> {
+    let built: Option<String> = sqlx::query_scalar(
+        "SELECT created_at FROM view_manifests WHERE project_id = ?1 AND state = 'installed'",
+    )
+    .bind(desired.project_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(built) = built else { return Ok(Vec::new()) };
+    let built = stamp(&built)?;
+    let session_of: BTreeMap<Uuid, Uuid> = desired
+        .captures
+        .iter()
+        .flat_map(|capture| capture.copies.iter().map(|copy| (copy.asset_id, capture.session_id)))
+        .collect();
+    let ids: Vec<String> = session_of.keys().map(Uuid::to_string).collect();
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT asset_id, field, value, created_at FROM corrections \
+         WHERE asset_id IN (SELECT value FROM json_each(?1)) ORDER BY id",
+    )
+    .bind(to_json(&ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut latest: BTreeMap<(Uuid, String), Option<String>> = BTreeMap::new();
+    let mut session_for: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+    for (asset, field, value, created_at) in rows {
+        if stamp(&created_at)? <= built {
+            continue;
+        }
+        let Some(session) = session_of.get(&parse_uuid(&asset)?) else { continue };
+        let value = match from_json::<serde_json::Value>(&value)? {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(text) => Some(text),
+            other => Some(other.to_string()),
+        };
+        let asset = parse_uuid(&asset)?;
+        session_for.insert(asset, *session);
+        latest.insert((asset, field), value);
+    }
+    // One change per distinct corrected value in a session and field, so
+    // two frames corrected to different values both show.
+    let distinct: std::collections::BTreeSet<(Uuid, String, Option<String>)> = latest
+        .into_iter()
+        .map(|((asset, field), value)| (session_for[&asset], field, value))
+        .collect();
+    Ok(distinct
+        .into_iter()
+        .map(|(session_id, field, value)| PendingChange::ValueCorrected {
+            session_id,
+            field,
+            value,
+        })
+        .collect())
+}
+
+fn stamp(text: &str) -> Result<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+        .map_err(|error| LibraryError::PersistenceFailure(format!("stamp {text}: {error}")))
 }
 
 /// The basis of the Project's installed View; `None` before its first Apply.
@@ -1972,7 +2328,8 @@ async fn discard_one(
         | PendingChange::LibraryRestored { .. }
         | PendingChange::CalibrationChanged { .. }
         | PendingChange::SessionNotReady { .. }
-        | PendingChange::SessionRegrouped { .. } => Err(LibraryError::InvalidInput(
+        | PendingChange::SessionRegrouped { .. }
+        | PendingChange::ValueCorrected { .. } => Err(LibraryError::InvalidInput(
             "a Library or calibration change is fixed at its source, not discarded on the Project"
                 .into(),
         )),
@@ -2066,6 +2423,7 @@ pub fn suggestion_of(
     ProjectSuggestion {
         session_id: candidate.session_id,
         subject_id: candidate.subject_id,
+        target_id: candidate.target_id,
         rig_id: candidate.rig_id,
         basis: AdmissionBasis {
             grouping_revision: admission.intake.grouping_revision,
@@ -2110,8 +2468,10 @@ pub async fn suggested(
 pub struct HeldCapture {
     pub capture: ProjectCapture,
     pub group_id: Uuid,
-    /// The Project subject of the session's Target when it counts as confirmed,
-    /// else the Target it joined on, so a Library association to a Target the
+    /// The Project subject of the session's current Target (a user
+    /// confirmation or the one current Target holding its lights,
+    /// [`crate::admission::current_target_association`]), else the Target it
+    /// joined on, so a Library association to a Target the
     /// Project lacks keeps it counting (PRJ-AC-26); `None` once neither is a subject.
     pub subject_id: Option<Uuid>,
 }
@@ -2119,15 +2479,22 @@ pub struct HeldCapture {
 /// Every capture the Project holds, with its group and subject.
 pub async fn held_captures(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<HeldCapture>> {
     let project = id.to_string();
+    let mut subjects: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+    for row in sqlx::query("SELECT id, target_id FROM project_subjects WHERE project_id = ?1")
+        .bind(&project)
+        .fetch_all(&mut *conn)
+        .await?
+    {
+        subjects.insert(
+            parse_uuid(&row.try_get::<String, _>("target_id")?)?,
+            parse_uuid(&row.try_get::<String, _>("id")?)?,
+        );
+    }
+    let targets = crate::admission::CurrentTargets::read(conn).await?;
     let mut places: BTreeMap<Uuid, (Uuid, Option<Uuid>)> = BTreeMap::new();
     for row in sqlx::query(
-        "SELECT ps.session_id, ps.group_id, a.state AS target_state, \
-         a.evidence AS target_evidence, associated_subject.id AS associated_subject_id, \
-         joined_subject.id AS joined_subject_id \
-         FROM project_sessions ps LEFT JOIN associations a \
-         ON a.session_id = ps.session_id AND a.kind = 'target' \
-         LEFT JOIN project_subjects associated_subject \
-         ON associated_subject.project_id = ps.project_id AND associated_subject.target_id = a.target_id \
+        "SELECT ps.session_id, ps.group_id, joined_subject.id AS joined_subject_id \
+         FROM project_sessions ps \
          LEFT JOIN project_subjects joined_subject \
          ON joined_subject.project_id = ps.project_id AND joined_subject.target_id = ps.target_id \
          WHERE ps.project_id = ?1",
@@ -2136,25 +2503,21 @@ pub async fn held_captures(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<
     .fetch_all(&mut *conn)
     .await?
     {
-        let associated_subject: Option<String> = row.try_get("associated_subject_id")?;
-        let joined_subject: Option<String> = row.try_get("joined_subject_id")?;
-        let subject_id = if let Some(state) = row.try_get::<Option<String>, _>("target_state")? {
-            let state: AssociationState = from_text(&state)?;
-            let evidence: Vec<EvidenceItem> =
-                from_json(&row.try_get::<String, _>("target_evidence")?)?;
-            if counts_as_confirmed(&state, &evidence) {
-                associated_subject.or(joined_subject)
-            } else {
-                joined_subject
-            }
-        } else {
-            joined_subject
-        };
+        let session = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let joined_subject = row
+            .try_get::<Option<String>, _>("joined_subject_id")?
+            .as_deref()
+            .map(parse_uuid)
+            .transpose()?;
+        let associated_subject = crate::admission::session_target(conn, session, &targets)
+            .await?
+            .target()
+            .and_then(|target| subjects.get(&target).copied());
         places.insert(
-            parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+            session,
             (
                 parse_uuid(&row.try_get::<String, _>("group_id")?)?,
-                subject_id.as_deref().map(parse_uuid).transpose()?,
+                associated_subject.or(joined_subject),
             ),
         );
     }

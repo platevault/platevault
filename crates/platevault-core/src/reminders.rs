@@ -20,17 +20,25 @@
 //! it records `submitted` or `failed`. An identity whose outcome was never
 //! recorded, because the process stopped or the record failed, stays `sending`
 //! and reads `uncertain` after the next catalog open; it is never resubmitted.
+//!
+//! At start-up ([`ReminderScheduler::start_up`]) a window that ended while
+//! `PlateVault` was closed, however long ago, is recorded as missed and
+//! notifies nothing, and every window whose lead time has begun and that has
+//! not ended, started ones included, is gathered into one notice. Start-up
+//! work that could not read or record is retried before each pass until it
+//! completes (PLAN-FR-06).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use persistence_library::{Catalog, DeliveryClaim, DeliveryOutcome};
+use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 
-use crate::notifier::{Clock, Notifier, ReminderNotice, SubmitOutcome};
+use crate::notifier::{Clock, NoticeOpens, Notifier, ReminderNotice, SubmitOutcome};
 use crate::planning::{compute_windows, night_of};
 use crate::{
     LibraryError, ObservingSite, ObservingWindow, PlanCriteria, ReminderInput,
@@ -50,6 +58,128 @@ pub const RECHECK_INTERVAL: StdDuration = StdDuration::from_secs(30);
 const SCHEDULED_NIGHTS: u32 = MAX_LEAD_MINUTES.div_ceil(MINUTES_PER_DAY) + 2;
 /// Minutes in a day, the unit the horizon counts the lead time in.
 const MINUTES_PER_DAY: u32 = 24 * 60;
+
+/// Nights one start-up window request covers at most. A start-up looks back
+/// from the latest recorded window, or the activation, however long ago, in
+/// requests of at most this many nights (PLAN-FR-06).
+pub const STARTUP_BATCH_NIGHTS: u32 = 31;
+
+/// Targets a start-up notice names before "{n} more" (PLAN-FR-06).
+const STARTUP_NAMES: usize = 3;
+
+/// Start-up attempts that hold the notice while any subscription's windows
+/// cannot be read or recorded, so one notice covers every open window. The
+/// last attempt sends for the subscriptions it read (PLAN-FR-06).
+///
+/// shortcut: a failure that outlasts these attempts splits the notice; make
+/// the hold unbounded if a permanent read failure can be told apart.
+const STARTUP_HOLDS: u32 = 3;
+
+/// What a start-up finds in one subscription's windows (PLAN-FR-06).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartupReminders {
+    /// Windows that ended with their reminder due after the activation: they
+    /// ended while `PlateVault` was closed, unless their identity is recorded.
+    pub missed: Vec<UpcomingReminder>,
+    /// Windows whose lead time has begun and that have not ended, started
+    /// ones included, by start.
+    pub open: Vec<UpcomingReminder>,
+}
+
+/// The missed and the open windows of an enabled subscription at start-up.
+/// Every other state has none.
+#[must_use]
+pub fn startup_reminders(
+    subscription: &ReminderSubscription,
+    windows: &WindowSet,
+    now: OffsetDateTime,
+) -> StartupReminders {
+    let Some(schedule) = Schedule::of(subscription) else {
+        return StartupReminders::default();
+    };
+    if !schedule.covers(windows) {
+        return StartupReminders::default();
+    }
+    let activated = activation(subscription, now);
+    let mut found = StartupReminders::default();
+    for window in windows.windows() {
+        let reminder = schedule.reminder(windows, window);
+        if window.end_utc <= now {
+            if reminder.due_at >= activated {
+                found.missed.push(reminder);
+            }
+        } else if reminder.due_at <= now {
+            found.open.push(reminder);
+        }
+    }
+    found.open.sort_by_key(|reminder| (reminder.start_utc, reminder.window_key));
+    found
+}
+
+/// The one notice a start-up gives for every open window: at most
+/// [`STARTUP_NAMES`] Targets, then "{n} more", opening Targets for tonight.
+/// `None` without an open window.
+#[must_use]
+pub fn startup_notice(open: &[UpcomingReminder]) -> Option<ReminderNotice> {
+    let first = open.first()?;
+    let mut names: Vec<&str> = Vec::new();
+    for reminder in open {
+        if !names.contains(&reminder.designation.as_str()) {
+            names.push(&reminder.designation);
+        }
+    }
+    let more = names.len().saturating_sub(STARTUP_NAMES);
+    names.truncate(STARTUP_NAMES);
+    let mut names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    let body = names.join(", ");
+    Some(ReminderNotice {
+        window: first.window_key,
+        title: "Targets for tonight".into(),
+        body,
+        opens: NoticeOpens::TargetsTonight,
+    })
+}
+
+/// The window requests a start-up covers at `site`, in order, each of at most
+/// [`STARTUP_BATCH_NIGHTS`] nights: from the night of the later of the
+/// activation and `last_recorded`, the latest window end recorded for the
+/// subscription, through the scheduled horizon. Every window that ended since
+/// is covered, however long `PlateVault` was closed.
+///
+/// # Errors
+/// `InvalidInput` when the site's zone is not bundled or a night is out of
+/// range.
+pub fn startup_queries(
+    subscription: &ReminderSubscription,
+    site: &ObservingSite,
+    last_recorded: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+) -> Result<Vec<WindowQuery>, LibraryError> {
+    let scheduled = schedule_query(subscription.target_id, site, subscription.criteria, now)?;
+    let from =
+        activation(subscription, now).max(last_recorded.unwrap_or(OffsetDateTime::UNIX_EPOCH));
+    let mut first_night = night_of(from.min(now), site)?.min(scheduled.first_night);
+    let earlier = u32::try_from((scheduled.first_night - first_night).whole_days())
+        .map_err(|_| LibraryError::InvalidInput(format!("no night range from {first_night}")))?;
+    let mut left = scheduled.nights + earlier;
+    let mut queries = Vec::new();
+    while left > 0 {
+        let nights = left.min(STARTUP_BATCH_NIGHTS);
+        queries.push(WindowQuery { first_night, nights, ..scheduled.clone() });
+        first_night += Duration::days(i64::from(nights));
+        left -= nights;
+    }
+    Ok(queries)
+}
+
+/// When the subscription was activated; `now` when its stamp cannot be read,
+/// so no window counts as missed.
+fn activation(subscription: &ReminderSubscription, now: OffsetDateTime) -> OffsetDateTime {
+    OffsetDateTime::parse(&subscription.activated_at, &Rfc3339).unwrap_or(now)
+}
 
 /// The reminders due at `now`: windows of the subscription's schedule whose
 /// start minus the lead time is at or before `now` and whose start is after it.
@@ -138,6 +268,7 @@ pub fn notice(
             window.time_zone,
             subscription.lead_minutes,
         ),
+        opens: NoticeOpens::Window,
     }
 }
 
@@ -269,6 +400,30 @@ impl ReminderScheduler {
         notifier: Arc<dyn Notifier>,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        Self::launch(catalog, notifier, clock, false)
+    }
+
+    /// [`spawn`](Self::spawn) at `PlateVault`'s start-up: before its first pass
+    /// it records each window that ended while `PlateVault` was closed as missed,
+    /// notifying nothing, and gathers every window whose lead time has begun
+    /// and that has not ended, started ones included, into one notice. Every
+    /// identity either covers is recorded, so normal delivery resumes after it
+    /// (PLAN-FR-06).
+    #[must_use]
+    pub fn start_up(
+        catalog: Arc<Catalog>,
+        notifier: Arc<dyn Notifier>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self::launch(catalog, notifier, clock, true)
+    }
+
+    fn launch(
+        catalog: Arc<Catalog>,
+        notifier: Arc<dyn Notifier>,
+        clock: Arc<dyn Clock>,
+        startup: bool,
+    ) -> Self {
         let wake = Arc::new(Notify::new());
         let lifecycle = Arc::new(AtomicU64::new(0));
         let (stop, stopped) = watch::channel(false);
@@ -279,7 +434,7 @@ impl ReminderScheduler {
             wake: Arc::clone(&wake),
             lifecycle: Arc::clone(&lifecycle),
         };
-        let task = tokio::spawn(run.until_stopped(stopped));
+        let task = tokio::spawn(run.until_stopped(stopped, startup));
         Self { wake, lifecycle, stop, task }
     }
 
@@ -338,6 +493,41 @@ pub async fn scheduled_windows(
     )?
 }
 
+/// A subscription's windows for its start-up reconciliation, one set per
+/// [`startup_queries`] request, at its subscribed site with its criteria,
+/// computed off the async workers.
+///
+/// # Errors
+/// As [`scheduled_windows`].
+pub async fn startup_windows(
+    catalog: &Catalog,
+    subscription: &ReminderSubscription,
+    now: OffsetDateTime,
+) -> Result<Vec<WindowSet>, LibraryError> {
+    let target = catalog.target(subscription.target_id).await?;
+    let site = catalog.site(subscription.site_id).await?;
+    let last =
+        catalog.last_reminder_window_end(subscription.target_id, subscription.site_id).await?;
+    let queries = startup_queries(subscription, &site, last, now)?;
+    tokio::task::spawn_blocking(move || {
+        queries.iter().map(|query| compute_windows(&target, &site, query)).collect()
+    })
+    .await
+    .map_err(|error| {
+        LibraryError::SourceUnavailable(format!("reminder start-up interrupted: {error}"))
+    })?
+}
+
+/// The identity record of one reminder's window.
+fn claim_of(reminder: &UpcomingReminder) -> DeliveryClaim {
+    DeliveryClaim {
+        key: reminder.window_key,
+        window_end_utc: reminder.end_utc,
+        night: reminder.night,
+        due_at: reminder.due_at,
+    }
+}
+
 /// Resolves once a stop was requested or the scheduler handle was dropped.
 async fn stopped(stop: &mut watch::Receiver<bool>) {
     // An error means the sender is gone, which is a stop as well.
@@ -346,6 +536,37 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 
 /// A stop arrived while waiting on the notifier.
 struct Stopped;
+
+/// The start-up reconciliation still to do (PLAN-FR-06).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Startup {
+    /// Every enabled subscription, as when they could not be read.
+    Every,
+    /// The subscriptions of these Targets, whose windows could not be read or
+    /// recorded.
+    Targets(Vec<Uuid>),
+    /// Nothing.
+    Done,
+}
+
+impl Startup {
+    /// What is left after an attempt that could not finish `failed`.
+    fn left(failed: Vec<Uuid>) -> Self {
+        if failed.is_empty() {
+            Self::Done
+        } else {
+            Self::Targets(failed)
+        }
+    }
+
+    fn includes(&self, subscription: &ReminderSubscription) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Targets(targets) => targets.contains(&subscription.target_id),
+            Self::Done => false,
+        }
+    }
+}
 
 /// What a pass found.
 enum Pass {
@@ -367,11 +588,21 @@ struct Run {
 }
 
 impl Run {
-    async fn until_stopped(self, mut stop: watch::Receiver<bool>) {
+    async fn until_stopped(self, mut stop: watch::Receiver<bool>, startup: bool) {
+        let mut startup = if startup { Startup::Every } else { Startup::Done };
+        let mut attempts: u32 = 0;
         loop {
+            // Unfinished start-up work is retried before each pass.
+            if startup != Startup::Done {
+                attempts = attempts.saturating_add(1);
+                match self.start_up(&startup, attempts >= STARTUP_HOLDS, &mut stop).await {
+                    Ok(left) => startup = left,
+                    Err(Stopped) => return,
+                }
+            }
             // Read before the pass reads the subscriptions.
             let seen = self.lifecycle.load(Ordering::SeqCst);
-            let next_due = match self.pass(&mut stop).await {
+            let next_due = match self.pass(&startup, &mut stop).await {
                 Err(Stopped) => return,
                 Ok(Pass::Wait(next_due)) => next_due,
                 Ok(Pass::Blocked) => continue,
@@ -400,11 +631,115 @@ impl Run {
         }
     }
 
+    /// The start-up reconciliation (PLAN-FR-06). Missed windows are recorded
+    /// without permission, since nothing is sent. Open windows read permission
+    /// once: one that is not granted blocks each of their subscriptions and
+    /// takes no identity. Otherwise each open identity is claimed, one notice
+    /// covers those this run claimed, and each records its outcome. Returns
+    /// what is left: the subscriptions whose windows could not be read,
+    /// recorded or claimed, or every one when the subscriptions could not be
+    /// read. The next attempt runs before the next pass, so a started window
+    /// still gets its notice; a recorded identity is never sent again. Unless
+    /// it is the `last` attempt, one that could not read every subscription
+    /// claims and sends nothing and leaves all of `todo`, so one notice later
+    /// covers every open window.
+    async fn start_up(
+        &self,
+        todo: &Startup,
+        last: bool,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Startup, Stopped> {
+        let Ok(subscriptions) =
+            self.catalog.reminder_subscriptions(Some(SubscriptionState::Enabled)).await
+        else {
+            return Ok(todo.clone());
+        };
+        let now = self.clock.now_utc();
+        let mut failed: Vec<Uuid> = Vec::new();
+        let mut open: Vec<(&ReminderSubscription, UpcomingReminder)> = Vec::new();
+        for subscription in subscriptions.iter().filter(|subscription| todo.includes(subscription))
+        {
+            if *stop.borrow() {
+                return Err(Stopped);
+            }
+            match self.reconcile(subscription, now).await {
+                Some(found) => {
+                    open.extend(found.into_iter().map(|reminder| (subscription, reminder)));
+                }
+                None => failed.push(subscription.target_id),
+            }
+        }
+        if open.is_empty() {
+            return Ok(Startup::left(failed));
+        }
+        if !failed.is_empty() && !last {
+            return Ok(todo.clone());
+        }
+        let permission = tokio::select! {
+            permission = self.notifier.permission() => permission,
+            () = stopped(stop) => return Err(Stopped),
+        };
+        if let Some(reason) = permission.block_reason() {
+            let mut blocked: Vec<Uuid> = Vec::new();
+            for (subscription, _) in &open {
+                if blocked.contains(&subscription.target_id) {
+                    continue;
+                }
+                blocked.push(subscription.target_id);
+                let _ = self
+                    .catalog
+                    .set_subscription_state(
+                        subscription.target_id,
+                        subscription.revision,
+                        SubscriptionState::Blocked,
+                        Some(reason),
+                    )
+                    .await;
+            }
+            return Ok(Startup::left(failed));
+        }
+        open.sort_by_key(|(_, reminder)| (reminder.start_utc, reminder.window_key));
+        let mut claimed = Vec::new();
+        for (subscription, reminder) in open {
+            // False: recorded before, as a delivered or missed reminder.
+            match self.catalog.claim_reminder_delivery(&claim_of(&reminder)).await {
+                Ok(true) => claimed.push(reminder),
+                Ok(false) => {}
+                Err(_) => {
+                    if !failed.contains(&subscription.target_id) {
+                        failed.push(subscription.target_id);
+                    }
+                }
+            }
+        }
+        let Some(notice) = startup_notice(&claimed) else {
+            return Ok(Startup::left(failed));
+        };
+        let outcome = tokio::select! {
+            outcome = self.notifier.submit(&notice) => outcome,
+            () = stopped(stop) => return Err(Stopped),
+        };
+        let outcome = match outcome {
+            SubmitOutcome::Submitted => DeliveryOutcome::Submitted,
+            SubmitOutcome::Failed { reason } => DeliveryOutcome::Failed { reason },
+        };
+        for reminder in &claimed {
+            // As in `remind`: a record that fails leaves the identity `sending`.
+            let _ = self.catalog.finish_reminder_delivery(&reminder.window_key, &outcome).await;
+        }
+        Ok(Startup::left(failed))
+    }
+
     /// Remind every due window of every enabled subscription, and return the
     /// next due instant still ahead. A subscription whose Target, site or
     /// windows cannot be read, or a pass whose subscriptions cannot be read,
-    /// is retried at the next pass.
-    async fn pass(&self, stop: &mut watch::Receiver<bool>) -> Result<Pass, Stopped> {
+    /// is retried at the next pass. A subscription whose start-up is still to
+    /// do waits for it, so its open windows share the start-up notice.
+    async fn pass(
+        &self,
+        startup: &Startup,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Pass, Stopped> {
         let Ok(subscriptions) =
             self.catalog.reminder_subscriptions(Some(SubscriptionState::Enabled)).await
         else {
@@ -419,6 +754,9 @@ impl Run {
             if *stop.borrow() {
                 return Err(Stopped);
             }
+            if startup.includes(&subscription) {
+                continue;
+            }
             let now = self.clock.now_utc();
             let Ok(windows) = scheduled_windows(&self.catalog, &subscription, now).await else {
                 continue;
@@ -432,6 +770,31 @@ impl Run {
             next_due = next_due.into_iter().chain(ahead).min();
         }
         Ok(if blocked { Pass::Blocked } else { Pass::Wait(next_due) })
+    }
+
+    /// One subscription's start-up windows: each ended one is recorded as
+    /// missed, oldest first, and the open ones are returned. `None` when its
+    /// windows could not be read or a miss could not be recorded. Recording
+    /// stops at the first miss that fails, so the latest recorded window end,
+    /// where the next start-up looks back from, never passes it.
+    async fn reconcile(
+        &self,
+        subscription: &ReminderSubscription,
+        now: OffsetDateTime,
+    ) -> Option<Vec<UpcomingReminder>> {
+        let sets = startup_windows(&self.catalog, subscription, now).await.ok()?;
+        let mut open = Vec::new();
+        let mut missed = Vec::new();
+        for windows in &sets {
+            let found = startup_reminders(subscription, windows, now);
+            missed.extend(found.missed);
+            open.extend(found.open);
+        }
+        missed.sort_by_key(|reminder| (reminder.end_utc, reminder.window_key));
+        for reminder in &missed {
+            self.catalog.record_missed_reminder(&claim_of(reminder)).await.ok()?;
+        }
+        Some(open)
     }
 
     /// Permission, claim, submission and outcome for each due window, in that

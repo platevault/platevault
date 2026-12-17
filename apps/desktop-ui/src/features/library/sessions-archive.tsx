@@ -26,7 +26,8 @@ import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import type { Action, Column } from "@/components/app/contracts"
+import { FileTable } from "@/components/app/confirm-dialog"
+import type { Action, Column, FileRow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { Notice, type PageNotice } from "@/components/app/feedback"
 import { SelectField } from "@/components/app/fields"
@@ -52,9 +53,15 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
 
 const isConflict = (result: ActionResult<unknown>) => !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 
+/** A session's own files, from and to, opened under its row (STO-FR-06). */
+function sessionFiles(m: Messages, name: string, offer: ArchiveSessionOffer) {
+  return <FileTable label={m.wrapup_archive_session_files({ session: name })} rows={offer.files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))} />
+}
+
 interface LinkRow {
   link: KeptViewLink
   file: ArchiveFile
+  sessionId: string
 }
 
 export function ArchiveSessionsDialog({
@@ -96,11 +103,13 @@ export function ArchiveSessionsDialog({
   // Both reads completed and disagree (a Project took a session in between): the user refreshes the whole selection.
   const drifted = !whole && !reading && planRead.data !== undefined && !matches
   const moves = settledPlan ? settledPlan.sessions.flatMap((s) => s.files) : []
+  // The settled plan's sessions that move, with their files: the rows that open.
+  const planned = new Map((settledPlan?.sessions ?? []).filter(movable).map((s) => [s.sessionId, s]))
   const bytes = moves.reduce((t, f) => t + f.sizeBytes, 0)
-  const byAsset = new Map(moves.map((f) => [f.assetId, f]))
+  const byAsset = new Map((settledPlan?.sessions ?? []).flatMap((s) => s.files.map((file) => [file.assetId, { file, sessionId: s.sessionId }] as const)))
   const links: LinkRow[] = (settledPlan?.links ?? []).flatMap((link) => {
-    const file = byAsset.get(link.assetId)
-    return file ? [{ link, file }] : []
+    const found = byAsset.get(link.assetId)
+    return found ? [{ link, ...found }] : []
   })
   const offline = target !== undefined && target.availability !== "available"
   const lowOnSpace = target?.freeBytes != null && target.freeBytes < bytes
@@ -145,20 +154,21 @@ export function ArchiveSessionsDialog({
     }
     return result
   }
+  // Until a session's name reads, or where two share one, its id names its row and its files.
+  const sessionName = (id: string) => {
+    const label = labelOf(m, names, id)
+    return names.has(id) && ids.filter((other) => labelOf(m, names, other) === label).length === 1 ? label : `${label} · ${id}`
+  }
   const sessionColumns: Column<ArchiveSessionOffer>[] = [
-    { id: "session", header: m.project_col_session(), cell: (s) => labelOf(m, names, s.sessionId), sortValue: (s) => labelOf(m, names, s.sessionId), rowHeader: true, truncate: true },
+    { id: "session", header: m.project_col_session(), cell: (s) => sessionName(s.sessionId), sortValue: (s) => sessionName(s.sessionId), rowHeader: true, truncate: true },
     { id: "files", header: m.wrapup_col_detail(), cell: (s) => m.wrapup_items({ count: s.files.length }), sortValue: (s) => s.files.length, align: "right" },
     { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
     { id: "status", header: m.dialog_col_status(), cell: (s) => offerStatus(m, s), sortValue: (s) => offerStatus(m, s), truncate: true },
   ]
-  const fileColumns: Column<ArchiveFile>[] = [
-    { id: "from", header: m.dialog_col_from(), cell: (f) => pathText(f.from), sortValue: (f) => pathText(f.from), rowHeader: true, truncate: true },
-    { id: "to", header: m.dialog_col_to(), cell: (f) => pathText(f.to), sortValue: (f) => pathText(f.to), truncate: true },
-    { id: "size", header: m.dialog_col_size(), cell: (f) => formatBytes(f.sizeBytes), sortValue: (f) => f.sizeBytes, align: "right" },
-  ]
   const linkColumns: Column<LinkRow>[] = [
     { id: "link", header: m.wrapup_cleanup_link(), cell: (r) => pathText(r.link.link), sortValue: (r) => pathText(r.link.link), rowHeader: true, truncate: true },
     { id: "project", header: m.project_noun(), cell: (r) => r.link.project, sortValue: (r) => r.link.project, truncate: true },
+    { id: "session", header: m.project_col_session(), cell: (r) => labelOf(m, names, r.sessionId), sortValue: (r) => labelOf(m, names, r.sessionId), truncate: true },
     { id: "current", header: m.wrapup_link_current(), cell: (r) => pathText(r.file.from), sortValue: (r) => pathText(r.file.from), truncate: true },
     { id: "proposed", header: m.wrapup_link_proposed(), cell: (r) => pathText(r.file.to), sortValue: (r) => pathText(r.file.to), truncate: true },
   ]
@@ -202,8 +212,22 @@ export function ArchiveSessionsDialog({
       ) : null}
       {lowOnSpace ? <Notice tone="warning" title={m.sessions_archive_low_space()} /> : null}
       {all.isError || planRead.isError ? <Notice tone="warning" title={m.home_read_failed()} /> : null}
-      {selection ? <BoxTable label={m.wrapup_archive_title()} rows={rows} columns={sessionColumns} getRowId={(s) => s.sessionId} empty={m.wrapup_nothing_to_archive()} /> : null}
-      {moves.length > 0 ? <BoxTable label={m.wrapup_archive_moves()} rows={moves} columns={fileColumns} getRowId={(f) => f.assetId} /> : null}
+      {selection ? (
+        <BoxTable
+          label={m.wrapup_archive_title()}
+          rows={rows}
+          columns={sessionColumns}
+          getRowId={(s) => s.sessionId}
+          rowLabel={(s) => sessionName(s.sessionId)}
+          // Only what the plan moves opens: a session it leaves stays closed, with why in Status.
+          expand={{
+            render: (s) => sessionFiles(m, sessionName(s.sessionId), planned.get(s.sessionId) ?? s),
+            isExpandable: (s) => (planned.get(s.sessionId)?.files.length ?? 0) > 0,
+            defaultExpanded: rows.map((s) => s.sessionId),
+          }}
+          empty={m.wrapup_nothing_to_archive()}
+        />
+      ) : null}
       {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
     </FormDialog>
   )

@@ -85,6 +85,11 @@ const fn diagnostic(code: ReasonCode) -> &'static str {
         ReasonCode::WriteFailed => "its entry couldn't be written",
         ReasonCode::Interrupted => "an interruption left a state the record can't prove",
         ReasonCode::Protected => "it is protected",
+        ReasonCode::PinnedByCalibration => "a session's calibration pins it",
+        ReasonCode::InProjectView => "an open Project's View holds it",
+        ReasonCode::PutBackFailed => "another entry took its path and couldn't be put back",
+        ReasonCode::Stopped => "an earlier item stopped the operation",
+        ReasonCode::CameraMismatch => "its calibration set is held for another camera",
     }
 }
 
@@ -166,13 +171,17 @@ pub fn same_file(observed: &ObservationFingerprint, recorded: &ObservationFinger
 }
 
 /// The original's snapshot (D19): its no-follow identity and SHA-256, which
-/// must still be the file, size, time and digest its basis recorded. It is
-/// reached from its location's `root` without following a link.
+/// must still be the file, size, time and digest its basis recorded. A
+/// calibration `pin` with a recorded digest is held by its size and bytes
+/// instead (LIB-AC-33), so recorded bytes that returned as a new file are the
+/// pinned original; a light keeps the identity check. It is reached from its
+/// location's `root` without following a link.
 pub fn snapshot(
     root: &Path,
     path: &Path,
     basis: &ObservationFingerprint,
     sha256: Option<&str>,
+    pin: bool,
 ) -> Result<EntryEvidence, ItemReason> {
     let evidence = observe_source(root, path)
         .map_err(|error| reason(ReasonCode::SourceUnavailable, error.to_string()))?;
@@ -183,9 +192,22 @@ pub fn snapshot(
         ));
     }
     let digest = sha256.or(basis.content_sha256.as_deref());
-    if !same_file(&evidence.fingerprint, basis)
-        || digest.is_some_and(|digest| evidence.sha256.as_deref() != Some(digest))
-    {
+    let held = if pin {
+        let recorded = crate::PinnedFile {
+            asset_id: None,
+            sha256: digest.unwrap_or_default().to_owned(),
+            fingerprint: basis.clone(),
+        };
+        let live = ObservationFingerprint {
+            content_sha256: evidence.sha256.clone(),
+            ..evidence.fingerprint.clone()
+        };
+        crate::pin_matches(&recorded, &live, || None)
+    } else {
+        same_file(&evidence.fingerprint, basis)
+            && digest.is_none_or(|digest| evidence.sha256.as_deref() == Some(digest))
+    };
+    if !held {
         return Err(reason(
             ReasonCode::SourceDrift,
             format!("{} changed since it was chosen", path.display()),
@@ -654,16 +676,28 @@ pub fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Unreadable> {
 /// # Errors
 /// The entries that couldn't be read, each with why.
 pub fn files_below_from(base: &Path, relative: &Path) -> Result<Vec<PathBuf>, Unreadable> {
-    let walked = walk_from(base, relative);
-    if !walked.unreadable.is_empty() {
-        return Err(walked.unreadable);
+    let (files, unreadable) = files_below_from_partial(base, relative);
+    if unreadable.is_empty() {
+        Ok(files)
+    } else {
+        Err(unreadable)
     }
+}
+
+/// [`files_below_from`] that keeps what it could read beside what it
+/// couldn't: the files of every readable folder, and the unreadable entries.
+/// For a caller that checks named paths itself and must not fail on a folder
+/// it never asked about.
+#[must_use]
+pub fn files_below_from_partial(base: &Path, relative: &Path) -> (Vec<PathBuf>, Unreadable) {
+    let walked = walk_from(base, relative);
     let folder = base.join(relative);
-    Ok(walked
+    let files = walked
         .files
         .into_iter()
         .filter_map(|path| path.strip_prefix(&folder).ok().map(Path::to_path_buf))
-        .collect())
+        .collect();
+    (files, walked.unreadable)
 }
 
 // ── Foreign files ────────────────────────────────────────────────────────────
@@ -1660,5 +1694,37 @@ mod tests {
         assert_eq!(fs::read(temp.path().join("away/notes.txt")).unwrap(), b"the user's notes");
         let kept = project.join(VIEW_KEPT_FOLDER);
         assert!(walk(&kept).files.is_empty(), "nothing moved into View (kept)/");
+    }
+
+    /// LIB-AC-33 and D19: an original replaced by an identical copy (new
+    /// file id and mtime, same bytes) after it was chosen still holds a
+    /// calibration pin, whose bytes decide, but not a light, which must
+    /// still be the very file it was chosen as.
+    #[test]
+    fn only_a_calibration_pin_accepts_its_bytes_in_a_new_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Lights");
+        fs::create_dir(&root).unwrap();
+        let path = root.join("Light_001.fits");
+        fs::write(&path, b"the chosen bytes").unwrap();
+        let chosen = observe_source(&root, &path).unwrap();
+        let basis = chosen.fingerprint;
+        let sha256 = chosen.sha256;
+        assert!(sha256.is_some(), "the chosen file is hashed");
+
+        let copy = root.join("copy.tmp");
+        fs::write(&copy, b"the chosen bytes").unwrap();
+        let later =
+            fs::metadata(&path).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
+        fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
+        fs::rename(&copy, &path).unwrap();
+
+        let light = snapshot(&root, &path, &basis, sha256.as_deref(), false);
+        assert!(
+            matches!(light, Err(ref why) if why.code == ReasonCode::SourceDrift),
+            "a light must stay the file it was chosen as: {light:?}"
+        );
+        let pin = snapshot(&root, &path, &basis, sha256.as_deref(), true);
+        assert!(pin.is_ok(), "a pin's recorded bytes hold it: {pin:?}");
     }
 }

@@ -11,8 +11,8 @@
  * never from the reply to the write, so a start or a Retry settles from the
  * durable status.
  */
-import type { QueryClient, QueryKey } from "@tanstack/react-query"
-import type { ActionResult, ImportListState, LibraryCommand } from "@/api/ipc"
+import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
+import { type ActionResult, data, type ImportListState, type LibraryCommand, library, type TrashedAsset_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
@@ -25,11 +25,38 @@ export const locationsQuery = () => libraryQuery("libraryListLocations")
 export const newCapturesQuery = () => libraryQuery("libraryNewCaptures")
 /** One Captures location's last scan: `library_list_operations` lists newest first, so the first row is it. */
 export const lastScanQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, 1)
-export const issuesQuery = () => libraryQuery("libraryIssues")
 export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts")
 /** One page of the Sessions read, `offset` sessions in. */
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
+/** Every trashed frame: the IPC pages by offset, so read pages until one comes back short. */
+export const trashedAssetsQuery = () =>
+  queryOptions({
+    queryKey: libraryKey("libraryTrashedAssets", null, 0, SESSION_PAGE),
+    queryFn: async () => {
+      const all: TrashedAsset_Serialize[] = []
+      for (;;) {
+        const page = await data(library.libraryTrashedAssets(null, all.length, SESSION_PAGE))
+        all.push(...page)
+        if (page.length < SESSION_PAGE) return all
+      }
+    },
+  })
+/** Every session of `filter`, read page by page until a short page: Pending work counts all of them, so its list must hold all of them. */
+export const allSessionsQuery = (filter: SessionFilter | null) =>
+  queryOptions({
+    // A limit of MAX_SAFE_INTEGER keys "every page" apart from the first-page read.
+    queryKey: libraryKey("libraryListSessions", null, false, filter, 0, Number.MAX_SAFE_INTEGER),
+    queryFn: async () => {
+      const all: Awaited<ReturnType<typeof listPage>> = []
+      for (;;) {
+        const page = await listPage(filter, all.length)
+        all.push(...page)
+        if (page.length < SESSION_PAGE) return all
+      }
+    },
+  })
+const listPage = (filter: SessionFilter | null, offset: number) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 export const admissionQuery = (sessionId: string) => libraryQuery("pixSessionIntake", sessionId)
 export const rigQuery = (equipmentId: string) => libraryQuery("rigFiltersGet", equipmentId)
@@ -85,7 +112,9 @@ export function invalidateLibraryReads(client: QueryClient): Promise<void> {
  */
 export async function homeWrite<T>(client: QueryClient, write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
   const result = await write()
-  if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await invalidateLibraryReads(client)
+  // A Start refused on a camera answer means the cameras changed since the review loaded: read it again.
+  const stale = (e: { code: string; field?: unknown }) => e.code === "conflict" || (e.code === "invalid_input" && e.field === "cameraChoice")
+  if (result.ok || (result.failure.source === "library" && stale(result.failure.error))) await invalidateLibraryReads(client)
   return result
 }
 
@@ -97,7 +126,9 @@ export async function homeWrite<T>(client: QueryClient, write: () => Promise<Act
  */
 export async function importWrite<T>(client: QueryClient, importId: string, write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
   const result = await write()
-  if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict"))
+  // A Start refused on a camera answer means the cameras changed since the review loaded: read it again.
+  const stale = (e: { code: string; field?: unknown }) => e.code === "conflict" || (e.code === "invalid_input" && e.field === "cameraChoice")
+  if (result.ok || (result.failure.source === "library" && stale(result.failure.error)))
     await Promise.all([client.invalidateQueries({ queryKey: importQuery(importId).queryKey }), client.invalidateQueries({ queryKey: libraryKey("importList") })])
   return result
 }

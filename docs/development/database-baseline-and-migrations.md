@@ -34,26 +34,41 @@ For an explicit development URL, remove the path named by `PV_DB_URL` after
 stripping the `sqlite://` prefix and query string. Use a path-specific remove
 command; never delete an entire app-data directory.
 
-## Single editable baseline
+## Frozen baseline, additive migrations
 
-The pre-1.0 schema is stated once, in
-`crates/persistence/core/migrations/0001_initial_schema.sql`, at migration
-version 1. Schema and seed changes edit that file in place. The baseline is
-version 1 and stays version 1 until 1.0; there is no `0002` or later. This
-supersedes the earlier freeze-and-append rule (bead `adr-1`).
+The baseline is `crates/persistence/core/migrations/0001_initial_schema.sql`,
+migration version 1. It shipped in the public v0.7.0 release candidates
+(`rc/v0.7.0-rc.1`, `rc/v0.7.0-rc.2`), so it is frozen: never edit it. sqlx
+stores each applied migration's checksum, and an edited 0001 stops every
+database that applied it from booting (see below).
 
-Each schema change follows this workflow:
+Each schema change is a new numbered migration, the next number after the
+newest file in that directory, such as `0002_relation_evidence.sql`:
 
-1. Edit `0001_initial_schema.sql`.
+1. Add the file. Keep it additive: `CREATE TABLE`, `CREATE INDEX`, `CREATE
+   TRIGGER`, and `ALTER TABLE ... ADD COLUMN` with a NULL or constant default.
+   SQLite cannot add a `UNIQUE` column, so add a unique index instead.
 2. Update repository queries and tests in the same change.
-3. Delete your development database (see below) and run the persistence tests
-   against a fresh one.
-4. Review the SQL in the diff before merging. Once `astro-plan-0zog4` lands,
-   reseal the schema-shape snapshot by reading its diff, not by blessing it.
+3. Add an upgrade test: a database migrated to the previous version with
+   rows (`Migrator::run_to`) upgrades and keeps its data, and a fresh database
+   works too. `crates/persistence/core/tests/relation_evidence_migration.rs` is
+   the model.
+4. Review the SQL in the diff before merging. A merged migration is frozen like
+   0001.
 
-### Every schema edit destroys your development database
+`crates/persistence/core/build.rs` makes Cargo rebuild the crate when a
+migration file is added, because `sqlx::migrate!` does not watch the directory.
 
-Any development database created before the edit is unusable. Delete the file
+A database at an older version has pending migrations, so the desktop shell
+backs it up with `VACUUM INTO` before migrating (`apps/desktop/src-tauri/src/lib.rs`).
+
+This replaces the earlier single-editable-baseline rule. The comment at the top
+of 0001 still says 0001 is edited in place; it stays, because changing it would
+change the checksum.
+
+### Editing an applied migration destroys the database
+
+Any database created before such an edit is unusable. Delete the file
 and its `-wal` and `-shm` sidecars yourself. The app does not back it up first,
 because the version-1 edit is invisible to the pending-migration check:
 
@@ -70,7 +85,8 @@ because the version-1 edit is invisible to the pending-migration check:
   (`apps/desktop/src-tauri/src/lib.rs:631`).
 
 The failure is loud and does not corrupt the file, but it is not recoverable in
-place. That boot error means delete the database. It is not a bug report.
+place. On a development database, that boot error means delete the database.
+For a release-candidate user it would be data loss, which is why 0001 is frozen.
 
 ### Drift detection
 

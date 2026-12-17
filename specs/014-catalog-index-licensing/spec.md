@@ -1,5 +1,7 @@
 # Feature Specification: Catalog Index Licensing
 
+> **Status: Superseded** by spec 035 (2026-12-11). See specs/035-simbad-target-resolution/spec.md.
+
 > **⚠ SUPERSEDED (2026-06-18) by [Spec 035 — SIMBAD Target Resolution](../035-simbad-target-resolution/spec.md).**
 > The download-bundled-catalogs mechanism specified here — project-hosted signed manifest,
 > `catalog.manifest.fetch` / `catalog.download` contracts, minisign verification, the separate

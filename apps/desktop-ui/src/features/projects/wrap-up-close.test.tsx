@@ -39,7 +39,7 @@ const INPUTS: ProjectInputs_Serialize = {
   heldFrames: [],
 }
 const recorded = (step: "clean_up" | "trash") => ({ step, outcome: "finished" as const, operationId: null, recordedAt: "2026-10-29T10:00:00Z" })
-const atArchive: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive" }
+const atArchive: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [recorded("clean_up"), recorded("trash")], current: "archive", transitions: [] }
 const dest = { location: { id: "loc-a", name: "Archive/Long-term", lifecycle: "active", availability: "available" }, isDefault: true }
 const file = { assetId: "a1", from: path("/Astro-T7/Captures/a1.fit"), to: path("/loc-a/a1.fit"), sizeBytes: 5 }
 
@@ -47,7 +47,7 @@ const VOLUME = { filesystem: "ext4", stableId: "uuid-t7", fileIdsStable: true, c
 const healthy: ArchiveReview["destinationCheck"] = { volume: VOLUME, identityMatches: true, freeBytes: 2_000_000, writability: { state: "writable" } }
 
 function review(over: Partial<ArchiveReview> = {}): ArchiveReview {
-  return { projectId: P, destination: "loc-a", sessions: [{ sessionId: S1, files: [file], keptBy: [], hold: null }], links: [], destinationCheck: healthy, destinationRefusal: null, digest: "d", ...over }
+  return { projectId: P, destination: "loc-a", sessions: [{ sessionId: S1, files: [file], keptBy: [], hold: null }], links: [], destinationCheck: healthy, destinationRefusal: null, digest: "d", emptyReason: null, ...over }
 }
 
 type Answer = (args: Record<string, unknown>) => unknown
@@ -184,6 +184,24 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
     expect(sent("project_close")).toHaveLength(1)
   })
 
+  it("keeps Close project's revision conflict inline with its reason and Retry, not a toast (J12 S1)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host(atArchive, {
+      project_close: () => {
+        throw { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: 5, successors: [], window: null, correction: null }
+      },
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openWrapUp(user)
+    await user.click(closeChoice())
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_close_project() }))
+    await waitFor(() => expect(sent("project_close")).toHaveLength(1))
+    // The refusal stays beside Close project with its reason and Retry: no toast carries it.
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(m.action_failure_conflict())
+    expect(within(dialog).getByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
+    expect(document.querySelector("[data-slot=toast]")).toBeNull()
+  })
+
   it("sends nothing on Escape or Cancel", async () => {
     const user = userEvent.setup()
     const { sent } = host(atArchive)
@@ -200,7 +218,7 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
 
   it("is not reachable before Finish: Wrap up resumes at Clean up", async () => {
     const user = userEvent.setup()
-    host({ ...atArchive, records: [], current: "clean_up" }, { project_clean_up_review: () => ({ projectId: P, desiredRevision: 4, generation: 1, entries: [] }) })
+    host({ ...atArchive, records: [], current: "clean_up" }, { project_clean_up_review: () => ({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", locations: [], entries: [] }) })
     renderAt(`/projects/${P}`)
     const dialog = await openWrapUp(user)
     await within(dialog).findByRole("button", { name: m.stepflow_proceed() })
@@ -218,5 +236,18 @@ describe("Wrap up Finish", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(confirm).toHaveAttribute("aria-disabled", "true"))
     await user.click(confirm)
     expect(sent("project_close")).toHaveLength(0)
+  })
+})
+
+describe("Wrap up while an Apply runs (RES-AC-07)", { timeout: TEST_MS }, () => {
+  it("holds the step and names Apply as the running operation", async () => {
+    const user = userEvent.setup()
+    const running: WrapUpStatus = { ...atArchive, blocker: { blocker: "operation_running", kind: "apply" } }
+    host(running)
+    renderAt(`/projects/${P}`)
+    const dialog = await openWrapUp(user)
+    const proceed = await within(dialog).findByRole("button", { name: m.projects_wrap_up_archive_and_close() })
+    await waitFor(() => expect(proceed).toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).getAllByText(/Apply is running on this Project/).length).toBeGreaterThan(0)
   })
 })

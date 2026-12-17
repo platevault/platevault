@@ -13,7 +13,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation, ScanProgressEvent } from "@/api/ipc"
-import { NATIVE_QUIT_CONFIRM_EVENT, SCAN_PROGRESS_EVENT } from "@/api/ipc"
+import { NATIVE_QUIT_CONFIRM_EVENT, REMINDER_OPEN_EVENT, type ReminderOpen, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient, libraryKey } from "@/api/query"
 import { SessionReview } from "@/features/review/review-workspace"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -56,9 +56,9 @@ const ISSUES: IssueView = {
   dismissed: [],
   counts: { danger: 1, warning: 2, info: 0 },
   pages: [
-    { severity: "warning", page: { kind: "sessions" }, count: 3 },
-    { severity: "warning", page: { kind: "project", id: PROJECT }, count: 2 },
-    { severity: "danger", page: { kind: "locations" }, count: 1 },
+    { severity: "warning", page: { kind: "sessions" }, count: 3, rows: 3 },
+    { severity: "warning", page: { kind: "project", id: PROJECT }, count: 2, rows: 2 },
+    { severity: "danger", page: { kind: "locations" }, count: 1, rows: 1 },
   ],
 }
 
@@ -357,6 +357,38 @@ describe("boot", () => {
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument()
     expect(host.calls).toContain("library_native_quit_answer")
   })
+
+  it("opens tonight's Targets when the start-up reminder is clicked", async () => {
+    let kept: ReminderOpen | null = null
+    const host = libraryHost({
+      library_reminder_open_take: () => {
+        const open = kept
+        kept = null
+        return open
+      },
+    })
+    const { history } = renderShell(["/", "/targets"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    await waitFor(() => expect(host.listening(REMINDER_OPEN_EVENT)).toBeGreaterThan(0))
+    kept = { page: "targetsTonight" }
+    act(() => host.emit(REMINDER_OPEN_EVENT, null))
+    expect(await screen.findByRole("heading", { level: 1, name: "page /targets" })).toBeInTheDocument()
+    expect(history.location.pathname).toBe("/targets")
+    expect(history.location.search).toBe("")
+  })
+
+  it("opens a click made before the listener attached", async () => {
+    let kept: ReminderOpen | null = { page: "targetsTonight" }
+    libraryHost({
+      library_reminder_open_take: () => {
+        const open = kept
+        kept = null
+        return open
+      },
+    })
+    renderShell(["/", "/targets"], "/")
+    expect(await screen.findByRole("heading", { level: 1, name: "page /targets" })).toBeInTheDocument()
+  })
 })
 
 describe("first-run routing", () => {
@@ -435,6 +467,9 @@ describe("navigation", () => {
     expect(options).toEqual(expect.arrayContaining([m.nav_home(), m.nav_sessions()]))
     expect(options).not.toContain(m.nav_projects())
     await closePalette(user)
+    // The palette hands the focus back to whatever held it before, and on a slow run that was the page's first field
+    // (the shell moves focus there once the page settles). A key typed into a field is text, not a shortcut, so leave it.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
 
     await user.keyboard("?")
     const help = await screen.findByRole("dialog", { name: m.shortcuts_title() })
@@ -636,13 +671,14 @@ describe("navigation", () => {
     const { history } = renderShell(["/", "/projects"], "/review", true)
     const display = await screen.findByRole("button", { name: m.review_display() })
     const rows = () => document.querySelectorAll("[data-workspace-list] tbody tr[data-row], [data-workspace-list] [data-frame-item]").length
-    await waitFor(() => expect(rows()).toBe(6))
+    // Review opens on Unreviewed: the 4 frames not yet marked.
+    await waitFor(() => expect(rows()).toBe(4))
     const status = () => screen.getByRole("group", { name: m.review_status_line() }).textContent ?? ""
     display.focus()
     await user.keyboard("g{Control>}a{/Control}")
-    await waitFor(() => expect(status()).toContain(m.status_bar_selected({ count: 6 })))
+    await waitFor(() => expect(status()).toContain(m.status_bar_selected({ count: 4 })))
     await user.keyboard("g{Escape}")
-    await waitFor(() => expect(status()).not.toContain(m.status_bar_selected({ count: 6 })))
+    await waitFor(() => expect(status()).not.toContain(m.status_bar_selected({ count: 4 })))
     await user.keyboard("g{Alt>}2{/Alt}")
     await waitFor(() => expect(rows()).toBe(2))
     expect(history.location.pathname).toBe("/review")

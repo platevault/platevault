@@ -18,6 +18,13 @@
 //!
 //! The permanent cross-crate drift guard lives in
 //! `crates/app/targets/tests/normalize_equivalence.rs`.
+//!
+//! The catalog prefix table (M, NGC, IC, Sh2, B, vdB, LDN, LBN, Mel,
+//! Caldwell, Arp, ...) is reached only through [`normalize`]: it is the
+//! private `PREFIXES` const in simbad-resolver 0.5.0 `src/normalize.rs`, so
+//! callers cannot extend it yet. shortcut: fixed upstream table; switch to an
+//! extensible simbad-resolver table once one is released (spec 050,
+//! astro_plan-60sha).
 
 /// Normalize a free-form query string for catalog lookup.
 ///

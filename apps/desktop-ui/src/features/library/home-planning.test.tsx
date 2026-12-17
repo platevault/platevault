@@ -65,6 +65,7 @@ function goal(over: Partial<GoalGrade_Serialize>): GoalGrade_Serialize {
     grade: "good",
     ungraded: null,
     window: WINDOW,
+    deadline: null,
     ...over,
   }
 }
@@ -95,7 +96,7 @@ function tonight(over: Partial<Tonight_Serialize> = {}): Tonight_Serialize {
 
 function dashboard(t: Tonight_Serialize): HomeDashboard_Serialize {
   return {
-    topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+    topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
     actions: ["import", "new_project", "plan_tonight"],
     projects: [],
     newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -111,7 +112,7 @@ const MOONRISE = "2026-10-29T13:05:00Z"
 const NIGHTS: CalendarNight_Serialize[] = [
   {
     night: TONIGHT,
-    moon: { illumination: 0.42, phase: "waxing_gibbous", riseUtc: MOONRISE, setUtc: null },
+    moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: MOONRISE, setUtc: null },
     darkness: { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" },
     darkSeconds: 38_100,
     suitedGoals: [NGC_HA, M31_L],
@@ -120,7 +121,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
   },
   {
     night: "2026-10-30",
-    moon: { illumination: null, phase: "full", riseUtc: null, setUtc: null },
+    moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null },
     darkness: null,
     darkSeconds: 0,
     suitedGoals: [],
@@ -250,7 +251,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     expect(screen.getByText([moon, m.tonight_moon_rises({ time: siteTime(MOONRISE, ZONE) }), m.tonight_moon_no_set()].join(" · "))).toBeInTheDocument()
     // The card names the night's Targets in schedule order, and no unavailable notice stands over the calendar.
     expect(screen.getByText(formatList(PLANNED_ROWS.map((r) => r.target.designation)))).toBeInTheDocument()
-    expect(within(cal).queryByText(m.home_planned_unavailable())).toBeNull()
+    expect(within(cal).queryByText(/available yet/i)).toBeNull()
   })
 
   it("names a planned Target outside My targets with its own read, once", async () => {
@@ -300,7 +301,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
 
   it.each([
     ["no_site", () => m.home_no_site_yet()],
-    ["no_criteria", () => m.home_no_criteria_yet()],
+    ["criteria_unreadable", () => m.home_criteria_unreadable()],
   ] as const)("names the calendar's %s without a second set of buttons", async (reason, title) => {
     renderHome(tonight(), calendar({ nights: [], unavailableReason: reason }))
     const cal = await region(m.home_calendar())

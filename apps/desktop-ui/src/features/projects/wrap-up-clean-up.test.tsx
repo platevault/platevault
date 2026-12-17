@@ -15,6 +15,7 @@ import type { CleanUpEntry, CleanUpReview, NativePathWire, ProjectInputs_Seriali
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { m } from "@/lib/i18n"
+import { formatBytes } from "@/lib/format"
 import { createShellRouter } from "@/routes"
 import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
@@ -39,7 +40,7 @@ const INPUTS: ProjectInputs_Serialize = {
   panelOffers: [],
   heldFrames: [],
 }
-const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up" }
+const status: WrapUpStatus = { projectId: P, lifecycle: "open", desiredRevision: 4, blocker: null, records: [], current: "clean_up", transitions: [] }
 
 const copy = (name: string, over: Partial<CleanUpEntry> = {}): CleanUpEntry => ({
   path: path(`View/Ha/${name}`),
@@ -48,6 +49,8 @@ const copy = (name: string, over: Partial<CleanUpEntry> = {}): CleanUpEntry => (
   otherProjects: [],
   // As Rust sends it: the path is already at its root.
   retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(`/Astro/Captures/${name}`), sizeBytes: 2048, sha256: SHA },
+  evidence: { identity: null, sha256: SHA, linkTarget: null },
+  action: { action: "trash" },
   preselected: true,
   ...over,
 })
@@ -59,6 +62,8 @@ const leftover: CleanUpEntry = {
   sizeBytes: 8,
   otherProjects: [],
   retainedOriginal: { evidence: "missing" },
+  evidence: { identity: null, sha256: null, linkTarget: null },
+  action: { action: "trash" },
   preselected: false,
 }
 const edited: CleanUpEntry = {
@@ -67,9 +72,12 @@ const edited: CleanUpEntry = {
   sizeBytes: 4096,
   otherProjects: [{ projectId: SADR, name: "Sadr region" }],
   retainedOriginal: { evidence: "placed_from", root: path("/Astro"), path: path("/Astro/Captures/Light_003.fits"), sizeBytes: 2048, sha256: SHA },
+  evidence: { identity: null, sha256: null, linkTarget: null },
+  action: { action: "trash" },
   preselected: false,
 }
-const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, entries })
+const review = (entries: CleanUpEntry[]): CleanUpReview => ({ projectId: P, desiredRevision: 4, generation: 1, digest: "c", locations: [], entries })
+const link = copy("Light_004.fits", { kind: { kind: "placed", seq: 2, placement: { kind: "symlink" } }, preselected: false })
 
 type Answer = (args: Record<string, unknown>) => unknown
 
@@ -173,14 +181,41 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     // The path once, as supplied, and the whole digest.
     expect(within(freeRow).getAllByText("/Astro/Captures/Light_002.fits")).toHaveLength(1)
     expect(within(freeRow).queryByText(/\/Astro\/\/Astro/)).toBeNull()
-    const digest = within(freeRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))
-    expect(digest).toHaveClass("break-all", "select-all")
+    // The row shows a short digest; the whole one is the tooltip and what Copy puts on the clipboard.
+    const digest = within(freeRow).getByText("SHA-256 ab12cd34…ef56ab12")
+    expect(digest).toHaveAttribute("title", SHA)
+    expect(within(freeRow).queryByText(SHA, { exact: false })).toBeNull()
+    const copy = within(freeRow).getByRole("button", { name: "Copy SHA-256" })
+    const written: string[] = []
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (t: string) => (written.push(t), Promise.resolve()) } })
+    await userEvent.click(copy)
+    expect(written).toEqual([SHA])
+    // The copy is announced once the write has succeeded, to the app's polite live region (WCAG 4.1.3).
+    await waitFor(() => expect(document.querySelector("[data-live-announcer]")).toHaveTextContent(/^SHA-256 copied$/))
+    // Keyboard activation copies the whole digest and announces it too.
+    copy.focus()
+    await userEvent.keyboard("{Enter}")
+    expect(written).toEqual([SHA, SHA])
+    await waitFor(() => expect(document.querySelector("[data-live-announcer]")).toHaveTextContent(/^SHA-256 copied$/))
     const leftRow = rowOf("View (previous)/notes.txt")
     expect(within(leftRow).getByText(m.wrapup_cleanup_original_missing())).toBeInTheDocument()
     expect(within(leftRow).queryByText(/SHA-256/)).toBeNull()
     expect(within(leftRow).getByRole("checkbox")).toHaveAccessibleName(
       m.table_select_row({ name: m.wrapup_cleanup_row_label({ path: "View (previous)/notes.txt", detail: m.wrapup_cleanup_original_missing() }) }),
     )
+  })
+
+  it("cuts a long original path in the middle, keeps the file name and shows the whole path on hover", async () => {
+    const name = "Light_005_300s_-10C.fits"
+    const whole = "/Astro/Captures/2026-10-04/Cygnus HOO/Ha/" + name
+    const longEntry = copy(name, { retainedOriginal: { evidence: "on_record", root: path("/Astro"), path: path(whole), sizeBytes: 2048, sha256: SHA } })
+    host({ project_clean_up_review: () => review([longEntry]) })
+    renderAt(URL_)
+    await openCleanUp()
+    const row = await waitFor(() => rowOf("View/Ha/" + name))
+    const cell = within(row).getByText("/Astro/Captures/2…a/Light_005_300s_-10C.fits")
+    expect(cell).toHaveAttribute("title", whole)
+    expect(within(row).queryByText(whole)).toBeNull()
   })
 
   it("names where an edited leftover was placed from without claiming it still matches", async () => {
@@ -190,7 +225,7 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     const editedRow = await waitFor(() => rowOf("View (previous)/Ha/Light_003.fits"))
     expect(within(editedRow).getByText(m.wrapup_cleanup_original_placed_from())).toBeInTheDocument()
     expect(within(editedRow).getByText("/Astro/Captures/Light_003.fits")).toBeInTheDocument()
-    expect(within(editedRow).getByText(m.wrapup_cleanup_sha256({ digest: SHA }))).toBeInTheDocument()
+    expect(within(editedRow).getByText("SHA-256 ab12cd34…ef56ab12")).toBeInTheDocument()
     expect(within(editedRow).getByText(m.wrapup_cleanup_used_by({ count: 1, names: "Sadr region" }))).toBeInTheDocument()
     expect(within(editedRow).queryByText(m.wrapup_cleanup_original_missing())).toBeNull()
     // A file the user added still says it has none.
@@ -209,6 +244,187 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(box).toBeChecked()
     await user.keyboard(" ")
     expect(box).not.toBeChecked()
+  })
+
+  it("groups the selection into the View and View (previous), then reviews what goes to the Trash, which links are deleted and what stays", async () => {
+    const user = userEvent.setup()
+    host({ project_clean_up_review: () => review([free, { ...link, preselected: true }, leftover]) })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    const view = within(dialog).getByRole("table", { name: `${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}` })
+    const previous = within(dialog).getByRole("table", { name: `${m.project_previous_title()} · ${m.wrapup_items({ count: 1 })}` })
+    expect(within(view).getByText("View/Ha/Light_004.fits")).toBeInTheDocument()
+    expect(within(previous).getByText("View (previous)/notes.txt")).toBeInTheDocument()
+    const line = (label: string, count: number, bytes: number) => m.dialog_group({ label, count, size: formatBytes(bytes) })
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_trash(), 1, 2048))).toBeInTheDocument()
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_delete(), 1, 2048))).toBeInTheDocument()
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_stay(), 1, 8))).toBeInTheDocument()
+    // Unticking a copy moves it to what stays; the review names the original each entry relies on.
+    await user.click(within(rowOf("View/Ha/Light_002.fits")).getByRole("checkbox"))
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_trash(), 0, 0))).toBeInTheDocument()
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_stay(), 2, 2056))).toBeInTheDocument()
+    await user.click(within(dialog).getByText(line(m.wrapup_cleanup_review_delete(), 1, 2048)))
+    expect(within(dialog).getByText(m.wrapup_cleanup_original_path({ path: "/Astro/Captures/Light_004.fits" }))).toBeInTheDocument()
+  })
+
+  it("ticks each group on its own: selecting all of the View leaves View (previous) alone", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_clean_up_review: () => review([free, link, leftover]) })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    const view = within(dialog).getByRole("table", { name: `${m.project_tab_view()} · ${m.wrapup_items({ count: 2 })}` })
+    await user.click(within(view).getByRole("checkbox", { name: m.table_select_all({ count: 2 }) }))
+    expect(within(dialog).getByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_004.fits" }) })).toBeChecked()
+    const notes = m.wrapup_cleanup_row_label({ path: "View (previous)/notes.txt", detail: m.wrapup_cleanup_original_missing() })
+    expect(within(dialog).getByRole("checkbox", { name: m.table_select_row({ name: notes }) })).not.toBeChecked()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ selected: [path("View/Ha/Light_002.fits"), path("View/Ha/Light_004.fits")] })
+  })
+
+  it("never offers a copy with no original on record: it stays, with why, and is not sent", async () => {
+    const user = userEvent.setup()
+    const unproven = copy("Light_009.fits", { retainedOriginal: { evidence: "missing" } })
+    const { sent } = host({ project_clean_up_review: () => review([free, unproven]) })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_009.fits")
+    const name = m.wrapup_cleanup_row_label({ path: "View/Ha/Light_009.fits", detail: m.wrapup_cleanup_original_missing() })
+    expect(within(dialog).getByRole("checkbox", { name: m.table_select_row({ name }) })).toHaveAttribute("aria-disabled", "true")
+    const line = (label: string, count: number, bytes: number) => m.dialog_group({ label, count, size: formatBytes(bytes) })
+    await user.click(within(dialog).getByText(line(m.wrapup_cleanup_review_stay(), 1, 2048)))
+    expect(within(dialog).getByText(m.reason_kept_copy_unproven())).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ selected: [path("View/Ha/Light_002.fits")] })
+  })
+
+  it("shows what Clean up did on the next step, and reveals the folder that kept the files when a volume has no Trash", async () => {
+    const user = userEvent.setup()
+    let current: WrapUpStatus = status
+    const { sent } = host({
+      project_wrap_up_status: () => current,
+      project_trash_review: () => ({ projectId: P, desiredRevision: 4, digest: "t", groups: [], protectedMasters: [] }),
+      project_apply_preview: () => ({ projectFolder: path("/Astro/Processing/NGC 7000") }),
+      project_clean_up_review: () => review([free, { ...leftover, preselected: true }]),
+      project_clean_up: () => {
+        current = { ...status, current: "trash", records: [{ step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" }] }
+        return {
+          record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+          viewRemoved: true,
+          results: [
+            { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "trashed" } },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "trash_unsupported", detail: "", nowAt: null } } },
+          ],
+        }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done({ deleted: 0, trashed: 1, kept: 1 }) })
+    expect(within(result).getByText("View (previous)/notes.txt").closest("tr")!.textContent).toContain(m.reason_trash_unsupported())
+    // The View is gone; the kept file's own folder is the one revealed.
+    await user.click(await within(dialog).findByRole("button", { name: m.ds_reveal_location() }))
+    await waitFor(() => expect(sent("library_reveal")).toHaveLength(1))
+    expect(sent("library_reveal")[0]!.args.path).toEqual(path("/Astro/Processing/NGC 7000/View (previous)"))
+    expect(sent("project_view_reveal")).toHaveLength(0)
+  })
+
+  it("counts an entry whose place was not proven apart, names where it was last known, and offers no Reveal for it", async () => {
+    const user = userEvent.setup()
+    const lastKnown = "/Astro/Processing/NGC 7000/View/Ha/Light_002.fits.platevault-trash-7-0/Light_002.fits"
+    let current: WrapUpStatus = status
+    const { sent } = host({
+      project_wrap_up_status: () => current,
+      project_trash_review: () => ({ projectId: P, desiredRevision: 4, digest: "t", groups: [], protectedMasters: [] }),
+      project_apply_preview: () => ({ projectFolder: path("/Astro/Processing/NGC 7000") }),
+      project_clean_up_review: () => review([free, { ...leftover, preselected: true }]),
+      project_clean_up: () => {
+        current = { ...status, current: "trash", records: [{ step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" }] }
+        return {
+          record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+          viewRemoved: false,
+          results: [
+            {
+              path: path("View/Ha/Light_001.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "trash_failed", detail: "what entered the Trash is not known", nowAt: null } },
+            },
+            {
+              path: path("View/Ha/Light_002.fits"),
+              outcome: { outcome: "uncertain", reason: { code: "put_back_failed", detail: `it could not be returned; last known at ${lastKnown}`, nowAt: null } },
+            },
+            { path: path("View (previous)/notes.txt"), outcome: { outcome: "kept", reason: { code: "stopped", detail: "", nowAt: null } } },
+          ],
+        }
+      },
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    const result = await within(dialog).findByRole("table", { name: m.wrapup_cleanup_done_unproven({ deleted: 0, trashed: 0, kept: 1, unproven: 2 }) })
+    const row = within(result).getByText("View/Ha/Light_002.fits").closest("tr")!.textContent
+    expect(row).toContain(m.library_cleanup_uncertain())
+    expect(row).toContain(m.reason_put_back_failed())
+    expect(row).toContain(`last known at ${lastKnown}`)
+    // An uncertain `trash_failed` is not a refusal: it reads as not confirmed, with its detail.
+    const unconfirmed = within(result).getByText("View/Ha/Light_001.fits").closest("tr")!.textContent
+    expect(unconfirmed).toContain("Location not proven · Trash outcome not confirmed · what entered the Trash is not known")
+    expect(unconfirmed).not.toContain(m.reason_trash_failed())
+    expect(within(dialog).queryByRole("button", { name: m.ds_reveal_location() })).toBeNull()
+    expect(sent("library_reveal")).toHaveLength(0)
+  })
+
+  it("never offers a link with no original on record: it stays, with why, and is not sent", async () => {
+    const user = userEvent.setup()
+    const lost = { ...link, retainedOriginal: { evidence: "missing" as const } }
+    const { sent } = host({ project_clean_up_review: () => review([free, lost]) })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_004.fits")
+    const name = m.wrapup_cleanup_row_label({ path: "View/Ha/Light_004.fits", detail: m.wrapup_cleanup_original_missing() })
+    expect(within(dialog).getByRole("checkbox", { name: m.table_select_row({ name }) })).toHaveAttribute("aria-disabled", "true")
+    const line = (label: string, count: number, bytes: number) => m.dialog_group({ label, count, size: formatBytes(bytes) })
+    expect(within(dialog).getByText(line(m.wrapup_cleanup_review_delete(), 0, 0))).toBeInTheDocument()
+    await user.click(within(dialog).getByText(line(m.wrapup_cleanup_review_stay(), 1, 2048)))
+    expect(within(dialog).getByText(m.wrapup_cleanup_link_unproven())).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ selected: [path("View/Ha/Light_002.fits")] })
+  })
+
+  it("keeps each processed entry on the page with its outcome once Clean up runs", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      project_clean_up_review: () => review([free, link, copy("Light_005.fits")]),
+      project_clean_up: () => ({
+        record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+        viewRemoved: false,
+        results: [
+          { path: path("View/Ha/Light_002.fits"), outcome: { outcome: "trashed" } },
+          { path: path("View/Ha/Light_004.fits"), outcome: { outcome: "deleted" } },
+          { path: path("View/Ha/Light_005.fits"), outcome: { outcome: "kept", reason: { code: "source_unavailable", detail: "" } } },
+        ],
+      }),
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_002.fits")
+    await user.click(within(dialog).getByRole("checkbox", { name: m.table_select_row({ name: "View/Ha/Light_004.fits" }) }))
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    // What it did stays on the page once the dialog closes.
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    const result = await screen.findByRole("table", { name: m.wrapup_cleanup_done({ deleted: 1, trashed: 1, kept: 1 }) })
+    const outcome = (file: string) => within(result).getByText(file).closest("tr")!.textContent
+    expect(outcome("View/Ha/Light_002.fits")).toContain(m.wrapup_cleanup_outcome_trashed())
+    expect(outcome("View/Ha/Light_004.fits")).toContain(m.wrapup_cleanup_outcome_deleted())
+    expect(outcome("View/Ha/Light_005.fits")).toContain(m.reason_source_unavailable())
   })
 
   it("says so when the View has nothing left to clean up", async () => {

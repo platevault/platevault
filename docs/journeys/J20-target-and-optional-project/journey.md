@@ -1,7 +1,7 @@
 ---
 id: J20
 title: Open a Target and set up its Project with rigs and goals
-version: 6
+version: 7
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]
@@ -52,7 +52,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** Read the Project page: its header, its sections and its suggestions.
 - **Expect:** The Project page shows the tabs Sessions, Calibrate, View and Output, and Wrap up… in its Project menu. Sessions shows no held sessions and suggests the five Ready RedCat sessions dated 12, 18, 24, 26 and 28 Sep, each with the reason it matches (Target NGC 7000 on rig `RedCat`). Calibrate is a read-only check; View offers the application, input mode and Apply. The Ha goal reads `0h00 in project · 9h15 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 10h`; both are unmet because no sessions have been added.
 - **Expect (negative):** Suggestions are not added automatically. The 30 Sep session is not suggested because it still needs review, and its 48 frames count in neither number. The other-camera session is not suggested because its rig is not on the Project. The Project's Calibrate step offers no calibration assignment controls.
-- **Trace:** PRJ-FR-04, PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31 · PRJ-AC-06, PRJ-AC-09 · CAL-FR-09 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W101, D-W105
+- **Trace:** PRJ-FR-04 (primary), PRJ-FR-07, PRJ-FR-08, PRJ-FR-09, PRJ-FR-31 · PRJ-AC-06, PRJ-AC-09 · CAL-FR-09 · LIB-FR-20, LIB-FR-23 · D-W94, D-W95, D-W96, D-W101, D-W105
 
 ### S4 — Read goal progress, edit a goal and add a rig {#S4}
 
@@ -66,7 +66,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** Recompute the manifest of the online fixture folders and open Sessions. Compare Cold-1's manifest entries only after it is remounted, then eject it again for the next step.
 - **Expect:** Online paths and hashes equal their matching J19/P5 entries, and Cold-1 matches after remount. No View exists yet. Every frame retains its reviewed library quality state.
 - **Expect (negative):** Creating or editing the Project moves, renames or writes no source file and changes no library quality state. No View is built before Apply.
-- **Trace:** PRJ-FR-05 · PRJ-AC-02 · VSEL-FR-16
+- **Trace:** PRJ-FR-05 (primary) · PRJ-AC-02 · VSEL-FR-16
 
 ### S6 — Inspect capture sites {#S6}
 
@@ -87,7 +87,7 @@ Adding sessions and the first Apply follow in J21. Done means:
 - **Do:** Open Home and read Open work. Choose the `NGC 7000 HOO` row's next step, then return to the Project page.
 - **Expect:** Open work lists `NGC 7000 HOO` with the next step **1 session needs review**, because the 30 Sep session matches its subject and rig but still needs review. Choosing it opens Sessions filtered to Needs review, which lists 30 Sep. Back on the Project page, Sessions still shows no held sessions and the six suggestions of S4.
 - **Expect (negative):** Reading Home or following the next step adds no session to the Project, builds no View and changes no frame's quality. Home shows no header buttons.
-- **Trace:** PRJ-FR-17, PRJ-FR-18, PRJ-FR-32 · LIB-FR-17, LIB-FR-20 · D-W78, D-W89, D-W96
+- **Trace:** PRJ-FR-17 (primary), PRJ-FR-18, PRJ-FR-32 · LIB-FR-17, LIB-FR-20 · D-W78, D-W89, D-W96
 
 ### S9 — Remove and restore suggestion criteria {#S9}
 

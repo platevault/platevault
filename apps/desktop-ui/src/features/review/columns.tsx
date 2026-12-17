@@ -81,8 +81,9 @@ function qualityValue(frame: Frame): "usable" | "unusable" | "unreviewed" | "cha
 }
 
 /** The quality badge; `short` drops the reason after Unreviewed (table cells, thumbnails). */
-export function QualityLabel({ frame, short = false }: { frame: Frame; short?: boolean }) {
+export function QualityLabel({ frame, short = false, saving = false }: { frame: Frame; short?: boolean; saving?: boolean }) {
   const m = useMessages()
+  if (saving) return <StatusBadge kind="quality" value="saving" label={m.review_mark_saving()} />
   return <StatusBadge kind="quality" value={qualityValue(frame)} label={qualityWord(m, frame, short)} />
 }
 
@@ -109,7 +110,7 @@ export function availabilityWord(m: Messages, availability: Availability): strin
 /** A thumbnail that has no pixels, worded: the decode's failure code or the copy's availability. */
 export function thumbnailReason(m: Messages, entry: ThumbnailState_Serialize, frame: Frame): string {
   if (entry.state === "unreadable") {
-    return failureMessage(m, { source: "library", command: "pixThumbnails", error: { code: entry.code, identity: null, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null } })
+    return failureMessage(m, { source: "library", command: "pixThumbnails", error: { code: entry.code, identity: null, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, refused: [] } })
   }
   return availabilityWord(m, frame.state.availability)
 }
@@ -203,10 +204,18 @@ function FrameName({ m, display }: { m: Messages; display: Frame["display"] }) {
   return display.omitted?.length ? `${display.name} · ${m.naming_left_out_tokens({ tokens: display.omitted.join(", ") })}` : display.name
 }
 
+const NONE_SAVING: ReadonlySet<string> = new Set()
+
 /** Every column of the frame table; the Frame column is the row header. */
-export function frameColumns(m: Messages): Column<Frame>[] {
+export function frameColumns(m: Messages, saving: ReadonlySet<string> = NONE_SAVING): Column<Frame>[] {
   return [
-    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => <FrameName m={m} display={f.display} /> },
+    { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => (
+        // The path shows on hover whether or not the name is cut (PIX-FR-16); titleWhenCut would set it only when cut.
+        <span onPointerEnter={(event) => (event.currentTarget.title = f.display.path.display)}>
+          <FrameName m={m} display={f.display} />
+        </span>
+      ),
+    },
     { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => (f.asset.effective.dateObs ? formatTime(f.asset.effective.dateObs) : "–") },
     { id: "filter", header: m.session_filter(), sortValue: (f) => f.asset.effective.filter, cell: (f) => f.asset.effective.filter ?? "–", hideable: true },
     {
@@ -217,7 +226,7 @@ export function frameColumns(m: Messages): Column<Frame>[] {
       cell: (f) => (f.asset.effective.exposureSeconds !== null ? formatExposure(f.asset.effective.exposureSeconds) : "–"),
       hideable: true,
     },
-    { id: "quality", header: m.review_col_quality(), sortValue: (f) => qualityWord(m, f, true), cell: (f) => <QualityLabel frame={f} short /> },
+    { id: "quality", header: m.review_col_quality(), sortValue: (f) => qualityWord(m, f, true), cell: (f) => <QualityLabel frame={f} short saving={saving.has(f.asset.id)} /> },
     measurementColumn(m),
     ...FRAME_METRICS.map((metric) => metricColumn(m, metric)),
     importedFwhmColumn(m),

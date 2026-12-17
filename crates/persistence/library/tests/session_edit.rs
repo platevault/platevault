@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A session's editable name and notes (LIB-FR-28, LIB-AC-38): the edit, its
-//! refusals, the version 33 upgrade, and the regroup that carries the text to
+//! refusals, the version 34 upgrade, and the regroup that carries the text to
 //! the successor holding the first frame.
 #![cfg(unix)]
 
@@ -103,6 +103,27 @@ async fn an_edit_refuses_a_stale_revision_an_overlong_text_and_a_trashed_session
         catalog.edit_session(session.id, session.decision_revision, Some("x"), None).await;
     let error = trashed.unwrap_err();
     assert!(matches!(error, LibraryError::InvalidInput(ref text) if text.contains("Trashed")));
+}
+
+#[tokio::test]
+async fn an_edit_returns_the_same_live_members_as_a_session_read_with_a_trashed_frame() {
+    let (fx, catalog, session) = scanned().await;
+    let trashed = session.asset_ids[0];
+    let mut conn = raw(&fx.db).await;
+    sqlx::query("UPDATE assets SET availability = 'trashed' WHERE id = ?1")
+        .bind(trashed.to_string())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let edited = catalog
+        .edit_session(session.id, session.decision_revision, Some("M 31 · Ha"), None)
+        .await
+        .unwrap();
+    let read = catalog.session(session.id).await.unwrap().summary.session;
+    assert_eq!(read.asset_ids.len(), 2, "the read holds the two live frames");
+    assert!(!read.asset_ids.contains(&trashed));
+    assert_eq!(edited.asset_ids, read.asset_ids, "the edit answers with the read's live members");
 }
 
 /// Name the three-frame session, correct `moved` out of it, and return the
@@ -302,14 +323,14 @@ async fn a_superseded_session_refuses_an_edit_and_names_its_successors() {
     drop(fx);
 }
 
-/// A version 33 catalog upgrades with every session's name and notes unset.
+/// A version 34 catalog upgrades with every session's name and notes unset.
 #[tokio::test]
-async fn a_version_33_catalog_upgrades_with_no_names_or_notes() {
+async fn a_version_34_catalog_upgrades_with_no_names_or_notes() {
     let fx = Fixture::new();
     let options =
         SqliteConnectOptions::new().filename(&fx.db).create_if_missing(true).foreign_keys(false);
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/catalog_v33.sql")).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v34.sql")).execute(&mut conn).await.unwrap();
     let before: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('sessions') WHERE name = 'notes'")
             .fetch_all(&mut conn)

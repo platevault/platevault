@@ -8,7 +8,7 @@
 ; privacy notice the user reads, not a licence the user must accept
 ; (SignPath condition b, astro-plan-vmxcu). installer/wix-en-US.wxl does the
 ; same for the MSI. Keep privacy-notice.txt in step with
-; docs/manual/11-privacy.md.
+; docs/manual/22-privacy.md.
 ;
 ; The installer ships English only (bundle > windows > nsis > languages is
 ; unset), so these strings are English. Adding a language needs language

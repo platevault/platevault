@@ -53,12 +53,13 @@ const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.
 /** `planning_target_rows` scoped to the Project: the night's basis, Moon and darkness at `siteId`, or `no_site` without one. */
 function nightPage(siteId: string | null): TargetsPage_Serialize {
   const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [], storedCriteria: null }
-  if (!siteId) return { ...base, basis: null, moon: null, darkness: null, planningUnavailable: "no_site" }
+  if (!siteId) return { ...base, basis: null, moon: null, darkness: null, bandSeparations: [], planningUnavailable: "no_site" }
   return {
     ...base,
     basis: { site: site(siteId), timeZone: TZ, night: "2026-12-09", nightStartUtc: "2026-12-09T12:00:00Z", nightEndUtc: "2026-12-10T12:00:00Z", criteria, method: "m" },
-    moon: { illumination: 0.42, phase: "waxing_crescent", riseUtc: null, setUtc: "2026-12-09T21:00:00Z" },
+    moon: { illumination: 0.42, phase: "waxing_crescent", ageDays: 6.8, riseUtc: null, setUtc: "2026-12-09T21:00:00Z" },
     darkness: { startUtc: "2026-12-09T17:30:00Z", endUtc: "2026-12-10T05:30:00Z", startLocal: "", endLocal: "" },
+    bandSeparations: [],
     planningUnavailable: null,
   }
 }
@@ -280,16 +281,10 @@ describe("Planning box", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}`)
     const planningBox = await box()
     expect(await within(planningBox).findByText(m.home_no_site_yet())).toBeInTheDocument()
+    expect(planningBox.querySelector('[data-slot="empty"]')).toBeNull()
+    expect(within(planningBox).getByText(m.home_no_site_yet()).closest("[role=status]")).not.toBeNull()
     expect(within(planningBox).getByRole("button", { name: m.tonight_add_site() })).toBeInTheDocument()
     expect(sent("planning_project_windows")).toHaveLength(0)
-  })
-
-  it("names missing criteria with the way to set them", async () => {
-    host({ planning_target_rows: () => ({ ...nightPage(null), planningUnavailable: "no_criteria" }) })
-    renderPicked("backyard")
-    const planningBox = await box()
-    expect(await within(planningBox).findByText(m.home_no_criteria_yet())).toBeInTheDocument()
-    expect(within(planningBox).getByRole("button", { name: new RegExp(`^${m.home_set_criteria()}`) })).toBeInTheDocument()
   })
 
   it("shows a failed read with Retry, and Retry reads again", async () => {
@@ -317,8 +312,6 @@ describe("Planning box", { timeout: TEST_MS }, () => {
     expect(await within(planningBox).findByRole("status")).toHaveTextContent(m.common_loading())
   })
 })
-
-const CRITERIA_RECORD = { criteria, revision: 3 }
 
 describe("Planning box after review", { timeout: TEST_MS }, () => {
   it("picks tonight's best window the way the library does: longest, then highest peak, then earliest", async () => {
@@ -387,28 +380,6 @@ describe("Planning box after review", { timeout: TEST_MS }, () => {
     await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
     expect(await within(planningBox).findByRole("combobox", { name: m.plan_site() })).toBeInTheDocument()
     expect(sent("planning_list_sites").length).toBeGreaterThanOrEqual(2)
-  })
-
-  it("shows a failed criteria read with Retry and opens the editor once they arrive", async () => {
-    const user = userEvent.setup()
-    let failing = true
-    host({
-      planning_target_rows: () => ({ ...nightPage(null), planningUnavailable: "no_criteria" }),
-      planning_home_criteria: () => {
-        if (failing) throw { code: "persistence_failure", message: "catalog unreadable" }
-        return CRITERIA_RECORD
-      },
-    })
-    renderPicked("backyard")
-    const planningBox = await box()
-    const alert = await within(planningBox).findByRole("alert")
-    const setCriteria = within(planningBox).getByRole("button", { name: new RegExp(`^${m.home_set_criteria()}`) })
-    expect(setCriteria).toHaveAttribute("aria-disabled", "true")
-    failing = false
-    await user.click(within(alert).getByRole("button", { name: m.verb_retry() }))
-    await waitFor(() => expect(setCriteria).not.toHaveAttribute("aria-disabled", "true"))
-    await user.click(setCriteria)
-    expect(await screen.findByRole("dialog")).toBeInTheDocument()
   })
 
   it("keeps keyboard focus on the site picker after a site change", async () => {

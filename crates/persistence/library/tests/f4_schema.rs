@@ -27,10 +27,10 @@ mod support;
 
 use std::path::Path;
 
-use persistence_library::{Catalog, InputQuery};
+use persistence_library::{Catalog, InputQuery, SessionBrowseQuery, SessionFilter, SessionQuery};
 use platevault_model::{
-    counts_as_confirmed, AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState,
-    EvidenceItem, ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
+    AdmissionBasis, AdmissionBlocker, ApplyPhase, AssociationState, Availability, EvidenceItem,
+    ExpectedAsset, InputKind, LocationRole, PinHealth, PinState, ProjectLifecycle,
     ProjectOperationKind, Quality, SessionReadiness,
 };
 use project_state_support::{ha_frames, world, World};
@@ -275,6 +275,26 @@ impl F4 {
         .await
     }
 
+    /// Points every frame of the session at NGC 7000's centre and gives the
+    /// Target a 30' footprint, so a recompute finds it the sole container.
+    async fn contain(&mut self) {
+        ok(
+            &mut self.conn,
+            "UPDATE assets SET effective = json_set(effective, '$.raDeg', 314.75, \
+             '$.decDeg', 44.33) WHERE id IN \
+             (SELECT asset_id FROM session_members WHERE session_id = ?1)",
+            &[&self.session],
+        )
+        .await;
+        ok(
+            &mut self.conn,
+            "UPDATE targets SET frame = 'icrs', ra_deg = 314.75, dec_deg = 44.33, \
+             size_major_arcmin = 30.0, size_minor_arcmin = 30.0 WHERE id = ?1",
+            &[&self.world.ngc.candidate.id.to_string()],
+        )
+        .await;
+    }
+
     async fn first_asset(&mut self) -> String {
         sqlx::query_scalar(
             "SELECT asset_id FROM session_members WHERE session_id = ?1 ORDER BY asset_id",
@@ -321,8 +341,8 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 34);
-    assert_eq!(persistence_library::SCHEMA_VERSION, 34);
+    assert_eq!(version, 37);
+    assert_eq!(persistence_library::SCHEMA_VERSION, 37);
     let tables: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .fetch_all(&mut conn)
@@ -337,6 +357,13 @@ async fn a_fresh_catalog_records_the_f4_schema_version_and_tables() {
         .unwrap();
     for column in ["lifecycle", "closed_at", "view_mode", "group_keyword", "panel_keyword"] {
         assert!(columns.iter().any(|name| name == column), "projects.{column}");
+    }
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('cameras')")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    for column in ["color_kind", "pixel_size_um", "sensor_width_px", "sensor_height_px"] {
+        assert!(columns.iter().any(|name| name == column), "cameras.{column}");
     }
     // PRJ-FR-03, D-W90: each goal carries its own quality bars; the
     // per-subject quality-bar goal kind is gone.
@@ -417,45 +444,117 @@ async fn the_admission_contract_reports_readiness_calibration_and_basis() {
     assert!(error.to_string().contains("rig"), "{error}");
 }
 
+const FLAT: &str = "flats/Flat_Ha_001.fits";
+
+/// The scan record of the flat the drift tests pin; writes its bytes when absent.
+fn pinned_flat(root: &Path) -> platevault_model::ScanFile {
+    let metadata = calibration_support::calibration_frame("FLAT", Some("Ha"), 2.0, "2026-09-12");
+    calibration_support::frame(root, FLAT, metadata)
+}
+
+/// Scan the Calibration flat into the catalog and pin it as the session's
+/// flat. Returns the flats location and its root.
+async fn pin_scanned_flat(f4: &F4) -> (platevault_model::Location, std::path::PathBuf) {
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, root) = calibration_support::location_at(
+        catalog,
+        &f4.world.fx,
+        "Astro-T7/Calibration",
+        LocationRole::Calibration,
+    )
+    .await;
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    let rules = calibration_support::TestRules;
+    let inputs = catalog.calibration_inputs(&InputQuery::default(), &rules).await.unwrap();
+    let input = inputs
+        .iter()
+        .find(|row| row.kind == InputKind::Flat)
+        .and_then(|row| row.input.input())
+        .expect("the scanned flat is an input");
+    let generation =
+        catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.generation;
+    catalog
+        .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
+        .await
+        .unwrap();
+    (flats, root)
+}
+
+/// A pinned flat on an unplugged drive reads intact for health and is named
+/// offline beside it, so the diagram can show Offline instead of Pinned.
+#[tokio::test]
+async fn a_pinned_flat_on_an_offline_drive_is_named_offline() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let before = catalog.session_admission(session).await.unwrap();
+    assert!(before.offline.is_empty(), "an online pin is not offline");
+    catalog.mark_location_unavailable(flats.id, Availability::Offline, "unplugged").await.unwrap();
+    let admission = catalog.session_admission(session).await.unwrap();
+    assert!(matches!(admission.calibration.flat, PinState::Pinned { .. }), "the pin stays");
+    assert_eq!(admission.health.flat, PinHealth::Intact);
+    assert_eq!(admission.offline, vec![InputKind::Flat]);
+}
+
+/// Health and offline come from one observation of each pin: while a scan
+/// flips the pinned flat between offline and missing, admission reads either
+/// Offline or Missing, never an intact pin that is not offline (Pinned).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_and_offline_are_one_observation_of_the_pin() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let (flats, _root) = pin_scanned_flat(&f4).await;
+    let mut writer = raw(&f4.world.fx.db).await;
+    let location = flats.id.to_string();
+    ok(
+        &mut writer,
+        "UPDATE assets SET availability = 'offline' WHERE location_id = ?1",
+        &[&location],
+    )
+    .await;
+    let flips = tokio::spawn(async move {
+        for _ in 0..400 {
+            ok(
+                &mut writer,
+                "UPDATE assets SET availability = CASE availability \
+                 WHEN 'offline' THEN 'missing' ELSE 'offline' END WHERE location_id = ?1",
+                &[&location],
+            )
+            .await;
+            tokio::task::yield_now().await;
+        }
+    });
+    let catalog = &f4.world.catalog;
+    while !flips.is_finished() {
+        let admission = catalog.session_admission(session).await.unwrap();
+        assert!(
+            admission.health.flat != PinHealth::Intact || admission.offline == [InputKind::Flat],
+            "an intact flat that is not offline reads Pinned: {:?} {:?}",
+            admission.health.flat,
+            admission.offline
+        );
+    }
+    flips.await.unwrap();
+}
+
 /// D-W113, LIB-FR-23: a settled session whose pinned flat changed or went
 /// missing still joins, through the contract function and in SQL; Apply,
 /// not admission, waits for the pin.
 #[tokio::test]
 async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
-    const FLAT: &str = "flats/Flat_Ha_001.fits";
     for drift in [PinHealth::Changed, PinHealth::Missing] {
         let mut f4 = F4::new().await;
         f4.admissible().await;
         let session: Uuid = f4.session.parse().unwrap();
         let catalog = &f4.world.catalog;
-        let (flats, root) = calibration_support::location_at(
-            catalog,
-            &f4.world.fx,
-            "Astro-T7/Calibration",
-            LocationRole::Calibration,
-        )
-        .await;
-        let flat = || {
-            let metadata =
-                calibration_support::calibration_frame("FLAT", Some("Ha"), 2.0, "2026-09-12");
-            calibration_support::frame(&root, FLAT, metadata)
-        };
-        calibration_support::scan_frames(catalog, &flats, vec![flat()]).await;
-        let rules = calibration_support::TestRules;
-        let inputs = catalog.calibration_inputs(&InputQuery::default(), &rules).await.unwrap();
-        let input = inputs
-            .iter()
-            .find(|row| row.kind == InputKind::Flat)
-            .and_then(|row| row.input.input())
-            .expect("the scanned flat is an input");
-        let generation = catalog.session_calibration(session).await.unwrap().calibration.generation;
-        catalog
-            .reassign_calibration(session, InputKind::Flat, input, generation, &rules, DiskProbe)
-            .await
-            .unwrap();
+        let (flats, root) = pin_scanned_flat(&f4).await;
         if drift == PinHealth::Changed {
             std::fs::write(root.join(FLAT), b"rewritten in place").unwrap();
-            calibration_support::scan_frames(catalog, &flats, vec![flat()]).await;
+            calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
         } else {
             std::fs::remove_file(root.join(FLAT)).unwrap();
             calibration_support::scan_frames(catalog, &flats, Vec::new()).await;
@@ -469,6 +568,372 @@ async fn a_settled_session_whose_pinned_flat_drifted_still_joins() {
         catalog.check_admission(f4.project.parse().unwrap(), group, session, None).await.unwrap();
         f4.add_session().await.unwrap_or_else(|error| panic!("{drift:?} pin: {error}"));
     }
+}
+
+/// Whether the Sessions browse lists `session` under Needs calibration, and
+/// that facet's count.
+async fn browse_calibration(catalog: &Catalog, session: Uuid) -> (bool, u64) {
+    let query = SessionBrowseQuery {
+        status: Some(SessionFilter::NeedsCalibration),
+        limit: 100,
+        ..Default::default()
+    };
+    let browse = catalog.sessions_browse_hashed(&query, DiskProbe).await.unwrap();
+    let rowed = browse.rows.iter().any(|row| row.session.id == session);
+    (rowed, browse.facets.status.needs_calibration)
+}
+
+/// LIB-AC-33, LIB-FR-17: a session waits in Needs calibration, in the queue,
+/// its rows and its count, while its pinned flat is changed or missing, with
+/// the pin kept, and leaves all three once the recorded bytes return and a
+/// re-index sees them.
+#[tokio::test]
+async fn a_session_leaves_needs_calibration_when_its_pinned_bytes_return() {
+    // Which read loads first after the restore: each must resolve the pin
+    // itself, without another read warming the digest.
+    for (drift, lead) in [
+        (PinHealth::Changed, "queue"),
+        (PinHealth::Missing, "count"),
+        (PinHealth::Changed, "rows"),
+        (PinHealth::Changed, "browse"),
+    ] {
+        let mut f4 = F4::new().await;
+        f4.admissible().await;
+        let session: Uuid = f4.session.parse().unwrap();
+        let catalog = &f4.world.catalog;
+        let (flats, root) = pin_scanned_flat(&f4).await;
+        let queued = || async {
+            let queue = catalog.needs_calibration(DiskProbe).await.unwrap();
+            let count = catalog.session_filter_counts(DiskProbe).await.unwrap().needs_calibration;
+            assert_eq!(count, queue.len() as u64, "{drift:?}: count matches the queue");
+            (queue.iter().any(|row| row.session_id == session), count)
+        };
+        let modified = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
+        let original_copy = root.join("recorded-copy.bin");
+        std::fs::copy(root.join(FLAT), &original_copy).unwrap();
+        let pinned_before =
+            catalog.session_calibration(session, DiskProbe).await.unwrap().calibration.flat;
+        assert!(matches!(pinned_before, PinState::Pinned { .. }));
+        let (listed, settled_count) = queued().await;
+        assert!(!listed, "{drift:?}: a settled session with a healthy pin is not queued");
+
+        if drift == PinHealth::Changed {
+            std::fs::write(root.join(FLAT), b"rewritten in place").unwrap();
+            calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+        } else {
+            std::fs::rename(root.join(FLAT), root.join("away.fits")).unwrap();
+            calibration_support::scan_frames(catalog, &flats, Vec::new()).await;
+        }
+        let status = catalog.session_calibration(session, DiskProbe).await.unwrap();
+        assert_eq!(status.calibration.flat, pinned_before, "{drift:?}: the same flat stays pinned");
+        assert_eq!(status.health.flat, drift);
+        let (listed, count) = queued().await;
+        assert!(listed, "{drift:?}: a drifted pin queues the session");
+        assert_eq!(count, settled_count + 1, "{drift:?}: the count includes it");
+
+        // The recorded bytes return as a NEW file: new inode, new mtime.
+        let recorded = std::fs::read(&original_copy).unwrap();
+        std::fs::remove_file(root.join(FLAT)).ok();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join(FLAT), &recorded).unwrap();
+        let restored = std::fs::metadata(root.join(FLAT)).unwrap().modified().unwrap();
+        assert_ne!(restored, modified, "{drift:?}: the restore has a new mtime");
+        calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+        // The queue and its count resolve the restored pin themselves, before
+        // anything reads the session's details; each one leads in one case.
+        let in_queue = || async {
+            catalog
+                .needs_calibration(DiskProbe)
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| row.session_id == session)
+        };
+        let count =
+            || async { catalog.session_filter_counts(DiskProbe).await.unwrap().needs_calibration };
+        let in_rows = || async {
+            let query = SessionQuery {
+                filter: Some(SessionFilter::NeedsCalibration),
+                ..Default::default()
+            };
+            let rows = catalog.list_sessions_hashed(&query, DiskProbe).await.unwrap();
+            rows.iter().any(|row| row.session.id == session)
+        };
+        let browsed =
+            if lead == "browse" { Some(browse_calibration(catalog, session).await) } else { None };
+        let (listed, counted, rowed) = match lead {
+            "queue" => {
+                let listed = in_queue().await;
+                (listed, count().await, in_rows().await)
+            }
+            "count" => {
+                let counted = count().await;
+                (in_queue().await, counted, in_rows().await)
+            }
+            _ => {
+                let rowed = in_rows().await;
+                (in_queue().await, count().await, rowed)
+            }
+        };
+        let (browse_rowed, browse_count) = match browsed {
+            Some(first) => first,
+            None => browse_calibration(catalog, session).await,
+        };
+        assert!(!browse_rowed, "{drift:?}, {lead} first: the session leaves the browse rows");
+        assert_eq!(browse_count, settled_count, "{drift:?}, {lead} first: and its browse count");
+        assert!(!rowed, "{drift:?}, {lead} first: the session leaves the rows");
+        assert!(!listed, "{drift:?}, {lead} first: the session leaves the queue");
+        assert_eq!(counted, settled_count, "{drift:?}, {lead} first: and its count");
+        let status = catalog.session_calibration(session, DiskProbe).await.unwrap();
+        assert_eq!(
+            status.calibration.flat, pinned_before,
+            "{drift:?}: the original flat is pinned"
+        );
+        assert_eq!(status.health.flat, PinHealth::Intact, "{drift:?}: the bytes are back");
+        let (listed, count) = queued().await;
+        assert!(!listed, "{drift:?}: the session stays out of the queue");
+        assert_eq!(count, settled_count, "{drift:?}: and its count");
+    }
+}
+
+/// LIB-AC-33, D19: the recorded bytes return as a new file, and before any
+/// read hashes it another file with the same size and mtime takes its place.
+/// The digest is read from a handle that is not the file the catalog records,
+/// so none is kept and the pin stays changed until a scan observes the new
+/// file.
+#[tokio::test]
+async fn a_restored_pin_swapped_for_an_equal_stat_file_keeps_no_digest() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let (flats, root) = pin_scanned_flat(&f4).await;
+    let path = root.join(FLAT);
+    let recorded = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"rewritten in place").unwrap();
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    assert_eq!(
+        catalog.session_calibration(session, DiskProbe).await.unwrap().health.flat,
+        PinHealth::Changed
+    );
+
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, &recorded).unwrap();
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    // An equal-stat copy replaces the scanned file: new inode, same size and mtime.
+    let scanned = std::fs::metadata(&path).unwrap();
+    let swap = root.join("swap.bin");
+    std::fs::write(&swap, &recorded).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&swap)
+        .unwrap()
+        .set_modified(scanned.modified().unwrap())
+        .unwrap();
+    std::fs::rename(&swap, &path).unwrap();
+    let swapped = std::fs::metadata(&path).unwrap();
+    assert_eq!(
+        (swapped.len(), swapped.modified().unwrap()),
+        (scanned.len(), scanned.modified().unwrap())
+    );
+    #[cfg(unix)]
+    assert_ne!(
+        std::os::unix::fs::MetadataExt::ino(&swapped),
+        std::os::unix::fs::MetadataExt::ino(&scanned),
+        "the swap is another file"
+    );
+
+    let queue = catalog.needs_calibration(DiskProbe).await.unwrap();
+    assert!(queue.iter().any(|row| row.session_id == session), "no digest of the swapped file");
+    let status = catalog.session_calibration(session, DiskProbe).await.unwrap();
+    assert_eq!(status.health.flat, PinHealth::Changed, "the swapped file proves nothing");
+
+    calibration_support::scan_frames(catalog, &flats, vec![pinned_flat(&root)]).await;
+    let queue = catalog.needs_calibration(DiskProbe).await.unwrap();
+    assert!(!queue.iter().any(|row| row.session_id == session), "a scan of it lets it be hashed");
+    assert_eq!(
+        catalog.session_calibration(session, DiskProbe).await.unwrap().health.flat,
+        PinHealth::Intact
+    );
+}
+
+/// A drive without stable file ids (exFAT): every file and the root report
+/// the volume named `0`, and no file id binds a handle to its file.
+#[derive(Clone)]
+struct ExfatDrive(&'static str);
+
+impl ExfatDrive {
+    fn volume(&self) -> platevault_model::VolumeIdentity {
+        platevault_model::VolumeIdentity {
+            filesystem: "exfat".into(),
+            stable_id: Some(self.0.into()),
+            file_ids_stable: false,
+            ..support::volume()
+        }
+    }
+
+    fn file(&self, mut file: platevault_model::ScanFile) -> platevault_model::ScanFile {
+        file.fingerprint.identity.volume = self.volume();
+        file
+    }
+}
+
+impl persistence_library::SourceProbe for ExfatDrive {
+    fn fingerprint(
+        &self,
+        path: &Path,
+    ) -> Result<platevault_model::ObservationFingerprint, platevault_model::LibraryError> {
+        let mut fingerprint = support::file_fingerprint(path)?;
+        fingerprint.identity.volume = self.volume();
+        Ok(fingerprint)
+    }
+    fn root_identity(
+        &self,
+        location: &platevault_model::Location,
+    ) -> Result<platevault_model::FileIdentity, platevault_model::LibraryError> {
+        let mut identity = support::folder_identity(&location.path.to_path_buf()?)?;
+        identity.volume = self.volume();
+        Ok(identity)
+    }
+}
+
+/// One completed scan of `files` on `drive`.
+async fn scan_on(
+    catalog: &Catalog,
+    location: &platevault_model::Location,
+    files: Vec<platevault_model::ScanFile>,
+    drive: &ExfatDrive,
+) {
+    use persistence_library::SourceProbe as _;
+    let files: Vec<_> = files.into_iter().map(|file| drive.file(file)).collect();
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    let root = drive.root_identity(location).unwrap();
+    let progress = platevault_model::ScanProgress {
+        discovered: files.len() as u64,
+        metadata_read: files.len() as u64,
+        ..platevault_model::ScanProgress::default()
+    };
+    let batch = platevault_model::ScanBatch {
+        files: files.clone(),
+        issues: Vec::new(),
+        progress: progress.clone(),
+    };
+    let grouping = calibration_support::group_by_night;
+    catalog.apply_scan_batch(operation.id, &root, &batch, grouping).await.unwrap();
+    let observation = platevault_model::ScanObservation {
+        location_id: location.id,
+        root_identity: root,
+        incomplete_scopes: Vec::new(),
+        files,
+        issues: Vec::new(),
+        complete_scopes: vec![support::root_scope()],
+        progress,
+        state: platevault_model::ScanState::Completed,
+    };
+    catalog
+        .finish_scan(operation.id, &observation, |location| drive.root_identity(location), grouping)
+        .await
+        .unwrap();
+}
+
+/// LIB-AC-33, D19: the pinned flat lives on a drive without stable file ids.
+/// Its recorded bytes return as a new file, and before any read hashes it
+/// another drive with the same folders, names, sizes and mtimes but another
+/// volume id is mounted at the root. The handle checks cannot tell the two
+/// drives apart, so the live root is checked around the read: no digest is
+/// kept and the pin stays queued until the recorded drive is back.
+#[tokio::test]
+async fn a_restored_pin_read_from_another_drive_keeps_no_digest() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let session: Uuid = f4.session.parse().unwrap();
+    let catalog = &f4.world.catalog;
+    let recorded_drive = ExfatDrive("0A1B-RECORDED");
+    let root = f4.world.fx.temp.path().join("Backup/Calibration");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut identity = support::folder_identity(&root).unwrap();
+    identity.volume = recorded_drive.volume();
+    let flats = catalog
+        .register_location(&persistence_library::LocationRegistration {
+            name: "Backup/Calibration".into(),
+            path: platevault_model::NativePath::from_path(&root),
+            role: LocationRole::Calibration,
+            identity,
+            volume_kind: platevault_model::VolumeKind::Local,
+        })
+        .await
+        .unwrap();
+    scan_on(catalog, &flats, vec![pinned_flat(&root)], &recorded_drive).await;
+    let rules = calibration_support::TestRules;
+    let inputs = catalog.calibration_inputs(&InputQuery::default(), &rules).await.unwrap();
+    let input = inputs
+        .iter()
+        .find(|row| row.kind == InputKind::Flat)
+        .and_then(|row| row.input.input())
+        .expect("the scanned flat is an input");
+    let generation = catalog
+        .session_calibration(session, recorded_drive.clone())
+        .await
+        .unwrap()
+        .calibration
+        .generation;
+    catalog
+        .reassign_calibration(
+            session,
+            InputKind::Flat,
+            input,
+            generation,
+            &rules,
+            recorded_drive.clone(),
+        )
+        .await
+        .unwrap();
+
+    let path = root.join(FLAT);
+    let recorded = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"rewritten in place").unwrap();
+    scan_on(catalog, &flats, vec![pinned_flat(&root)], &recorded_drive).await;
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&path, &recorded).unwrap();
+    scan_on(catalog, &flats, vec![pinned_flat(&root)], &recorded_drive).await;
+
+    let digest_unset = || async {
+        let mut conn = calibration_support::raw(&f4.world.fx.db).await;
+        let unset: Vec<bool> = sqlx::query_scalar(
+            "SELECT json_extract(fingerprint, '$.contentSha256') IS NULL \
+             FROM assets WHERE location_id = ?1",
+        )
+        .bind(flats.id.to_string())
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+        assert_eq!(unset.len(), 1, "one flat on the drive");
+        unset[0]
+    };
+    assert!(digest_unset().await, "the restored file is not hashed yet");
+
+    // Another drive is mounted at the root: same files, stats and paths.
+    let other_drive = ExfatDrive("9F8E-OTHER");
+    let queue = catalog.needs_calibration(other_drive.clone()).await.unwrap();
+    assert!(queue.iter().any(|row| row.session_id == session), "the pin stays queued");
+    assert!(digest_unset().await, "no digest is read from the other drive");
+    let count = catalog.session_filter_counts(other_drive.clone()).await.unwrap();
+    assert_eq!(count.needs_calibration, queue.len() as u64);
+    let status = catalog.session_calibration(session, other_drive).await.unwrap();
+    assert_eq!(status.health.flat, PinHealth::Changed, "the other drive proves nothing");
+    assert!(digest_unset().await, "nor through the session's details");
+
+    // The recorded drive is back: its bytes are hashed and the pin is intact.
+    let queue = catalog.needs_calibration(recorded_drive.clone()).await.unwrap();
+    assert!(!queue.iter().any(|row| row.session_id == session), "the pin leaves the queue");
+    assert!(!digest_unset().await, "the recorded drive's bytes are hashed");
+    assert_eq!(
+        catalog.session_calibration(session, recorded_drive).await.unwrap().health.flat,
+        PinHealth::Intact
+    );
 }
 
 /// The same rule in SQL: each refusal while one condition is missing, then
@@ -515,49 +980,33 @@ async fn sql_admits_only_ready_settled_sessions_at_their_current_basis_once() {
     assert!(error.contains("UNIQUE"), "a session joins a Project once: {error}");
 }
 
-/// D-W124, LIB-FR-05, LIB-FR-20: a Target associated by agreeing evidence
-/// counts as confirmed. Every evidence combination gets one answer from the
-/// Rust rule, from the admission contract's readiness and from the SQL
-/// trigger that restates the rule: confirmed; Suggested with an agreeing
-/// alias, qualified geometry and no conflict; and each condition missing.
+/// D-W124, LIB-FR-05, LIB-FR-20: a stored inferred Target row never gates.
+/// Whatever its state or evidence, the session is Ready while the one
+/// current Target's footprint holds its pointing, and needs a Target once
+/// none does; only the user's confirmation stands without geometry. The SQL
+/// trigger leaves the Target to that rule and admits each case.
 #[tokio::test]
-async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
+async fn a_stored_inferred_target_row_never_gates_admission() {
     let mut f4 = F4::new().await;
     f4.admissible().await;
+    f4.contain().await;
     let session: Uuid = f4.session.parse().unwrap();
     let alias = EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true };
-    let other_alias = EvidenceItem::Alias { normalized: "ic 5070".into(), agrees: false };
     let pointing = EvidenceItem::Coordinates { ra_deg: 314.7, dec_deg: 44.3, qualified: true };
-    let wide = EvidenceItem::Coordinates { ra_deg: 300.0, dec_deg: 10.0, qualified: false };
     let footprint = EvidenceItem::Footprint { overlap: 1.0, qualified: true };
     let conflict =
         EvidenceItem::Conflict { field: "object".into(), values: vec!["NGC 7000".into()] };
     let cases = [
-        ("confirmed", AssociationState::Confirmed, vec![], true),
-        ("agreeing", AssociationState::Suggested, vec![alias.clone(), pointing.clone()], true),
-        ("by footprint", AssociationState::Suggested, vec![alias.clone(), footprint], true),
-        ("no alias", AssociationState::Suggested, vec![pointing.clone()], false),
-        ("other alias", AssociationState::Suggested, vec![other_alias, pointing.clone()], false),
-        ("no geometry", AssociationState::Suggested, vec![alias.clone()], false),
-        ("unqualified", AssociationState::Suggested, vec![alias.clone(), wide], false),
-        (
-            "conflict",
-            AssociationState::Suggested,
-            vec![alias.clone(), pointing.clone(), conflict],
-            false,
-        ),
-        (
-            "needs review",
-            AssociationState::NeedsReview,
-            vec![alias.clone(), pointing.clone()],
-            false,
-        ),
-        ("unresolved", AssociationState::Unresolved, vec![alias, pointing], false),
+        ("confirmed", AssociationState::Confirmed, vec![]),
+        ("by footprint", AssociationState::Suggested, vec![alias.clone(), footprint.clone()]),
+        ("centre in field", AssociationState::Suggested, vec![alias.clone(), pointing]),
+        ("conflict", AssociationState::Suggested, vec![footprint.clone(), conflict]),
+        ("needs review", AssociationState::NeedsReview, vec![alias.clone()]),
+        ("unresolved", AssociationState::Unresolved, vec![alias, footprint]),
     ];
-    for (case, state, evidence, counts) in cases {
-        assert_eq!(counts_as_confirmed(&state, &evidence), counts, "{case}: the Rust rule");
-        let state_text = serde_json::to_value(&state).unwrap();
-        let evidence_text = serde_json::to_string(&evidence).unwrap();
+    for (case, state, evidence) in &cases {
+        let state_text = serde_json::to_value(state).unwrap();
+        let evidence_text = serde_json::to_string(evidence).unwrap();
         ok(
             &mut f4.conn,
             "UPDATE associations SET state = ?2, evidence = ?3 \
@@ -565,29 +1014,113 @@ async fn an_associated_target_counts_as_confirmed_alike_in_rust_and_sql() {
             &[&f4.session, state_text.as_str().unwrap(), &evidence_text],
         )
         .await;
-        let readiness =
-            f4.world.catalog.session_admission(session).await.unwrap().intake.readiness();
-        let expected = if counts { SessionReadiness::Ready } else { SessionReadiness::NeedsTarget };
-        assert_eq!(readiness, expected, "{case}: the admission contract");
-        let added = f4.add_session().await;
-        if counts {
-            assert_eq!(added, Ok(()), "{case}: the trigger admits it");
-            ok(
-                &mut f4.conn,
-                "DELETE FROM project_sessions WHERE project_id = ?1 AND session_id = ?2",
-                &[&f4.project, &f4.session],
-            )
-            .await;
+        assert_eq!(
+            f4.world.catalog.session_admission(session).await.unwrap().intake.readiness(),
+            SessionReadiness::Ready,
+            "{case}: the pointing decides"
+        );
+        assert_eq!(f4.add_session().await, Ok(()), "{case}: the trigger leaves it to Rust");
+        ok(
+            &mut f4.conn,
+            "DELETE FROM project_sessions WHERE project_id = ?1 AND session_id = ?2",
+            &[&f4.project, &f4.session],
+        )
+        .await;
+    }
+    // Move the Target off the pointing: only the confirmation still stands.
+    ok(&mut f4.conn, "UPDATE targets SET ra_deg = 10.0, dec_deg = 41.0", &[]).await;
+    for (case, state, evidence) in &cases {
+        let state_text = serde_json::to_value(state).unwrap();
+        let evidence_text = serde_json::to_string(evidence).unwrap();
+        ok(
+            &mut f4.conn,
+            "UPDATE associations SET state = ?2, evidence = ?3 \
+             WHERE session_id = ?1 AND kind = 'target'",
+            &[&f4.session, state_text.as_str().unwrap(), &evidence_text],
+        )
+        .await;
+        let expected = if *state == AssociationState::Confirmed {
+            SessionReadiness::Ready
         } else {
-            let error = added.unwrap_err();
-            assert!(error.contains("only a Ready session"), "{case}: the trigger refuses: {error}");
-        }
+            SessionReadiness::NeedsTarget
+        };
+        assert_eq!(
+            f4.world.catalog.session_admission(session).await.unwrap().intake.readiness(),
+            expected,
+            "{case}: no Target holds the pointing"
+        );
     }
 }
 
 // ── Duplicate guards ─────────────────────────────────────────────────────────
 
 /// One allocation per capture and copy per Project, one name per group.
+/// D-W124: a version 32 catalog keeps its Suggested rows. Once upgraded, one
+/// whose only geometry is the camera field holding the Target's centre
+/// (qualified `Coordinates`, no footprint) no longer admits, though the
+/// version 32 trigger took it; the user's confirmation still does.
+#[tokio::test]
+async fn an_upgraded_version_32_suggestion_without_a_footprint_never_admits() {
+    let mut f4 = F4::new().await;
+    f4.admissible().await;
+    let mut old =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/catalog_v32.sql")).execute(&mut old).await.unwrap();
+    let v32_trigger: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' \
+         AND name = 'project_sessions_admit_ready'",
+    )
+    .fetch_one(&mut old)
+    .await
+    .unwrap();
+    old.close().await.unwrap();
+    let evidence = serde_json::to_string(&[
+        EvidenceItem::Alias { normalized: "ngc 7000".into(), agrees: true },
+        EvidenceItem::Coordinates { ra_deg: 314.7, dec_deg: 44.3, qualified: true },
+    ])
+    .unwrap();
+    ok(
+        &mut f4.conn,
+        "UPDATE associations SET state = 'suggested', evidence = ?2 \
+         WHERE session_id = ?1 AND kind = 'target'",
+        &[&f4.session, &evidence],
+    )
+    .await;
+    // Roll the catalog back to version 32, with its trigger and columns.
+    sqlx::raw_sql(
+        "DROP TRIGGER project_sessions_admit_ready; \
+         ALTER TABLE targets DROP COLUMN size_major_arcmin; \
+         ALTER TABLE targets DROP COLUMN size_minor_arcmin; \
+         ALTER TABLE targets DROP COLUMN size_pa_deg; \
+         ALTER TABLE associations DROP COLUMN recorded; \
+         ALTER TABLE sessions DROP COLUMN name; \
+         ALTER TABLE sessions DROP COLUMN notes; \
+         ALTER TABLE cameras DROP COLUMN color_kind; \
+         ALTER TABLE cameras DROP COLUMN pixel_size_um; \
+         ALTER TABLE cameras DROP COLUMN sensor_width_px; \
+         ALTER TABLE cameras DROP COLUMN sensor_height_px; \
+         ALTER TABLE project_subjects DROP COLUMN deadline; \
+         ALTER TABLE goal_templates DROP COLUMN deadline; \
+         UPDATE catalog_meta SET value = 32 WHERE key = 'schema_version'",
+    )
+    .execute(&mut f4.conn)
+    .await
+    .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(v32_trigger)).execute(&mut f4.conn).await.unwrap();
+
+    Catalog::open(&f4.world.fx.db).await.unwrap().close().await.unwrap();
+    let session: Uuid = f4.session.parse().unwrap();
+    let readiness = f4.world.catalog.session_admission(session).await.unwrap().intake.readiness();
+    assert_eq!(readiness, SessionReadiness::NeedsTarget, "the centre in the field never admits");
+    ok(
+        &mut f4.conn,
+        "UPDATE associations SET state = 'confirmed' WHERE session_id = ?1 AND kind = 'target'",
+        &[&f4.session],
+    )
+    .await;
+    assert_eq!(f4.add_session().await, Ok(()), "a confirmation is kept and admits");
+}
+
 #[tokio::test]
 async fn captures_copies_and_group_names_are_held_once_per_project() {
     let mut f4 = F4::new().await;

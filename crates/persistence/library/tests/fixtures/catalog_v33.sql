@@ -1,6 +1,6 @@
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A version 33 catalog, as #2215 (J19 S10) creates it on top of main 69c9b5552: the schema modules of
+-- A version 33 catalog, as main created it at 5e0d2237f: the schema modules of
 -- crates/persistence/library/src/lib.rs at that commit, joined in SCHEMA order.
 -- Generated, never edited: tests/support upgrades from it.
 
@@ -252,6 +252,11 @@ CREATE TABLE IF NOT EXISTS targets (
     provider_id TEXT,
     decision_revision INTEGER NOT NULL CHECK (decision_revision > 0),
     updated_at TEXT NOT NULL,
+    -- Angular size (version 33): the major axis, then the optional minor axis
+    -- and position angle; all NULL when the extent is unknown.
+    size_major_arcmin REAL,
+    size_minor_arcmin REAL,
+    size_pa_deg REAL,
     CHECK ((ra_deg IS NULL) = (dec_deg IS NULL) AND (ra_deg IS NULL) = (frame IS NULL))
 ) STRICT;
 
@@ -297,8 +302,6 @@ CREATE TABLE IF NOT EXISTS associations (
     observation_basis TEXT NOT NULL,
     decision_revision INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
-    -- JSON of the automatic record a user confirmation replaced; NULL otherwise.
-    recorded TEXT,
     PRIMARY KEY (session_id, kind),
     CHECK (kind = 'target' OR target_id IS NULL),
     CHECK (kind = 'equipment' OR equipment_id IS NULL)
@@ -1327,15 +1330,19 @@ INSERT OR IGNORE INTO import_transfers (storage_op_id, op_id)
 -- Copyright (C) 2024-2026 Sjors Robroek
 -- SPDX-License-Identifier: AGPL-3.0-only
 --
--- Refusals and failed saves for Activity (astro-plan-wre19.24). Each row is a
--- finished fact: what was attempted, what it affected, why it did not happen
--- and the command that repeats it. The table is additive and idempotent, so a
--- catalog of this schema version gains it on open.
+-- Activity's one durable record (astro-plan-wre19.24, astro_plan-bsgbt, FR-131).
+-- Each row is a finished fact: what was attempted, what it affected and either
+-- why it did not happen (a refusal or failed save, with the command that
+-- repeats it) or what a committed settings edit changed (its value before and
+-- after, as JSON text). A save that left the value as it was has no row.
+-- A catalog made before `settings_edit` existed is rebuilt on open
+-- (`activity_records_upgrade`), keeping its rows and carrying in each edit an
+-- older `settings_edits` table held.
 
 CREATE TABLE IF NOT EXISTS activity_records (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save')),
+    kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save', 'settings_edit')),
     action TEXT NOT NULL CHECK (trim(action) <> ''),
     subject_kind TEXT NOT NULL CHECK (trim(subject_kind) <> ''),
     subject_id TEXT,
@@ -1344,7 +1351,12 @@ CREATE TABLE IF NOT EXISTS activity_records (
     retry_command TEXT,
     retry_payload TEXT,
     recorded_at TEXT NOT NULL,
-    CHECK ((retry_command IS NULL) = (retry_payload IS NULL))
+    before_value TEXT,
+    after_value TEXT,
+    CHECK ((retry_command IS NULL) = (retry_payload IS NULL)),
+    CHECK ((kind = 'settings_edit') = (before_value IS NOT NULL AND after_value IS NOT NULL)),
+    CHECK ((before_value IS NULL) = (after_value IS NULL)),
+    CHECK (before_value IS NULL OR before_value <> after_value)
 ) STRICT;
 
 -- Copyright (C) 2024-2026 Sjors Robroek
@@ -1544,10 +1556,15 @@ BEFORE INSERT ON project_sessions
 WHEN (SELECT superseded_by FROM sessions WHERE id = NEW.session_id) IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'a superseded session never joins a Project; add its successor'); END;
 
--- The Target counts as confirmed when the user confirmed it or it is
--- associated by agreeing evidence: Suggested with an agreeing alias, qualified
--- geometry and no conflict (D-W124). This restates the Rust rule
--- `platevault_model::counts_as_confirmed`; f4_schema.rs checks they agree.
+-- A session joins only Ready: its rig confirmed and its review finished at
+-- the current grouping. Its Target is decided in Rust in the same transaction
+-- (`admission::current_target_association`, D-W124): a user confirmation, or
+-- the one current Target whose footprint holds every light's pointing, read
+-- with the bundled seed's extent where a saved Target stores none. That
+-- geometry cannot be read here, and a stored inferred association never
+-- gates, so this trigger does not read the Target association.
+-- Version 33 replaced the version 32 trigger, which required an agreeing alias
+-- and took qualified coordinates as geometry (`project_inputs::upgrade_from_32`).
 CREATE TRIGGER IF NOT EXISTS project_sessions_admit_ready
 BEFORE INSERT ON project_sessions
 WHEN NOT EXISTS (
@@ -1558,22 +1575,6 @@ WHEN NOT EXISTS (
         AND held.project_id = NEW.project_id
     WHERE successor.session_id = NEW.session_id AND successor.role = 'successor'
 ) AND (NOT EXISTS (
-    SELECT 1 FROM associations a WHERE a.session_id = NEW.session_id AND a.kind = 'target'
-        AND a.target_id IS NOT NULL
-        AND (a.state = 'confirmed' OR (a.state = 'suggested'
-            AND EXISTS (
-                SELECT 1 FROM json_each(a.evidence) e
-                WHERE json_extract(e.value, '$.kind') = 'alias'
-                    AND json_extract(e.value, '$.agrees') = 1
-            ) AND EXISTS (
-                SELECT 1 FROM json_each(a.evidence) e
-                WHERE json_extract(e.value, '$.kind') IN ('coordinates', 'footprint')
-                    AND json_extract(e.value, '$.qualified') = 1
-            ) AND NOT EXISTS (
-                SELECT 1 FROM json_each(a.evidence) e
-                WHERE json_extract(e.value, '$.kind') = 'conflict'
-            )))
-) OR NOT EXISTS (
     SELECT 1 FROM associations WHERE session_id = NEW.session_id AND kind = 'equipment'
         AND state = 'confirmed'
 ) OR NOT EXISTS (
@@ -2564,6 +2565,21 @@ WHEN OLD.outcome IS NOT NULL
     OR (OLD.repointed_at IS NOT NULL AND NEW.repointed_at IS NOT OLD.repointed_at)
 BEGIN SELECT RAISE(ABORT, 'an archive move settles once and keeps its identity'); END;
 
+-- When each archive move settled, and what it was refused at
+-- (`ArchiveRefused`): the file, its unverified copy, a kept-View link or the
+-- archive folder, so Activity names the real subject of its reason and ends
+-- a Sessions > Archive when its last move settled, not when its last copy
+-- verified. Written with the move's outcome; a move settled before this
+-- table existed has none. `refused` is NULL for an archived move.
+CREATE TABLE IF NOT EXISTS archive_move_settlements (
+    storage_operation_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    refused TEXT CHECK (refused IN ('file', 'unverified_copy', 'view_link', 'archive_folder')),
+    settled_at TEXT NOT NULL,
+    PRIMARY KEY (storage_operation_id, seq),
+    FOREIGN KEY (storage_operation_id, seq) REFERENCES archive_moves (storage_operation_id, seq)
+) STRICT;
+
 -- A kept-View link an archive repointed (D-W111, STO-FR-06): recorded beside
 -- the frozen manifest, so a Closed Project's sessions, goals, snapshot and
 -- Wrap up record stay unchanged. The entry's latest repoint names the target
@@ -2676,3 +2692,4 @@ CREATE TABLE IF NOT EXISTS issue_dismissals (
     fingerprint TEXT PRIMARY KEY NOT NULL CHECK (length(fingerprint) > 0),
     dismissed_at TEXT NOT NULL
 ) STRICT;
+

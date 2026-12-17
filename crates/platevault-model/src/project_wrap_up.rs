@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ClosedSnapshot, EntryPlacement, ItemReason, Location, NativePath, PreviousItemReason,
-    ProjectLifecycle, ProjectOperationKind, Revision, VolumeIdentity, WrapUpRecord, WrapUpStep,
-    Writability,
+    ClosedSnapshot, EntryPlacement, FileIdentity, ItemReason, LifecycleTransition, Location,
+    NativePath, PreviousItemReason, ProjectLifecycle, ProjectOperationKind, Revision, TrashSupport,
+    VolumeIdentity, WrapUpRecord, WrapUpStep, Writability,
 };
 
 /// Why Wrap up doesn't open, or one of its steps can't run now.
@@ -49,6 +49,10 @@ pub struct WrapUpStatus {
     pub records: Vec<WrapUpRecord>,
     /// The first step not recorded yet, while Wrap up is open.
     pub current: Option<WrapUpStep>,
+    /// Every lifecycle move from `lifecycle`, each with what triggers it and
+    /// why it can't happen now (J12 S1); see
+    /// [`ProjectLifecycle::transitions`].
+    pub transitions: Vec<LifecycleTransition>,
 }
 
 /// The durable state of a Project's Close/archive run.
@@ -110,6 +114,52 @@ pub enum RetainedOriginal {
     Missing,
 }
 
+/// What reviewed Clean up does with one row, decided before anything moves
+/// (STO-FR-04/05). Execution still checks each row again.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum CleanUpAction {
+    /// A link `PlateVault` placed: deleted after its no-follow check, never
+    /// sent to the Trash.
+    Delete,
+    /// Moved to the OS Trash.
+    Trash,
+    /// Its location has no safe OS Trash, so it stays; Keep files or Reveal
+    /// location instead (STO-FR-05). There is no permanent-delete fallback.
+    Blocked { reason: ItemReason },
+}
+
+/// What review recorded for a row and execution re-verifies before it
+/// moves (STO-FR-04, D19).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CleanUpEvidence {
+    /// The no-follow identity on record; `None` when none was recorded.
+    pub identity: Option<FileIdentity>,
+    /// The SHA-256 a file must still hold: a copy's placed (or patched)
+    /// bytes. `None` for a link, or when no digest is on record.
+    pub sha256: Option<String>,
+    /// A link's recorded target path, read without following it.
+    pub link_target: Option<NativePath>,
+}
+
+/// Trash support for one folder Clean up offers rows from (`View/` or
+/// `View (previous)/`), with how many of its rows can go and how many stay.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct CleanUpLocation {
+    /// Relative to the Project folder.
+    pub folder: NativePath,
+    pub support: TrashSupport,
+    /// Rows Clean up can delete or move to the OS Trash.
+    pub movable: usize,
+    /// Rows refused because the OS Trash can't take them.
+    pub blocked: usize,
+}
+
 /// One Clean up row (STO-FR-01/02).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,8 +173,10 @@ pub struct CleanUpEntry {
     /// Other open Projects that reference the entry's original, by name.
     pub other_projects: Vec<CleanUpReference>,
     pub retained_original: RetainedOriginal,
-    /// Copies are ticked, unless another Project references them; Symlinks
-    /// and leftovers are not.
+    pub evidence: CleanUpEvidence,
+    pub action: CleanUpAction,
+    /// Copies are ticked, unless another Project references them or the OS
+    /// Trash can't take them; Symlinks and leftovers are not.
     pub preselected: bool,
 }
 
@@ -138,6 +190,11 @@ pub struct CleanUpReview {
     pub desired_revision: Revision,
     /// The installed View's generation, if there is one.
     pub generation: Option<Revision>,
+    /// SHA-256 of this review; Clean up refuses a request that no longer
+    /// matches it.
+    pub digest: String,
+    /// One per folder that has rows, in row order.
+    pub locations: Vec<CleanUpLocation>,
     pub entries: Vec<CleanUpEntry>,
 }
 
@@ -149,6 +206,8 @@ pub struct CleanUpRequest {
     pub project_id: Uuid,
     pub desired_revision: Revision,
     pub generation: Option<Revision>,
+    /// The reviewed [`CleanUpReview::digest`].
+    pub digest: String,
     pub selected: Vec<NativePath>,
 }
 
@@ -162,6 +221,9 @@ pub enum CleanUpOutcome {
     Trashed,
     /// Left in place, naming why.
     Kept { reason: ItemReason },
+    /// Where the entry is was not proven: the reason names where it was last
+    /// known and claims no current place.
+    Uncertain { reason: ItemReason },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -341,6 +403,27 @@ pub struct ArchiveReview {
     pub destination_refusal: Option<ItemReason>,
     /// SHA-256 of the review; archiving refuses one that no longer matches.
     pub digest: String,
+    /// Why no session can be selected, when none can (J12 S2); `None` while
+    /// at least one can move. Derived from the fields above, so not part of
+    /// `digest`.
+    pub empty_reason: Option<ArchiveEmptyReason>,
+}
+
+/// Why an archive review offers nothing to archive (J12 S2), checked in this
+/// order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ArchiveEmptyReason {
+    /// The Project, or the selection, holds no session.
+    NoSessions,
+    /// No reviewed session has a file recorded at a registered location.
+    NoFiles,
+    /// The destination refuses ([`ArchiveReview::destination_refusal`]).
+    DestinationRefused,
+    /// Every session with files stays: `kept` are held by another open
+    /// Project, `held` by their own [`ArchiveSessionOffer::hold`].
+    NoneMovable { kept: u32, held: u32 },
 }
 
 /// The archive destination's volume, free space and writability, read
@@ -370,6 +453,19 @@ pub struct ArchiveDestination {
     pub is_default: bool,
 }
 
+/// What an archive does with each original once its copy verifies
+/// (D-W174). `Trash` is the default: the original goes to the OS Trash.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ArchiveOriginals {
+    /// Move each original to the OS Trash once its copy verifies.
+    #[default]
+    Trash,
+    /// Leave each original where it is; the catalog record moves to the copy.
+    Keep,
+}
+
 /// What the confirmed archive moves.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -378,6 +474,9 @@ pub struct ArchiveSelection {
     pub destination: Uuid,
     pub sessions: Vec<Uuid>,
     pub digest: String,
+    /// Keep or trash the originals; absent reads as `Trash`.
+    #[serde(default)]
+    pub originals: ArchiveOriginals,
 }
 
 /// Close project…: Archive's Proceed. With no session selected it closes with
@@ -391,11 +490,27 @@ pub struct CloseRequest {
     pub archive: Option<ArchiveSelection>,
 }
 
+/// What an archive refused a file at, so its reason names its real subject.
+/// Recorded beside the move, not on the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveRefused {
+    /// The file: its verified copy, its original or its archive name.
+    File,
+    /// Its archive copy while it was written, before it verified.
+    UnverifiedCopy,
+    /// One of its kept-View links.
+    ViewLink,
+    /// The archive folder: its registered root or a folder below it.
+    ArchiveFolder,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum ArchiveMoveOutcome {
-    /// Copied, verified, every link repointed and the source retired.
+    /// Copied, verified, every link repointed and the source retired, or
+    /// left in place when the archive keeps originals.
     Archived,
     /// The record and links moved to the verified copy, but the source stays:
     /// its retirement was refused or a link could not be repointed.
@@ -509,7 +624,9 @@ pub struct LibraryCleanupReport {
     /// Trash takes one file at a time, so a frame is never moved atomically.
     pub partial: Vec<TrashRefusal>,
     /// Items whose recorded state cannot prove where the file is: it may be
-    /// in place or already in the OS Trash.
+    /// in place or already in the OS Trash, or it could not be put back, and
+    /// the reason's detail names where it was last known. The clean-up
+    /// stopped at the first put-back that failed.
     pub uncertain: Vec<TrashRefusal>,
     /// Copies that reached the OS Trash but whose reviewed record the
     /// catalog refused to mark Trashed, with its reason; a rescan settles them.

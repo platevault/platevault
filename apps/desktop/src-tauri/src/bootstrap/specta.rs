@@ -82,7 +82,8 @@ use crate::commands::lifecycle::{
 };
 use crate::commands::log::{log_export, log_recent};
 use crate::commands::manifests::{
-    manifest_get, manifest_list, manifest_reveal_in_os, note_get, note_update,
+    manifest_detect_existing, manifest_export_copy, manifest_get, manifest_list,
+    manifest_reveal_in_os, note_get, note_update,
 };
 use crate::commands::native::{native_directory_pick, native_file_pick, native_reveal};
 use crate::commands::onboarding::{
@@ -124,8 +125,9 @@ use crate::commands::roots::{
 };
 use crate::commands::search::search_global;
 use crate::commands::sessions::groups::{
-    mosaic_edge_list, mosaic_object_evidence_list, mosaic_panel_list, mosaic_query,
-    panel_group_list, panel_group_membership_list, panel_group_query,
+    matching_settings_get, matching_settings_update, matching_settings_validate, mosaic_edge_list,
+    mosaic_object_evidence_list, mosaic_panel_list, mosaic_query, panel_group_list,
+    panel_group_membership_list, panel_group_query,
 };
 use crate::commands::sessions::{
     sessions_calendar, sessions_get, sessions_list, sessions_merge, sessions_split,
@@ -254,6 +256,9 @@ macro_rules! app_commands {
             mosaic_edge_list,
             mosaic_panel_list,
             mosaic_object_evidence_list,
+            matching_settings_get,
+            matching_settings_validate,
+            matching_settings_update,
             // calibration (spec 029 stubs)
             calibration_masters_list,
             calibration_masters_get,
@@ -488,6 +493,8 @@ macro_rules! app_commands {
             note_get,
             note_update,
             manifest_reveal_in_os,
+            manifest_export_copy,
+            manifest_detect_existing,
             // prepared source views (spec 026)
             preparedview_list,
             preparedview_remove,

@@ -1,5 +1,7 @@
 # Feature Specification: Router And URL State
 
+> **Status: Partly superseded** by the detail-page model of spec 064 LIB-FR-08 and spec 063 FR-022 (FR-006, FR-007); the other FRs stand (2026-12-11). See specs/064-library-inventory/spec.md and specs/063-clean-rebuild-contract/spec.md.
+
 > **UI Revised**: The UI design in this spec follows
 > [Spec 030 — UI Audit & Revision](../030-ui-audit-revision/spec.md) and the
 > merged **design-v4** implementation. Routes, navigation, and layout match the
@@ -164,9 +166,8 @@ renders the identical view, independently navigable.
 - **FR-007**: Invalid/stale `selected` ids MUST fail gracefully: clear `selected`
   from the URL once via `replace: true`, preserve the other params, render an
   empty detail. No uncaught errors.
-- **FR-008**: The app MUST be able to **open the current route + search in a new
-  desktop window** (Tauri `WebviewWindow`); each window is an independent
-  instance. Outside Tauri the affordance MUST degrade gracefully.
+- **FR-008**: Dropped by owner ruling 2026-12-11: the app has no "open in a new
+  window" action. Every route stays in the one app window (J16 S2, 063 FR-042).
 - **FR-009**: Typed search params MUST be parsed/validated through a shared
   `route-contract.ts` (typed parsers + enum allow-lists sourced from
   `apps/desktop/src/bindings`), so validators are unit-testable in isolation.

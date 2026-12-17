@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use super::{
     admission, calibration, from_text, listed_sessions, now, parse_uuid, session_filters, Catalog,
-    Members, Result,
+    Members, Result, SourceProbe,
 };
 
 /// The longest fingerprint a dismissal records; a real one is far shorter.
@@ -49,6 +49,10 @@ pub struct SessionIssueSources {
     /// The Sessions filters' counts; `needs_calibration` is the length of
     /// `calibration`.
     pub counts: SessionFilterCounts,
+    /// The sessions the Needs target filter lists.
+    pub needs_target: Vec<Uuid>,
+    /// The sessions the Not in any Project filter lists.
+    pub not_in_project: Vec<Uuid>,
     /// The Needs calibration queue, in Sessions order.
     pub calibration: Vec<SessionNeeds>,
     /// Each session with reviewed frames whose bytes changed on disk
@@ -110,11 +114,17 @@ impl Catalog {
 
     /// The Sessions filters' counts, the Needs calibration queue and each
     /// session's changed frames, listing the default Sessions scope once in
-    /// one snapshot. Read-only.
+    /// one snapshot, after the Needs calibration sessions' drifted pins are
+    /// hashed ([`Catalog::hash_queued_drift`]); nothing else is written.
+    /// `probe` revalidates the live root around each read.
     ///
     /// # Errors
     /// `PersistenceFailure` when the catalog cannot be read.
-    pub async fn session_issue_sources(&self) -> Result<SessionIssueSources> {
+    pub async fn session_issue_sources<P: SourceProbe>(
+        &self,
+        probe: P,
+    ) -> Result<SessionIssueSources> {
+        self.hash_queued_drift(probe).await?;
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
         let listed = listed_sessions(&mut snapshot, false, None, Members::Live).await?;
@@ -129,8 +139,16 @@ impl Catalog {
         let needs_calibration = u64::try_from(calibration.len()).unwrap_or(u64::MAX);
         let counts =
             session_filters::filter_counts(&mut snapshot, &listed, needs_calibration).await?;
+        let (needs_target, not_in_project) =
+            session_filters::filter_sessions(&mut snapshot, &listed).await?;
         snapshot.rollback().await?;
-        Ok(SessionIssueSources { counts, calibration, changed_frames })
+        Ok(SessionIssueSources {
+            counts,
+            needs_target,
+            not_in_project,
+            calibration,
+            changed_frames,
+        })
     }
 
     /// The imports left Interrupted, which wait for Retry.

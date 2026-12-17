@@ -42,6 +42,7 @@
 
 pub(crate) mod files;
 mod plan;
+pub(crate) mod siril;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -56,7 +57,7 @@ use uuid::Uuid;
 use self::files::{Aside, Attempt, Ours, PlannedPatch, Rename};
 use self::plan::{Plan, PlanEntry, PlanInput};
 use crate::custody::trash::{self, OsTrash, Retirement};
-use crate::custody::{observe_entry, same_identity, transfer};
+use crate::custody::{observe_entry, observe_source, same_identity, transfer};
 use crate::inventory::{self, observe_folder_identity};
 use crate::layout::{
     self, VIEW_BUILDING_FOLDER, VIEW_FOLDER, VIEW_KEPT_FOLDER, VIEW_PREVIOUS_FOLDER,
@@ -69,8 +70,8 @@ use crate::{
     CorrectedValue, EntryEvidence, EntryPlacement, EntrySource, ErrorResponse, ExpectedTree,
     FileIdentity, ForeignFile, ForeignItem, ForeignItemFailure, ForeignItemState, InputKind,
     ItemReason, LibraryError, ManifestEntry, NativePath, PinHealth, PreviousItem,
-    PreviousItemReview, Profile, ReasonCode, Revision, SymlinkCapability, ViewFootprint,
-    ViewManifest, ViewMode, ViewPlanEntry,
+    PreviousItemReview, Profile, ProfileKind, ReasonCode, Revision, SymlinkCapability,
+    ViewFootprint, ViewManifest, ViewMode, ViewPlanEntry,
 };
 
 /// What Apply asks while it runs (PREP-FR-09, PREP-FR-18).
@@ -806,6 +807,7 @@ fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         foreign,
         changed_copies,
         leftovers: inputs.leftovers.clone(),
+        kept_missing: checked.kept_missing,
         dark_keys: plan::dark_keys(&inputs.metadata),
         corrected: corrected_values(
             &inputs.basis,
@@ -942,9 +944,24 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
                 found = folder_blockers(inputs, &folder, &mut blockers);
-                if inputs.basis.mode == ViewMode::Symlinks {
+                // Siril's sets are symlinks in either View mode (PREP-FR-17,
+                // PREP-AC-08): no copy of the View gives Siril its sets.
+                if inputs.basis.mode == ViewMode::Symlinks || for_siril(inputs) {
                     if let Some(blocker) = symlink_blocker(&parent, (os.symlinks)(&parent)) {
                         blockers.push(blocker);
+                    }
+                }
+                if for_siril(inputs) {
+                    let sets = plan::siril_sets(
+                        &inputs.basis,
+                        &inputs.metadata,
+                        inputs.installed.as_ref(),
+                    )
+                    .unwrap_or_default();
+                    if let Some(path) = siril::occupied(&folder, &sets) {
+                        blockers.push(ApplyBlocker::ProjectFolderOccupied {
+                            path: NativePath::from_path(&path),
+                        });
                     }
                 }
                 project = Some(folder);
@@ -965,6 +982,7 @@ fn check(inputs: &ApplyInputs, os: Os) -> Checked {
         sources: &inputs.sources,
         names: &inputs.names,
         chosen: &chosen,
+        installed: inputs.installed.as_ref(),
     }) {
         Ok(plan) => Some(plan),
         Err(blocker) => {
@@ -1053,6 +1071,12 @@ fn location(parent: &NativePath, name: &str) -> Result<(PathBuf, PathBuf), Apply
     let folder =
         layout::project_folder(&path, name).map_err(|error| unavailable(error.to_string()))?;
     Ok((path, folder))
+}
+
+/// Whether the Project's View opens in Siril, whose working sets Apply
+/// installs in `Processing/Siril/` (PREP-FR-17).
+fn for_siril(inputs: &ApplyInputs) -> bool {
+    inputs.profile.as_ref().is_some_and(|profile| profile.kind == ProfileKind::Siril)
 }
 
 /// The blocker a Symlinks View meets in `parent`, by what the probe found
@@ -1270,17 +1294,23 @@ fn pin_health(inputs: &ApplyInputs, online: &BTreeSet<Uuid>, blockers: &mut Vec<
                     });
                     continue;
                 }
-                let observed = source
-                    .path
-                    .to_path_buf()
-                    .ok()
-                    .and_then(|path| inventory::probe_fingerprint(&path).ok());
+                let root = inputs
+                    .locations
+                    .get(&source.location_id)
+                    .and_then(|location| location.path.to_path_buf().ok());
+                let observed = source.path.to_path_buf().ok().and_then(|path| {
+                    inventory::probe_fingerprint(&path).ok().map(|now| (path, now))
+                });
                 match observed {
                     None => {
                         health = PinHealth::Missing;
                         drift_path.get_or_insert_with(|| source.path.clone());
                     }
-                    Some(now) if !files::same_file(&now, &file.fingerprint) => {
+                    Some((path, now))
+                        if !platevault_model::pin_matches(file, &now, || {
+                            root.as_deref().and_then(|root| pinned_digest(root, &path, &now))
+                        }) =>
+                    {
                         if health == PinHealth::Intact {
                             health = PinHealth::Changed;
                         }
@@ -1300,6 +1330,19 @@ fn pin_health(inputs: &ApplyInputs, online: &BTreeSet<Uuid>, blockers: &mut Vec<
             }
         }
     }
+}
+
+/// The SHA-256 of the file at `path` below its location's `root` when the
+/// read that hashed it observed the same file as `now`, so
+/// [`platevault_model::pin_matches`] compares the bytes of the file Apply
+/// checked. The file is reached from the root one folder at a time without
+/// following a link, as the build's snapshot reaches it (STO-FR-07).
+fn pinned_digest(root: &Path, path: &Path, now: &crate::ObservationFingerprint) -> Option<String> {
+    let evidence = observe_source(root, path).ok()?;
+    if evidence.kind != crate::EntryKind::File || !files::same_file(&evidence.fingerprint, now) {
+        return None;
+    }
+    evidence.sha256
 }
 
 /// Make the Project folder if it is missing, remove an empty
@@ -1715,6 +1758,7 @@ impl Run<'_> {
         plan: &Plan,
     ) -> Result<Result<BTreeMap<Uuid, EntryEvidence>, Vec<(PathBuf, ItemReason)>>, LibraryError>
     {
+        type Job = (Uuid, PathBuf, PathBuf, crate::ObservationFingerprint, Option<String>, bool);
         let mut wanted: BTreeMap<Uuid, (PathBuf, PathBuf, &PlanEntry)> = BTreeMap::new();
         for entry in &plan.entries {
             if let Some((root, path)) =
@@ -1727,18 +1771,18 @@ impl Run<'_> {
                 wanted.entry(entry.source_id).or_insert((root, path, entry));
             }
         }
-        let jobs: Vec<(Uuid, PathBuf, PathBuf, crate::ObservationFingerprint, Option<String>)> =
-            wanted
-                .into_iter()
-                .map(|(id, (root, path, entry))| {
-                    (id, root, path, entry.basis.clone(), entry.sha256.clone())
-                })
-                .collect();
+        let jobs: Vec<Job> = wanted
+            .into_iter()
+            .map(|(id, (root, path, entry))| {
+                let pin = !matches!(entry.source, EntrySource::Light { .. });
+                (id, root, path, entry.basis.clone(), entry.sha256.clone(), pin)
+            })
+            .collect();
         blocking(move || {
             let mut snapshots = BTreeMap::new();
             let mut failures = Vec::new();
-            for (id, root, path, basis, sha256) in jobs {
-                match files::snapshot(&root, &path, &basis, sha256.as_deref()) {
+            for (id, root, path, basis, sha256, pin) in jobs {
+                match files::snapshot(&root, &path, &basis, sha256.as_deref(), pin) {
                     Ok(snapshot) => {
                         snapshots.insert(id, snapshot);
                     }
@@ -2315,12 +2359,14 @@ impl Run<'_> {
                 return Ok(report);
             }
         }
-        let delivered = inputs
+        let applied = inputs
             .installed
             .as_ref()
-            .filter(|manifest| manifest.generation == self.journal.generation)
-            .map(Delivered::of)
-            .unwrap_or_default();
+            .filter(|manifest| manifest.generation == self.journal.generation);
+        if let Some(manifest) = applied.filter(|_| for_siril(&inputs)) {
+            self.install_siril(&inputs, manifest).await?;
+        }
+        let delivered = applied.map(Delivered::of).unwrap_or_default();
         let Some(old) = inputs.previous.clone() else {
             let report = self.report(Some(ApplyOutcome::Applied), foreign, Vec::new(), delivered);
             catalog.settle_apply(&self.journal, &[], true, &report).await?;
@@ -2339,6 +2385,32 @@ impl Run<'_> {
             self.report(Some(ApplyOutcome::Applied), foreign, retired.leftovers, delivered);
         catalog.settle_apply(&self.journal, &report.leftovers, retired.gone, &report).await?;
         Ok(report)
+    }
+}
+
+impl Run<'_> {
+    /// Link Siril's working sets to the installed View (PREP-FR-17,
+    /// PREP-AC-37), only to files the View holds.
+    async fn install_siril(
+        &self,
+        inputs: &ApplyInputs,
+        manifest: &ViewManifest,
+    ) -> Result<(), LibraryError> {
+        // The build laid its darks out over the View it replaced, now the
+        // previous one; the same input gives the same folders and links.
+        let sets = plan::siril_sets(&inputs.basis, &inputs.metadata, inputs.previous.as_ref())
+            .map_err(|blocker| refusal(&[blocker]))?;
+        let view: Vec<(PathBuf, crate::EntrySource)> = manifest
+            .entries
+            .iter()
+            .filter_map(|entry| Some((entry.path.to_path_buf().ok()?, entry.source)))
+            .collect();
+        let project = self.project.clone();
+        blocking(move || {
+            Ok(siril::install(&project, &sets, &view)
+                .map_err(|(path, error)| LibraryError::from_io(&path, &error)))
+        })
+        .await?
     }
 }
 
@@ -2711,6 +2783,46 @@ mod tests {
         assert_eq!(error.code().as_str(), "links_unsupported");
         assert_eq!(error.response(None, None).scope, Some(parent));
         assert_eq!(check(&inputs(temp.path(), ViewMode::Copies), os).blockers, Vec::new());
+    }
+
+    /// A Siril profile whose input behaviour is unknown.
+    fn siril() -> Profile {
+        Profile { kind: ProfileKind::Siril, ..profile(InputBehavior::Unknown, false) }
+    }
+
+    /// PREP-FR-17, PREP-AC-03/08: Siril's sets are symlinks in either View
+    /// mode, so a Siril Project in Copies mode is refused wherever symlinks
+    /// can't be made, with the same blocker a Symlinks Project meets.
+    #[test]
+    fn a_siril_project_in_copies_mode_needs_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let copies =
+            || ApplyInputs { profile: Some(siril()), ..inputs(temp.path(), ViewMode::Copies) };
+        let off = Os { symlinks: developer_mode_off, ..Os::SYSTEM };
+        assert_eq!(check(&copies(), off).blockers, [ApplyBlocker::SymlinksUnavailable]);
+        let none = Os { symlinks: no_links, ..Os::SYSTEM };
+        assert_eq!(
+            check(&copies(), none).blockers,
+            [ApplyBlocker::LinksUnsupported { path: NativePath::from_path(temp.path()) }]
+        );
+        let able = Os { symlinks: links_available, ..Os::SYSTEM };
+        assert_eq!(check(&copies(), able).blockers, Vec::new());
+    }
+
+    /// A folder in `Processing/Siril/` where a set's link goes refuses
+    /// Apply naming it; Apply never replaces what it didn't make.
+    #[test]
+    fn a_siril_folder_apply_didnt_make_refuses_apply() {
+        let temp = tempfile::tempdir().unwrap();
+        let inputs =
+            ApplyInputs { profile: Some(siril()), ..inputs(temp.path(), ViewMode::Copies) };
+        let siril_root = siril::root(&project_folder(&inputs).unwrap());
+        fs::create_dir_all(siril_root.parent().unwrap()).unwrap();
+        fs::write(&siril_root, b"not a folder").unwrap();
+        let os = Os { symlinks: links_available, ..Os::SYSTEM };
+        assert!(check(&inputs, os).blockers.contains(&ApplyBlocker::ProjectFolderOccupied {
+            path: NativePath::from_path(&siril_root),
+        }));
     }
 
     /// A blocker's wire tag is its refusal's code, so the sheet words the

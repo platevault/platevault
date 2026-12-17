@@ -4,7 +4,9 @@
  * intake as a StepPage with `?step=` (session-intake.tsx).
  *
  * The detail shows the session's facts (session-facts.tsx), where intake
- * stands (Target, rig, review) as the library's admission reads it, the session's darks, flats and bias pins,
+ * stands (Target, rig, review) as the library's admission reads it, the
+ * session's darks, flats and bias pins
+ * with the evidence each was matched on (session-calibration.tsx),
  * its frames and their effective values. The Session ▾ menu offers Correct
  * metadata… (correct-metadata.tsx) and Add to Project…. A session a
  * regroup replaced reads so, with links to its successors: it takes no
@@ -26,7 +28,7 @@ import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { DetailPage } from "@/components/templates/detail-page"
-import { fileName, formatCount, formatExposure } from "@/lib/format"
+import { fileName, formatCount, formatDateTime, formatExposure } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
@@ -34,7 +36,8 @@ import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
 import { admissionQuery, rigQuery, sessionQuery } from "./queries"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
-import { calibrationItems, sessionFacts } from "./session-facts"
+import { SessionCalibration } from "./session-calibration"
+import { sessionFacts } from "./session-facts"
 import { admissionReadiness } from "./words"
 import { sessionLabel } from "@/components/domain/session-label"
 
@@ -105,7 +108,12 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
     { id: "correct", label: m.session_correct_metadata(), icon: PencilLine, opensDialog: true, run: () => setCorrecting(true) },
     { id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(true) },
   ]
+  // LIB-FR-07/09: an unreadable folder keeps its last-observed values; say so rather than let them pass as verified.
+  // A Trashed session is history too (064 inventory rule): never "readable now". The row labels folder access only; quality decisions stay history until reconfirmed (LIB-FR-09).
+  const observedOnly = summary.availability !== "available"
+  const basis = !observedOnly ? m.session_basis_verified() : summary.lastObservedAt ? m.session_basis_observed({ date: formatDateTime(summary.lastObservedAt) }) : m.session_basis_observed_unknown()
   const intakeItems = [
+    { label: m.session_basis_label(), value: basis },
     { label: m.sessions_column_target(), value: target ? target.designation : m.session_no_target() },
     { label: m.sessions_column_rig(), value: intake.rigId ? (rig.data?.equipment.name ?? "–") : m.session_no_rig() },
     {
@@ -118,7 +126,6 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
     { id: "target", label: target ? m.session_change_target() : m.session_choose_target(), run: () => follow(intakeLink("target")) },
     { id: "rig", label: intake.rigId ? m.session_change_rig() : m.session_choose_a_rig(), run: () => follow(intakeLink("rig")) },
   ]
-  const { calibration } = admission
   return (
     <>
       <DetailPage
@@ -131,24 +138,21 @@ function SessionDetail({ session, admission, refreshError }: { session: LibraryS
         notice={supersededNotice(m, session, admission, follow) ?? (trashed ? { tone: "warning", title: m.session_in_os_trash() } : null)}
         sections={[
           { id: "facts", title: m.session_details(), content: <KeyValueList items={sessionFacts(m, session)} columns={2} /> },
-          { id: "intake", title: m.session_intake(), actions: intakeActions, content: <KeyValueList items={intakeItems} columns={2} /> },
-          { id: "notes", title: m.newproject_notes(), content: summary.session.notes ?? "–" },
-          {
-            id: "calibration",
-            title: m.nav_calibration(),
-            content: (
+          { id: "intake", title: m.session_intake(), actions: intakeActions, content: (
               <>
-                <KeyValueList items={calibrationItems(m, admission)} columns={2} />
-                {calibration.matchingPending ? <Notice tone="info" title={m.session_matching_pending()} /> : null}
+                {observedOnly ? <Notice tone="warning" title={m.session_observed_notice_title()}>{m.session_observed_notice_detail()}</Notice> : null}
+                <KeyValueList items={intakeItems} columns={2} />
               </>
             ),
           },
+          { id: "notes", title: m.newproject_notes(), content: summary.session.notes ?? "–" },
+          { id: "calibration", title: m.nav_calibration(), flush: true, content: <SessionCalibration session={session} admission={admission} label={label} /> },
           { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} /> },
         ]}
       />
       {editing ? <EditSessionDialog session={session} onClose={() => setEditing(false)} /> : null}
       <CorrectMetadataDialog session={session} open={correcting} onOpenChange={setCorrecting} />
-      {adding ? <AddToProjectDialog session={expectedSession(session)} sessionName={label} open onOpenChange={setAdding} /> : null}
+      {adding ? <AddToProjectDialog session={expectedSession(session)} target={target} sessionName={label} open onOpenChange={setAdding} /> : null}
     </>
   )
 }

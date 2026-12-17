@@ -48,8 +48,13 @@ pub enum ViewMode {
 /// letters and digits, because WBPP reads `KEYWORD_value` folder names and an
 /// underscore ends the keyword. NIGHT, GAIN and OFFSET are the View's own
 /// keywords and never a group's.
+//
+// Decoding takes any string (STO-IMP-FR-09): a save checks the name with
+// `GroupKeywords::validate`, which names the field and the WBPP reason, and a
+// read of stored keywords checks their shape with
+// `GroupKeywords::check_recorded` before any folder is named from them.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(from = "String", into = "String")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct GroupKeyword(String);
 
@@ -57,16 +62,40 @@ impl GroupKeyword {
     pub const RESERVED: [&'static str; 3] = ["NIGHT", "GAIN", "OFFSET"];
 
     /// # Errors
-    /// `InvalidInput` for an empty name, any character other than an ASCII
-    /// letter or digit, or a reserved keyword in any case.
+    /// `InvalidInput` for a name that does not start with an ASCII letter, has
+    /// any character other than an ASCII letter, digit or `-`, or reads a
+    /// reserved keyword (in any case) whole or at a hyphen.
     pub fn new(name: &str) -> Result<Self, LibraryError> {
-        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        let valid = name.bytes().next().is_some_and(|byte| byte.is_ascii_alphabetic())
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if !valid {
             return Err(invalid(format!(
-                "keyword {name:?} must be ASCII letters and digits, with no underscore"
+                "keyword {name:?} must start with a letter and hold only ASCII letters, digits \
+                 and -, because WBPP keeps only those in a keyword"
             )));
         }
-        if Self::RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(name)) {
-            return Err(invalid(format!("keyword {name} is reserved for the View")));
+        if let Some(reserved) = Self::RESERVED.iter().find(|reserved| reads(name, reserved)) {
+            return Err(invalid(format!(
+                "keyword {name} reads {reserved}, which is reserved for the View: WBPP would \
+                 read {reserved} in it"
+            )));
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    /// A keyword as it was recorded (STO-IMP-FR-09): only its shape is
+    /// checked, ASCII letters, digits and `-`, so a row saved under an older
+    /// rule still reads while no stored name can leave its folder.
+    ///
+    /// # Errors
+    /// `InvalidInput` for an empty name or any other character.
+    pub fn recorded(name: &str) -> Result<Self, LibraryError> {
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(invalid(format!(
+                "keyword {name:?} must hold only ASCII letters, digits and -, because WBPP \
+                 keeps only those in a keyword"
+            )));
         }
         Ok(Self(name.to_owned()))
     }
@@ -77,10 +106,9 @@ impl GroupKeyword {
     }
 }
 
-impl TryFrom<String> for GroupKeyword {
-    type Error = LibraryError;
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        Self::new(&name)
+impl From<String> for GroupKeyword {
+    fn from(name: String) -> Self {
+        Self(name)
     }
 }
 
@@ -88,6 +116,18 @@ impl From<GroupKeyword> for String {
     fn from(keyword: GroupKeyword) -> Self {
         keyword.0
     }
+}
+
+/// Whether WBPP would read `keyword` in `name`: it matches a keyword
+/// literally after any non-alphanumeric character (STO-IMP-FR-09), so the
+/// whole name or any run of its hyphen-separated parts that equals the
+/// keyword's parts, in any case: SET-MOSAIC-PANEL reads MOSAIC-PANEL.
+fn reads(name: &str, keyword: &str) -> bool {
+    let parts: Vec<&str> = name.split('-').collect();
+    let wanted: Vec<&str> = keyword.split('-').collect();
+    parts
+        .windows(wanted.len())
+        .any(|run| run.iter().zip(&wanted).all(|(part, want)| part.eq_ignore_ascii_case(want)))
 }
 
 /// The two group keyword names, distinct in any case.
@@ -109,7 +149,7 @@ struct KeywordNames {
 impl TryFrom<KeywordNames> for GroupKeywords {
     type Error = LibraryError;
     fn try_from(names: KeywordNames) -> Result<Self, Self::Error> {
-        Self::from_keywords(names.group, names.panel)
+        Ok(Self { group: names.group, panel: names.panel })
     }
 }
 
@@ -123,14 +163,68 @@ impl GroupKeywords {
     /// # Errors
     /// `InvalidInput` for an invalid keyword or two that read the same.
     pub fn new(group: &str, panel: &str) -> Result<Self, LibraryError> {
-        Self::from_keywords(GroupKeyword::new(group)?, GroupKeyword::new(panel)?)
+        let group = GroupKeyword::new(group).map_err(|error| error.within_field("group"))?;
+        let panel = GroupKeyword::new(panel).map_err(|error| error.within_field("panel"))?;
+        Self::from_keywords(group, panel)
+    }
+
+    /// Two keywords as they were recorded, checked for shape only
+    /// ([`GroupKeyword::recorded`]).
+    ///
+    /// # Errors
+    /// `InvalidInput` for a name that is not keyword-shaped.
+    pub fn recorded(group: &str, panel: &str) -> Result<Self, LibraryError> {
+        Ok(Self { group: GroupKeyword::recorded(group)?, panel: GroupKeyword::recorded(panel)? })
+    }
+
+    /// The shape check of [`GroupKeywords::recorded`] for decoded keywords:
+    /// stored ones are read with it, so a name that could leave its folder
+    /// is never used for one.
+    ///
+    /// # Errors
+    /// `InvalidField` naming `group` or `panel` for a name that is not
+    /// keyword-shaped.
+    pub fn check_recorded(&self) -> Result<(), LibraryError> {
+        GroupKeyword::recorded(self.group.as_str()).map_err(|error| error.within_field("group"))?;
+        GroupKeyword::recorded(self.panel.as_str()).map_err(|error| error.within_field("panel"))?;
+        Ok(())
+    }
+
+    /// The WBPP rules of [`GroupKeywords::new`] for keywords about to be
+    /// saved (STO-IMP-FR-09, STO-IMP-AC-12).
+    ///
+    /// # Errors
+    /// `InvalidField` naming `group` or `panel`, with a reason naming WBPP.
+    pub fn validate(&self) -> Result<(), LibraryError> {
+        let (group, panel) = (self.group.as_str(), self.panel.as_str());
+        GroupKeyword::new(group).map_err(|error| error.within_field("group"))?;
+        GroupKeyword::new(panel).map_err(|error| error.within_field("panel"))?;
+        if group.eq_ignore_ascii_case(panel) {
+            return Err(LibraryError::invalid_field(
+                "panel",
+                format!(
+                    "GROUP and PANEL keywords both read {group}: WBPP would not tell them apart"
+                ),
+            ));
+        }
+        for (field, name, other) in [("group", group, panel), ("panel", panel, group)] {
+            if reads(name, other) {
+                return Err(LibraryError::invalid_field(
+                    field,
+                    format!(
+                        "keyword {name} reads the other keyword {other}: WBPP would read {other} \
+                         in it at the hyphen"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn from_keywords(group: GroupKeyword, panel: GroupKeyword) -> Result<Self, LibraryError> {
-        if group.as_str().eq_ignore_ascii_case(panel.as_str()) {
-            return Err(invalid(format!("GROUP and PANEL keywords both read {}", group.as_str())));
-        }
-        Ok(Self { group, panel })
+        let keywords = Self { group, panel };
+        keywords.validate()?;
+        Ok(keywords)
     }
 
     #[must_use]
@@ -175,14 +269,16 @@ pub struct GroupName(String);
 
 impl GroupName {
     /// # Errors
-    /// `InvalidInput` for a blank name or a control character.
+    /// `InvalidInput` naming the `name` field for a blank name or a control
+    /// character: every command that takes a group name calls it `name`.
     pub fn new(name: &str) -> Result<Self, LibraryError> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(invalid("a group name is blank".into()));
+            return Err(LibraryError::invalid_field("name", "a group name is blank"));
         }
         if name.chars().any(char::is_control) {
-            return Err(invalid(format!("group name {name:?} holds a control character")));
+            let message = format!("group name {name:?} holds a control character");
+            return Err(LibraryError::invalid_field("name", message));
         }
         Ok(Self(name.to_owned()))
     }
@@ -317,8 +413,9 @@ impl ProjectGroup {
     /// # Errors
     /// `InvalidInput` for invalid optics or framing.
     pub fn validate(&self) -> Result<(), LibraryError> {
-        self.optics.validate()?;
-        self.framing.as_ref().map_or(Ok(()), FramingEvidence::validate)
+        self.optics.validate().map_err(|error| error.within_field("optics"))?;
+        let framing = self.framing.as_ref().map_or(Ok(()), FramingEvidence::validate);
+        framing.map_err(|error| error.within_field("framing"))
     }
 }
 
@@ -544,42 +641,53 @@ impl ProjectDesired {
     pub fn validate(&self) -> Result<(), LibraryError> {
         let mut groups = BTreeSet::new();
         let mut names = BTreeSet::new();
-        for group in &self.groups {
-            group.validate()?;
+        let field = |list: &str, index: usize, name: &str| format!("{list}.{index}.{name}");
+        let refuse =
+            |field: String, message: String| Err(LibraryError::invalid_field(&field, message));
+        for (index, group) in self.groups.iter().enumerate() {
+            group.validate().map_err(|error| error.within_field(&format!("groups.{index}")))?;
             if !groups.insert(group.id) {
-                return Err(invalid(format!("group {} is listed twice", group.id)));
+                let message = format!("group {} is listed twice", group.id);
+                return refuse(field("groups", index, "id"), message);
             }
             if !names.insert(group.name.key()) {
-                return Err(invalid(format!("two groups are named {}", group.name.as_str())));
+                let message = format!("two groups are named {}", group.name.as_str());
+                return refuse(field("groups", index, "name"), message);
             }
         }
         let mut sessions = BTreeMap::new();
-        for member in &self.sessions {
+        for (index, member) in self.sessions.iter().enumerate() {
             if !groups.contains(&member.group_id) {
-                return Err(invalid(format!(
+                let message = format!(
                     "session {} sits in group {}, which the Project lacks",
                     member.session_id, member.group_id
-                )));
+                );
+                return refuse(field("sessions", index, "groupId"), message);
             }
             if sessions.insert(member.session_id, member.group_id).is_some() {
-                return Err(invalid(format!("session {} is held twice", member.session_id)));
+                let message = format!("session {} is held twice", member.session_id);
+                return refuse(field("sessions", index, "sessionId"), message);
             }
         }
         let mut keys = BTreeSet::new();
         let mut copies = BTreeSet::new();
-        for capture in &self.captures {
-            capture.validate()?;
+        for (index, capture) in self.captures.iter().enumerate() {
+            capture.validate().map_err(|error| error.within_field(&format!("captures.{index}")))?;
             if !sessions.contains_key(&capture.session_id) {
-                return Err(invalid(format!(
+                let message = format!(
                     "capture {} belongs to session {}, which the Project doesn't hold",
                     capture.capture_key, capture.session_id
-                )));
+                );
+                return refuse(field("captures", index, "sessionId"), message);
             }
             if !keys.insert(capture.capture_key) {
-                return Err(invalid(format!("capture {} is held twice", capture.capture_key)));
+                let message = format!("capture {} is held twice", capture.capture_key);
+                return refuse(field("captures", index, "captureKey"), message);
             }
-            if let Some(copy) = capture.copies.iter().find(|copy| !copies.insert(copy.asset_id)) {
-                return Err(invalid(format!("copy {} is allocated twice", copy.asset_id)));
+            if let Some(copy) = capture.copies.iter().position(|copy| !copies.insert(copy.asset_id))
+            {
+                let message = format!("copy {} is allocated twice", capture.copies[copy].asset_id);
+                return refuse(format!("captures.{index}.copies.{copy}.assetId"), message);
             }
         }
         Ok(())
@@ -597,6 +705,9 @@ impl ProjectDesired {
 pub struct ProjectSuggestion {
     pub session_id: Uuid,
     pub subject_id: Uuid,
+    /// The subject's Target the session was suggested on; adding it names
+    /// this Target, so a session that moved since is refused.
+    pub target_id: Uuid,
     pub rig_id: Uuid,
     pub basis: AdmissionBasis,
     pub blockers: Vec<AdmissionBlocker>,
@@ -704,6 +815,15 @@ pub enum PendingChange {
         session_id: Uuid,
         successors: Vec<Uuid>,
     },
+    /// A correction recorded on a held session's frames after the View was
+    /// built (PREP-FR-03): the View keeps the earlier value until Apply.
+    /// `field` is the capture field as the catalog names it, such as
+    /// `filter`; `value` is `None` when the correction clears it.
+    ValueCorrected {
+        session_id: Uuid,
+        field: String,
+        value: Option<String>,
+    },
 }
 
 impl PendingChange {
@@ -714,7 +834,8 @@ impl PendingChange {
             | Self::LibraryRestored { .. }
             | Self::CalibrationChanged { .. }
             | Self::SessionNotReady { .. }
-            | Self::SessionRegrouped { .. } => ChangeSource::Library,
+            | Self::SessionRegrouped { .. }
+            | Self::ValueCorrected { .. } => ChangeSource::Library,
             _ => ChangeSource::Project,
         }
     }

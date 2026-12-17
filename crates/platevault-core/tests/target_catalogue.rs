@@ -101,6 +101,23 @@ fn caldwell_membership_present() {
 }
 
 #[test]
+fn large_emission_nebulae_carry_a_footprint() {
+    // astro_plan-tyfjr: association needs an extent; SIMBAD records none for these two.
+    let seed: serde_json::Value = serde_json::from_slice(SEED_JSON).unwrap();
+    for (oid, major, minor) in [(59950_i64, 120.0, 100.0), (58096, 60.0, 50.0)] {
+        let entry = seed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["simbad_oid"] == oid)
+            .unwrap_or_else(|| panic!("oid {oid} in seed"));
+        let size = &entry["angular_size"];
+        assert_eq!(size["major_arcmin"].as_f64(), Some(major), "{entry}");
+        assert_eq!(size["minor_arcmin"].as_f64(), Some(minor), "{entry}");
+    }
+}
+
+#[test]
 fn seed_entry_carries_major_minor_axis_or_unknown() {
     let seed: serde_json::Value = serde_json::from_slice(SEED_JSON).unwrap();
     let entries = seed["entries"].as_array().unwrap();

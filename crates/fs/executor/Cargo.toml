@@ -48,6 +48,11 @@ test-pacing = ["tokio/time"]
 # only from `desktop_shell/e2e`) or a `[dev-dependencies]` edge, never from a
 # release `[dependencies]` edge.
 e2e-trash-fake = []
+# Compiles the `ops::move_op::fault` seam, which forces a cross-device move with
+# a failing source delete so an apply-path test can drive the rollback branch
+# (spec 025 FR-007). Default off, so a release binary cannot fail a real move.
+# Reached only through a `[dev-dependencies]` edge.
+test-move-faults = []
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
