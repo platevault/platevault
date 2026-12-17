@@ -246,9 +246,7 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
       <Section title={m.session_chosen_target()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
         <KeyValueList items={[{ label: m.sessions_column_target(), value: target ? target.designation : m.session_no_target_chosen() }]} />
         {mismatch ? (
-          <Notice tone="warning" title={m.session_pointing_mismatch()}>
-            {m.session_pointing_mismatch_detail({ name: mismatch.candidate.designation })}
-          </Notice>
+          <Notice tone="warning" title={m.session_pointing_mismatch()} />
         ) : null}
       </Section>
       <TargetPicker
