@@ -12,13 +12,15 @@ use uuid::Uuid;
 use crate::calibration::Rules;
 use crate::library::{InventoryProbe, Library};
 use crate::{
-    AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource, AdoptionState,
-    BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError, Revision,
-    SessionCalibration,
+    AdoptedMaster, AdoptionDestination, AdoptionOperation, AdoptionReview, AdoptionSource,
+    AdoptionState, BetterMatch, CandidateRef, CustodyFact, InputKind, InputRef, LibraryError,
+    Revision, SessionCalibration,
 };
 
 impl Library {
-    /// Raw sets, adopted masters and detected candidates in group order.
+    /// Raw sets, adopted masters and detected candidates in group order. Each
+    /// adopted master's copy is rehashed first, so one changed in place lists
+    /// drifted ([`persistence_library::Catalog::verify_adopted_masters`]).
     ///
     /// # Errors
     /// See [`persistence_library::Catalog::calibration_inputs`].
@@ -26,6 +28,7 @@ impl Library {
         &self,
         query: &InputQuery,
     ) -> Result<Vec<CalibrationInputSummary>, LibraryError> {
+        self.catalog().verify_adopted_masters(InventoryProbe::default()).await?;
         self.catalog().calibration_inputs(query, &Rules).await
     }
 
@@ -37,19 +40,35 @@ impl Library {
         &self,
         input: &CandidateRef,
     ) -> Result<CalibrationInputDetail, LibraryError> {
+        self.catalog().verify_adopted_masters(InventoryProbe::default()).await?;
         self.catalog().calibration_input(input, &Rules).await
     }
 
-    /// Durably review adopting a detected master; writes no file.
+    /// Durably review adopting a detected master, or a generated master a
+    /// Project's `Processing/` offered (CAL-FR-06/07); writes no file.
     ///
     /// # Errors
-    /// See [`persistence_library::Catalog::review_adoption`].
+    /// See [`persistence_library::Catalog::review_adoption`] and
+    /// [`persistence_library::Catalog::review_offer_adoption`].
     pub async fn calibration_review_adoption(
         &self,
         source: &AdoptionSource,
         destination: &AdoptionDestination,
     ) -> Result<AdoptionReview, LibraryError> {
-        self.catalog().review_adoption(source, destination, &Rules, InventoryProbe::default()).await
+        match source {
+            AdoptionSource::Asset { .. } => {
+                self.catalog()
+                    .review_adoption(source, destination, &Rules, InventoryProbe::default())
+                    .await
+            }
+            AdoptionSource::Offer { offer_id, expected_sha256 } => {
+                let read =
+                    crate::project_output::read_offer(self, *offer_id, expected_sha256).await?;
+                self.catalog()
+                    .review_offer_adoption(&read, destination, InventoryProbe::default())
+                    .await
+            }
+        }
     }
 
     /// Confirm a reviewed adoption and return the settled operation.
@@ -121,6 +140,31 @@ impl Library {
             .await?;
         log_matching(matched);
         Ok(())
+    }
+
+    /// Add an adopted master as a dated version of a library master
+    /// (CAL-FR-14, CAL-AC-16). No pin moves: each version was already
+    /// matched on its own. Returns the record's versions in capture order.
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::add_master_version`].
+    pub async fn add_master_version(
+        &self,
+        master_id: Uuid,
+        version_id: Uuid,
+    ) -> Result<Vec<AdoptedMaster>, LibraryError> {
+        self.catalog().add_master_version(master_id, version_id).await
+    }
+
+    /// The dated versions of a library master, in capture order (CAL-FR-14).
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::master_versions`].
+    pub async fn master_versions(
+        &self,
+        master_id: Uuid,
+    ) -> Result<Vec<AdoptedMaster>, LibraryError> {
+        self.catalog().master_versions(master_id).await
     }
 
     /// Match the calibration of every session whose matching is pending

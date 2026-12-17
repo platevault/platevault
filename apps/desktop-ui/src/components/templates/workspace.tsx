@@ -78,6 +78,8 @@ export interface WorkspaceProps {
   /** Forces the aside's mode; by default the workspace width decides. */
   asideOverlay?: boolean
   status: readonly ReactNode[]
+  /** A failure of a status action: on its own row under the status items, so it never crowds them. */
+  statusNotice?: ReactNode
   /** Names the status line: "Review status". */
   statusLabel: string
   /** The stage alone over the window, under `bar`; null when not fullscreen. */
@@ -306,7 +308,7 @@ function Fullscreen({ fullscreen, panes, empty, aside }: { fullscreen: NonNullab
   )
 }
 
-export function Workspace({ label, toolbar, list, listHeight, rowsPx, onRowsPx, stage, stageEmpty, strip, aside, asideOverlay, status, statusLabel, fullscreen = null }: WorkspaceProps) {
+export function Workspace({ label, toolbar, list, listHeight, rowsPx, onRowsPx, stage, stageEmpty, strip, aside, asideOverlay, status, statusNotice, statusLabel, fullscreen = null }: WorkspaceProps) {
   const [rootRef, rootSize] = useSize<HTMLDivElement>()
   const [bodyRef, bodySize] = useSize<HTMLDivElement>()
   const [rowPx, setRowPx] = useState(FALLBACK_ROW_PX)
@@ -383,14 +385,16 @@ export function Workspace({ label, toolbar, list, listHeight, rowsPx, onRowsPx, 
       </div>
       {footerSlot ? (
         createPortal(
-          <div role="group" aria-label={statusLabel} data-workspace-status="step-footer" className="flex min-w-0 items-center gap-x-3 overflow-hidden text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+          <div role="group" aria-label={statusLabel} data-workspace-status="step-footer" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
             {statusItems}
+            {statusNotice ? <div className="basis-full">{statusNotice}</div> : null}
           </div>,
           footerSlot,
         )
       ) : (
         <div role="group" aria-label={statusLabel} data-chrome data-workspace-status="" className="flex min-h-7 shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-separator px-3 py-0.5 text-xs text-muted-foreground tabular-nums">
           {statusItems}
+          {statusNotice ? <div className="basis-full">{statusNotice}</div> : null}
         </div>
       )}
       {fullscreen ? <Fullscreen fullscreen={fullscreen} panes={stage} empty={stageEmpty} aside={shownAside} /> : null}
