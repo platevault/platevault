@@ -3819,6 +3819,67 @@ async fn a_no_chosen_in_review_is_recorded_on_the_imported_session() {
     assert_eq!(calibration.flat, PinState::Unresolved, "an unanswered kind waits");
 }
 
+/// STO-IMP-AC-11: a kind left for later never holds the import back, and its
+/// session lands in "Needs calibration" with that kind, while a No beside it
+/// is declined.
+#[tokio::test]
+async fn a_kind_left_for_later_lands_the_session_in_needs_calibration() {
+    let fixture = Fixture::new().await;
+    let card = &fixture.card;
+    light(&card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let preview = fixture.preview().await;
+    let seq = preview.sessions[0].items[0];
+    let later = fixture
+        .library
+        .choose_import_calibration(
+            preview.id,
+            preview.revision,
+            seq,
+            InputKind::Flat,
+            Some(ImportCalibrationChoice::Later),
+            None,
+        )
+        .await
+        .unwrap();
+    let chosen = fixture
+        .library
+        .choose_import_calibration(
+            later.id,
+            later.revision,
+            seq,
+            InputKind::Bias,
+            Some(ImportCalibrationChoice::No),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        kind_review(&chosen.sessions[0], InputKind::Flat).choice,
+        Some(ImportCalibrationChoice::Later)
+    );
+
+    let trash = fixture.trash();
+    let done = fixture.run(&chosen, ImportMode::Copy, &trash).await;
+    assert_eq!(done.state, ImportState::Settled, "import never waits on calibration");
+    let (session_id, calibration) = session_flat(&fixture).await;
+    assert_eq!(calibration.flat, PinState::Unresolved, "Later pins nothing");
+    assert!(matches!(calibration.bias, PinState::Declined { .. }), "{:?}", calibration.bias);
+    let queue =
+        fixture.library.catalog().needs_calibration(InventoryProbe::default()).await.unwrap();
+    let waiting = queue
+        .iter()
+        .find(|needs| needs.session_id == session_id)
+        .unwrap_or_else(|| panic!("the session waits in Needs calibration: {queue:#?}"));
+    assert!(
+        waiting.needs.contains(&CalibrationNeed::Unsettled { kind: InputKind::Flat }),
+        "the flat is what it waits for: {waiting:#?}"
+    );
+    assert!(
+        !waiting.needs.contains(&CalibrationNeed::Unsettled { kind: InputKind::Bias }),
+        "{waiting:#?}"
+    );
+}
+
 #[tokio::test]
 async fn later_flats_list_the_sessions_they_fill_and_offer_a_no_session_unticked() {
     let fixture = Fixture::new().await;
