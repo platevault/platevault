@@ -55,6 +55,8 @@ mod calibration_process;
 pub use calibration_process::*;
 mod project;
 pub use project::*;
+mod subject_deadline;
+pub use subject_deadline::*;
 mod frame_review;
 pub use frame_review::*;
 pub mod storage;
@@ -100,6 +102,8 @@ mod session_framing;
 pub use session_framing::*;
 mod project_inputs;
 pub use project_inputs::*;
+mod project_picker;
+pub use project_picker::*;
 mod project_view;
 pub use project_view::*;
 mod project_lifecycle;
@@ -188,6 +192,11 @@ pub enum LibraryError {
     NotFound(String),
     #[error("revision conflict for {id}; current revision {current}")]
     Conflict { id: Uuid, current: Revision, successors: Vec<Uuid> },
+    /// A request whose approved items were refused as a whole: each is gone
+    /// or changed since its review, and nothing was done. The wire code is
+    /// `conflict`; the response names every refused item.
+    #[error("revision conflict for {id}; current revision {current}; {} approved item(s) refused", .refused.len())]
+    ApprovalRefused { id: Uuid, current: Revision, refused: Box<[TrashRefusal]> },
     /// A selected window `key` is not among the windows recomputed at `site`;
     /// `current` is its Target's revision. The wire code is `conflict`.
     #[error(
@@ -196,6 +205,14 @@ pub enum LibraryError {
         .key.target_id()
     )]
     WindowConflict { key: WindowKey, site: String, current: Revision },
+    /// Create Project from a session row was submitted for subjects that no
+    /// longer hold the session's Target: a Target edit moved the session's
+    /// current association (a user confirmation or the one current Target
+    /// holding its lights) since the prefill, to `current` or to none. Nothing
+    /// is written. The wire code is `conflict`; the response's identity names
+    /// the session.
+    #[error("session {session_id} no longer resolves to a submitted Target; current {current:?}")]
+    StalePrefill { session_id: Uuid, current: Option<Uuid> },
     #[error("filesystem identity conflict: {0}")]
     IdentityConflict(String),
     /// An `identity_conflict` refusing Open: View entries the application
@@ -393,6 +410,9 @@ pub struct ErrorResponse {
     /// since Apply; boxed so the response stays below the workspace's
     /// `large-error-threshold`.
     pub drift: Option<Box<ViewDrift>>,
+    // Every approved item a Trash conflict turned back: its id and path,
+    // and why (gone or changed since its review).
+    pub refused: Box<[TrashRefusal]>,
 }
 
 /// The View entries that differ from their Apply snapshot: the first few by
@@ -514,7 +534,9 @@ impl LibraryError {
             }
             error @ (Self::Context { .. }
             | Self::Conflict { .. }
+            | Self::ApprovalRefused { .. }
             | Self::WindowConflict { .. }
+            | Self::StalePrefill { .. }
             | Self::CorrectionUndeliverable { .. }) => error,
             error => {
                 Self::Context { error: Box::new(error), scope: None, identity: Some(identity) }
@@ -529,7 +551,10 @@ impl LibraryError {
         match self {
             Self::InvalidInput(_) | Self::InvalidField { .. } => LibraryErrorCode::InvalidInput,
             Self::NotFound(_) => LibraryErrorCode::NotFound,
-            Self::Conflict { .. } | Self::WindowConflict { .. } => LibraryErrorCode::Conflict,
+            Self::Conflict { .. }
+            | Self::WindowConflict { .. }
+            | Self::ApprovalRefused { .. }
+            | Self::StalePrefill { .. } => LibraryErrorCode::Conflict,
             Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
@@ -571,6 +596,7 @@ impl LibraryError {
             correction: None,
             field: None,
             drift: None,
+            refused: Box::default(),
         };
         match self {
             Self::Conflict { id, current, successors } => {
@@ -578,6 +604,12 @@ impl LibraryError {
                 response.current_revision = Some(*current);
                 response.successors.clone_from(successors);
             }
+            Self::ApprovalRefused { id, current, refused } => {
+                response.identity = Some(*id);
+                response.current_revision = Some(*current);
+                response.refused.clone_from(refused);
+            }
+            Self::StalePrefill { session_id, .. } => response.identity = Some(*session_id),
             Self::WindowConflict { key, current, .. } => {
                 response.identity = Some(key.target_id());
                 response.current_revision = Some(*current);
@@ -1361,6 +1393,12 @@ pub struct Session {
     /// The framing the session was split by at intake; `None` without pointing.
     #[serde(default)]
     pub framing: Option<SessionFraming>,
+    /// The user's name for the session (LIB-FR-28); `None` reads as the derived label.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The user's notes; `None` is no notes.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1414,35 +1452,6 @@ pub enum EvidenceItem {
     Conflict { field: String, values: Vec<String> },
 }
 
-/// Whether an association in `state` with `evidence` counts as confirmed for
-/// Needs a Target, Not in any Project, Ready and coverage (LIB-FR-05,
-/// LIB-FR-17, LIB-FR-20, D-W124): confirmed by the user, or associated by
-/// agreeing evidence, a Suggested row with an agreeing `OBJECT` alias and
-/// qualified pointing geometry and no conflict. The admission trigger
-/// `project_sessions_admit_ready` restates this rule in SQL.
-#[must_use]
-pub fn counts_as_confirmed(state: &AssociationState, evidence: &[EvidenceItem]) -> bool {
-    match state {
-        AssociationState::Confirmed => true,
-        AssociationState::Suggested => {
-            let alias = evidence
-                .iter()
-                .any(|item| matches!(item, EvidenceItem::Alias { agrees: true, .. }));
-            let geometry = evidence.iter().any(|item| {
-                matches!(
-                    item,
-                    EvidenceItem::Coordinates { qualified: true, .. }
-                        | EvidenceItem::Footprint { qualified: true, .. }
-                )
-            });
-            let conflicting =
-                evidence.iter().any(|item| matches!(item, EvidenceItem::Conflict { .. }));
-            alias && geometry && !conflicting
-        }
-        AssociationState::Unresolved | AssociationState::NeedsReview => false,
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -1455,6 +1464,26 @@ pub struct Association {
     pub provenance: Provenance,
     pub observation_basis: BTreeMap<Uuid, ObservationFingerprint>,
     pub decision_revision: Revision,
+    /// What the library had recorded before the user's confirmation replaced
+    /// it: the automatic subject and state, or Unresolved with no subject when
+    /// nothing was recorded. `None` while the row is still the automatic
+    /// record, and for a confirmation made before this was kept. The first
+    /// confirmation's snapshot stays through later ones. A regrouped session
+    /// inherits it only when every predecessor recorded the same one; mixed
+    /// history leaves it `None`.
+    #[serde(default)]
+    pub recorded: Option<RecordedAssociation>,
+}
+
+/// An association as it was recorded before the user confirmed one (LIB-FR-20).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct RecordedAssociation {
+    pub subject_id: Option<Uuid>,
+    pub state: AssociationState,
+    pub evidence: Vec<EvidenceItem>,
+    pub provenance: Provenance,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use platevault_core::library::Library;
 use platevault_core::{
-    GoalInput, GoalSpec, GoalTemplate, GoalTemplateInput, Project, ProjectCandidate, ProjectInput,
-    ProjectQuery, ProjectRow, ProjectSummary, Revision, SubjectInput,
+    DeadlineRule, GoalInput, GoalSpec, GoalTemplate, GoalTemplateInput, Project, ProjectCandidate,
+    ProjectInput, ProjectQuery, ProjectRow, ProjectSummary, Revision, SubjectDeadline,
+    SubjectInput,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -142,7 +143,9 @@ pub async fn project_set_goals(
 }
 
 /// Copy a template's values into one subject's goals: of the mosaic panel group
-/// `group_id`, or the subject's own goals when it is absent. The template list
+/// `group_id`, or the subject's own goals when it is absent, and its deadline
+/// rule into the subject's deadline, a "Season" rule as the Target's season
+/// window from tonight at the default site (PRJ-FR-23). The template list
 /// never depends on a rig.
 ///
 /// # Errors
@@ -160,10 +163,47 @@ pub async fn project_apply_goal_template(
     group_id: Option<Uuid>,
 ) -> Reply<Project> {
     library
-        .catalog()
         .apply_goal_template(project_id, expected_revision, template_id, target_id, group_id)
         .await
         .map_err(fail(Some(project_id)))
+}
+
+/// Set or clear one subject's "Finish by" night or season window (PRJ-FR-23).
+///
+/// # Errors
+/// `Conflict` for a stale revision; `NotFound` for an unknown Project or a
+/// Target that is no subject; `InvalidInput` for a season that ends before it
+/// starts.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_set_subject_deadline(
+    library: State<'_, Arc<Library>>,
+    project_id: Uuid,
+    expected_revision: Revision,
+    target_id: Uuid,
+    deadline: Option<SubjectDeadline>,
+) -> Reply<Project> {
+    library
+        .catalog()
+        .set_subject_deadline(project_id, expected_revision, target_id, deadline)
+        .await
+        .map_err(fail(Some(project_id)))
+}
+
+/// The Target's season window from tonight at the default site, which the
+/// subject editor pre-fills; `None` for a Target never visible or visible all
+/// year (PRJ-FR-23).
+///
+/// # Errors
+/// `InvalidInput` without a default site or for a Target without a usable
+/// position; `NotFound` for an unknown Target.
+#[tauri::command]
+#[specta::specta]
+pub async fn target_season_window(
+    library: State<'_, Arc<Library>>,
+    target_id: Uuid,
+) -> Reply<Option<SubjectDeadline>> {
+    library.season_window(target_id).await.map_err(fail(Some(target_id)))
 }
 
 /// Project summaries by name, optionally only those with `target_id` as a
@@ -245,9 +285,10 @@ pub async fn goal_template_save(
     id: Option<Uuid>,
     name: String,
     goals: Vec<GoalSpec>,
+    deadline: Option<DeadlineRule>,
     expected_revision: Option<Revision>,
 ) -> Reply<GoalTemplate> {
-    let input = GoalTemplateInput { id, name, goals };
+    let input = GoalTemplateInput { id, name, goals, deadline };
     library.catalog().save_goal_template(&input, expected_revision).await.map_err(fail(id))
 }
 

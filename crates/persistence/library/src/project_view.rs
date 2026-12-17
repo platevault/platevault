@@ -751,7 +751,7 @@ async fn read_project(conn: &mut SqliteConnection, project_id: Uuid) -> Result<P
         row.try_get::<Option<String>, _>("group_keyword")?,
         row.try_get::<Option<String>, _>("panel_keyword")?,
     ) {
-        (Some(group), Some(panel)) => GroupKeywords::new(&group, &panel)?,
+        (Some(group), Some(panel)) => GroupKeywords::recorded(&group, &panel)?,
         _ => settings_keywords(conn).await?,
     };
     Ok(ProjectRow {
@@ -987,11 +987,15 @@ async fn settings_keywords(conn: &mut SqliteConnection) -> Result<GroupKeywords>
         sqlx::query_scalar("SELECT settings FROM workflow_settings WHERE id = 1")
             .fetch_optional(&mut *conn)
             .await?;
-    Ok(settings
+    let keywords = settings
         .map(|text| from_json::<WorkflowSettings>(&text))
         .transpose()?
         .map(|settings| settings.keywords)
-        .unwrap_or_default())
+        .unwrap_or_default();
+    keywords.check_recorded().map_err(|error| {
+        LibraryError::PersistenceFailure(format!("recorded workflow settings: {error}"))
+    })?;
+    Ok(keywords)
 }
 
 /// One held session before its calibration is read.

@@ -152,8 +152,8 @@ async fn listed(
     let mut frames = Vec::with_capacity(ids.len());
     for (capture, state) in captures.into_iter().zip(states) {
         let label = QualityLabel::of(&capture.quality);
-        counts.count(label);
-        if !filter.admits(label) {
+        counts.count(&capture.quality);
+        if !filter.admits(&capture.quality) {
             continue;
         }
         let ReviewCapture { asset, path, session_id, target, quality, other_copies } = capture;

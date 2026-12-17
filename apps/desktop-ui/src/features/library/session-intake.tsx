@@ -173,6 +173,14 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       })
       .catch((error: unknown) => setFinishError(error))
   }
+  // A Ready session offers Reopen review: it drops only the review record, so Finish review closes it again (PIX-FR-18).
+  const reopenReview: Action = {
+    id: "reopen-review",
+    label: m.stepflow_reopen_review(),
+    run: () => homeWrite(client, () => library.pixReopenReview(sessionId)),
+  }
+  // Marks and Finish stay read-only until Reopen review succeeds: a Ready session has no open review to write to.
+  const reviewReadOnly = current === null ? { reason: m.session_reopen_review_first() } : current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
   const body =
     viewing === "target" ? (
       <TargetStep session={session} target={target} onTarget={setTarget} change={current !== "target" ? confirmTarget : null} />
@@ -180,7 +188,10 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       <RigStep equipment={equipment} suggested={rigIds} rigId={chosenRig?.id ?? null} onRig={setRigId} locked={current === "target"} change={current !== "rig" && current !== "target" ? confirmRig : null} />
     ) : (
       // A later step stays read-only until the current one is confirmed (C3); the footer and the workspace name it.
-      <Review sessionId={sessionId} onFinished={onFinished} readOnly={current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null} />
+      <>
+        {current === null ? <ActionBar actions={[reopenReview]} /> : null}
+        <Review sessionId={sessionId} onFinished={onFinished} readOnly={reviewReadOnly} />
+      </>
     )
   return (
     <StepPage
@@ -264,7 +275,10 @@ function evidenceText(m: Messages, evidence: EvidenceItem[]): string {
     switch (e.kind) {
       case "alias":
         return e.agrees ? m.session_evidence_alias_agrees({ alias: e.normalized }) : m.session_evidence_alias({ alias: e.normalized })
+      // The camera field holding the Target's centre is a label; only the
+      // pointing inside the Target's footprint associates (D-W124, J28 S13).
       case "coordinates":
+        return e.qualified ? m.session_evidence_centre_in_field() : m.session_evidence_centre_outside_field()
       case "footprint":
         return e.qualified ? m.session_evidence_pointing() : m.session_evidence_pointing_unqualified()
       case "header":
