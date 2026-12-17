@@ -38,8 +38,9 @@ import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
-import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, sourceText } from "./apply-words"
+import { applyBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleReasons } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
+import { PreviousTable } from "./previous-panel"
 import { modeText, pathText } from "./words"
 
 /** The sheet's two reads differ in what Apply would do. */
@@ -175,6 +176,14 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     const [next] = await Promise.all([preview.refetch(), readChanges()])
     adopt(next)
   }
+  // A leftover decision moves the leftovers and the blockers but not the plan's basis: the same basis read again replaces the reviewed one, keeping the ticks; any other read waits behind Show latest changes.
+  const rereadLeftovers = async () => {
+    const next = await preview.refetch()
+    if (next.status !== "success" || !next.data) return
+    const latest = next.data
+    setReviewed((current) => (current && sameBasis(current, latest) ? latest : current))
+    setTicked((current) => current.filter((path) => latest.foreign.some((f) => pathText(f.path) === path)))
+  }
   // Retry takes Apply's own path: the dialog's commit settles a run and closes the sheet unless the start failed retryably again.
   const retrying = useRef(false)
   const retry = async () => {
@@ -198,6 +207,13 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
     }} title={m.common_apply_named({ name: header.name })} size="lg" confirm={apply}>
       {stale ? (
         <Notice tone="warning" title={m.view_sheet_stale()}>
+          {reviewed && preview.data ? (
+            <ul>
+              {staleReasons(m, reviewed, preview.data).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : null}
           <ActionButton
             action={{
               id: "show-latest",
@@ -226,7 +242,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
         />
       ) : null}
       {!shown && !error ? <TableSkeleton rows={4} columns={2} label={m.view_tree_loading()} /> : null}
-      {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} changes={changes} onRefresh={refresh} /> : null}
+      {shown ? <SheetBody header={header} preview={shown} blockers={blockers} ticked={ticked} onTick={setTicked} changes={changes} onRefresh={refresh} onReviewed={rereadLeftovers} /> : null}
     </FormDialog>
   )
 }
@@ -313,6 +329,7 @@ function SheetBody({
   onTick,
   changes,
   onRefresh,
+  onReviewed,
 }: {
   header: ProjectHeader
   preview: ApplyPreview_Serialize
@@ -321,6 +338,7 @@ function SheetBody({
   onTick: (ids: string[]) => void
   changes: ChangeReview
   onRefresh: () => Promise<void>
+  onReviewed: () => Promise<void>
 }) {
   const m = useMessages()
   const follow = useFollowLink()
@@ -334,8 +352,16 @@ function SheetBody({
     { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },
   ]
   const footprint = preview.footprint
+  // Files already reviewed are not asked about again (STO-FR-10): only the pending ones are listed.
+  const unreviewed = preview.leftovers.filter((l) => l.review === "pending")
+  const keptMissing = preview.keptMissing ?? []
   return (
     <>
+      {unreviewed.length > 0 ? (
+        <Section title={m.project_previous_title()}>
+          <PreviousTable projectId={header.id} items={unreviewed} after={onReviewed} />
+        </Section>
+      ) : null}
       {blockers.length > 0 ? (
         <Section title={m.apply_sheet_blockers({ count: blockers.length })}>
           <BoxTable
@@ -358,10 +384,15 @@ function SheetBody({
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
           { label: m.view_footprint(), value: footprintText(m, footprint) },
           ...(preview.mode === "copies" ? spaceItems(m, preview) : []),
-          ...(preview.leftovers.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: preview.leftovers.length }) }] : []),
+          ...(unreviewed.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: unreviewed.length }) }] : []),
         ]}
       />
       <ChangesSection review={changes} first={first} plan={preview} onRefresh={onRefresh} />
+      {keptMissing.length > 0 ? (
+        <Section title={m.apply_sheet_kept_missing()}>
+          <BoxTable label={m.apply_sheet_kept_missing()} rows={keptMissing} columns={[{ id: "file", header: m.dialog_col_file(), cell: pathText, sortValue: pathText, rowHeader: true, truncate: true }]} getRowId={pathText} />
+        </Section>
+      ) : null}
       <CorrectedSection values={preview.corrected ?? []} />
       {preview.changedCopies.length > 0 ? (
         <Section title={m.view_changed_copies()}>
@@ -397,7 +428,8 @@ function SheetBody({
 function ChangesSection({ review, first, plan, onRefresh }: { review: ChangeReview; first: boolean; plan: ApplyPreview_Serialize; onRefresh: () => Promise<void> }) {
   const m = useMessages()
   const ready = review.state === "ready" ? review.inputs : null
-  const rows = ready ? (first ? selectionRows(m, ready, plan) : ready.pending.map((change) => ({ text: (n: Words, g: Words) => changeText(m, change, n, g), session: changeSession(change), source: sourceText(m, changeSource(change)) }))) : []
+  const frames = ready ? plannedFrames(ready.desired.captures, plan.entries) : undefined
+  const rows = ready ? (first ? selectionRows(m, ready, plan) : ready.pending.map((change) => ({ text: (n: Words, g: Words) => changeText(m, change, n, g, frames), session: changeSession(change), source: sourceText(m, changeSource(change)) }))) : []
   const sessions = useSessionSummaries(rows.flatMap((r) => r.session ?? []))
   if (review.state === "loading") return <TableSkeleton rows={2} columns={2} label={m.view_changes_loading()} />
   if (review.state === "unread")

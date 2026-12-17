@@ -4,8 +4,9 @@
  * Library or calibration links to where it is fixed), each way a build
  * stops, and each pending change with its source.
  */
-import type { ApplyBlocker, ApplyStop, PendingChange_Serialize, ProjectGroup, ProjectOperationKind } from "@/api/ipc"
+import type { ApplyBlocker, ApplyPreview_Serialize, ApplyStop, PendingChange_Serialize, ProjectCapture_Serialize, ProjectGroup, ProjectOperationKind, ViewPlanEntry } from "@/api/ipc"
 import type { Blocker, StepLink } from "@/components/app/contracts"
+import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { kindText, modeText, pathText } from "./words"
 
@@ -169,11 +170,58 @@ export function changesFolderLayout(groups: readonly ProjectGroup[], pending: re
   return pending.some((c) => FOLDER_CHANGES.has(c.change) || (c.change === "keywords_changed" && (c.from.group !== c.to.group || (c.from.panel !== c.to.panel && groups.some((g) => g.panel)))))
 }
 
-/** One pending change in words; `groupName` words a group id. */
-export function changeText(m: Messages, change: PendingChange_Serialize, sessionName: (id: string) => string, groupName: (id: string) => string): string {
+/** The lights a session adds, by its id: null when the Project holds no capture of it, so the row says no count rather than zero. */
+export type SessionFrames = (sessionId: string) => number | null
+
+/** The frames each session holds as included captures (VSEL-FR-12): what the Project's own record counts. */
+export function includedFrames(captures: readonly ProjectCapture_Serialize[]): SessionFrames {
+  return (sessionId) => {
+    const own = captures.filter((c) => c.sessionId === sessionId)
+    return own.length === 0 ? null : own.filter((c) => c.inclusion.state === "included").length
+  }
+}
+
+/**
+ * The frames each session places in the reviewed plan (VSEL-FR-14): the light entries count, not the stored inclusion flags,
+ * since a light marked Unusable after it was added keeps its flag but is not in the plan.
+ */
+export function plannedFrames(captures: readonly ProjectCapture_Serialize[], entries: readonly ViewPlanEntry[]): SessionFrames {
+  const sessionOf = new Map(captures.map((c) => [c.captureKey, c.sessionId]))
+  return (sessionId) => {
+    if (!captures.some((c) => c.sessionId === sessionId)) return null
+    return entries.filter((e) => e.source.source === "light" && sessionOf.get(e.source.captureKey) === sessionId).length
+  }
+}
+
+/**
+ * What differs between the plan a sheet reviewed and the latest read (VSEL-FR-21), one line each, so a stale sheet names
+ * what changed. A plan that moved with no counted part differing says only that it changed.
+ */
+export function staleReasons(m: Messages, reviewed: ApplyPreview_Serialize, latest: ApplyPreview_Serialize): string[] {
+  const pendingLeftovers = (p: ApplyPreview_Serialize) => p.leftovers.filter((l) => l.review === "pending").length
+  const counts: [string, number, number][] = [
+    [m.view_entries(), reviewed.entries.length, latest.entries.length],
+    [m.view_stale_blockers(), reviewed.blockers.length, latest.blockers.length],
+    [m.project_previous_title(), pendingLeftovers(reviewed), pendingLeftovers(latest)],
+    [m.project_apply_unplaced(), reviewed.foreign.length, latest.foreign.length],
+    [m.view_changed_copies(), reviewed.changedCopies.length, latest.changedCopies.length],
+    [m.apply_sheet_kept_missing(), (reviewed.keptMissing ?? []).length, (latest.keptMissing ?? []).length],
+  ]
+  const lines = counts.filter(([, from, to]) => from !== to).map(([label, from, to]) => m.view_stale_count({ label, from: formatCount(from), to: formatCount(to) }))
+  if (reviewed.desiredRevision !== latest.desiredRevision) lines.unshift(m.view_stale_revision({ from: formatCount(reviewed.desiredRevision), to: formatCount(latest.desiredRevision) }))
+  if (reviewed.mode !== latest.mode) lines.push(m.view_stale_count({ label: m.project_view_mode(), from: modeText(m, reviewed.mode), to: modeText(m, latest.mode) }))
+  return lines.length > 0 ? lines : [m.view_stale_plan()]
+}
+
+/** One pending change in words; `groupName` words a group id; `frames` adds the lights an added session brings. */
+export function changeText(m: Messages, change: PendingChange_Serialize, sessionName: (id: string) => string, groupName: (id: string) => string, frames?: SessionFrames): string {
   switch (change.change) {
-    case "session_added":
-      return m.pending_session_added({ session: sessionName(change.sessionId), group: groupName(change.groupId) })
+    case "session_added": {
+      const count = frames?.(change.sessionId) ?? null
+      const session = sessionName(change.sessionId)
+      const group = groupName(change.groupId)
+      return count === null ? m.pending_session_added({ session, group }) : m.pending_session_added_frames({ session, group, frames: framesText(m, count) })
+    }
     case "session_removed":
       return m.project_change_session_removed({ session: sessionName(change.sessionId) })
     case "session_moved":

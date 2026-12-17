@@ -15,14 +15,13 @@
  * since when, from its durable status) and Cancel; a canceled, failed,
  * stopped or refused Apply is reported as such and never as applied.
  */
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { CopyCheck, FolderOpen, Pencil, Trash2, Undo2, X } from "lucide-react"
+import { Pencil, X } from "lucide-react"
 import { useState } from "react"
-import { type ApplyReport_Serialize, library, type LibraryFailure, type NativePathWire, type PendingChange_Serialize, type PreviousItem_Serialize, type ProjectDesired_Serialize, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
+import { type ApplyReport_Serialize, library, type LibraryFailure, type NativePathWire, type ProjectViewSettings_Serialize, type ViewMode } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Blocker, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
@@ -38,7 +37,9 @@ import type { Messages } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
 import { type ApplyRun, cancelApply, dismissApply, retryApply, useApplyRun } from "./apply-run"
-import { changeSession, changeSource, changeText, pendingGroupName, sourceText, stopText } from "./apply-words"
+import { stopText } from "./apply-words"
+import { usePendingSection } from "./pending-panel"
+import { PreviousPanel } from "./previous-panel"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
 import { modeText, pathText, reasonText } from "./words"
@@ -46,17 +47,14 @@ import { modeText, pathText, reasonText } from "./words"
 export function ViewTab({ header, chrome, search, developerMode }: ProjectTabProps) {
   const m = useMessages()
   const navigate = useNavigate()
-  const client = useQueryClient()
   const locked = isLocked(header.lifecycle)
   const inputs = useQuery(inputsQuery(header.id))
-  const previous = useQuery(previousItemsQuery(header.id))
+  const previousCount = useQuery(previousItemsQuery(header.id)).data?.length
   const run = useApplyRun(header.id)
   const [editing, setEditing] = useState(false)
   const [openRefused, setOpenRefused] = useState<OpenRefusal | null>(null)
   const desired = inputs.data?.desired
-  const pending = inputs.data?.pending ?? []
-  const sessions = useSessionSummaries(pending.flatMap((c) => changeSession(c) ?? []))
-  const groupName = pendingGroupName(m, desired?.groups ?? [], pending)
+  const pendingSection = usePendingSection(header)
   const profiles = useQuery(libraryQuery("prepareProfiles"))
   const profile = desired?.settings.profileId ? profiles.data?.find((p) => p.id === desired.settings.profileId) : undefined
   const appName = profile?.name ?? null
@@ -80,27 +78,13 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
       ),
     })
   if (desired) sections.push(...applicationSections(m, profile))
-  sections.push({
-    id: "pending",
-    title: m.project_pending_changes(),
-    count: pending.length,
-    flush: true,
-    content: (
-      <PendingTable
-        projectName={header.name}
-        pending={pending}
-        sessionName={(id) => labelOf(m, sessions, id)}
-        groupName={groupName}
-        undo={desired && !locked ? (change) => pendingUndo(m, client, header.name, desired, change) : () => []}
-      />
-    ),
-  })
+  sections.push(pendingSection)
   sections.push({
     id: "previous",
     title: m.project_previous_title(),
-    count: previous.data?.length ?? 0,
+    count: previousCount,
     flush: true,
-    content: <PreviousTable projectId={header.id} locked={locked} items={previous.data ?? []} />,
+    content: <PreviousPanel projectId={header.id} locked={locked} />,
   })
 
   return (
@@ -314,139 +298,5 @@ function ViewSettingsDialog({ projectId, opened, onClose }: { projectId: string;
         action={<ActionButton action={{ id: "choose", label: m.verb_choose(), opensDialog: true, run: choose }} />}
       />
     </FormDialog>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Pending changes
-// ---------------------------------------------------------------------------
-
-interface PendingRow {
-  id: string
-  change: string
-  source: string
-  sessionId: string | null
-  undo: MenuItem[]
-}
-
-/**
- * How a pending change is taken back before Apply (J25 S4, D-W109). Every
- * Project's own change offers Discard: `project_discard_change` restores it
- * from the View's basis at the read revision, a moved session with its
- * group and placement. A calibration change came from the session's
- * calibration and a rejection from the Library: neither offers Discard, and
- * each offers Remove session from Project, which drops the membership and
- * leaves the Library's marks and the calibration as they are. Other Library
- * changes offer none: they are resolved in the Library.
- */
-function pendingUndo(m: Messages, client: QueryClient, projectName: string, desired: ProjectDesired_Serialize, change: PendingChange_Serialize): MenuItem[] {
-  const { projectId, revision } = desired
-  if (changeSource(change) === "project") {
-    return [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectDiscardChange(projectId, revision, change)) }]
-  }
-  switch (change.change) {
-    case "calibration_changed":
-    case "library_rejected":
-      return [
-        {
-          id: "remove-session",
-          label: m.project_remove_session(),
-          icon: Trash2,
-          kind: "destructive",
-          confirm: { title: m.project_remove_sessions_title({ count: 1, project: projectName }), confirm: { label: m.project_remove(), kind: "destructive" } },
-          run: () => projectWrite(client, () => library.projectRemoveSessions(projectId, revision, [change.sessionId])),
-        },
-      ]
-    default:
-      return []
-  }
-}
-
-function PendingTable({
-  projectName,
-  pending,
-  sessionName,
-  groupName,
-  undo,
-}: {
-  projectName: string
-  pending: readonly PendingChange_Serialize[]
-  sessionName: (id: string) => string
-  groupName: (id: string) => string
-  undo: (change: PendingChange_Serialize) => MenuItem[]
-}) {
-  const m = useMessages()
-  const navigate = useNavigate()
-  const rows: PendingRow[] = pending.map((change, i) => ({ id: String(i), change: changeText(m, change, sessionName, groupName), source: sourceText(m, changeSource(change)), sessionId: changeSession(change), undo: undo(change) }))
-  const open = (r: PendingRow) => (r.sessionId ? void navigate({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) : undefined)
-  const columns: Column<PendingRow>[] = [
-    { id: "change", header: m.dialog_changes(), cell: (r) => r.change, sortValue: (r) => r.change, rowHeader: true, truncate: true },
-    { id: "source", header: m.project_change_source(), cell: (r) => r.source, sortValue: (r) => r.source },
-  ]
-  return (
-    <BoxTable
-      label={m.project_pending_changes_of({ name: projectName })}
-      rows={rows}
-      columns={columns}
-      getRowId={(r) => r.id}
-      rowLabel={(r) => r.change}
-      rowActions={(r) => [...(r.sessionId ? [{ id: "open-session", label: m.project_open_session(), run: () => open(r) }] : []), ...r.undo]}
-      empty={m.project_no_pending_changes()}
-    />
-  )
-}
-
-// ---------------------------------------------------------------------------
-// View (previous)/
-// ---------------------------------------------------------------------------
-
-function previousReason(m: Messages, item: PreviousItem_Serialize): string {
-  if (item.review === "kept") return m.project_previous_kept()
-  switch (item.reason) {
-    case "changed_copy":
-      return m.project_previous_changed()
-    case "unverified_copy":
-      return m.project_previous_unverified()
-    case "unticked_file":
-      return m.project_previous_unplaced()
-    case "unverified_link":
-      return m.view_previous_unverified_link()
-  }
-}
-
-function previousActions(m: Messages, client: QueryClient, projectId: string, item: PreviousItem_Serialize): MenuItem[] {
-  const review = (resolution: "kept" | "moved" | "trashed") => () => projectWrite(client, () => library.projectReviewPreviousItem(projectId, item.path, resolution))
-  const name = pathText(item.path)
-  return [
-    ...(item.review === "kept" ? [] : [{ id: "keep", label: m.status_keep(), icon: CopyCheck, run: review("kept") }]),
-    { id: "move", label: m.project_previous_move(), icon: FolderOpen, run: review("moved") },
-    {
-      id: "trash",
-      label: m.common_move_to_trash(),
-      icon: Trash2,
-      kind: "destructive",
-      confirm: { title: m.common_trash_named_title({ name }), groups: [{ label: m.project_previous_title(), rows: [{ file: name, from: name, action: "trash", size: 0, sha256: item.evidence.sha256 ?? undefined }], defaultOpen: true }], confirm: { label: m.common_move_to_trash(), kind: "destructive" } },
-      run: review("trashed"),
-    },
-  ]
-}
-
-function PreviousTable({ projectId, locked, items }: { projectId: string; locked: boolean; items: readonly PreviousItem_Serialize[] }) {
-  const m = useMessages()
-  const client = useQueryClient()
-  const columns: Column<PreviousItem_Serialize>[] = [
-    { id: "file", header: m.dialog_col_file(), cell: (r) => pathText(r.path), sortValue: (r) => pathText(r.path), rowHeader: true, truncate: true },
-    { id: "reason", header: m.dialog_col_status(), cell: (r) => previousReason(m, r), sortValue: (r) => previousReason(m, r), truncate: true },
-  ]
-  return (
-    <BoxTable
-      label={m.project_previous_title()}
-      rows={[...items]}
-      columns={columns}
-      getRowId={(r) => pathText(r.path)}
-      rowLabel={(r) => pathText(r.path)}
-      rowActions={(r) => (locked ? [] : previousActions(m, client, projectId, r))}
-      empty={m.view_previous_empty()}
-    />
   )
 }
