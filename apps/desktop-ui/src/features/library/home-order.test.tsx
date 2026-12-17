@@ -28,7 +28,7 @@ const ODD_2 = at("/Volumes/\uFFFD", [47, 86, 111, 108, 117, 109, 101, 115, 47, 0
 const keyOf = (location: Location) => homeOrderKey(libraryKey(location))
 
 const DASHBOARD: HomeDashboard_Serialize = {
-  topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 0 },
+  topLine: { needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0 },
   actions: ["import", "new_project", "plan_tonight"],
   projects: [],
   newSessions: { needsTarget: [], notInProject: [], unreviewed: [], readyToAdd: [] },
@@ -43,7 +43,7 @@ const DASHBOARD: HomeDashboard_Serialize = {
     moon: null,
     darkness: null,
     method: "skymath",
-    unavailableReason: "no_criteria",
+    unavailableReason: "criteria_unreadable",
   },
   targetStatus: [],
   runningWork: [],

@@ -44,6 +44,7 @@ const UNSAVED: ErrorResponse = {
   correction: null,
   field: null,
   drift: null,
+  refused: [],
 }
 
 const view = (preferences: AppearancePreferences): PreferencesView => ({ preferences, fallbacks: [] })

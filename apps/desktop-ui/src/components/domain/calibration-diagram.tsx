@@ -20,6 +20,7 @@ import { TriangleAlert } from "lucide-react"
 import { type ReactNode, useId } from "react"
 import { useMessages } from "@/app/preferences"
 import { Box } from "@/components/app/box"
+import { Button } from "@/components/ui/button"
 import { ActionError, TableSkeleton } from "@/components/app/feedback"
 import { Pill } from "@/components/app/pill"
 import { MixedDarksHover, type MixedDarksProps } from "./mixed-darks-notice"
@@ -112,7 +113,7 @@ function CalibrationCell({ entry }: { entry: DiagramCalibration }) {
   )
 }
 
-function LightsRow({ lights }: { lights: DiagramLights }) {
+function LightsRow({ lights, onRetryRead }: { lights: DiagramLights; onRetryRead?: (sessionId: string) => void }) {
   const m = useMessages()
   return (
     <li className="py-2 first:pt-0 last:pb-0">
@@ -125,6 +126,11 @@ function LightsRow({ lights }: { lights: DiagramLights }) {
               {m.project_frames_count({ count: lights.frames, n: formatCount(lights.frames) })}
               {lights.offline > 0 ? ` · ${m.calibration_diagram_offline({ count: lights.offline, n: formatCount(lights.offline) })}` : ""}
             </span>
+            {onRetryRead && lights.calibration.some((c) => c.health === "read-failed") ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => onRetryRead(lights.sessionId)}>
+                {m.verb_retry()}
+              </Button>
+            ) : null}
           </dd>
         </div>
         {lights.calibration.map((entry) => (
@@ -135,7 +141,7 @@ function LightsRow({ lights }: { lights: DiagramLights }) {
   )
 }
 
-function NightBlock({ night, level }: { night: DiagramNight; level: 4 | 5 }) {
+function NightBlock({ night, level, onRetryRead }: { night: DiagramNight; level: 4 | 5; onRetryRead?: (sessionId: string) => void }) {
   // Subscribes to the language: the night's date is worded in it.
   useMessages()
   const id = useId()
@@ -148,14 +154,14 @@ function NightBlock({ night, level }: { night: DiagramNight; level: 4 | 5 }) {
       </Heading>
       <ul aria-labelledby={id} className="divide-y divide-border">
         {night.lights.map((lights) => (
-          <LightsRow key={lights.sessionId} lights={lights} />
+          <LightsRow key={lights.sessionId} lights={lights} onRetryRead={onRetryRead} />
         ))}
       </ul>
     </div>
   )
 }
 
-function GroupBox({ group, level, mixedDarks }: { group: DiagramGroup; level: 3 | 4; mixedDarks?: MixedDarksProps }) {
+function GroupBox({ group, level, mixedDarks, onRetryRead }: { group: DiagramGroup; level: 3 | 4; mixedDarks?: MixedDarksProps; onRetryRead?: (sessionId: string) => void }) {
   const m = useMessages()
   const columns = [m.calibration_diagram_lights(), ...DIAGRAM_KINDS.map((kind) => say(m, KIND_NAME[kind]))]
   return (
@@ -194,7 +200,7 @@ function GroupBox({ group, level, mixedDarks }: { group: DiagramGroup; level: 3 
             ))}
           </div>
           {group.nights.map((night) => (
-            <NightBlock key={night.folder} night={night} level={level === 3 ? 4 : 5} />
+            <NightBlock key={night.folder} night={night} level={level === 3 ? 4 : 5} onRetryRead={onRetryRead} />
           ))}
         </div>
       )}
@@ -214,9 +220,11 @@ export interface CalibrationDiagramProps {
   empty?: ReactNode
   /** The dark versions behind a "Mixed dark versions" badge; with them the badge opens their card on hover and focus. */
   mixedDarks?: MixedDarksProps
+  /** A session whose pins could not be read shows Retry; it reads that session's pins again. */
+  onRetryRead?: (sessionId: string) => void
 }
 
-export function CalibrationDiagram({ groups, level = 3, loading = false, error, empty, mixedDarks }: CalibrationDiagramProps) {
+export function CalibrationDiagram({ groups, level = 3, loading = false, error, empty, mixedDarks, onRetryRead }: CalibrationDiagramProps) {
   const m = useMessages()
   if (loading) return <TableSkeleton rows={3} columns={4} label={m.calibration_diagram_loading()} />
   if (error) return <ActionError message={error.message} onRetry={error.onRetry} />
@@ -224,7 +232,7 @@ export function CalibrationDiagram({ groups, level = 3, loading = false, error, 
   return (
     <div className="space-y-3" data-calibration-diagram="">
       {groups.map((group) => (
-        <GroupBox key={group.id} group={group} level={level} mixedDarks={mixedDarks} />
+        <GroupBox key={group.id} group={group} level={level} mixedDarks={mixedDarks} onRetryRead={onRetryRead} />
       ))}
     </div>
   )
