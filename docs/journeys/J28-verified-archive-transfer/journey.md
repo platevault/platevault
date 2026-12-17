@@ -82,7 +82,7 @@ The user archives the sessions of Project `NGC 7000 HOO` from Finish in its Wrap
   - The transfer runs as one archive operation, and the Project reads Closing. The status bar's running work names it with a mini progress bar, Finish's Archive shows its progress, and Activity lists it.
   - Each item passes the phases copied, durably written, destination hash verified against the source snapshot, references updated, and source retired. Expected and observed reclaimed bytes are reported separately.
 - **Expect (negative):** No 28 Sep file is copied or retired. The Project does not read Archived until every selected transfer item and affected reference has succeeded.
-- **Trace:** flow J · HARNESS-V5-IA.md S9, S17 · HARNESS-V5-FEEDBACK-R1.md Round 5 (P-SB3, P-STO2) · PRJ-FR-14 (primary) · PRJ-AC-31 · STO-FR-07, STO-FR-13 · D06, D19
+- **Trace:** flow J · HARNESS-V5-IA.md S9, S17 · HARNESS-V5-FEEDBACK-R1.md Round 5 (P-SB3, P-STO2) · PRJ-FR-14 (primary) · PRJ-AC-31. STO-FR-07, STO-FR-13 · D06, D19
 
 ### S6 — Interrupt the transfer {#S6}
 

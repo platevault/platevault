@@ -57,7 +57,7 @@ first Apply builds the Project's View from the original sessions.
 - **Do:** Use Next to advance through every stop, then finish the walk at the last stop.
 - **Expect:** The walk has one stop per main navigation entry, in navigation order, except that Home's stop comes last. The stops are Projects, Targets, Sessions and Calibration from the source list, Import from the toolbar, then Activity and Settings, and Home last (provisional list, G7). Every stop brings its page into view, and Back returns to the prior stop and its page. The last stop points at Home's dashboard (S6) with Home in view. Finishing the last stop closes the walk.
 - **Expect (negative):** No stop mentions an Inbox, "File into library" or a sidebar Getting started trigger, and no stop points at a page that the v5 source list or toolbar does not offer. Provisional (G7): the walk is modal, so clicking outside its tooltip neither dismisses it nor acts on the underlying page, and only Next, Back, Skip and Escape control it.
-- **Trace:** product decision 2026-07-18 (spec 056 FR-002 (primary), FR-003) · LIB-FR-10, LIB-FR-27 · LIB-AC-35 · PRJ-FR-17, PRJ-FR-22 · D-W7, D-W11, D-W24, D-W89, D-W117 · HARNESS-V5-IA.md §Source list
+- **Trace:** product decision 2026-07-18 (spec 056 FR-002 (primary), FR-003). LIB-FR-10, LIB-FR-27 · LIB-AC-35. PRJ-FR-17, PRJ-FR-22 · D-W7, D-W11, D-W24, D-W89, D-W117 · HARNESS-V5-IA.md §Source list
 
 ### S3 — Skip the walk instead of finishing it {#S3}
 

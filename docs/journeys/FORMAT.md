@@ -53,7 +53,7 @@ One paragraph: what the user is trying to accomplish and what "done" means.
 - **Do:** what the user does, interface-agnostic.
 - **Expect:** observable outcome(s). Every Expect is an assertion.
 - **Expect (negative):** what must NOT happen, when trust depends on it.
-- **Trace:** optional per-step links (spec FR, ticket). A Trace line that cites FRs from two or more of specs 064-072 marks one of them `(primary)`: the FR that owns the step, listed first. Put the marker right after that FR id (`PRJ-FR-04 (primary)`). Where an id list shares a prefix, the marker ends the first id: `PRJ-FR-14 (primary), 15`. A line citing one spec of 064-072 needs no marker. An unmarked line is owned by its first cited FR, whatever other specs it names, including unprefixed `FR-` ids and legacy spec numbers in the text. A marker overrides that order, so a line may mark a later FR.
+- **Trace:** optional per-step links (spec FR, ticket). A Trace line that cites FRs from two or more distinct specs in 064-072 marks exactly one cited FR `(primary)`. That FR owns the step. It may come from any spec, including a legacy spec number such as `spec 056 FR-002`, and may sit anywhere in the line. Put the marker right after that FR id (`PRJ-FR-04 (primary)`). Where an id list shares a prefix, the marker ends the first id: `PRJ-FR-14 (primary), 15`. A line that cites one spec of 064-072 needs no marker. Without a marker, the first cited FR owns the step, whatever other specs the line names, including unprefixed `FR-` ids and legacy spec numbers in the text.
 
 ## Success criteria
 - SC1: journey-level outcomes, referencing step ids.
