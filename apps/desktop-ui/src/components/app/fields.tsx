@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { CheckboxGroup } from "@/components/ui/checkbox-group"
 import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxLabel, ComboboxList } from "@/components/ui/combobox"
+import { InfoTip } from "@/components/ui/info-tip"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -50,6 +51,8 @@ export interface FieldProps {
   label: string
   /** One line under the control (beside the label in a SettingsRow). */
   description?: ReactNode
+  /** Hover-only help (an InfoTip beside the label); text that appears nowhere else. */
+  tip?: string
   /** Names the field and the problem; several messages show one per line. */
   error?: string | readonly string[]
   /** Marks the control invalid with no error line, for a host that shows the problem only as the field's state. */
@@ -75,7 +78,7 @@ export interface FieldProps {
 }
 
 /** The props every concrete field shares with Field. */
-type FieldChrome = Pick<FieldProps, "label" | "description" | "error" | "invalid" | "required" | "id" | "className" | "hideLabel">
+type FieldChrome = Pick<FieldProps, "label" | "description" | "tip" | "error" | "invalid" | "required" | "id" | "className" | "hideLabel">
 
 const joinIds = (...ids: Array<string | undefined>) => ids.filter(Boolean).join(" ") || undefined
 
@@ -99,7 +102,7 @@ function FieldErrors({ id, errors }: { id: string; errors: readonly string[] }) 
   )
 }
 
-export function Field({ label, description, error, invalid = false, required, id, className, after, hideLabel = false, children }: FieldProps) {
+export function Field({ label, description, tip, error, invalid = false, required, id, className, after, hideLabel = false, children }: FieldProps) {
   const inRow = useInSettingsSection()
   const autoId = useId()
   const errors = toErrors(error)
@@ -114,7 +117,7 @@ export function Field({ label, description, error, invalid = false, required, id
 
   if (inRow) {
     return (
-      <SettingsRow label={label} help={description}>
+      <SettingsRow label={label} help={description} tip={tip}>
         {(row) => (
           <>
             {/* The row's label sits on a control-height line; a short control (a switch) is centred on the same line. */}
@@ -152,9 +155,12 @@ export function Field({ label, description, error, invalid = false, required, id
   }
   return (
     <div className={cn("grid min-w-0 content-start gap-1.5", className)} data-invalid={isInvalid ? true : undefined}>
-      <Label id={labelId} htmlFor={base} className="leading-snug">
-        {label}
-      </Label>
+      <div className="flex items-center gap-1.5">
+        <Label id={labelId} htmlFor={base} className="leading-snug">
+          {label}
+        </Label>
+        {tip ? <InfoTip tip={tip} label={label} /> : null}
+      </div>
       {children(control(base, labelId, descriptionId, errorId))}
       {description ? (
         <p id={descriptionId} className="text-xs text-pretty text-muted-foreground">
@@ -481,6 +487,7 @@ export function SegmentedField<V extends string>({ value, options, onChange, dis
 export interface SwitchFieldProps {
   label: string
   description?: ReactNode
+  tip?: string
   checked: boolean
   onChange: (checked: boolean) => void
   disabled?: boolean
@@ -489,19 +496,22 @@ export interface SwitchFieldProps {
 }
 
 /** An on/off setting that applies at once: label and description first, the switch at the end of the line. */
-export function SwitchField({ label, description, checked, onChange, disabled, id, className }: SwitchFieldProps) {
+export function SwitchField({ label, description, tip, checked, onChange, disabled, id, className }: SwitchFieldProps) {
   const inRow = useInSettingsSection()
   const autoId = useId()
   const control = (props: FieldControlProps) => <Switch {...props} checked={checked} onCheckedChange={(next) => onChange(next)} disabled={disabled} />
-  if (inRow) return <Field label={label} description={description}>{control}</Field>
+  if (inRow) return <Field label={label} description={description} tip={tip}>{control}</Field>
   const base = id ?? autoId
   const descriptionId = description ? `${base}-description` : undefined
   return (
     <div className={cn("flex items-start justify-between gap-3", className)}>
       <div className="grid min-w-0 gap-1">
-        <Label id={`${base}-label`} htmlFor={base} className="leading-snug">
-          {label}
-        </Label>
+        <div className="flex items-center gap-1.5">
+          <Label id={`${base}-label`} htmlFor={base} className="leading-snug">
+            {label}
+          </Label>
+          {tip ? <InfoTip tip={tip} label={label} /> : null}
+        </div>
         {description ? (
           <p id={descriptionId} className="text-xs text-pretty text-muted-foreground">
             {description}

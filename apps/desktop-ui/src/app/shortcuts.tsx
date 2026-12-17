@@ -271,12 +271,13 @@ export function ShortcutsTable() {
 }
 
 /** Single-key shortcuts on or off (WCAG 2.1.4); ⌘K and Escape stay on. */
-export function SingleKeyShortcutsField() {
+export function SingleKeyShortcutsField({ tip }: { tip?: string } = {}) {
   const m = useMessages()
   const { singleKeyShortcuts } = usePreferences()
   return (
     <SwitchField
       label={m.shortcuts_single_key()}
+      tip={tip}
       checked={singleKeyShortcuts}
       onChange={(value) => setSingleKeyShortcuts(value)}
     />
