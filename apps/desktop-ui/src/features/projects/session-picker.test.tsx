@@ -16,7 +16,7 @@ import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
-import { formatCount, formatDuration } from "@/lib/format"
+import { formatCount, formatDegrees, formatDuration, numberText } from "@/lib/format"
 import { createShellRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
 import { ProjectPage } from "./project-page"
@@ -36,18 +36,50 @@ interface Fixture {
   frames: number
   framing: { raDeg: number | null; decDeg: number | null; skyAngleDeg?: number | null } | null
   blockers?: ProjectSuggestion["blockers"]
+  /** What the Library's picker read says of the row. */
+  fov?: "equipment" | "header"
+  separationDeg?: number
+  overlapPercent?: number
+  /** A session of another rig: not a suggestion, and its add brings the rig. */
+  other?: boolean
 }
 
 const SESSIONS: Fixture[] = [
-  { id: "s-18-ha", night: "2026-09-18", filter: "Ha", frames: 2, framing: { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: 10 } },
-  { id: "s-19-oiii", night: "2026-09-19", filter: "OIII", frames: 3, framing: { raDeg: 315.4, decDeg: 44.9 } },
-  { id: "s-12-off", night: "2026-09-12", filter: "Ha", availability: "offline", frames: 4, framing: { raDeg: 314.78, decDeg: 44.52, skyAngleDeg: 10 } },
+  { id: "s-18-ha", night: "2026-09-18", filter: "Ha", frames: 2, framing: { raDeg: 314.8, decDeg: 44.6, skyAngleDeg: 10 }, fov: "equipment", separationDeg: 0.11, overlapPercent: 82.4 },
+  { id: "s-19-oiii", night: "2026-09-19", filter: "OIII", frames: 3, framing: { raDeg: 315.4, decDeg: 44.9 }, fov: "equipment", separationDeg: 0.7 },
+  { id: "s-12-off", night: "2026-09-12", filter: "Ha", availability: "offline", frames: 4, framing: { raDeg: 314.78, decDeg: 44.52, skyAngleDeg: 10 }, fov: "equipment", separationDeg: 0.03, overlapPercent: 95 },
   { id: "s-20-none", night: "2026-09-20", filter: "OIII", frames: 1, framing: null, blockers: [{ blocker: "calibration_unsettled", kinds: ["flat"] }] },
+  { id: "s-21-esprit", night: "2026-09-21", filter: "Ha", frames: 1, framing: { raDeg: 316, decDeg: 45, skyAngleDeg: 20 }, fov: "header", separationDeg: 1.3, other: true },
 ]
 
 const suggestion = (f: Fixture): ProjectSuggestion => ({ sessionId: f.id, subjectId: "sub", targetId: "t-ngc7000", rigId: "rig-redcat", basis: { groupingRevision: 1, calibrationGeneration: 2 }, blockers: f.blockers ?? [] })
 
-/** Sessions the next `project_inputs` read leaves out of the suggestions. */
+/** The Library's picker row: the Project's suggestions first, then other rigs, each in geometry order. */
+const readRow = (f: Fixture) => ({
+  sessionId: f.id,
+  targetId: "t-ngc7000",
+  targetDesignation: "NGC 7000",
+  rigId: f.other ? "rig-esprit" : "rig-redcat",
+  rigName: f.other ? "Esprit" : "RedCat",
+  suggested: !f.other,
+  addsTarget: false,
+  addsRig: f.other === true,
+  basis: { groupingRevision: 1, calibrationGeneration: 2 },
+  blockers: f.blockers ?? [],
+  fov: f.fov ? { field: { widthDeg: 5.38, heightDeg: 3.6 }, provenance: f.fov } : null,
+  separationDeg: f.separationDeg ?? null,
+  overlapPercent: f.overlapPercent ?? null,
+  joins: f.other ? { groupId: null, name: "Esprit · Framing 1", framingUnknown: false } : { groupId: G1, name: "RedCat · Framing 1", framingUnknown: f.framing === null },
+})
+
+/** The read's order: suggestions, then the rest; footprint, then pointing only, then Position unknown. */
+function pickerRead() {
+  const tier = (f: Fixture) => (f.other ? 10 : 0) + (f.overlapPercent !== undefined ? 0 : f.separationDeg !== undefined ? 1 : 2)
+  const live = SESSIONS.filter((f) => !withdrawn.includes(f.id))
+  return { projectId: P, rows: [...live].sort((a, b) => tier(a) - tier(b) || (b.overlapPercent ?? 0) - (a.overlapPercent ?? 0) || (a.separationDeg ?? 0) - (b.separationDeg ?? 0)).map(readRow) }
+}
+
+/** Sessions the next `project_inputs` and picker reads leave out. */
 let withdrawn: string[] = []
 let client: ReturnType<typeof createQueryClient> | null = null
 
@@ -65,7 +97,7 @@ function inputs(): ProjectInputs_Serialize {
     keywords: { group: "GROUP", panel: "PANEL" },
     folders: [],
     pending: [],
-    suggestions: SESSIONS.filter((f) => !withdrawn.includes(f.id)).map(suggestion),
+    suggestions: SESSIONS.filter((f) => !f.other && !withdrawn.includes(f.id)).map(suggestion),
     panels: [],
     panelOffers: [],
     heldFrames: [],
@@ -115,6 +147,8 @@ function host() {
         return inputs()
       case "project_progress":
         return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "project_session_picker":
+        return pickerRead()
       case "library_session":
         return session(String(fields.sessionId))
       case "rig_filters_get":
@@ -169,21 +203,47 @@ async function openPicker() {
 const rowNames = (dialog: HTMLElement) => within(dialog).getAllByRole("rowheader").map((r) => r.textContent ?? "")
 
 describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
-  it("lists each suggestion with its reason, footprint first and Position unknown last", async () => {
+  it("lists each suggestion with its reason in the read's order, Position unknown last and another rig after them", async () => {
     host()
     renderSessions()
     const { dialog } = await openPicker()
-    await waitFor(() => expect(rowNames(dialog)).toHaveLength(4))
+    await waitFor(() => expect(rowNames(dialog)).toHaveLength(5))
     const names = rowNames(dialog)
     expect(names[0]).toMatch(/12 Sep/)
     expect(names[1]).toMatch(/18 Sep/)
     expect(names[2]).toMatch(/19 Sep/)
     expect(names[3]).toMatch(/20 Sep/)
+    expect(names[4]).toMatch(/21 Sep/)
     expect(within(dialog).getAllByText(m.domain_candidate_reason({ target: "NGC 7000", rig: "RedCat" })).length).toBe(3)
     expect(within(dialog).getByText(m.domain_join_choose_flats())).toBeInTheDocument()
-    expect(within(dialog).getByText(m.project_search_position_unknown())).toBeInTheDocument()
     expect(within(dialog).getAllByText(m.project_add_fov_equipment()).length).toBeGreaterThan(0)
     expect(within(dialog).getByText(m.project_add_pointing_only())).toBeInTheDocument()
+  })
+
+  it("reads a session without pointing as Position unknown with no distance, sorted last of the suggestions", async () => {
+    host()
+    renderSessions()
+    const { dialog } = await openPicker()
+    const none = within(dialog).getByRole("rowheader", { name: /20 Sep/ }).closest("tr")!
+    expect(within(none).getByText(m.project_search_position_unknown())).toBeInTheDocument()
+    expect(within(none).queryByText(/0\.00/)).toBeNull()
+    expect(within(none).getAllByText("–").length).toBeGreaterThanOrEqual(2)
+    expect(within(none).getByText(new RegExp(m.project_framing_unknown()))).toBeInTheDocument()
+    const named = within(dialog).getByRole("rowheader", { name: /18 Sep/ }).closest("tr")!
+    expect(within(named).getByText(`${numberText(82)} %`)).toBeInTheDocument()
+    expect(within(named).getByText(formatDegrees(0.11, 2))).toBeInTheDocument()
+  })
+
+  it("names the rig an add brings and the new group it joins", async () => {
+    host()
+    renderSessions()
+    const { dialog } = await openPicker()
+    const esprit = within(dialog).getByRole("rowheader", { name: /21 Sep/ }).closest("tr")!
+    expect(within(esprit).getByText(m.project_add_adds_rig({ rig: "Esprit" }))).toBeInTheDocument()
+    expect(within(esprit).getByText(m.project_add_joins_new({ name: "Esprit · Framing 1" }))).toBeInTheDocument()
+    expect(within(esprit).getByText(m.project_add_fov_header())).toBeInTheDocument()
+    const redcat = within(dialog).getByRole("rowheader", { name: /18 Sep/ }).closest("tr")!
+    expect(within(redcat).queryByText(new RegExp(m.project_add_adds_rig({ rig: "" })))).toBeNull()
   })
 
   it("keeps the selection when a filter hides it and Select matching adds the rows shown", async () => {
