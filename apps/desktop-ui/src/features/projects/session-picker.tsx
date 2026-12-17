@@ -35,7 +35,7 @@ import { formatCount, formatDateTime, formatDegrees, formatDuration, formatExpos
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
-import { EXPANDED_FACETS, filterRows, hiddenSelected, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerRow, selectMatching } from "./session-picker-model"
+import { EXPANDED_FACETS, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerActions, pickerReads, pickerRow, selectMatching } from "./session-picker-model"
 import { locationsQuery } from "./queries"
 
 /** What an add sends for a session: the Target the user saw and the basis the row was read at. */
@@ -87,18 +87,16 @@ export function SessionPicker(props: SessionPickerProps) {
   const target = useQuery({ ...libraryQuery("targetsGet", centreTarget ?? "", null), enabled: centreTarget !== undefined })
   const locations = useQuery(locationsQuery())
   // The read's order stands: suggestions first, then geometry evidence, Position unknown last.
-  const ordered: PickerRow[] = []
-  reads.forEach((read, i) => {
-    const detail = details[i]?.data?.detail
-    if (!detail) return
-    ordered.push(pickerRow({ read, detail, label: sessionLabel(m, detail.summary.session), blocked: blockerText(m, read) ?? (detail.summary.availability === "retired" ? m.status_retired() : null) }))
-  })
-  const failed = picker.error ?? details.find((d) => d.error)?.error
+  const state = pickerReads(picker, details, (read, { detail }) =>
+    pickerRow({ read, detail, label: sessionLabel(m, detail.summary.session), blocked: blockerText(m, read) ?? (detail.summary.availability === "retired" ? m.status_retired() : null) }),
+  )
+  const ordered = state.rows
+  const failed = state.status === "error" ? state.error : null
   const retry = () => {
     if (picker.error) void picker.refetch()
     for (const d of details) if (d.error) void d.refetch()
   }
-  const loading = !failed && (picker.isPending || (ordered.length < reads.length && details.some((d) => d.isPending)))
+  const loading = state.status === "pending"
   const rigNames = new Map(ordered.map((r) => [r.rigId, r.rigName]))
   const rigName = (rigId: string) => rigNames.get(rigId) ?? rigId
 
@@ -108,16 +106,8 @@ export function SessionPicker(props: SessionPickerProps) {
   const [highlighted, setHighlighted] = useState<string | null>(null)
   const [sky, setSky] = useState(false)
   const [more, setMore] = useState(false)
-  const matching = filterRows(ordered, filters, search)
-  // VSEL-FR-09: an input never goes unseen. While a read is failed or pending, the rows in hand are not
-  // shown, so neither bulk selection nor Add reaches them.
-  const settled = !failed && !loading
-  const shown = settled ? matching : []
-  const chosen = ordered.filter((r) => selected.includes(r.sessionId))
-  // A selected session that left the suggestions, or became blocked, since it was ticked.
-  const stale = selected.length - chosen.filter((r) => r.blocked === null).length
-  const summary = pickerSummary(chosen)
-  const outside = hiddenSelected(selected, matching)
+  const { matching, shown, submit, outside, ...hold } = pickerActions(state, selected, filters, search)
+  const summary = pickerSummary(submit)
 
   const values = (pick: (r: PickerRow) => string | null, label: (v: string) => string = (v) => v) => {
     const counts = new Map<string, number>()
@@ -246,22 +236,23 @@ export function SessionPicker(props: SessionPickerProps) {
     const remove: Action = { id: "remove", label: m.project_remove(), run: () => setSelected(selected.filter((id) => id !== r.sessionId)) }
     return [...(r.availability === "retired" ? [] : [reconnect]), locate, ...(selected.includes(r.sessionId) ? [remove] : [])]
   }
-  const incomplete = failed ? m.home_read_failed() : loading ? m.common_loading() : null
+  const holdText = (h: NonNullable<typeof hold.add>): string =>
+    h === "failed" ? m.home_read_failed() : h === "loading" ? m.common_loading() : h === "none" ? m.project_add_select_none() : m.project_blocker_superseded()
   const selectMatchingAction: Action = {
     id: "select-matching",
     label: m.project_add_select_matching(),
-    unavailable: incomplete ? { action: m.actions_blocked({ action: m.project_add_select_matching() }), reason: incomplete, blockers: [] } : undefined,
+    unavailable: hold.selectMatching ? { action: m.actions_blocked({ action: m.project_add_select_matching() }), reason: holdText(hold.selectMatching), blockers: [] } : undefined,
     run: () => setSelected(selectMatching(selected, shown)),
   }
-  const label = m.project_add_confirm({ count: selected.length, n: formatCount(selected.length) })
-  const blocked = props.unavailable ?? incomplete ?? (selected.length === 0 ? m.project_add_select_none() : stale > 0 ? m.project_blocker_superseded() : null)
+  const label = m.project_add_confirm({ count: submit.length, n: formatCount(submit.length) })
+  const blocked = props.unavailable ?? (hold.add ? holdText(hold.add) : null)
   const confirm: Action = {
     id: "add-picked",
     label,
     kind: "primary",
     icon: Plus,
     unavailable: blocked ? { action: m.actions_blocked({ action: label }), reason: blocked, blockers: [] } : undefined,
-    run: () => props.add(chosen.map((r) => r.read)),
+    run: () => props.add(submit.map((r) => r.read)),
   }
   const at = target.data?.row.target.coordinates
   const centre = at && at.raDeg !== null && at.decDeg !== null ? { ra: at.raDeg, dec: at.decDeg } : null

@@ -267,3 +267,73 @@ export function hiddenSelected(selected: readonly string[], shown: readonly Pick
   const ids = new Set(shown.map((r) => r.sessionId))
   return selected.filter((id) => !ids.has(id)).length
 }
+
+/** One read as the query cache holds it: its last data, its last error and whether a fetch is in flight. */
+export interface ReadSnapshot<T> {
+  data: T | undefined
+  error: unknown
+  fetchStatus: "fetching" | "paused" | "idle"
+}
+
+/** Where a read stands: settled with data, in flight (a first read, a refetch or a retry), or failed. */
+export type ReadStatus = "ready" | "pending" | "error"
+
+function readStatus(read: ReadSnapshot<unknown>): ReadStatus {
+  if (read.fetchStatus !== "idle") return "pending"
+  if (read.error) return "error"
+  return read.data === undefined ? "pending" : "ready"
+}
+
+/**
+ * The picker's reads as one value: the list read and every session read. Ready only when all of them have
+ * settled with nothing in flight and nothing failed; a failure wins over a read in flight. `rows` are the
+ * settled rows, in the list read's order: a row whose session read is in flight or failed is not among them,
+ * and none are while the list read itself is in flight or failed.
+ */
+export interface PickerReads {
+  status: ReadStatus
+  /** The first failure, for the error state's message. */
+  error: unknown
+  rows: PickerRow[]
+}
+
+export function pickerReads<D>(list: ReadSnapshot<{ rows: readonly ReadRow[] }>, details: readonly ReadSnapshot<D>[], row: (read: ReadRow, detail: D) => PickerRow): PickerReads {
+  const listStatus = readStatus(list)
+  const reads = list.data?.rows ?? []
+  const statuses = reads.map((_, i) => (details[i] ? readStatus(details[i]) : "pending"))
+  const failed = listStatus === "error" ? list : details.find((_, i) => i < reads.length && statuses[i] === "error")
+  const status: ReadStatus = failed ? "error" : listStatus === "pending" || statuses.includes("pending") ? "pending" : "ready"
+  const rows = listStatus === "ready" ? reads.flatMap((read, i) => (statuses[i] === "ready" ? [row(read, details[i]!.data as D)] : [])) : []
+  return { status, error: failed?.error ?? null, rows }
+}
+
+/** Why a picker action cannot run: a read failed, a read is in flight, nothing is selected, or a selected session is not among the settled addable rows. */
+export type PickerHold = "failed" | "loading" | "none" | "superseded"
+
+export interface PickerActions {
+  /** The settled rows the filters keep: the chips' match count. */
+  matching: PickerRow[]
+  /** The rows the table and the sky view show: `matching` once the reads are ready, none before. */
+  shown: PickerRow[]
+  /** What Add sends: the selected settled rows that can be added, in the read's order. The count Add names. */
+  submit: PickerRow[]
+  /** Selected sessions the filters hide, while the rows show. */
+  outside: number
+  selectMatching: "failed" | "loading" | null
+  add: PickerHold | null
+}
+
+/**
+ * Select matching, Add and its count, from the reads alone. Add waits for every selected session to settle
+ * rather than leaving an unsettled one out: Apply never silently omits an input (VSEL-FR-09). Selected
+ * sessions a filter hides stay selected and are sent (VSEL-FR-06).
+ */
+export function pickerActions(reads: PickerReads, selected: readonly string[], filters: PickerFilters, search: string): PickerActions {
+  const hold = reads.status === "error" ? "failed" : reads.status === "pending" ? "loading" : null
+  const matching = filterRows(reads.rows, filters, search)
+  const shown = hold === null ? matching : []
+  const picked = new Set(selected)
+  const submit = reads.rows.filter((r) => picked.has(r.sessionId) && r.blocked === null)
+  const add = hold ?? (selected.length === 0 ? "none" : submit.length !== picked.size ? "superseded" : null)
+  return { matching, shown, submit, outside: hold === null ? hiddenSelected(selected, matching) : 0, selectMatching: hold, add }
+}
