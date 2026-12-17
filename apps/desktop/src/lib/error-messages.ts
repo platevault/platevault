@@ -199,6 +199,13 @@ export const ERROR_MESSAGES: Record<ErrorCode, () => string> = {
   'panel_group.revision_not_found': m.err_panel_group_revision_not_found,
   'mosaic.not_found': m.err_mosaic_not_found,
   'mosaic.revision_not_found': m.err_mosaic_revision_not_found,
+  'relation_proposal.not_found': m.err_relation_proposal_not_found,
+  'relation_proposal.not_pending': m.err_relation_proposal_not_pending,
+  'relation_proposal.stale': m.err_relation_proposal_stale,
+  'relation_proposal.invalid_membership': m.err_relation_proposal_invalid_membership,
+  'relation_proposal.lineage_cycle': m.err_relation_proposal_lineage_cycle,
+  'relation_proposal.manual_evidence_disclosure_incomplete':
+    m.err_relation_proposal_manual_evidence_disclosure_incomplete,
   'matching_settings.revision_not_found':
     m.err_matching_settings_revision_not_found,
   'matching_settings.out_of_bounds': m.err_matching_settings_out_of_bounds,

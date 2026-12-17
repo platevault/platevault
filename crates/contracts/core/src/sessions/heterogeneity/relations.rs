@@ -1141,6 +1141,14 @@ pub struct ProposalRejectRequest {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ProposalRejectResponse {
+    pub proposal: RelationProposal,
+    pub suppression_fingerprint: Digest,
+    pub audit_id: CanonicalId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ProposalCorrection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub membership_refs: Option<BoundedList<EntityRef, 500>>,
@@ -1305,6 +1313,11 @@ pub struct MosaicEdgeItem {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(transparent)]
 pub struct PanelGroupListPage(pub Page<PanelGroupRevision>);
+
+/// Page of `relation_proposal.list`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
+#[serde(transparent)]
+pub struct RelationProposalPage(pub Page<RelationProposal>);
 
 /// Page of `panel_group.membership.list`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]

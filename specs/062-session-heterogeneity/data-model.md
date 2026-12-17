@@ -948,6 +948,17 @@ the proposal state, actor, reason code, and typed review overrides on
 `relation_proposal`. Principle V of the project governance document defines these
 tiers.
 
+#### Proposal creator and manual review (migration 0003)
+
+`relation_proposal.created_by_actor_row_id` records the creating actor and is
+write-once; `RelationProposal.createdBy` is that actor's canonical ID, and a
+row that predates the column reads as the local actor.
+`relation_proposal_manual_review` stores a `manual_relation` proposal's
+relation kind, review reason, target scope kind, association link and purpose;
+the scope's targets are its `proposal_target_scope` rows and the disclosed
+missing codes are its envelope's `relation_evidence_missing_code` rows. A
+proposal with no envelope is neither listed nor queryable.
+
 ### `relation_decision_snapshot`
 
 Acceptance, rejection, and correction create one immutable decision snapshot

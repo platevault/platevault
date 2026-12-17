@@ -42,35 +42,37 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 /// Bytes kept free of items for the page envelope (watermark, cursor, keys).
 const ENVELOPE_RESERVE_BYTES: usize = 16 * 1024;
 
-fn blocking(code: ErrorCode, msg: impl Into<String>) -> ContractError {
+pub(crate) fn blocking(code: ErrorCode, msg: impl Into<String>) -> ContractError {
     ContractError::new(code, msg, ErrorSeverity::Blocking, false)
 }
 
 /// Storage failures reach IPC as a bounded `internal.database` error; the raw
 /// database text stays in the log, never in the response.
-fn storage(e: DbError) -> ContractError {
+pub(crate) fn storage(e: DbError) -> ContractError {
     tracing::warn!(error = %e, "spec 062 group read failed");
     let mut err = app_core_errors::db_err(e);
     "storage read failed".clone_into(&mut err.message);
     err
 }
 
-fn not_found(code: ErrorCode) -> impl Fn(DbError) -> ContractError {
+pub(crate) fn not_found(code: ErrorCode) -> impl Fn(DbError) -> ContractError {
     move |e| match e {
         DbError::NotFound(_) => blocking(code, "not found"),
         other => storage(other),
     }
 }
 
-fn cursor_invalid() -> ContractError {
+pub(crate) fn cursor_invalid() -> ContractError {
     blocking(ErrorCode::PaginationCursorInvalid, "cursor does not match the query")
 }
 
-fn bad_value(field: &str) -> ContractError {
+pub(crate) fn bad_value(field: &str) -> ContractError {
     ContractError::internal(format!("stored value out of contract range: {field}"))
 }
 
-async fn begin_read(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, ContractError> {
+pub(crate) async fn begin_read(
+    pool: &SqlitePool,
+) -> Result<Transaction<'static, Sqlite>, ContractError> {
     pool.begin().await.map_err(|e| storage(e.into()))
 }
 
@@ -80,7 +82,7 @@ fn filters_digest(filters: &str) -> String {
 
 /// One component of a cursor's sort key.
 #[derive(Clone, Copy)]
-enum KeyPart {
+pub(crate) enum KeyPart {
     Timestamp,
     /// A strict UUIDv7: edge and canonical object IDs.
     Id,
@@ -116,7 +118,7 @@ fn encode_cursor(
 /// Decode `page.cursor` for `query`/`filters`: `(watermark, last key)`.
 ///
 /// The key must match `parts` in length and type.
-fn decode_cursor(
+pub(crate) fn decode_cursor(
     page: &PageRequest,
     query: &str,
     filters: &str,
@@ -146,7 +148,7 @@ fn decode_cursor(
 /// The request's read watermark: the cursor's, or the current one for a first
 /// page. A cursor watermark beyond the current one names a snapshot this
 /// repository never committed and is rejected.
-async fn read_watermark(
+pub(crate) async fn read_watermark(
     conn: &mut sqlx::SqliteConnection,
     cursor_watermark: Option<i64>,
 ) -> Result<i64, ContractError> {
@@ -165,7 +167,7 @@ async fn read_watermark(
 /// # Errors
 ///
 /// `validation.payload_too_large` when the first item alone cannot fit.
-fn build_page<T: Serialize>(
+pub(crate) fn build_page<T: Serialize>(
     rows: Vec<(T, Vec<String>)>,
     limit: u32,
     query: &str,
@@ -214,11 +216,14 @@ fn make_page<T>(
         .map_err(|e| ContractError::internal(e.reason_code))
 }
 
-fn id(value: String, field: &str) -> Result<CanonicalId, ContractError> {
+pub(crate) fn id(value: String, field: &str) -> Result<CanonicalId, ContractError> {
     CanonicalId::try_new(value).map_err(|_| bad_value(field))
 }
 
-fn opt_id(value: Option<String>, field: &str) -> Result<Option<CanonicalId>, ContractError> {
+pub(crate) fn opt_id(
+    value: Option<String>,
+    field: &str,
+) -> Result<Option<CanonicalId>, ContractError> {
     value.map(|v| id(v, field)).transpose()
 }
 
@@ -235,7 +240,7 @@ fn opt_legacy_id(
     value.map(|v| legacy_id(v, field)).transpose()
 }
 
-fn u64_of(value: i64, field: &str) -> Result<u64, ContractError> {
+pub(crate) fn u64_of(value: i64, field: &str) -> Result<u64, ContractError> {
     u64::try_from(value).map_err(|_| bad_value(field))
 }
 
@@ -243,15 +248,15 @@ fn u32_of(value: i64, field: &str) -> Result<u32, ContractError> {
     u32::try_from(value).map_err(|_| bad_value(field))
 }
 
-fn decimal(value: f64, field: &str) -> Result<FiniteDecimal, ContractError> {
+pub(crate) fn decimal(value: f64, field: &str) -> Result<FiniteDecimal, ContractError> {
     FiniteDecimal::try_new(value).map_err(|_| bad_value(field))
 }
 
-fn timestamp(value: String) -> Result<Rfc3339Timestamp, ContractError> {
+pub(crate) fn timestamp(value: String) -> Result<Rfc3339Timestamp, ContractError> {
     Rfc3339Timestamp::try_new(value).map_err(|_| bad_value("acceptedAt"))
 }
 
-fn safe_text(value: String, field: &str) -> Result<SafeText, ContractError> {
+pub(crate) fn safe_text(value: String, field: &str) -> Result<SafeText, ContractError> {
     SafeText::try_new(value).map_err(|_| bad_value(field))
 }
 

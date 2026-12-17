@@ -7,8 +7,8 @@
  * The seven panel-group and mosaic reads call the generated `commands.*`
  * bindings and return the generated types; `unwrap()` turns each `Result`
  * into the throw-on-error contract the hooks rely on. The proposal and
- * matching-settings commands are not registered yet, so they still go through
- * `invoke` with hand-written types until their bindings exist.
+ * matching-settings commands still go through `invoke` with hand-written
+ * types.
  *
  * Every public function is the seam: callers in the rest of this feature
  * import from here, never from `@/api/ipc` directly.
@@ -184,9 +184,11 @@ export async function relationProposalList(args: {
   state?: ProposalState;
   kind?: ProposalKind;
   targetId?: string;
-  page?: { cursor?: string; limit?: number };
+  page?: PageArgs;
 }): Promise<Page<RelationProposal>> {
-  return invoke('relation_proposal_list', { request: args });
+  return invoke('relation_proposal_list', {
+    request: { ...args, page: pageOf(args.page) },
+  });
 }
 
 /**
@@ -240,6 +242,13 @@ export async function relationProposalAccept(args: {
 }): Promise<{
   proposal: RelationProposal;
   decisionSnapshotId: string;
+  resultCounts: {
+    acceptedRevisionCount: number;
+    retiredGroupCount: number;
+    sessionSupersessionCount: number;
+    panelLineageCount: number;
+    mosaicLineageCount: number;
+  };
   crossTargetAssociationId?: string;
   auditId: string;
 }> {
