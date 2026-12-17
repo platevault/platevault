@@ -12,8 +12,8 @@ use std::path::Path;
 
 use persistence_library::{Catalog, SourceProbe};
 use platevault_model::{
-    Asset, Availability, Location, Quality, ScanBatch, ScanObservation, ScanOperation,
-    ScanProgress, ScanState,
+    Asset, Availability, Location, NativePath, Quality, ScanBatch, ScanIssue, ScanObservation,
+    ScanOperation, ScanProgress, ScanState,
 };
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -408,11 +408,12 @@ async fn a_verify_counts_the_returning_frames_it_hashes() {
     for returning in 1..=3_usize {
         let fx = Fixture::new();
         let (catalog, location) = three_bound_frames(&fx).await;
-        for index in 0..returning {
-            go_missing(&catalog, &fx, &location, NAMES[index]).await;
+        let returning_frames = &NAMES[..returning];
+        for name in returning_frames {
+            go_missing(&catalog, &fx, &location, name).await;
         }
-        for index in 0..returning {
-            come_back_rewritten(&fx, NAMES[index], rewrites[index]);
+        for (name, bytes) in returning_frames.iter().zip(rewrites) {
+            come_back_rewritten(&fx, name, bytes);
         }
         let finished = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
         let progress = finished.progress;
@@ -460,4 +461,126 @@ async fn a_returning_frame_with_unchanged_bytes_keeps_its_digest_and_is_restored
     let after = asset_named(&catalog, &location, "Ha_002.fits").await;
     assert_eq!(after.availability, Availability::Available);
     assert_eq!(digest(&after), digest(&before));
+}
+
+/// An ordinary scan whose walker was denied this frame: the catalog records it
+/// Unreadable and keeps its bound digest.
+async fn go_unreadable(catalog: &Catalog, fx: &Fixture, location: &Location, name: &str) {
+    let others: Vec<&str> = NAMES.iter().copied().filter(|other| *other != name).collect();
+    let denied = ScanIssue {
+        relative_path: NativePath::from_path(Path::new(name)),
+        reason: "access denied".into(),
+        availability: Availability::Unreadable,
+    };
+    scan_with(catalog, fx, location, &others, vec![denied], ScanState::Partial).await;
+    let unreadable = asset_named(catalog, location, name).await;
+    assert_eq!(unreadable.availability, Availability::Unreadable, "{name}");
+    assert!(digest(&unreadable).is_some(), "{name} keeps its bound digest");
+}
+
+/// Every frame is Available and holds the digest of the bytes on disk.
+async fn assert_all_match_disk(catalog: &Catalog, fx: &Fixture, location: &Location) {
+    for name in NAMES {
+        let asset = asset_named(catalog, location, name).await;
+        assert_eq!(asset.availability, Availability::Available, "{name}");
+        assert_eq!(digest(&asset), Some(sha_of(&fx.root.join(name)).as_str()), "{name}");
+        assert!(!asset.verification_pending, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_retry_after_unreadable_hashes_a_rewritten_frame() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+    rewrite_same_stat(&fx.root.join("Ha_002.fits"), b"rewritten bytesB");
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+#[tokio::test]
+async fn a_retry_after_missing_then_unreadable_hashes_a_rewritten_frame() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_missing(&catalog, &fx, &location, "Ha_002.fits").await;
+    come_back_rewritten(&fx, "Ha_002.fits", b"rewritten bytesB");
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+#[tokio::test]
+async fn a_frame_unreadable_then_missing_then_back_is_hashed() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+    go_missing(&catalog, &fx, &location, "Ha_002.fits").await;
+    come_back_rewritten(&fx, "Ha_002.fits", b"rewritten bytesB");
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+#[tokio::test]
+async fn repeated_unreadable_scans_still_hash_the_frame_on_the_first_read() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+    rewrite_same_stat(&fx.root.join("Ha_002.fits"), b"rewritten bytesB");
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    assert_all_match_disk(&catalog, &fx, &location).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_frame_with_unchanged_bytes_keeps_its_digest_and_is_restored() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    let before = asset_named(&catalog, &location, "Ha_002.fits").await;
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+
+    scan_whole(&catalog, &fx, &location, &NAMES, false).await;
+    let after = asset_named(&catalog, &location, "Ha_002.fits").await;
+    assert_eq!(after.availability, Availability::Available);
+    assert_eq!(digest(&after), digest(&before));
+    assert_eq!(after.observation_revision, before.observation_revision);
+}
+
+#[tokio::test]
+async fn an_unreadable_frame_whose_read_was_canceled_stays_unreadable() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+    rewrite_same_stat(&fx.root.join("Ha_002.fits"), b"rewritten bytesB");
+    let before = asset_named(&catalog, &location, "Ha_002.fits").await;
+
+    let operation = catalog.begin_scan(location.id, None).await.unwrap();
+    catalog.watch_cancel(operation.id, Arc::new(AtomicBool::new(true)));
+    let files: Vec<_> = NAMES.iter().map(|name| fx.scan_file(name)).collect();
+    let root = DiskProbe.root_identity(&location).unwrap();
+    let batch = ScanBatch { files, ..ScanBatch::default() };
+    catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
+    let after = asset_named(&catalog, &location, "Ha_002.fits").await;
+    assert_eq!(after.availability, Availability::Unreadable, "an unread frame is not restored");
+    assert_eq!(digest(&after), digest(&before));
+}
+
+#[tokio::test]
+async fn a_verify_counts_an_unreadable_frame_it_hashes_once() {
+    let fx = Fixture::new();
+    let (catalog, location) = three_bound_frames(&fx).await;
+    go_unreadable(&catalog, &fx, &location, "Ha_002.fits").await;
+    rewrite_same_stat(&fx.root.join("Ha_002.fits"), b"rewritten bytesB");
+
+    let finished = scan_whole(&catalog, &fx, &location, &NAMES, true).await;
+    let progress = finished.progress;
+    assert_eq!(
+        (progress.rehash_total, progress.rehashed, progress.rehash_kept),
+        (3, 3, 0),
+        "counted once"
+    );
+    assert_all_match_disk(&catalog, &fx, &location).await;
 }

@@ -1409,7 +1409,7 @@ impl Catalog {
                 continue;
             }
             let trashed = asset.availability == Availability::Trashed;
-            let returning = returning_missing(asset);
+            let returning = returning_unverified(asset, run);
             let rehash = !trashed
                 && (asset.quality != Quality::Unreviewed
                     || asset.verification_pending
@@ -4005,12 +4005,19 @@ fn rehash_kept(asset: &Asset, run: Option<time::OffsetDateTime>) -> bool {
         && verified_since(asset.last_verified_at.as_deref(), run)
 }
 
-/// A Missing frame that holds a bound digest. Arming excludes Missing frames, so
-/// when one returns, the stats that match its record say nothing about its bytes:
-/// its digest is read before the frame is restored, and a read that did not happen
-/// leaves it Missing.
-fn returning_missing(asset: &Asset) -> bool {
-    asset.availability == Availability::Missing && asset.fingerprint.content_sha256.is_some()
+/// A Missing or Unreadable frame that holds a bound digest. When one returns, the
+/// stats that match its record say nothing about its bytes: its digest is read
+/// before the frame is restored, and a read that did not happen leaves it as it
+/// was. Arming excludes Missing frames; an Unreadable one may be armed already,
+/// and then its read finishes that rehash instead of counting again. An
+/// Unreadable frame whose digest this run verified keeps it, as a kept rehash.
+fn returning_unverified(asset: &Asset, run: Option<time::OffsetDateTime>) -> bool {
+    asset.fingerprint.content_sha256.is_some()
+        && match asset.availability {
+            Availability::Missing => true,
+            Availability::Unreadable => !rehash_kept(asset, run),
+            _ => false,
+        }
 }
 
 fn verified_since(verified_at: Option<&str>, run: Option<time::OffsetDateTime>) -> bool {
@@ -4349,16 +4356,17 @@ async fn observe_file(
         // bytes: they are not hashed again (LIB-FR-19).
         AssetMatch::Existing(stored)
             if fingerprint.content_sha256.is_none()
-                && !returning_missing(&stored)
+                && !returning_unverified(&stored, observed.run)
                 && rehash_kept(&stored, observed.run)
                 && unchanged_observation(&stored, file) =>
         {
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, false).await
         }
         // A Missing frame whose bytes were not read stays Missing: restoring it
         // would keep a digest nothing has checked.
         AssetMatch::Existing(stored)
-            if returning_missing(&stored) && fingerprint.content_sha256.is_none() =>
+            if returning_unverified(&stored, observed.run)
+                && fingerprint.content_sha256.is_none() =>
         {
             add_issue(
                 conn,
@@ -4384,7 +4392,8 @@ async fn observe_file(
             Ok(Change::Unchanged)
         }
         AssetMatch::Existing(stored) => {
-            refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await
+            let returning = returning_unverified(&stored, observed.run);
+            refresh_asset(conn, op, &stored, file, fingerprint, observed_at, returning).await
         }
         AssetMatch::Unproven(candidates) => {
             let reason = "path is a case/normalization variant of a catalog record \
@@ -4444,7 +4453,7 @@ async fn observe_trashed(
     }
     trash::close_episode(conn, stored.id, observed_at).await?;
     // The session holding the record regains a live member either way.
-    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at).await? {
+    match refresh_asset(conn, op, &stored, file, fingerprint, observed_at, false).await? {
         Change::Unchanged => Ok(Change::Refreshed { id: stored.id, regroup: None }),
         changed => Ok(changed),
     }
@@ -4526,20 +4535,13 @@ async fn refresh_asset(
     file: &ScanFile,
     fingerprint: ObservationFingerprint,
     observed_at: &str,
+    returning: bool,
 ) -> Result<Change> {
     let unchanged = fingerprint_matches(&stored.fingerprint, &fingerprint)
         && stored.format == file.format
         && stored.observed == file.metadata;
     if unchanged {
-        clear_verified(
-            conn,
-            op.id,
-            stored.id,
-            &fingerprint,
-            observed_at,
-            returning_missing(stored),
-        )
-        .await?;
+        clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returning).await?;
         let mut retained = stored.fingerprint.clone();
         if retained.content_sha256.is_none() {
             retained.content_sha256 = fingerprint.content_sha256;
@@ -4590,16 +4592,16 @@ async fn refresh_asset(
     .execute(&mut *conn)
     .await?;
     insert_observation(conn, stored.id, op.id, sequence, &fingerprint, file, observed_at).await?;
-    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returning_missing(stored))
-        .await?;
+    clear_verified(conn, op.id, stored.id, &fingerprint, observed_at, returning).await?;
     let regroup = (effective != stored.effective).then(|| Box::new(stored.clone()));
     Ok(Change::Refreshed { id: stored.id, regroup })
 }
 
 /// A content digest taken in this scan finishes the asset's pending rehash and
 /// is its last completed verification. Each pending rehash it finishes counts in
-/// the operation's progress. A returning Missing frame was never armed, so its
-/// read counts as both owed and done.
+/// the operation's progress. A returning frame that was never armed (Missing, or
+/// Unreadable and not owed) counts its read as both owed and done; an armed one
+/// counts once, as the rehash it finishes.
 async fn clear_verified(
     conn: &mut SqliteConnection,
     operation_id: Uuid,
@@ -4627,7 +4629,7 @@ async fn clear_verified(
             .execute(&mut *conn)
             .await?;
     }
-    if returning {
+    if returning && finished == 0 {
         sqlx::query(
             "UPDATE scan_operations SET progress = json_set(progress, '$.rehashTotal', \
              coalesce(json_extract(progress, '$.rehashTotal'), 0) + 1, '$.rehashed', \
