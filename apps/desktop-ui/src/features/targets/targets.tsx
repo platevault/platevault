@@ -64,7 +64,7 @@ import { suitableFacet } from "./good-tonight"
 import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
-import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
+import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite, useGuidanceCurves } from "./queries"
 import { type Cone, CONE_LIMIT, CoordinateSearchBar, coordinateColumns, hitResult } from "./coordinate-search"
 import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
@@ -158,6 +158,8 @@ export function TargetsPage() {
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
   const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", []))
+  // Guidance explains the curves the rows were graded under: the Project's effective ones when the list is scoped to it.
+  const guidanceCurves = useGuidanceCurves(state.projectId)
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
   const openTarget = (targetId: string) => void navigate({ to: "/targets/$targetId", params: { targetId }, search: cleaned(search) })
@@ -186,7 +188,7 @@ export function TargetsPage() {
   const activate = (row: TargetRow_Serialize) => (row.inMyTargets ? openTarget(row.target.id) : void result.act(asResult(row)))
 
   const darkness = darknessTonight(data?.darkness ?? null)
-  const columns = targetColumns(m, state, data, darkness, result.pending, libraryCriteria.data?.criteria.moon ?? null)
+  const columns = targetColumns(m, state, data, darkness, result.pending, guidanceCurves)
   const rowActions = (v: RowView): MenuItem[] => {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
@@ -640,7 +642,8 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
     // shortcut: the badge strip clips at 1280 px so Projects, Sessions and Captured stay in view; wrap or a chip count if clipped grades matter.
-    { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(m, v.row, data, curves) },
+    { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(v.row, data) },
+    { id: "guidance", header: m.target_why_guidance(), static: true, cell: (v) => guidanceCell(m, v.row, curves) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({
@@ -675,21 +678,25 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, darkness: Darkness, 
   return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
 }
 
-/** Each band graded for the night, then the library's recommendation, which opens its explanation, and Why this guidance; unknown with the row's reason. */
-function filtersCell(m: Messages, row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined, curves: PlanMoonAvoidance | null) {
+/** Each band graded for the night, then the library's recommendation, which opens its explanation; unknown with the row's reason. */
+function filtersCell(row: TargetRow_Serialize, data: TargetsPage_Serialize | undefined) {
   if (row.bands.length === 0) return <Unknown reason={row.unknownReason} />
   return (
     <>
       <GradeBadges grades={bandGrades(row.bands)} />
       {row.recommendation ? <> <RecommendationExplained row={row} recommendation={row.recommendation} data={data} /></> : null}
-      {curves ? (
-        // The trigger sits in a row that activates on click: keep its clicks and keys off the row.
-        <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-          {" "}
-          <WhyGuidance m={m} bands={row.bands.map((b) => b.band)} curves={curves} />
-        </span>
-      ) : null}
     </>
+  )
+}
+
+/** Why this guidance: the Moon curve behind each graded band, in a column of its own so the clipped Filters strip never hides it. */
+function guidanceCell(m: Messages, row: TargetRow_Serialize, curves: PlanMoonAvoidance | null) {
+  if (!curves || row.bands.length === 0) return null
+  // The trigger sits in a row that activates on click: keep its clicks and keys off the row.
+  return (
+    <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <WhyGuidance m={m} bands={row.bands.map((b) => b.band)} curves={curves} />
+    </span>
   )
 }
 

@@ -15,8 +15,8 @@
  * revision read now instead of repeating the stale one; any other failure
  * keeps the reads and the draft as they are.
  */
-import { type QueryClient, type QueryKey, queryOptions, skipToken } from "@tanstack/react-query"
-import { type ActionResult, data, library, type LibraryArgs, type LibraryCommand, type PlanCriteria, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
+import { type QueryClient, type QueryKey, queryOptions, skipToken, useQuery } from "@tanstack/react-query"
+import { type ActionResult, data, library, type LibraryArgs, type LibraryCommand, type PlanCriteria, type PlanMoonAvoidance, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 
 /** `libraryQuery` while its arguments are known; until then the query waits and reads nothing. */
@@ -25,6 +25,17 @@ export function libraryQueryWhen<C extends LibraryCommand>(command: C, args: Lib
     queryKey: ["library", command, ...(args ?? [])] as readonly unknown[],
     queryFn: args ? () => data(library[command](...args)) : skipToken,
   })
+}
+
+/**
+ * The Moon curves a Targets read graded under: the Project's effective ones (library defaults under its
+ * override) when the read is scoped to a Project, else the library's. `null` until they are read, so a
+ * guidance popover never shows the other scope's curve while it waits.
+ */
+export function useGuidanceCurves(projectId: string | null | undefined): PlanMoonAvoidance | null {
+  const home = useQuery(libraryQueryWhen("planningLibraryCriteria", projectId ? null : []))
+  const project = useQuery(libraryQueryWhen("projectPlanCriteria", projectId ? [projectId] : null))
+  return projectId ? (project.data?.effective.values.moon ?? null) : (home.data?.criteria.moon ?? null)
 }
 
 /** How many rows one Targets page reads; the summary says when the list holds more. */
@@ -77,6 +88,7 @@ const TARGET_READS: readonly LibraryCommand[] = [
   "planningReviewPlanCalendarExport",
   "planningReviewCalendarExport",
   "planningLibraryCriteria",
+  "projectPlanCriteria",
   "homeDashboard",
   "projectRows",
 ]

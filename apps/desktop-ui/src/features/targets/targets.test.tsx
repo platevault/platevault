@@ -1419,6 +1419,30 @@ describe("Targets row: Why this guidance and Add to Plan", () => {
   )
 
   it(
+    "under a Project, explains the Project's effective curve, not the library's",
+    async () => {
+      const user = userEvent.setup()
+      const lib = host({
+        planning_target_rows: () => targetsPage([row(M31)]),
+        planning_library_criteria: () => ({ revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: moonAvoidance } }),
+        project_plan_criteria: () => ({
+          projectId: "p-1",
+          override: {},
+          revision: 1,
+          effective: { values: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: { ...moonAvoidance, Ha: curve(177, 3) } }, libraryRevision: 1, projectId: "p-1", overrideRevision: 1 },
+        }),
+      })
+      renderAt("/targets?project=p-1")
+      const table = await screen.findByRole("table")
+      await user.click(await within(table).findByRole("button", { name: "Why this guidance" }))
+      expect(await screen.findByText("Moon ≥ 177° at full · 3 d")).toBeInTheDocument()
+      expect(screen.queryByText("Moon ≥ 60° at full · 7 d")).toBeNull()
+      expect(lib.sent("project_plan_criteria")[0]?.args).toEqual({ projectId: "p-1" })
+    },
+    TEST_MS,
+  )
+
+  it(
     "saves an unsaved catalogue row without starring it, plans it, and lists it in Planned",
     async () => {
       const user = userEvent.setup()

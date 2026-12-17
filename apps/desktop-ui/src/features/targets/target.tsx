@@ -73,7 +73,7 @@ import { channelCoverageText, coverageByChannel, coverageCopies } from "./covera
 import { goalGradesFor } from "./good-tonight"
 import { favouriteAction, planAction as planActionFor, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
-import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS } from "./queries"
+import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS, useGuidanceCurves } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
 import { bandGrades, capturedText, fitText, imgTimeText, parseRigs, type SearchParams, targetContext } from "./targets-model"
 
@@ -165,7 +165,7 @@ function TargetBody({
   }
   const plan = useQuery(libraryQueryWhen("planningPlan", basis ? [basis.night] : null))
   const planAction = planActionFor(m, client, target.id, basis?.night ?? null, plan)
-  const criteria = useQuery(libraryQueryWhen("planningLibraryCriteria", []))
+  const criteria = useGuidanceCurves(context.projectId)
   // New Project… (J20 S1/S2): Projects opens New Project with this Target as its subject.
   const newProjectAction: Action = {
     id: "new-project",
@@ -188,7 +188,7 @@ function TargetBody({
   const grades = tonight.data && basis && tonight.data.site?.id === basis.site.id ? goalGradesFor(tonight.data, target.id) : null
 
   const sections: DetailSection[] = [
-    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits, criteria.data?.criteria.moon ?? null)} /> },
+    { id: "tonight", title: m.target_tonight(), content: <KeyValueList items={tonightItems(m, row, basis, moon, darkness, grades, fits, criteria)} /> },
     { id: "windows", title: m.tonight_window(), content: windowsContent(m, basis, windows) },
     goalsSection(m, newProjectAction, gaps),
     { id: "notifications", title: m.plan_reminders(), content: <NotificationsPanel targetId={target.id} onEnable={() => setDialog("reminders")} /> },
