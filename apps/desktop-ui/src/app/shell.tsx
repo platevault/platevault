@@ -41,6 +41,7 @@ import { ThemeMenuItems } from "@/components/app/theme-picker"
 import { AppFrame, SetupFrame } from "@/components/templates/app-frame"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { InfoTip } from "@/components/ui/info-tip"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { IssueView } from "@/api/ipc"
@@ -136,7 +137,7 @@ function MoreItems() {
             <DropdownMenuSubTrigger>
               <Palette aria-hidden="true" />
               {m.shell_theme()}
-            </DropdownMenuSubTrigger>
+              <InfoTip tip={m.shell_theme_tip()} label={m.shell_theme()} className="ml-auto" />            </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="w-52">
               <ThemeMenuItems />
             </DropdownMenuSubContent>

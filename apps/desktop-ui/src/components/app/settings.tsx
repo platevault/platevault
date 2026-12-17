@@ -15,6 +15,7 @@
  */
 import { createContext, type ReactNode, useContext, useId } from "react"
 import { Label } from "@/components/ui/label"
+import { InfoTip } from "@/components/ui/info-tip"
 import { Section } from "./page"
 
 const InSettingsSection = createContext(false)
@@ -54,6 +55,8 @@ export interface SettingsRowIds {
 
 export interface SettingsRowProps {
   label: string
+  /** Hover-only help: an InfoTip beside the label. */
+  tip?: string
   /** One line under the label; the control or row is described by it. */
   help?: ReactNode
   /**
@@ -64,7 +67,7 @@ export interface SettingsRowProps {
   children: ReactNode | ((ids: SettingsRowIds) => ReactNode)
 }
 
-export function SettingsRow({ label, help, children }: SettingsRowProps) {
+export function SettingsRow({ label, help, tip, children }: SettingsRowProps) {
   const base = useId()
   const ids: SettingsRowIds = { controlId: `${base}control`, labelId: `${base}label`, helpId: help ? `${base}help` : undefined }
   const labelsControl = typeof children === "function"
@@ -77,15 +80,18 @@ export function SettingsRow({ label, help, children }: SettingsRowProps) {
       className="flex flex-col gap-2 px-3 py-2.5 @md:flex-row @md:items-start @md:gap-4"
     >
       <div className="grid min-w-0 content-start gap-1 @md:w-48 @md:shrink-0 @md:pt-1.5">
-        {labelsControl ? (
-          <Label id={ids.labelId} htmlFor={ids.controlId} className="leading-snug">
-            {label}
-          </Label>
-        ) : (
-          <span id={ids.labelId} className="text-sm leading-snug font-medium">
-            {label}
-          </span>
-        )}
+        <div className="flex items-center gap-1.5">
+          {labelsControl ? (
+            <Label id={ids.labelId} htmlFor={ids.controlId} className="leading-snug">
+              {label}
+            </Label>
+          ) : (
+            <span id={ids.labelId} className="text-sm leading-snug font-medium">
+              {label}
+            </span>
+          )}
+          {tip ? <InfoTip tip={tip} label={label} /> : null}
+        </div>
         {help ? (
           <p id={ids.helpId} className="text-xs text-pretty text-muted-foreground">
             {help}
