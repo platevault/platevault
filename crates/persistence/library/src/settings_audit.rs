@@ -18,6 +18,8 @@ use serde_json::{json, Map, Value};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Column, Row, TypeInfo, ValueRef};
 
+use super::lookup_provider::read_lookup_settings;
+use super::planning::{load_lead_time, load_settings};
 use super::settings_activity::{insert_settings_edit, Audit, SETTINGS_SUBJECT};
 use super::workflow_settings::read_workflow_settings;
 use super::Result;
@@ -111,7 +113,7 @@ fn row_json(row: &SqliteRow) -> Result<Value> {
             match raw.type_info().name() {
                 "INTEGER" | "BOOLEAN" => json!(row.try_get::<i64, _>(index)?),
                 "REAL" => json!(row.try_get::<f64, _>(index)?),
-                "BLOB" => Value::String("<blob>".into()),
+                "BLOB" => Value::String(hex::encode(row.try_get::<Vec<u8>, _>(index)?)),
                 _ => Value::String(row.try_get::<String, _>(index)?),
             }
         };
@@ -142,9 +144,12 @@ pub async fn record_audited(
 
 /// The locations a save can change, with the Default archive a retirement clears.
 pub async fn locations_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
-    let locations =
-        rows_json(conn, "SELECT id, name, path_key, role, lifecycle FROM locations ORDER BY id")
-            .await?;
+    let locations = rows_json(
+        conn,
+        "SELECT id, name, path_key, role, identity, volume_filesystem, volume_stable_id, \
+         volume_kind, lifecycle FROM locations ORDER BY id",
+    )
+    .await?;
     let (settings, _) = read_workflow_settings(conn).await?;
     Ok(json!({ "locations": locations, "defaultArchive": settings.storage.default_archive }))
 }
@@ -174,11 +179,13 @@ pub async fn equipment_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
     Ok(Value::Object(tables))
 }
 
-/// The observing sites and the default site.
+/// The observing sites and the default site. The default is the effective
+/// one, so clearing an unset default is no change.
 pub async fn sites_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
+    let default = load_settings(conn).await?.default_site_id;
     Ok(json!({
         "sites": rows_json(conn, "SELECT * FROM observing_sites ORDER BY id").await?,
-        "default": rows_json(conn, "SELECT * FROM planning_settings").await?,
+        "default": default.map(|site| site.to_string()),
     }))
 }
 
@@ -212,12 +219,19 @@ pub async fn naming_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
     rows_json(conn, "SELECT * FROM naming_templates ORDER BY frame_type").await
 }
 
-/// The default reminder lead time.
+/// The default reminder lead time as the reader returns it (no row reads the
+/// default), without its revision.
 pub async fn reminder_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
-    rows_json(conn, "SELECT * FROM reminder_lead_time").await
+    Ok(json!({ "leadMinutes": load_lead_time(conn).await?.lead_minutes }))
 }
 
-/// The Target lookup provider settings.
+/// The Target lookup provider settings as the reader returns them (no row
+/// reads the default), without their revision.
 pub async fn lookup_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
-    rows_json(conn, "SELECT * FROM lookup_provider").await
+    let (settings, _) = read_lookup_settings(conn).await?;
+    serde_json::to_value(settings).map_err(|error| {
+        platevault_model::LibraryError::PersistenceFailure(format!(
+            "encode lookup settings: {error}"
+        ))
+    })
 }

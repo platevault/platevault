@@ -1132,7 +1132,7 @@ where
     Ok(CalendarInputs { site, criteria, planning })
 }
 
-async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
+pub(crate) async fn load_settings(conn: &mut SqliteConnection) -> Result<PlanningSettings> {
     let row = sqlx::query("SELECT default_site_id, revision FROM planning_settings WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
@@ -1201,7 +1201,7 @@ async fn write_lead_time(
     Ok((stored.lead_minutes, ReminderLeadTime { lead_minutes, revision: next }))
 }
 
-async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
+pub(crate) async fn load_lead_time(conn: &mut SqliteConnection) -> Result<ReminderLeadTime> {
     let row = sqlx::query("SELECT lead_minutes, revision FROM reminder_lead_time WHERE id = 1")
         .fetch_optional(&mut *conn)
         .await?;
