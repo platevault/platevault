@@ -1,10 +1,9 @@
 /**
- * The Needs review queue (PIX-FR-18, J22 S1/S10): the library's light
+ * The Needs review queue for a step that moves on from it (PIX-FR-18, J22 S1/S10): the library's light
  * sessions, in Sessions order, whose admission reads Needs review. The
  * library has no list of it, so each session's own `pix_session_intake`
  * decides; the rule stays the library's.
  */
-import { useQuery } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import type { SessionSummary } from "@/api/ipc"
 import { admissionQuery, SESSION_PAGE, sessionsPageQuery } from "./queries"
@@ -37,12 +36,6 @@ async function readQueue(client: QueryClient): Promise<{ sessions: SessionSummar
     readiness.push(...(await Promise.all(chunk.map(async (s) => admissionReadiness(await client.fetchQuery({ ...admissionQuery(s.session.id), staleTime: 0 }))))))
   }
   return { sessions, ids: queueIds(sessions, readiness) }
-}
-
-/** The queue as the page reads it: `pending` while it is read, `error` (with `refetch`) when a read failed. Its key sits under `libraryListSessions`, so a library write refreshes it. */
-export function useReviewQueue(client: QueryClient, enabled: boolean) {
-  const query = useQuery({ queryKey: ["library", "libraryListSessions", "review-queue"], queryFn: () => readQueue(client), enabled })
-  return { ids: query.data?.ids ?? [], sessions: query.data?.sessions ?? [], pending: query.isPending, error: query.error, refetch: () => void query.refetch() }
 }
 
 /** The queue read now, for a step that moves on from it (Import, Finish review). Rejects when any read fails. */

@@ -58,7 +58,7 @@ import { NamingPage } from "@/features/settings/naming-page"
 import { SetupPage } from "@/features/settings/setup-pages"
 import { SitesPage } from "@/features/settings/sites-page"
 import { TargetLookupPage } from "@/features/settings/target-lookup-page"
-import { overlaySearch, type RoutePath, routeSearch, stringSearch } from "@/lib/route-contract"
+import { overlaySearch, type RoutePath, routeSearch, stringifySearch, stringSearch } from "@/lib/route-contract"
 
 
 /** Pages that draw their own frame: they hang off the root, outside the app window. */
@@ -98,7 +98,7 @@ function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: F
 
 /** The shell's router over `pages`; the app passes its built pages, a test its own. */
 export function createShellRouter(history: RouterHistory, pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages = () => [], overlay?: Overlay, options: { strictSearch?: boolean } = {}) {
-  return createRouter({ routeTree: shellRouteTree(pages, frameless, overlay, options.strictSearch), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage, search: { strict: options.strictSearch ?? false } })
+  return createRouter({ routeTree: shellRouteTree(pages, frameless, overlay, options.strictSearch), history, scrollRestoration: true, defaultErrorComponent: RouteErrorPage, stringifySearch, search: { strict: options.strictSearch ?? false } })
 }
 
 type SectionOf<P> = P extends `/settings${infer Section extends `/${string}`}` ? Section : never

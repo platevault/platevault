@@ -862,7 +862,7 @@
   "session_adds_subject": "Adiciona o objeto {name}, com as metas do Projeto",
   "session_adds_rig": "Adiciona o setup {name}",
   "session_add_to_project_title": "Adicionar {session} a {project}?",
-  "session_no_rig": "sem setup",
+  "session_no_rig": "Sem setup",
   "session_no_target": "Sem Alvo",
   "session_add_session": "Adicionar sessão",
   "session_added_to_project": "{session} adicionada a {project}",
@@ -980,6 +980,23 @@
   "sessions_group": "Agrupar",
   "sessions_group_none": "Sem agrupamento",
   "sessions_group_night": "Por noite",
+  "sessions_group_rig": "Por setup",
+  "sessions_group_rig_count": [
+    {
+      "declarations": [
+        "input count",
+        "input rig",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{rig} · {count} sessão",
+        "countPlural=*": "{rig} · {count} sessões"
+      }
+    }
+  ],
   "sessions_group_night_count": [
     {
       "declarations": [

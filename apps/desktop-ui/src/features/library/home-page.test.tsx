@@ -14,6 +14,7 @@ import type { HomeDashboard_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
+import { withBrowse } from "@/test/browse-host"
 import { HomePage } from "./home-page"
 import { SessionsPage } from "./sessions-page"
 
@@ -68,7 +69,7 @@ const scan = (n: number) => ({ kind: "scan", operationId: `op-${n}` })
 function host(answer: (command: string, payload?: unknown) => unknown) {
   mockIPC((command, payload) => {
     if (command.startsWith("plugin:event|")) return command === "plugin:event|listen" ? 1 : null
-    const given = answer(command, payload)
+    const given = withBrowse(answer)(command, payload)
     if (given !== undefined) return given
     if (command === "planning_home_criteria") return { criteria: null, revision: 0 }
     if (command === "library_new_captures") return { locations: [] }

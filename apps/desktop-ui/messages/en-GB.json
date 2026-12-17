@@ -810,7 +810,7 @@
   "session_adds_subject": "Adds subject {name}, with the Project's goals",
   "session_adds_rig": "Adds rig {name}",
   "session_add_to_project_title": "Add {session} to {project}?",
-  "session_no_rig": "no rig",
+  "session_no_rig": "No rig",
   "session_no_target": "No Target",
   "session_add_session": "Add session",
   "session_added_to_project": "Added {session} to {project}",
@@ -926,6 +926,23 @@
   "sessions_group": "Group",
   "sessions_group_none": "No grouping",
   "sessions_group_night": "By night",
+  "sessions_group_rig": "By rig",
+  "sessions_group_rig_count": [
+    {
+      "declarations": [
+        "input count",
+        "input rig",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{rig} · {count} session",
+        "countPlural=*": "{rig} · {count} sessions"
+      }
+    }
+  ],
   "sessions_group_night_count": [
     {
       "declarations": [

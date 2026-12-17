@@ -277,6 +277,14 @@ describe("DataTable", () => {
     expect(screen.getByRole("button", { name: "Destination: Archive NAS" })).toBeDisabled()
   })
 
+  it("ordered: keeps the host's row and group order and only marks the sorted header", () => {
+    // The host's source ordered these: by size descending, groups Z then A. A sort of the shown rows would reorder them.
+    const rows = [ROWS[0]!, ROWS[2]!, ROWS[1]!]
+    render(<DataTable label="Frames" rows={rows} columns={COLUMNS} getRowId={(row) => row.id} ordered sort={{ columnId: "name", direction: "asc" }} groups={{ key: (row) => (row.size > 1 ? "Z" : "A"), label: (key) => key }} />)
+    expect(rowOrder()).toEqual(["Z", "Vega", "Deneb", "A", "Altair"])
+    expect(header("Name")).toHaveAttribute("aria-sort", "ascending")
+  })
+
   it("controlled sort: the host's sort orders the rows, a header click reports the next one, and sortRows matches", async () => {
     const user = userEvent.setup()
     const onSortChange = vi.fn()

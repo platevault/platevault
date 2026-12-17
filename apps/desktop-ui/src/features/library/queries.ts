@@ -12,7 +12,7 @@
  * durable status.
  */
 import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
-import { type ActionResult, data, type ImportListState, type LibraryCommand, library, type TrashedAsset_Serialize } from "@/api/ipc"
+import { type ActionResult, data, type ImportListState, type LibraryCommand, library, type SessionBrowseQuery, type SessionBrowse as SessionBrowseRead, type TrashedAsset_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
@@ -29,6 +29,27 @@ export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts"
 /** One page of the Sessions read, `offset` sessions in. */
 export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
+/** What one Sessions browse read narrows, sorts and groups by: everything but the page (EQB-FR-03). */
+export type SessionsBrowse = Omit<SessionBrowseQuery, "offset" | "limit">
+/** The Sessions page's one read (EQB-FR-16): its first page, the matched-set total, group totals and every facet count. */
+export const sessionsBrowseQuery = (browse: SessionsBrowse) => libraryQuery("librarySessionsBrowse", { ...browse, offset: 0, limit: SESSION_PAGE })
+/** Every page of `browse`, read until a short one: Pending work lists all of them. The total, groups and facets are the first page's, the same on every page. */
+export const allSessionsBrowseQuery = (browse: SessionsBrowse) =>
+  queryOptions({
+    // A limit of MAX_SAFE_INTEGER keys "every page" apart from the first-page read.
+    queryKey: libraryKey("librarySessionsBrowse", { ...browse, offset: 0, limit: Number.MAX_SAFE_INTEGER }),
+    queryFn: async (): Promise<SessionBrowseRead> => {
+      const first = await data(library.librarySessionsBrowse({ ...browse, offset: 0, limit: SESSION_PAGE }))
+      const rows = [...first.rows]
+      let last = first.rows.length
+      while (last === SESSION_PAGE && rows.length < first.total) {
+        const page = await data(library.librarySessionsBrowse({ ...browse, offset: rows.length, limit: SESSION_PAGE }))
+        rows.push(...page.rows)
+        last = page.rows.length
+      }
+      return { ...first, rows }
+    },
+  })
 /** Every trashed frame: the IPC pages by offset, so read pages until one comes back short. */
 export const trashedAssetsQuery = () =>
   queryOptions({
@@ -80,6 +101,7 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   // The Targets list reads Home's stored criteria and the sessions' Targets, so either write moves its rows.
   "planningTargetRows",
   "libraryListSessions",
+  "librarySessionsBrowse",
   "librarySessionFilterCounts",
   "librarySession",
   "pixSessionIntake",

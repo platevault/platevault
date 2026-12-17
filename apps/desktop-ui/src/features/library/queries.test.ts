@@ -10,4 +10,12 @@ describe("invalidateLibraryReads", () => {
     await invalidateLibraryReads(client)
     expect(client.getQueryState(rows)?.isInvalidated).toBe(true)
   })
+
+  it("refreshes the Sessions browse, so a rig rename or a rig confirmation shows on the next read (EQB-AC-10)", async () => {
+    const client = createQueryClient()
+    const browse = libraryKey("librarySessionsBrowse", { offset: 0, limit: 500 })
+    client.setQueryData(browse, {})
+    await invalidateLibraryReads(client)
+    expect(client.getQueryState(browse)?.isInvalidated).toBe(true)
+  })
 })

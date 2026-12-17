@@ -15,6 +15,7 @@
  * destination route at compile time.
  */
 import type { BuiltinPreset } from "@/api/ipc"
+import { defaultStringifySearch } from "@tanstack/react-router"
 import { BANDS, CATALOGUES, parseSort } from "@/features/targets/targets-model"
 
 /** Reads one search value: the typed value, or undefined to drop it. */
@@ -58,13 +59,34 @@ const sort: Parser<string> = (value) => {
   return parseSort(read) ? read : undefined
 }
 
-type Schema = Record<string, Parser<string>>
+type Schema = Record<string, Parser<string | string[]>>
 type SearchOf<S extends Schema> = { -readonly [K in keyof S]?: S[K] extends Parser<infer T> ? T : never }
+
+/** A key repeated once per value (`?rig=a&rig=b`): the non-empty values, each once; a single value reads as a list of one. */
+const repeated: Parser<string[]> = (value) => {
+  const read = (Array.isArray(value) ? value : [value]).flatMap((v) => text(v) ?? [])
+  return read.length > 0 ? [...new Set(read)] : undefined
+}
+
+/**
+ * The router's `stringifySearch`: its default, with a list of text values written as the key repeated
+ * once per value (`rig=a&rig=b`), which `parseSearch` already reads back as a list. The default writes
+ * a list as one JSON value.
+ */
+export function stringifySearch(search: Record<string, unknown>): string {
+  const lists = Object.entries(search).filter((entry): entry is [string, string[]] => Array.isArray(entry[1]) && entry[1].every((v) => typeof v === "string"))
+  const listKeys = new Set(lists.map(([key]) => key))
+  const rest = defaultStringifySearch(Object.fromEntries(Object.entries(search).filter(([key]) => !listKeys.has(key))))
+  const params = new URLSearchParams(rest)
+  for (const [key, values] of lists) for (const value of values) params.append(key, value)
+  const query = params.toString()
+  return query ? `?${query}` : ""
+}
 
 /** A route's `validateSearch`: only the keys `schema` names, each only when it parses. */
 export function searchValidator<S extends Schema>(schema: S): (search: Record<string, unknown>) => SearchOf<S> {
   return (search) => {
-    const out: Record<string, string> = {}
+    const out: Record<string, string | string[]> = {}
     for (const [key, parse] of Object.entries(schema)) {
       const value = parse(search[key])
       if (value !== undefined) out[key] = value
@@ -130,7 +152,7 @@ const TARGETS_SEARCH = {
 export const ROUTE_SEARCH = {
   "/": {},
   "/design-system": { review: text, reviewStep: text },
-  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, severity: oneOf(["danger", "warning", "info"]), library: oneOf(["1"]), q: text, group: oneOf(["night"]), pending: oneOf(["1"]) },
+  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, severity: oneOf(["danger", "warning", "info"]), library: oneOf(["1"]), q: text, group: oneOf(["night", "rig"]), rig: repeated, pending: oneOf(["1"]) },
   "/sessions/$sessionId": { step: oneOf(INTAKE_STEP_VALUES) },
   "/import": { import: text, step: oneOf(IMPORT_STEP_VALUES), location: text },
   "/projects": { issues, new: opened, target: text, targetName: text },
