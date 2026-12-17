@@ -6,7 +6,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it } from "vitest"
-import type { ImportItem, ImportOperation_Serialize, NativePathWire } from "@/api/ipc"
+import type { ImportItem_Serialize, ImportOperation_Serialize, NativePathWire } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
 import { importRoute } from "@/routes"
@@ -14,7 +14,7 @@ import { ImportSheet } from "./import-sheet"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 
-const item = (excluded: boolean): ImportItem =>
+const item = (excluded: boolean): ImportItem_Serialize =>
   ({
     seq: 1,
     sourcePath: encode("/Volumes/Card-1/a.fits"),
@@ -37,7 +37,7 @@ const item = (excluded: boolean): ImportItem =>
     reason: null,
     landed: false,
     indexed: false,
-  }) as ImportItem
+  }) as unknown as ImportItem_Serialize
 
 function importOp(revision: number, excluded: boolean): ImportOperation_Serialize {
   return {
@@ -50,6 +50,7 @@ function importOp(revision: number, excluded: boolean): ImportOperation_Serializ
     revision,
     items: [item(excluded)],
     destinations: [],
+    receiving: [],
     summary: { ready: 1, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: [],
     splitLimits: { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 },
