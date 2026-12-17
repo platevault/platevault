@@ -118,7 +118,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     Entry: TemplatesCatalogue,
   },
   { id: "grade-badges", components: ["GradeBadges", "GradePill"], Entry: GradeBadgesCatalogue },
-  { id: "app-frame", components: ["AppFrame", "SetupFrame", "MainArea"], Entry: AppFrameCatalogue },
+  { id: "app-frame", components: ["AppFrame", "SetupFrame", "MainArea", "SplashFrame"], Entry: AppFrameCatalogue },
   {
     id: "status-bar",
     components: [

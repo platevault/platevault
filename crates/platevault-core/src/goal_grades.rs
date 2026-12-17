@@ -40,9 +40,9 @@ use crate::project_progress::progress_method;
 use crate::rig::{rig_bands, rig_in};
 use crate::tonight::better;
 use crate::{
-    Band, BandGrade, GoalProgress, GoalShortfall, LibraryError, MoonAvoidance, MoonCriterion,
-    ObservingSite, ObservingWindow, PlanCriteria, Project, Rig, TargetRecord,
-    WindowUnavailableReason,
+    Band, BandGrade, DeadlineProgress, GoalProgress, GoalShortfall, LibraryError, MoonAvoidance,
+    MoonCriterion, ObservingSite, ObservingWindow, PlanCriteria, Project, Rig, SubjectDeadline,
+    TargetRecord, WindowUnavailableReason,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -109,6 +109,8 @@ pub struct GoalGrade {
     /// The best window under the band's curve, as the Plan area lists it;
     /// absent when the goal is not good or marginal.
     pub window: Option<ObservingWindow>,
+    /// The subject's deadline seen from the graded night (PRJ-FR-23).
+    pub deadline: Option<DeadlineProgress>,
 }
 
 impl GoalGrade {
@@ -159,6 +161,7 @@ pub(crate) struct UnfinishedGoal {
     channel: Option<String>,
     /// The bands the channel captures on the Project's rigs, in band order.
     bands: Vec<Band>,
+    deadline: Option<SubjectDeadline>,
 }
 
 impl UnfinishedGoal {
@@ -172,6 +175,7 @@ impl UnfinishedGoal {
 
     fn graded(
         &self,
+        night: Date,
         band: Option<Band>,
         grade: Result<BandGrade, Ungraded>,
         window: Option<ObservingWindow>,
@@ -189,6 +193,7 @@ impl UnfinishedGoal {
             grade: grade.ok(),
             ungraded: grade.err(),
             window,
+            deadline: self.deadline.map(|deadline| deadline.progress(night)),
         }
     }
 }
@@ -253,6 +258,7 @@ pub(crate) async fn unfinished_goals(
                 target,
                 bands: captured_bands(channel.as_deref(), &project_rigs),
                 channel,
+                deadline: subject.deadline,
             });
         }
     }
@@ -286,8 +292,9 @@ fn captured_bands(channel: Option<&str>, rigs: &[&Rig]) -> Vec<Band> {
 
 /// Each goal graded for the context's night at `site`, whose Moon criterion
 /// the curves replace, best first: good, then marginal, poor and ungraded,
-/// each by the longer window, then Project name, designation, channel and
-/// goal. Blocking.
+/// each with the subject whose deadline is nearer first (PRJ-FR-23), then
+/// by the longer window, then Project name, designation, channel and goal.
+/// Blocking.
 ///
 /// # Errors
 /// `InvalidInput` for a night outside the supported calendar.
@@ -298,6 +305,7 @@ pub(crate) fn grade_night(
     avoidance: &MoonAvoidance,
 ) -> Result<Vec<NightGrade>, LibraryError> {
     let age = context.moon_age_days();
+    let night = context.night();
     let mut best: BTreeMap<(Uuid, MoonKey), Option<ObservingWindow>> = BTreeMap::new();
     let mut graded = Vec::with_capacity(goals.len());
     for goal in goals {
@@ -305,7 +313,7 @@ pub(crate) fn grade_night(
         let (Some(band), None) = (strictest_band(goal, avoidance, age), ungraded) else {
             let ungraded = ungraded.unwrap_or(Ungraded::NoBand);
             graded.push(NightGrade {
-                grade: goal.graded(None, Err(ungraded), None),
+                grade: goal.graded(night, None, Err(ungraded), None),
                 moon_ruled_out: false,
             });
             continue;
@@ -324,8 +332,10 @@ pub(crate) fn grade_night(
         let longest = |found: &Option<ObservingWindow>| found.as_ref().map(|w| w.duration_minutes);
         let grade = band_grade(longest(&curved), longest(&free));
         let moon_ruled_out = curved.is_none() && free.is_some();
-        graded
-            .push(NightGrade { grade: goal.graded(Some(band), Ok(grade), curved), moon_ruled_out });
+        graded.push(NightGrade {
+            grade: goal.graded(night, Some(band), Ok(grade), curved),
+            moon_ruled_out,
+        });
     }
     graded.sort_by(|first, second| order(&first.grade, &second.grade));
     Ok(graded)
@@ -450,8 +460,14 @@ fn rank(grade: Option<BandGrade>) -> u8 {
 
 fn order(first: &GoalGrade, second: &GoalGrade) -> std::cmp::Ordering {
     let minutes = |grade: &GoalGrade| grade.window.as_ref().map_or(0, |w| w.duration_minutes);
+    // A nearer deadline first; a subject without one, or whose deadline is
+    // not open or still far, after every one that is.
+    let urgency = |grade: &GoalGrade| {
+        grade.deadline.as_ref().and_then(DeadlineProgress::urgency).unwrap_or(u32::MAX)
+    };
     rank(first.grade)
         .cmp(&rank(second.grade))
+        .then_with(|| urgency(first).cmp(&urgency(second)))
         .then_with(|| minutes(second).cmp(&minutes(first)))
         .then_with(|| first.project_name.cmp(&second.project_name))
         .then_with(|| first.designation.cmp(&second.designation))

@@ -60,7 +60,7 @@ import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, notYet, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { favouriteAction, readFailure, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite } from "./queries"
@@ -119,7 +119,7 @@ export function TargetsPage() {
   const state = { ...readState(search), siteId: search.site ?? shared }
   const query = (search.q ?? "").trim()
   // The bar's search narrows the list; "Search catalogues and online" (`?lookup=1`) asks the library instead.
-  const searching = query.length >= MIN_QUERY && String(search.lookup ?? "") === "1"
+  const asked = query.length >= MIN_QUERY && String(search.lookup ?? "") === "1"
 
   const sites = useQuery(sitesQuery())
   const planned = state.view === "planned"
@@ -132,7 +132,10 @@ export function TargetsPage() {
   // The Planned view reads every match: its windows are intersected with these rows, so a paged list would drop matches past the cap. Only the library table is paged.
   const listQuery: TargetsQuery_Deserialize = { ...targetsQuery(state), catalogues: state.catalogues, text: query || null, criteria: edited, ...(planned ? { limit: null, favourite: null } : {}) }
   // The previous page stays while a filter change reads the next one.
-  const page = useQuery({ ...libraryQueryWhen("planningTargetRows", searching ? null : [listQuery]), placeholderData: keepPreviousData })
+  const page = useQuery({ ...libraryQueryWhen("planningTargetRows", asked ? null : [listQuery]), placeholderData: keepPreviousData })
+  // From two characters the bundled catalogues are searched beside My targets, without waiting for "Search online" (PLAN-TGT-AC-03, FR-03).
+  // Not tied to the saved page: an add refreshes it, and the search must stay open (J35 S5).
+  const searching = asked || (query.length >= MIN_QUERY && !planned)
   const pageBasis = page.data?.basis ?? null
   const planQuery: PlanCalendarQuery_Deserialize | null =
     planned && pageBasis ? { siteId: pageBasis.site.id, firstNight: pageBasis.night, nights: PLAN_NIGHTS, criteria: pageBasis.criteria, moonCurves: state.rigs } : null
@@ -153,7 +156,7 @@ export function TargetsPage() {
   // Tonight's date at the default site, for Today, only while another night is chosen.
   const tonight = useQuery(libraryQueryWhen("planningTonight", state.night ? [{ night: null }] : null))
   const [dialog, setDialog] = useState<"moon" | "rename" | "plan-export" | "plan-reminders" | null>(null)
-  const settings = useQuery(libraryQueryWhen("workflowSettingsGet", dialog === "moon" ? [] : null))
+  const libraryCriteria = useQuery(libraryQueryWhen("planningLibraryCriteria", dialog === "moon" ? [] : null))
 
   const setParams = (patch: SearchParams) => void navigate({ to: "/targets", search: cleaned({ ...search, ...patch }), replace: true })
   const openTarget = (targetId: string) => void navigate({ to: "/targets/$targetId", params: { targetId }, search: cleaned(search) })
@@ -186,9 +189,7 @@ export function TargetsPage() {
     const row = v.row
     const open: MenuItem[] = row.inMyTargets ? [{ id: "open", label: m.verb_open(), run: () => openTarget(row.target.id) }, { separator: true }] : []
     const fav: Action = row.saved ? favouriteAction(m, client, row.target.id, row.favourite, row.target.designation) : { id: "favourite-add", label: m.targets_favourite_add(), icon: Star, run: () => result.act(asResult(row)) }
-    // astro-plan-wre19.14: a night's plan has no read and no per-night write yet.
-    const plan: Action = { id: "plan", label: m.targets_add_to_plan(), icon: CalendarClock, run: () => undefined, unavailable: notYet(m, m.targets_add_to_plan()) }
-    return [...open, fav, plan]
+    return [...open, fav]
   }
 
   const facets: Facet[] = []
@@ -330,15 +331,15 @@ export function TargetsPage() {
     />
   )
   const header = { title: m.nav_targets(), context, actions, views: { ...views, lead: filterBar }, notice }
-  const workflow = settings.data
+  const moonCriteria = libraryCriteria.data
   const dialogs = (
     <>
-      {workflow ? (
+      {moonCriteria ? (
         <MoonLimitsDialog
-          record={workflow}
+          record={moonCriteria}
           open={dialog === "moon"}
           onOpenChange={(open) => setDialog(open ? "moon" : null)}
-          save={(moonAvoidance) => targetsWrite(client, () => library.workflowSettingsSave({ ...workflow.settings, moonAvoidance }, workflow.revision))}
+          save={(moon) => targetsWrite(client, () => library.planningSaveLibraryCriteria({ ...moonCriteria.criteria, moon }, moonCriteria.revision))}
         />
       ) : null}
       {activeSaved ? <RenamePresetDialog preset={activeSaved} open={dialog === "rename"} onOpenChange={(open) => setDialog(open ? "rename" : null)} /> : null}
@@ -622,7 +623,8 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
     { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, defaultHidden: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
     { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
-    { id: "filters", header: m.domain_suitable_filters(), sortValue: order, cell: (v) => filtersCell(v.row, data) },
+    // shortcut: the badge strip clips at 1280 px so Projects, Sessions and Captured stay in view; wrap or a chip count if clipped grades matter.
+    { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(v.row, data) },
   )
   for (const rig of data?.rigs ?? []) {
     columns.push({

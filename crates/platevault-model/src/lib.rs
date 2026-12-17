@@ -55,6 +55,8 @@ mod calibration_process;
 pub use calibration_process::*;
 mod project;
 pub use project::*;
+mod subject_deadline;
+pub use subject_deadline::*;
 mod frame_review;
 pub use frame_review::*;
 pub mod storage;
@@ -1391,6 +1393,12 @@ pub struct Session {
     /// The framing the session was split by at intake; `None` without pointing.
     #[serde(default)]
     pub framing: Option<SessionFraming>,
+    /// The user's name for the session (LIB-FR-28); `None` reads as the derived label.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The user's notes; `None` is no notes.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1591,6 +1599,11 @@ pub struct ScanOperation {
     pub issues: Vec<ScanIssue>,
     pub complete_scopes: Vec<NativePath>,
     pub incomplete_scopes: Vec<NativePath>,
+    /// The scope to retry for a scan a restart stopped (spec 063 FR-039), else
+    /// none: the scope it was running over, or the root when an incomplete scope
+    /// lies outside that. It holds every incomplete scope, so one Retry resumes them all.
+    #[serde(default)]
+    pub interrupted_scope: Option<NativePath>,
     pub started_at: String,
     pub finished_at: Option<String>,
 }

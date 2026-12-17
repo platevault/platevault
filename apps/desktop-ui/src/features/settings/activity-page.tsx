@@ -18,12 +18,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
+import { type ActivityOperation, type AdoptionOperation_Serialize, library, MEASUREMENT_PROGRESS_EVENT, type MeasurementRun, type NativePathWire, type ReminderDelivery_Serialize, SCAN_PROGRESS_EVENT, type ScanOperation } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
-import type { Column } from "@/components/app/contracts"
+import type { Action, Column, StepLink } from "@/components/app/contracts"
 import { DateText } from "@/components/app/data"
 import { DateField } from "@/components/app/fields"
+import { useFollowLink } from "@/components/app/links"
 import { libraryCodeMessage } from "@/components/app/run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
@@ -49,6 +50,10 @@ interface Entry {
   actor?: string
   startedAt: string | null
   finishedAt: string | null
+  /** A scan a restart stopped: Retry rescans its stopped scope, which holds every incomplete one (FR-039). */
+  retry?: { locationId: string; scope: NativePathWire }
+  /** Where the operation's subject opens (J13 S3, FR-026); absent when the record names none. */
+  open?: StepLink
 }
 
 const SCAN_OUTCOME: Record<ScanOperation["state"], Outcome> = { running: "running", completed: "succeeded", partial: "partial", failed: "failed", canceled: "canceled" }
@@ -63,7 +68,7 @@ function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
       const count = (outcome: string) => op.itemOutcomes.filter((i) => i.outcome === outcome).length
       const detail = op.itemOutcomes.length === 0 ? undefined : m.activity_item_counts({ done: formatCount(count("succeeded")), failed: formatCount(count("failed")), skipped: formatCount(count("skipped")) })
       const what = op.kind === "transfer" ? m.activity_transfer() : m.op_archive_title({ name: op.subject?.label ?? "–" })
-      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
+      return { id: `${op.kind}:${op.id}`, what, outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail, open: op.subject?.kind === "project" && op.subject.id ? { to: "/projects/$projectId", params: { projectId: op.subject.id } } : undefined }
     })
 }
 
@@ -73,6 +78,7 @@ const REMINDER_STATE: Record<ReminderDelivery_Serialize["state"], (m: Messages) 
   submitted: (m) => m.activity_reminder_submitted(),
   failed: (m) => m.status_failed(),
   uncertain: (m) => m.status_uncertain(),
+  missed: (m) => m.activity_reminder_missed(),
 }
 
 function reminderEntries(m: Messages, deliveries: ReminderDelivery_Serialize[]): Entry[] {
@@ -135,7 +141,14 @@ export function activityEntries(
     ...archiveEntries(m, feed),
     ...recordEntries(m, feed),
     ...reminderEntries(m, deliveries),
-    ...scans.map((s) => ({ id: `scan:${s.id}`, what: m.op_index_title_one({ name: names.get(s.locationId) ?? "–" }), outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt })),
+    ...scans.map((s): Entry => {
+      const what = m.op_index_title_one({ name: names.get(s.locationId) ?? "–" })
+      const open: StepLink = { to: "/settings/locations", search: { locationId: s.locationId } }
+      if (s.interruptedScope) {
+        return { id: `scan:${s.id}`, what, outcome: "interrupted", detail: m.home_scan_interrupted(), startedAt: s.startedAt, finishedAt: s.finishedAt, retry: { locationId: s.locationId, scope: s.interruptedScope }, open }
+      }
+      return { id: `scan:${s.id}`, what, outcome: SCAN_OUTCOME[s.state], startedAt: s.startedAt, finishedAt: s.finishedAt, open }
+    }),
     ...runs.map((r) => ({ id: `measure:${r.operationId}`, what: m.op_measure_title(), outcome: RUN_OUTCOME[r.state], startedAt: r.startedAt, finishedAt: r.finishedAt })),
     ...adoptions.map((a) => ({ id: `adopt:${a.id}`, what: m.activity_adopt_master(), outcome: ADOPTION_OUTCOME[a.state], startedAt: a.startedAt, finishedAt: a.finishedAt })),
   ]
@@ -187,6 +200,7 @@ function columns(m: Messages): Column<Entry>[] {
 
 export function ActivityPage() {
   const m = useMessages()
+  const follow = useFollowLink()
   const scans = useQuery(scansQuery())
   const runs = useQuery(measurementRunsQuery())
   const adoptions = useQuery(adoptionsQuery())
@@ -203,6 +217,19 @@ export function ActivityPage() {
     void client.invalidateQueries({ queryKey: activityFeedQuery().queryKey })
   }, [client, runningIds])
   const reminders = useQuery(reminderStatusQuery())
+  const retry = (e: Entry): Action | null => {
+    if (!e.retry) return null
+    const { locationId, scope } = e.retry
+    return {
+      id: "retry",
+      label: m.verb_retry(),
+      run: async () => {
+        const result = await library.libraryRetryScope(locationId, scope)
+        if (result.ok) await client.invalidateQueries({ queryKey: libraryKey("libraryListOperations") })
+        return result
+      },
+    }
+  }
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"))
   useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("pixListMeasurementRuns"))
   // `?running=1` (Home's "All N jobs"): the jobs Home counts, every kind, none finished.
@@ -250,6 +277,9 @@ export function ActivityPage() {
         rows: shown.slice(first, first + PAGE_ROWS),
         columns: columns(m),
         getRowId: (e) => e.id,
+        rowLabel: (e) => e.what,
+        primaryRowAction: retry,
+        rowActions: (e) => (e.open ? [{ id: "open", label: m.verb_open(), run: () => follow(e.open as StepLink) }] : []),
         toolbar: {
           search: { label: m.activity_search(), value: query, onChange: (value) => { setQuery(value); setPage(0) } },
         },

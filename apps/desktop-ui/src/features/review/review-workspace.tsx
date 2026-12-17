@@ -40,7 +40,7 @@ import { DisplayMenu, type DisplayGroup } from "@/components/app/display-menu"
 import { announce, EmptyState, toast, UnknownValue } from "@/components/app/feedback"
 import { FilterControls } from "@/components/app/filter-bar"
 import { Pill } from "@/components/app/pill"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import type { CornerOverlay } from "@/components/domain/corner-grid"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail } from "@/components/domain/frame-thumbnails"
 import { type PlateView, STRETCH_LABEL, STRETCHES, type Stretch, ZOOM_LABEL, ZOOMS, type Zoom } from "@/components/domain/plate"
@@ -112,7 +112,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const writes = useReviewWrites(sessionId)
   const measurement = useMeasurement(sessionId)
 
-  const [filter, setFilter] = useState<ReviewFilter>("all")
+  // Chosen once the frames load: Unreviewed while any is, so ⌘A + P never re-marks decided frames (J37 S6, D-W35); kept as the user changes it.
+  const [chosenFilter, setFilter] = useState<ReviewFilter | null>(null)
   const [sort, setSort] = useState<TableSort | null>(null)
   const [selection, setSelection] = useState<Selection>(NO_SELECTION)
   const [storedCurrent, setStoredCurrent] = useState<string | null>(null)
@@ -147,6 +148,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const frameIds = useMemo(() => frames.map((f) => f.asset.id), [frames])
   const byId = useMemo(() => new Map(frames.map((f) => [f.asset.id, f])), [frames])
   const counts = review.data?.counts ?? { all: 0, picked: 0, rejected: 0, unreviewed: 0, changedContent: 0 }
+  if (chosenFilter === null && review.data) setFilter(counts.unreviewed > 0 ? "unreviewed" : "all")
+  const filter: ReviewFilter = chosenFilter ?? "all"
   const columns = useMemo(() => frameColumns(m, new Set(saving)), [m, saving])
   const ordered = useMemo(() => sortRows(admitted(frames, filter), columns, sort), [frames, filter, columns, sort])
   const orderedIds = useMemo(() => ordered.map((f) => f.asset.id), [ordered])
@@ -164,7 +167,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const name = (f: Frame) => f.display.name
 
   // Keyed on every frame, not the shown order: a new filter or sort keeps the thumbnails already read.
-  const thumbnails = useThumbnails(frameIds, view !== "table")
+  const thumbnails = useThumbnails(frameIds, plateView.stretch, view !== "table")
   const thumbOf = useMemo(() => {
     const thumbs = new Map<string, Thumbnail>()
     for (const entry of thumbnails.data ?? []) {
@@ -196,7 +199,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     const before = { ordered: orderedIds, current: currentId, stored: storedCurrent, filter, autoAdvance: prefs.autoAdvance }
     const ids = list.map((f) => f.asset.id)
     setSaving((was) => [...was, ...ids])
-    const { marked, result } = await writes.mark(list, quality, rest !== undefined).finally(() => {
+    const { marked, failed, saved: held, result } = await writes.mark(list, quality, rest !== undefined).finally(() => {
       setSaving((was) => {
         const left = [...was]
         for (const id of ids) left.splice(left.indexOf(id), 1)
@@ -210,8 +213,11 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
       const next = currentAfterMark({ ...before, marked: list.map((f) => f.asset.id), quality, always })
       // A frame the user moved to while the mark was under way stays current.
       if (next !== null && storedRef.current === before.stored) select(next)
-    } else if (marked > 0) {
-      toast({ message: m.review_marked_before_refusal({ marked: formatCount(marked), total: formatCount(list.length) }) })
+    } else if (failed) {
+      // The footer's own error is generic: this names the frame the library refused and what did save.
+      // The list read again after the refusal, not the one this mark started from: a frame already marked then would count twice.
+      const saved = held ?? frames.filter((f) => f.label !== "unreviewed").length + marked
+      toast({ message: m.review_mark_refused({ name: name(failed), saved: formatCount(saved), total: formatCount(frames.length) }) })
     }
     return result
   }
@@ -653,7 +659,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         batchActions={(ids) => marksFor(frames.filter((f) => ids.includes(f.asset.id)))}
         empty={emptyList}
         loading={review.isPending}
-        error={review.error ? { message: loadFailure ? failureMessage(m, loadFailure) : m.action_failure_unreachable(), onRetry: () => void review.refetch() } : undefined}
+        error={review.error ? { message: loadFailure ? readFailureMessage(m, loadFailure) : m.action_failure_unreachable(), onRetry: () => void review.refetch() } : undefined}
         scroll="fill"
         stickyFirstColumn
       />
@@ -813,8 +819,6 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     <span role="status">{measureLine}</span>,
     ...(measuring ? [<ActionButton key="prioritize" action={prioritizeAction} runner={measureRunner} />] : []),
     <ActionButton key="measure" action={measuring ? cancelAction : measureAction} runner={measureRunner} />,
-    measureRunner.feedback,
-    runner.feedback,
     inspectorOpen || !current ? null : <ActionButton action={{ id: "inspector", label: m.review_show_inspector(), shortcut: REVIEW_KEYS.inspector, run: toggleInspector }} />,
     <ActionButton action={restAction} runner={runner} />,
     <ActionButton action={importAction} runner={runner} />,
@@ -886,6 +890,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
             : null
         }
         status={status}
+        statusNotice={<>{measureRunner.feedback}{runner.feedback}</>}
         statusLabel={m.review_status_line()}
         fullscreen={
           fullscreen && current

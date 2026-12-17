@@ -15,8 +15,9 @@
  * - Move to Trash: which groups go (rejected frames, Processing files,
  *   duplicate copies), each moved whole or not at all.
  * - Finish: Archive, with the destination (the library's Default
- *   preselected) and what happens to the originals (the library retires
- *   them to the OS Trash once each copy verifies), read Archive and close;
+ *   preselected) and what happens to the originals (Move to Trash, the
+ *   default, retires each to the OS Trash once its copy verifies; Keep
+ *   originals leaves them in place; STO-FR-06/07), read Archive and close;
  *   or Close without archive, read Close project, which leaves every file
  *   where it is. Either closes the Project for good.
  *
@@ -28,12 +29,15 @@
  * archive shows above the tabs with Stop, and the next start resumes it.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import { Square } from "lucide-react"
 import { Fragment, type ReactNode, useEffect, useState } from "react"
 import {
   type ArchiveDestinationCheck,
+  type ArchiveEmptyReason,
   type ArchiveProgress,
   type ArchiveFile,
+  type ArchiveOriginals,
   type ArchiveSessionOffer,
   type CleanUpEntry,
   type NativePathWire,
@@ -54,11 +58,11 @@ import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, KeyValueList, PathText } from "@/components/app/data"
-import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
+import { ActionError, announce, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { FileReview, FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
-import { failureMessage } from "@/components/app/run-result"
+import { readFailureMessage } from "@/components/app/run-result"
 import { startClose, stopClose, useCloseRun } from "./close-run"
 import { useFinishChoice, WrapUpFlowDialog, wrapUpFlowStep } from "./wrap-up-flow"
 import { formatBytes, formatCount } from "@/lib/format"
@@ -99,7 +103,7 @@ export function useWrapUp(header: ProjectHeader): WrapUpChrome {
     archive: useArchiveAction(header, status, showing("archive") && finish === "archive"),
   }
   const readFailure = read.error ? failureOf(read.error) : null
-  const readError = read.error ? (readFailure ? failureMessage(m, readFailure) : m.action_failure_unreachable()) : null
+  const readError = read.error ? (readFailure ? readFailureMessage(m, readFailure) : m.action_failure_unreachable()) : null
   const label = m.wrapup_action()
   const item: Action = {
     id: "wrap-up",
@@ -163,7 +167,7 @@ function Reviewed<T>({ read, children }: { read: { data: T | undefined; error: u
   const m = useMessages()
   if (read.error) {
     const failure = failureOf(read.error)
-    return <ActionError message={failure ? failureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
+    return <ActionError message={failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()} onRetry={() => void read.refetch()} />
   }
   // A read that is not enabled (a step neither viewed nor current) shows nothing rather than loading for ever.
   if (read.data === undefined && read.fetchStatus === "idle") return null
@@ -226,19 +230,39 @@ function originalSort(entry: CleanUpEntry): string {
   return original.evidence === "missing" ? "" : pathText(original.path)
 }
 
+/** A path cut in the middle so its folder start and its file name both stay readable: `/Astro/Cap…/Light_002.fits`. */
+function middleEllipsis(text: string, max = 44): string {
+  if (text.length <= max) return text
+  const tail = Math.ceil((max - 1) * 0.6)
+  return `${text.slice(0, max - 1 - tail)}…${text.slice(text.length - tail)}`
+}
+
+/** A digest's first and last 8 characters; the whole one is in the tooltip and behind the Copy button. */
+const shortDigest = (digest: string) => (digest.length <= 17 ? digest : `${digest.slice(0, 8)}…${digest.slice(-8)}`)
+
 /**
- * The retained original on record: its full path once and its whole SHA-256, wrapped and selectable so it can be
- * copied. A leftover an earlier Apply placed names the original it came from without claiming it still matches;
- * with none on record, it says so plainly.
+ * The retained original on record: its path cut in the middle (whole in the tooltip) and a short SHA-256 with a Copy
+ * button for the whole one. A leftover an earlier Apply placed names the original it came from without claiming it
+ * still matches; with none on record, it says so plainly.
  */
 function OriginalCell({ m, entry }: { m: Messages; entry: CleanUpEntry }) {
   const original = entry.retainedOriginal
   if (original.evidence === "missing") return <>{m.wrapup_cleanup_original_missing()}</>
+  const full = pathText(original.path)
+  const copy: Action = {
+    id: "copy-sha256",
+    label: m.wrapup_cleanup_copy_sha256(),
+    run: async () => {
+      await navigator.clipboard.writeText(original.sha256)
+      announce(m.wrapup_cleanup_sha256_copied())
+    },
+  }
   return (
     <>
       {original.evidence === "placed_from" ? m.wrapup_cleanup_original_placed_from() : null}
-      <PathText path={pathText(original.path)} />
-      <DigestText text={m.wrapup_cleanup_sha256({ digest: original.sha256 })} />
+      <PathText path={middleEllipsis(full)} full={full} />
+      <DigestText text={m.wrapup_cleanup_sha256({ digest: shortDigest(original.sha256) })} full={original.sha256} />
+      <ActionButton action={copy} size="xs" />
     </>
   )
 }
@@ -250,8 +274,10 @@ function entryLabel(m: Messages, entry: CleanUpEntry): string {
 }
 
 function cleanUpSummary(m: Messages, report: CleanUpReport): string {
-  const count = (outcome: "deleted" | "trashed" | "kept") => report.results.filter((r) => r.outcome.outcome === outcome).length
-  return m.wrapup_cleanup_done({ deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") })
+  const count = (outcome: CleanUpReport["results"][number]["outcome"]["outcome"]) => report.results.filter((r) => r.outcome.outcome === outcome).length
+  const done = { deleted: count("deleted"), trashed: count("trashed"), kept: count("kept") }
+  const unproven = count("uncertain")
+  return unproven > 0 ? m.wrapup_cleanup_done_unproven({ ...done, unproven }) : m.wrapup_cleanup_done(done)
 }
 
 /** Where an entry sits: the installed View, or `View (previous)/`; the selection groups by it. */
@@ -301,11 +327,19 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   const noTrash = report?.results.find((r) => r.outcome.outcome === "kept" && r.outcome.reason.code === "trash_unsupported")
   const folder = useQuery({ ...applyPreviewQuery(projectId), enabled: noTrash !== undefined }).data?.projectFolder ?? null
   if (!report || report.results.length === 0) return null
-  const kept = noTrash && folder ? keptFolder(folder, noTrash.path) : null
-  const reveal: Action | null = kept ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(kept) } : null
+  const reveal: Action | null = noTrash && folder ? { id: "reveal-kept", label: m.ds_reveal_location(), run: () => library.libraryReveal(keptFolder(folder, noTrash.path)) } : null
+  // An entry whose place was not proven names where it was last known, in its reason's detail; nothing is revealed for it.
+  // An uncertain `trash_failed` is not a refusal: the move may have completed, so it reads as not confirmed.
   const rows = report.results.map((r) => ({
     path: pathText(r.path),
-    outcome: r.outcome.outcome === "deleted" ? m.wrapup_cleanup_outcome_deleted() : r.outcome.outcome === "trashed" ? m.wrapup_cleanup_outcome_trashed() : reasonText(m, r.outcome.reason.code),
+    outcome:
+      r.outcome.outcome === "deleted"
+        ? m.wrapup_cleanup_outcome_deleted()
+        : r.outcome.outcome === "trashed"
+          ? m.wrapup_cleanup_outcome_trashed()
+          : r.outcome.outcome === "uncertain"
+            ? `${m.library_cleanup_uncertain()} · ${r.outcome.reason.code === "trash_failed" ? m.reason_trash_unconfirmed() : reasonText(m, r.outcome.reason.code)} · ${r.outcome.reason.detail}`
+            : reasonText(m, r.outcome.reason.code),
   }))
   const columns: Column<(typeof rows)[number]>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
@@ -313,7 +347,7 @@ function CleanUpResult({ report, projectId }: { report: CleanUpReport | null; pr
   ]
   const title = cleanUpSummary(m, report)
   return (
-    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
+    <Notice tone={report.results.some((r) => r.outcome.outcome === "kept" || r.outcome.outcome === "uncertain") ? "warning" : "info"} title={title} actions={reveal ? <ActionButton action={reveal} /> : undefined}>
       <BoxTable label={title} rows={rows} columns={columns} getRowId={(r) => r.path} />
     </Notice>
   )
@@ -514,6 +548,20 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
   return m.wrapup_moves()
 }
 
+/** Why the review offers nothing (J12 S2); a refused destination is told by `refusal`. */
+function emptyText(m: Messages, reason: ArchiveEmptyReason, refusal: string | null): string {
+  switch (reason.kind) {
+    case "no_sessions":
+      return m.wrapup_empty_no_sessions()
+    case "no_files":
+      return m.wrapup_empty_no_files()
+    case "destination_refused":
+      return refusal ?? m.wrapup_nothing_to_archive()
+    case "none_movable":
+      return m.wrapup_empty_none_movable({ kept: formatCount(reason.kept), held: formatCount(reason.held) })
+  }
+}
+
 const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 
 /** The destination's own refusal, in its words: another volume at its path, not writable, or its reason code. */
@@ -573,11 +621,14 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const [destination, setDestination] = useState(() => projectDestinations.get(header.id) ?? "")
   // Null keeps every movable session checked until the user unticks one.
   const [ticked, setTicked] = useState<string[] | null>(null)
+  // What becomes of each original once its copy verifies; Move to Trash unless the user picks Keep (STO-FR-06, D-W174).
+  const [originals, setOriginals] = useState<ArchiveOriginals>("trash")
   // Each opening starts from the confirmed destination and every movable session checked.
   useEffect(() => {
     if (!enabled) return
     setDestination(projectDestinations.get(header.id) ?? "")
     setTicked(null)
+    setOriginals("trash")
   }, [enabled, header.id])
   // Until the user picks one, the Default is preselected (J28 S1, S1a).
   const chosen = destinations.some((l) => l.location.id === destination) ? destination : (destinations.find((l) => l.isDefault)?.location.id ?? "")
@@ -603,7 +654,10 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const reason = offline ? m.wrapup_destination_not_online() : own && review ? destinationReason(m, own, review.destinationCheck) : null
   const refusal = target && reason ? m.wrapup_destination_refused({ name: target.name, reason }) : null
   const archivable = review?.sessions.filter((s) => s.keptBy.length === 0 && s.files.length > 0) ?? []
-  const firstHold = archivable.find((s) => s.hold !== null)?.hold ?? null
+  const why = review?.emptyReason ? emptyText(m, review.emptyReason, refusal) : null
+  // With no stated reason, the first session hold still tells why nothing moves.
+  const firstHold = review?.sessions.find((s) => s.files.length > 0 && s.hold)?.hold
+  const held = firstHold ? reasonText(m, firstHold.code) : null
   // Nothing checked, including nothing archivable: Archive never closes without archiving (STO-FR-13).
   const unmoved = review && picked.length === 0
   const unavailable: Action["unavailable"] = !locations.data
@@ -617,7 +671,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
           : refusal && (archivable.length > 0 || own)
             ? blocked(refusal, [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
             : unmoved
-              ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : firstHold ? reasonText(m, firstHold.code) : m.wrapup_nothing_to_archive())
+              ? blocked(offered.length > 0 ? m.wrapup_choose_sessions() : (why ?? held ?? m.wrapup_nothing_to_archive()))
               : undefined
   const moves = review ? review.sessions.filter((s) => picked.includes(s.sessionId)).flatMap((s) => s.files) : []
   const confirm: Action = {
@@ -630,7 +684,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
       return startClose(client, {
         projectId: header.id,
         desiredRevision: status.desiredRevision,
-        archive: { destination: review.destination, sessions: picked, digest: review.digest },
+        archive: { destination: review.destination, sessions: picked, digest: review.digest, originals },
       })
     },
   }
@@ -671,9 +725,21 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         }}
         disabled={destinations.length === 0}
       />
-      {/* shortcut: the library always retires originals to the OS Trash; a keep option waits on astro_plan-zi72k.1. */}
-      <SelectField label={m.wrapup_originals()} value="trash" options={[{ value: "trash", label: m.common_move_to_trash() }]} onChange={() => undefined} disabled />
-      {review ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
+      <SelectField
+        label={m.wrapup_originals()}
+        value={originals}
+        options={[
+          { value: "trash", label: m.common_move_to_trash() },
+          { value: "keep", label: m.wrapup_keep_originals() },
+        ]}
+        onChange={(value) => setOriginals(value === "keep" ? "keep" : "trash")}
+      />
+      {destinations.length === 0 && locations.data ? (
+        <Link to="/settings/locations" className="text-sm underline underline-offset-2">
+          {m.wrapup_add_location()}
+        </Link>
+      ) : null}
+      {review && !offline && review.destinationCheck.identityMatches !== null ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
       {chosen !== "" ? (
         <Reviewed read={read}>
@@ -689,6 +755,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
                 expand={{ render: (s) => sessionFiles(m, sessionName(s.sessionId), s), isExpandable: (s) => s.files.length > 0, defaultExpanded: data.sessions.map((s) => s.sessionId) }}
                 empty={m.wrapup_nothing_to_archive()}
               />
+              {data.emptyReason && data.emptyReason.kind !== "destination_refused" ? <Notice tone="warning" title={why ?? m.wrapup_nothing_to_archive()} /> : null}
               <p>{m.wrapup_files_to_archive({ count: formatCount(moves.length) })}</p>
               {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
               <KeptNotice kept={staying} />

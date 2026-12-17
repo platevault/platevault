@@ -53,7 +53,7 @@ The user opens the Project's Output step to find its Results, saves finished ima
 - **Do:** On Output, choose **Copy to Output…** and select the TIFF in `Processing/Siril/` through the native file dialog.
 - **Expect:** A verified copy appears in `Output/` as a Result. The source in `Processing/Siril/` remains byte-identical to its recorded digest.
 - **Expect (negative):** No file is copied or listed before the copy succeeds, and an existing destination is not overwritten.
-- **Trace:** RES-FR-02, RES-AC-02, RES-AC-25 · STO-FR-07 · D-W98
+- **Trace:** RES-FR-02 (primary), RES-AC-02, RES-AC-25 · STO-FR-07 · D-W98
 
 ### S3 — Rerun a tool without changing Output {#S3}
 
@@ -74,7 +74,7 @@ The user opens the Project's Output step to find its Results, saves finished ima
 - **Do:** Open Project `NGC 7000 HOO`'s View and inspect its input folder tree after Apply.
 - **Expect:** The View contains the inputs PlateVault places for the Project; the Project's Results remain in the sibling `Output/` folder.
 - **Expect (negative):** `Output/` files are not placed into the View and cannot be selected as Project inputs.
-- **Trace:** VSEL-FR-01 · PREP-FR-16 · D-W93, D-W98
+- **Trace:** VSEL-FR-01 (primary) · PREP-FR-16 · D-W93, D-W98
 
 ### S4a — Keep another Project's Output separate {#S4a}
 
@@ -116,14 +116,14 @@ The user opens the Project's Output step to find its Results, saves finished ima
 - **Do:** In the Project's Output step, open the once-only offer for `masterFlat_BIN-1_FILTER-Ha.fit` found in `Processing/Siril/`. Choose **Hide**, then open the Calibration library's Show hidden list and choose **Restore** for that candidate. Then try the same Hide and Restore on the P9 offers of `M 31 Ha` and `M 33 Ha`.
 - **Expect:** Output offers the generated master once with **Add to calibration library** and **Hide**. Hiding records the decline and the offer does not return; the candidate remains listed in Calibration. Show hidden lists it with Restore, and Restore returns it to the Calibration list. Both P9 Projects refuse each Hide and Restore, because a finished Project keeps its Output read-only.
 - **Expect (negative):** Hiding and restoring the offer do not move or change the generated file, which remains in `Processing/Siril/` with its recorded digest. Hide and Restore are refused, as read-only, while the offer's Project is Closed or Archived, and the refusals change no offer or file.
-- **Trace:** CAL-FR-06, CAL-FR-16, RES-FR-07, RES-FR-11, RES-AC-15, RES-AC-29 · D-W98, D-W168
+- **Trace:** CAL-FR-06 (primary), CAL-FR-16, RES-FR-07, RES-FR-11, RES-AC-15, RES-AC-29 · D-W98, D-W168
 
 ### S8a — Refuse an occupied master destination {#S8a}
 
 - **Do:** Choose **Add to calibration library** for the generated master and read its adoption review. Place an unrelated file at the proposed destination and record its SHA-256, then confirm adoption.
 - **Expect:** The existing destination is named and adoption is refused; the unrelated file keeps its recorded digest.
 - **Expect (negative):** The occupied file is never overwritten, no master is registered, and no other destination is silently selected.
-- **Trace:** CAL-FR-07 · CAL-AC-08 · STO-FR-12 · D05, D-W98
+- **Trace:** CAL-FR-07 (primary) · CAL-AC-08 · STO-FR-12 · D05, D-W98
 
 ### S8b — Refuse a master changed after review {#S8b}
 

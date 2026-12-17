@@ -449,7 +449,8 @@ async fn transfer_rows(
     .bind(to_json(&ReasonCode::VERIFICATION)?)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
+    let mut ops = rows
+        .iter()
         .map(|row| {
             let counts = LandCounts {
                 archive_blocked: count(row, "archive_blocked")?,
@@ -475,7 +476,38 @@ async fn transfer_rows(
                 .collect();
             counted(row, ActivityKind::Transfer, counts, &stops)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    mark_project_archives(conn, ids, &mut ops).await?;
+    Ok(ops)
+}
+
+// A Project's archive is a move `archive_moves` ties to the Project: it
+// reads as that Project's archive and names it, so Activity can open it.
+async fn mark_project_archives(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+    ops: &mut [ActivityOperation],
+) -> Result<()> {
+    let projects: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT DISTINCT m.storage_operation_id, p.id, p.name FROM archive_moves m \
+         JOIN projects p ON p.id = m.project_id \
+         WHERE m.storage_operation_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(id_list(ids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (op_id, project_id, name) in projects {
+        let op_id = parse_uuid(&op_id)?;
+        if let Some(op) = ops.iter_mut().find(|op| op.id == op_id) {
+            op.kind = ActivityKind::ProjectArchive;
+            op.subject = Some(ActivitySubject {
+                kind: "project".into(),
+                id: Some(parse_uuid(&project_id)?),
+                label: name,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn land_counts(row: &SqliteRow) -> Result<LandCounts> {

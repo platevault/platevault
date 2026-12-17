@@ -1547,6 +1547,7 @@ dependencies = [
  "platevault_core",
  "platevault_eject_windows",
  "platevault_notify_macos",
+ "platevault_pixels",
  "rfd",
  "semver",
  "serde",
@@ -2089,6 +2090,14 @@ checksum = "7e72ed92b67c146290f88e9c89d60ca163ea417a446f61ffd7b72df3e7f1dfd5"
 dependencies = [
  "rustix",
  "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fs_dir_handle_windows"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
@@ -4908,6 +4917,7 @@ dependencies = [
  "camino",
  "csv",
  "fs4",
+ "fs_dir_handle_windows",
  "fs_file_handle_linux",
  "fs_inventory",
  "fs_noreplace_windows",
@@ -4941,7 +4951,6 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
- "trash",
  "unicode-normalization",
  "uuid",
  "winapi-util",

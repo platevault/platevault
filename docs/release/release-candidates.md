@@ -19,7 +19,7 @@ Release-please still owns versions and the changelog. It keeps an open release P
 2. The workflow reads X.Y.Z from the release PR's branch (`release-please--branches--main`), picks the next N and creates the tag with the release app's token.
 3. The tag push starts **Release candidate** (`release-candidate.yml`) at the tagged commit. It:
    - posts a pending `release/rc` commit status on the commit;
-   - runs the release suites: the full journey matrix on Ubuntu (4 shards) and Windows (3 shards), the window runtime checks on Windows at 1920x1080 and on Linux X11, the macOS journeys, and Rust coverage;
+   - runs the release suites: the full journey matrix on Ubuntu (4 shards) and Windows (3 shards), the window runtime checks on Windows at 1920x1080 and on Linux X11, the macOS journeys, Rust coverage, and the Windows and macOS Layer-1 suites with the release-script tests (`platform-tests.yml`; `ci.yml` runs Linux only, so a candidate is the first run on those platforms);
    - creates a GitHub prerelease for the tag and builds the installers on it with `build-installers.yml`, the same workflow a release uses, stamped with the candidate's version X.Y.Z-rc.N (see [Candidate versions](#candidate-versions));
    - uploads the release's updater bundles and signatures; after every release suite and installer build succeeds, a separate job verifies their trusted-comment versions against X.Y.Z-rc.N before publishing the entry in the newest stable release's `latest.json`;
    - posts `release/rc` as success only when every suite and the installer build passed, and as failure otherwise.
