@@ -2501,11 +2501,14 @@ fn stage_copy(
 /// verified one above it (`mkdirat`/`openat`, no links followed), and the
 /// stage and the install are created and renamed relative to the last
 /// handle, so a folder swapped at a path afterwards receives no write. On
-/// other platforms each level's `(volume, file ID)` is recorded after it is
-/// made and checked again immediately before and after every write; anything
-/// that differs refuses. shortcut: that leaves a race between the check and
-/// the write on those platforms (a folder swapped in that gap), accepted and
-/// tracked for an fd-relative follow-up (`astro_plan-9nzb3`).
+/// Windows the same holds through folder handles
+/// ([`fs_dir_handle_windows::Dir`]: `NtCreateFile` with `RootDirectory`,
+/// `FileRenameInformation` without replace; astro_plan-9nzb3). On other platforms
+/// each level's `(volume, file ID)` is recorded after it is made and checked
+/// again immediately before and after every write; anything that differs
+/// refuses. shortcut: that leaves a race between the check and the write on
+/// those platforms (a folder swapped in that gap), accepted until a
+/// supported target needs it.
 ///
 /// Nothing made here is removed again: a refusal leaves any folder it made.
 struct InstallFolder {
@@ -2513,6 +2516,9 @@ struct InstallFolder {
     chain: Vec<(PathBuf, crate::FileIdentity)>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     handle: rustix::fd::OwnedFd,
+    /// The last level's folder handle; entries are made relative to it.
+    #[cfg(windows)]
+    handle: fs_dir_handle_windows::Dir,
     /// The device the registered root's handle is on.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     root_dev: rustix::fs::Dev,
@@ -2534,13 +2540,15 @@ impl InstallFolder {
             crate::inventory::observe_folder_identity(&root.path).map_err(import_error)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let handle = open_dir(rustix::fs::CWD, &root.path).map_err(import_error)?;
+        #[cfg(windows)]
+        let handle = fs_dir_handle_windows::Dir::open(&root.path).map_err(import_error)?;
         let mut this = Self {
             chain: vec![(root.path.clone(), identity)],
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             root_dev: rustix::fs::fstat(&handle)
                 .map_err(|error| import_error(std::io::Error::from(error)))?
                 .st_dev,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             handle,
         };
         // The handle is the folder the check validated.
@@ -2601,6 +2609,16 @@ impl InstallFolder {
                 )));
             }
         }
+        #[cfg(windows)]
+        {
+            let (path, _) = self.chain.last().expect("the root is always there");
+            if !handle_names(self.handle.as_file(), path) {
+                return Err(import_error(format!(
+                    "{} is not the folder Import opened",
+                    path.display()
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -2650,7 +2668,16 @@ impl InstallFolder {
         }
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    fn make(&self, part: &std::ffi::OsStr, _: &Path) -> Result<(), StepError> {
+        match self.handle.create_dir(part) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(import_error(error)),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn make(&self, _: &std::ffi::OsStr, path: &Path) -> Result<(), StepError> {
         match fs::create_dir(path) {
             Ok(()) => Ok(()),
@@ -2664,7 +2691,11 @@ impl InstallFolder {
         {
             self.handle = open_dir(&self.handle, part).map_err(import_error)?;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            self.handle = self.handle.open_dir(part).map_err(import_error)?;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = part;
         let identity = crate::inventory::observe_folder_identity(path).map_err(import_error)?;
         self.chain.push((path.to_path_buf(), identity));
@@ -2677,7 +2708,12 @@ impl InstallFolder {
         self.verify().map_err(|error| std::io::Error::other(error.detail))?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let file = create_new_at(&self.handle, name, mode)?;
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        let file = {
+            let _ = mode;
+            self.handle.create_file(name)?
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let file = {
             let _ = mode;
             let (path, _) = self.chain.last().expect("the root is always there");
@@ -2710,12 +2746,18 @@ impl InstallFolder {
     /// renamed object keeps its identity. With `link`, a hard link publishes
     /// it instead, on Linux and macOS only. Without `link`, a volume that has
     /// no no-replace rename but may link answers `WouldBlock`: the caller
-    /// saves its link mark, then calls again with `link` (review 2113-3).
+    /// saves its link mark, then calls again with `link` (review 2113-3). On
+    /// Windows the rename moves the object of the handle it opened on `from`,
+    /// and only when that handle is the journaled `staged` identity
+    /// ([`held_is`]); otherwise `InvalidData`, nothing renamed (review 2279-2,
+    /// finding 3). Elsewhere no call renames by handle: the caller checks
+    /// `from` by name before and `to` after.
     fn rename_noreplace(
         &self,
         from: &std::ffi::OsStr,
         to: &std::ffi::OsStr,
         link: bool,
+        staged: &crate::FileIdentity,
     ) -> std::io::Result<()> {
         self.verify().map_err(|error| std::io::Error::other(error.detail))?;
         #[cfg(test)]
@@ -2734,6 +2776,7 @@ impl InstallFolder {
         {
             use rustix::fs::{linkat, renameat_with, AtFlags, RenameFlags};
             use rustix::io::Errno;
+            let _ = staged;
             let renamed = if link || lacks >= 1 {
                 Err(Errno::INVAL)
             } else {
@@ -2774,11 +2817,19 @@ impl InstallFolder {
             // names this object, so removing it could take a replacement
             // (review 2113-1, blocker 3). [`drop_stage`] logs the leftover.
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
         {
             if lacks >= 2 || link {
                 return Err(unsupported());
             }
+            self.handle.rename_noreplace_checked(from, to, |file| held_is(file, self, staged))?;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            if lacks >= 2 || link {
+                return Err(unsupported());
+            }
+            let _ = staged;
             let (path, _) = self.chain.last().expect("the root is always there");
             crate::custody::transfer::rename_keeping_identity(&path.join(from), &path.join(to))?;
         }
@@ -2849,10 +2900,12 @@ fn place_with(
     require_contained(&root.path, staging).map_err(import_error)?;
     // The entry the folder handle names, pinned before the stage is proved
     // and checked again right before the rename: placement publishes only
-    // the entry it staged (review 10, blocker 6). shortcut: no system call
-    // renames by handle, so an entry swapped between that last check and
-    // the rename itself is caught only after it (the identity check below);
-    // upgrade if a rename-by-handle call becomes available.
+    // the entry it staged (review 10, blocker 6). On Windows the rename
+    // itself moves the object of a handle checked against the journaled
+    // identity (review 2279-2, finding 3). shortcut: Linux and macOS have no
+    // rename by handle, so there an entry swapped between that last check
+    // and the rename itself is caught only after it (the identity check
+    // below); upgrade if such a call becomes available.
     let changed = || {
         import_error(format!(
             "{} changed before publication; it stays and the attempt needs attention",
@@ -2879,8 +2932,11 @@ fn place_with(
     // the target as its own (review 7, blocker 2). A hard link, where the
     // volume has no no-replace rename, keeps it too. A volume that could only
     // publish a copy, with an identity known only after it appears, refuses.
-    match opened.rename_noreplace(from, to, current.import_linking) {
+    match opened.rename_noreplace(from, to, current.import_linking, &staged.identity) {
         Ok(()) => {}
+        // The handle Windows renames by is not the journaled stage: nothing
+        // was renamed (review 2279-2, finding 3).
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return Err(changed()),
         // No no-replace rename: save the link mark alone first, so a resumed
         // Import knows a link may publish this stage (review 2113-3). The
         // stage stays untouched until the next transaction links it.
@@ -4736,6 +4792,30 @@ mod tests {
             claim.volume.stable_id = Some("00000000".into());
         }
         assert!(!held_is(&file, &opened, &claim), "the same local ID on another volume is not");
+    }
+
+    /// Review 2279-2, finding 3: on Windows the publishing rename checks the
+    /// handle it renames against the journaled identity. A stage whose handle
+    /// is another object is not published; the journaled one is.
+    #[cfg(windows)]
+    #[test]
+    fn a_stage_is_published_only_from_a_handle_on_the_journaled_object() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (temp.path().join("source.fits"), temp.path().join("master.fits"));
+        fs::write(&source, b"master bytes").unwrap();
+        let root = root_at(temp.path());
+        let (staging, staged) = stage(&root, &source, &target, None).unwrap();
+        let opened = InstallFolder::open(&root, temp.path(), None).unwrap();
+        let (from, to) = (staging.file_name().unwrap(), target.file_name().unwrap());
+        let mut other = staged.identity.clone();
+        other.file_id = Some("FFFFFFFFFFFFFFFF".into());
+        let error = opened.rename_noreplace(from, to, false, &other).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+        assert!(!target.exists(), "another object's handle publishes nothing");
+        assert!(staging.exists(), "the stage keeps its name");
+        opened.rename_noreplace(from, to, false, &staged.identity).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"master bytes");
+        assert!(!staging.exists());
     }
 
     /// Review 2113-1, blocker 3: removing the stage's name can't be bound to
