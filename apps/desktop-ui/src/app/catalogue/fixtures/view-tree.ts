@@ -29,7 +29,7 @@ const nightWith = (group: string, date: string, filter: string, lights: number) 
 
 /** Cygnus HOO: two groups in GROUP_ folders, NIGHT_ folders, Lights and Flats per filter, Darks and Bias per group; symlinks. */
 export const VIEW_GROUPS: ViewFolderNode = root([
-  folder("", "GROUP_Esprit-100-ASI533MC", 0, 0, (group) => [folder(group, "Bias", 0, 0, (bias) => [folder(bias, "GAIN_101", 1, 0)]), folder(group, "Darks", 0, 0, (darks) => [folder(darks, "GAIN_101", 1, 0)]), nightWith(group, "2026-09-20", "OIII", 36)]),
+  folder("", "GROUP_Esprit-100-ASI533MC", 0, 0, (group) => [folder(group, "Bias", 0, 0, (bias) => [folder(bias, "GAIN_101", 1, 0)]), folder(group, "Darks", 0, 0, (darks) => [folder(darks, "GAIN_101_300s", 1, 0)]), nightWith(group, "2026-09-20", "OIII", 36)]),
   folder("", "GROUP_RedCat-51-ASI2600MM", 0, 0, (group) => [
     folder(group, "Bias", 0, 0, (bias) => [folder(bias, "GAIN_100", 1, 0)]),
     folder(group, "Darks", 0, 0, (darks) => [folder(darks, "GAIN_100_300s", 1, 0)]),
