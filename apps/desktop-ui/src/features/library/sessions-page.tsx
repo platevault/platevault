@@ -82,7 +82,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
   }
 }
 
-type Search = { filter?: string; issues?: string; q?: string; group?: string; pending?: string }
+type Search = { filter?: string; issues?: string; severity?: string; library?: string; q?: string; group?: string; pending?: string }
 
 export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const m = useMessages()
@@ -146,8 +146,15 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const setParams = (patch: Partial<Search>) =>
     void navigate({ to: "/sessions", search: (prev: Search) => Object.fromEntries(Object.entries({ ...prev, ...patch }).filter(([, v]) => v !== undefined && v !== "")), replace: true })
 
+  // `?severity=` keeps only that severity's issues. Without `?library=1` it reads the issues a session owns; with it, the library's own counts the session is a member of count too (J38 S2).
+  const severity = search.severity
+  const ownOnly = severity !== undefined && search.library === undefined
+  const matchesIssues = (s: SessionSummary) =>
+    issueFilter === "with-issues" && severity !== undefined
+      ? (ownOnly ? issues.of({ kind: "session", id: s.session.id }) : issuesOf(s)).live.some((issue) => issue.severity === severity)
+      : matchesIssueFilter(issuesOf(s), issueFilter)
   const needle = query.trim().toLowerCase()
-  const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!pending || pendingIds?.has(s.session.id)) && matchesIssueFilter(issuesOf(s), issueFilter) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
+  const rows = (filter === "needs-review" ? queue.sessions : (sessions.data ?? [])).filter((s) => (filter !== "needs-review" || queue.ids.includes(s.session.id)) && (!pending || pendingIds?.has(s.session.id)) && matchesIssues(s) && (needle === "" || sessionLabel(m, s.session).toLowerCase().includes(needle) || s.session.key.toLowerCase().includes(needle)))
   const count = (f: FilterParam): number | undefined => {
     const c = counts.data
     if (f === "needs-review") return filter === "needs-review" && !queue.pending && !queue.error ? queue.ids.length : undefined

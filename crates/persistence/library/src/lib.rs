@@ -147,14 +147,18 @@ const SCHEMA: &str = schema_modules![
 /// (`session_edit::upgrade_from_34`), every name and note unset. Version 36
 /// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
 /// camera no rig mounts keeps them (J15 S2); a version 35 catalog is upgraded
-/// to it (`rigs::cameras::upgrade_from_35`). Every schema
+/// to it (`rigs::cameras::upgrade_from_35`). Version 37 stores a subject's
+/// optional deadline and a goal template's deadline rule
+/// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
+/// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
+/// no deadline anywhere. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 36;
+pub const SCHEMA_VERSION: i64 = 37;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -629,6 +633,16 @@ pub struct Catalog {
     /// Durable options the writer was opened with; a replacement writer reuses them.
     writer_options: SqliteConnectOptions,
     readers: SqlitePool,
+    /// The last rehash of the adopted masters' library copies
+    /// ([`Catalog::verify_adopted_masters`]): a copy gone or changed that no
+    /// scan has recorded yet, an unindexed copy included (CAL-FR-08).
+    ///
+    /// shortcut: held in memory, so a restart forgets it until the next
+    /// rehash, which listing, matching, Confirm and Reassign each run first;
+    /// persist it if a read without a rehash must see it. `None` until the
+    /// first rehash since the catalog opened. Its revision orders matching
+    /// against later rehashes ([`calibration::MasterChecksState`]).
+    master_checks: std::sync::Mutex<calibration::MasterChecksState>,
     /// Test-only call made on the search thread before each stale-root search.
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
@@ -731,6 +745,7 @@ impl Catalog {
             writer: Mutex::new(writer),
             writer_options,
             readers,
+            master_checks: std::sync::Mutex::default(),
             #[cfg(test)]
             stale_search_hook: Arc::default(),
         })
@@ -2924,6 +2939,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         }
         34 => session_edit::upgrade_from_34(conn).await?,
         35 => rigs::cameras::upgrade_from_35(conn).await?,
+        36 => projects::upgrade_from_36(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"

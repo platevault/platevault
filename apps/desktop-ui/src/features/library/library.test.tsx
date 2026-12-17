@@ -1106,6 +1106,33 @@ describe("Home", () => {
     expect(within(dialog).queryByText(m.form_field_refused())).toBeNull()
   })
 
+  it("names the OBJECT header on each Needs a Target row, or No OBJECT when no frame has one (PRJ-FR-19)", async () => {
+    const read = (id: string, object: string | null) => {
+      const base = librarySession()
+      const summary = { ...base.detail.summary, session: { ...base.detail.summary.session, id } }
+      const asset = { id: `a-${id}`, effective: { raw: {}, object } }
+      return { sessionId: id, read: { ...base, detail: { ...base.detail, summary, assets: [asset] } } }
+    }
+    const withObject = read("22222222-2222-2222-2222-222222222222", "Cygnus field")
+    const without = read("33333333-3333-3333-3333-333333333333", null)
+    const row = (r: typeof withObject) => ({ session: r.read.detail.summary, actions: [{ kind: "choose_target" }] })
+    eventHost((command, args) => {
+      if (command === "home_dashboard") {
+        const base = dashboard(tonight())
+        return { ...base, topLine: { ...base.topLine, needsTarget: 2 }, newSessions: { ...base.newSessions, needsTarget: [row(withObject), row(without)] } }
+      }
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "library_session") {
+        const asked = JSON.stringify(args)
+        return [withObject, without].find((r) => asked.includes(r.sessionId))?.read
+      }
+      return emptyHome(command)
+    })
+    renderAt("/")
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_object_is({ object: "Cygnus field" }) }))).toBeInTheDocument()
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_no_object() }))).toBeInTheDocument()
+  })
+
   it("renders the dashboard's sections once the criteria are set", async () => {
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())
@@ -1729,6 +1756,40 @@ describe("Needs review queue (PIX-FR-18, J22 S1/S10)", () => {
     renderAt("/sessions?filter=needs-review")
     expect(await screen.findByRole("alert")).toBeInTheDocument()
     expect(screen.queryByText(m.sessions_empty_needs_review())).not.toBeInTheDocument()
+  })
+})
+
+describe("Sessions › ?issues=with-issues&severity= (J38 S2)", () => {
+  const sessionNamed = (id: string, night: string) => {
+    const base = librarySession().detail.summary
+    return { ...base, session: { ...base.session, id, key: `capture-v1|type=light|night=${night}@date-loc-noon|filter=Ha|exposure_s=300` } }
+  }
+  const issue = (id: string, severity: string, kind: string, owner: unknown) => ({ id, fingerprint: id, kind, severity, count: 1, bytes: null, name: null, owner, page: { kind: "sessions" }, dismissable: true })
+
+  function host() {
+    const targetless = sessionNamed("s-target", "2026-09-10")
+    const drifted = sessionNamed("s-drift", "2026-09-11")
+    const failed = sessionNamed("s-danger", "2026-09-12")
+    const issues = [issue("i1", "warning", "needs-target", { kind: "library" }), issue("i2", "warning", "pin-drift", { kind: "session", id: "s-drift" }), issue("i3", "danger", "pin-drift", { kind: "session", id: "s-danger" })]
+    eventHost((command, args) => {
+      if (command === "library_issues") return { issues, dismissed: [], counts: { danger: 1, warning: 2, info: 0 }, pages: [] }
+      if (command === "library_list_sessions") return (args as { filter?: string | null }).filter === "needs_target" ? [targetless] : [targetless, drifted, failed]
+      return emptyHome(command)
+    })
+  }
+  const shown = async () => (await screen.findAllByRole("rowheader")).map((row) => row.textContent ?? "")
+
+  it("shows only the chosen severity's session-owned issues", async () => {
+    host()
+    renderAt("/sessions?issues=with-issues&severity=warning")
+    await waitFor(async () => expect(await shown()).toHaveLength(1))
+    expect((await shown())[0]).toContain("11")
+  })
+
+  it("adds the sessions the library's own counts name when the combined entry is opened", async () => {
+    host()
+    renderAt("/sessions?issues=with-issues&severity=warning&library=1")
+    await waitFor(async () => expect(await shown()).toHaveLength(2))
   })
 })
 

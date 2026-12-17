@@ -17,11 +17,13 @@ use std::time::{Duration as StdDuration, Instant};
 use parking_lot::Mutex;
 
 use persistence_library::{Catalog, SubscriptionWrite};
-use platevault_core::notifier::{Clock, Notifier, NotifierFuture, ReminderNotice, SubmitOutcome};
+use platevault_core::notifier::{
+    Clock, NoticeOpens, Notifier, NotifierFuture, ReminderNotice, SubmitOutcome,
+};
 use platevault_core::planning::compute_windows;
 use platevault_core::reminders::{
-    due_reminders, notice, scheduled_windows, upcoming_reminders, ReminderScheduler,
-    RECHECK_INTERVAL,
+    due_reminders, notice, scheduled_windows, startup_notice, upcoming_reminders,
+    ReminderScheduler, RECHECK_INTERVAL,
 };
 use platevault_core::{
     BlockReason, Darkness, DeliveryState, MoonCriterion, ObservingSite, ObservingWindow,
@@ -307,6 +309,14 @@ impl Planning {
             })
             .await
             .unwrap()
+    }
+
+    /// Stamp `target`'s activation the day before `night`, `order` seconds
+    /// after midnight, as an activation ahead of the closure the scenario
+    /// simulates. Passes visit subscriptions in activation order.
+    async fn activated_before(&self, target: &TargetRecord, night: Date, order: i64) {
+        let at = night.previous_day().unwrap().midnight().assume_utc() + Duration::seconds(order);
+        self.catalog.set_subscription_activated_for_test(target.candidate.id, at).await.unwrap();
     }
 
     /// Close the catalog, which a stopped scheduler must have released, and
@@ -769,4 +779,397 @@ async fn a_wall_clock_jump_is_caught_within_one_recheck_and_never_after_window_s
     assert_eq!(keys, [rising.key], "the started NGC 7000 window is never reminded");
     let deliveries = planning.catalog.reminder_deliveries(0, 0).await.unwrap();
     assert!(deliveries.iter().all(|d| d.target_id == pleiades.candidate.id), "{deliveries:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Start-up reconciliation (PLAN-FR-06, PLAN-AC-15)
+// ---------------------------------------------------------------------------
+
+/// October 21 at least a month after today. Activation stamps the real time,
+/// so a window counts as missed only when it was due after it.
+fn night_ahead() -> Date {
+    let soon = OffsetDateTime::now_utc().date() + Duration::days(30);
+    let this_year = Date::from_calendar_date(soon.year(), time::Month::October, 21).unwrap();
+    if this_year >= soon {
+        this_year
+    } else {
+        Date::from_calendar_date(soon.year() + 1, time::Month::October, 21).unwrap()
+    }
+}
+
+fn open_sky() -> PlanCriteria {
+    PlanCriteria { moon: MoonCriterion::None, ..criteria() }
+}
+
+/// Five Targets with Backyard windows in October evenings.
+async fn five_targets(planning: &Planning) -> Vec<TargetRecord> {
+    let mut targets = vec![planning.ngc.clone()];
+    for (designation, ra, dec) in [
+        ("M 31", 10.68, 41.27),
+        ("M 33", 23.46, 30.66),
+        ("NGC 869", 34.75, 57.13),
+        ("M 52", 351.2, 61.6),
+    ] {
+        targets.push(planning.save_target(designation, ra, dec).await);
+    }
+    targets
+}
+
+/// Each window's Target designation, first occurrence only, in window order.
+fn designations_by_start(targets: &[TargetRecord], windows: &[&ObservingWindow]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for window in windows {
+        let target = targets.iter().find(|t| t.candidate.id == window.key.target_id()).unwrap();
+        if !names.contains(&target.candidate.designation) {
+            names.push(target.candidate.designation.clone());
+        }
+    }
+    names
+}
+
+#[test]
+fn a_startup_notice_names_three_targets_then_how_many_more() {
+    let reminder = |designation: &str| platevault_core::UpcomingReminder {
+        target_id: Uuid::new_v4(),
+        designation: designation.into(),
+        site_id: Uuid::new_v4(),
+        site_name: "Backyard".into(),
+        window_key: WindowKey::new(Uuid::new_v4(), Uuid::new_v4(), OffsetDateTime::UNIX_EPOCH)
+            .unwrap(),
+        due_at: OffsetDateTime::UNIX_EPOCH,
+        start_utc: OffsetDateTime::UNIX_EPOCH,
+        end_utc: OffsetDateTime::UNIX_EPOCH,
+        start_local: OffsetDateTime::UNIX_EPOCH,
+        end_local: OffsetDateTime::UNIX_EPOCH,
+        time_zone: "UTC".into(),
+        night: NIGHT,
+        lead_minutes: 60,
+    };
+    assert_eq!(startup_notice(&[]), None);
+    let three = [reminder("NGC 7000"), reminder("M 31"), reminder("NGC 7000"), reminder("M 45")];
+    let notice = startup_notice(&three).unwrap();
+    assert_eq!(notice.window, three[0].window_key);
+    assert_eq!(notice.body, "NGC 7000, M 31, M 45");
+    assert_eq!(notice.opens, NoticeOpens::TargetsTonight);
+    let four = [reminder("NGC 7000"), reminder("M 31"), reminder("M 45"), reminder("M 33")];
+    assert_eq!(startup_notice(&four).unwrap().body, "NGC 7000, M 31, M 45, 1 more");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_records_missed_windows_and_gathers_open_ones_into_one_notice() {
+    const LEAD: u32 = 12 * 60;
+    let planning = Planning::new().await;
+    let night = night_ahead();
+    let targets = five_targets(&planning).await;
+    for (order, target) in (0..).zip(&targets) {
+        planning.subscribe(target, open_sky(), LEAD).await;
+        planning.activated_before(target, night, order).await;
+    }
+    let tonight = night.next_day().unwrap();
+    let sets: Vec<WindowSet> = targets
+        .iter()
+        .map(|target| windows_at(target, &planning.backyard, open_sky(), night, 3))
+        .collect();
+    // Start-up a few minutes into NGC 7000's window on the second night: that
+    // window has started, the others of that night are inside their lead time,
+    // and every window of the first night has ended.
+    let started = first_window(&sets[0], tonight);
+    let now = started.start_utc + Duration::minutes(5);
+    let open: Vec<&ObservingWindow> = sets
+        .iter()
+        .flat_map(WindowSet::windows)
+        .filter(|w| due_at(w, LEAD) <= now && now < w.end_utc)
+        .collect();
+    let ended: Vec<&ObservingWindow> = sets
+        .iter()
+        .flat_map(WindowSet::windows)
+        .filter(|w| w.night == night && w.end_utc <= now)
+        .collect();
+    assert!(open.iter().any(|w| w.key == started.key && w.start_utc <= now), "{open:?}");
+    assert_eq!(
+        open.iter().map(|w| w.key.target_id()).collect::<std::collections::BTreeSet<_>>().len(),
+        5,
+        "each Target has an open window: {open:?}"
+    );
+    assert_eq!(ended.len(), 5, "each Target has a window that ended: {ended:?}");
+
+    let notifier = Recording::new(PermissionState::Granted, Answer::Accept);
+    notifier.observe(&planning.catalog);
+    // Every open window may have started, so no pass reads permission: wait
+    // for whole passes on a stepped timer instead.
+    let (clock, mut sleeps) = Stepped::at(now);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), notifier.clone(), clock.clone());
+    for _ in 0..3 {
+        next_sleep(&mut sleeps).await.resume.send(()).expect("the scheduler is waiting");
+    }
+    scheduler.stop().await;
+    while sleeps.try_recv().is_ok() {}
+
+    let submissions = notifier.submissions();
+    assert_eq!(submissions.len(), 1, "one notice for every open window: {submissions:?}");
+    let notice = &submissions[0].notice;
+    assert_eq!(notice.opens, NoticeOpens::TargetsTonight);
+    assert_eq!(submissions[0].claimed_as, Some(DeliveryState::Sending));
+    let mut by_start = open.clone();
+    by_start.sort_by_key(|w| (w.start_utc, w.key));
+    let names = designations_by_start(&targets, &by_start);
+    assert_eq!(notice.window, by_start[0].key);
+    assert_eq!(notice.body, format!("{}, 2 more", names[..3].join(", ")));
+
+    let deliveries = planning.catalog.reminder_deliveries(0, 0).await.unwrap();
+    let state_of = |key: WindowKey| {
+        deliveries.iter().find(|d| d.window_key == key).map(|d| (d.state, d.reason.clone()))
+    };
+    for window in &open {
+        assert_eq!(state_of(window.key), Some((DeliveryState::Submitted, None)), "{window:?}");
+    }
+    for window in &ended {
+        assert_eq!(state_of(window.key), Some((DeliveryState::Missed, None)), "{window:?}");
+    }
+    assert!(
+        deliveries.iter().all(|d| d.state == DeliveryState::Submitted
+            || (d.state == DeliveryState::Missed && d.window_end_utc <= now)),
+        "{deliveries:?}"
+    );
+
+    // A second start-up sends and records nothing more.
+    let recorded = deliveries.len();
+    let planning = planning.reopen().await;
+    clock.wall.set(now + Duration::minutes(1));
+    let again = Recording::new(PermissionState::Granted, Answer::Accept);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), again.clone(), clock.clone());
+    for _ in 0..2 {
+        next_sleep(&mut sleeps).await.resume.send(()).expect("the scheduler is waiting");
+    }
+    scheduler.stop().await;
+    assert!(again.submissions().is_empty(), "{:?}", again.submissions());
+    assert_eq!(planning.catalog.reminder_deliveries(0, 0).await.unwrap().len(), recorded);
+
+    // The next window that enters its lead time notifies on its own.
+    let next = first_window(&sets[0], tonight.next_day().unwrap());
+    let clock = Controlled::at(due_at(&next, LEAD));
+    let later = Recording::new(PermissionState::Granted, Answer::Accept);
+    let scheduler = ReminderScheduler::spawn(Arc::clone(&planning.catalog), later.clone(), clock);
+    eventually("the next reminder", || async { !later.submissions().is_empty() }).await;
+    settle(&scheduler, &later).await;
+    scheduler.stop().await;
+    let sent = later.submissions();
+    assert!(
+        sent.iter().any(|s| s.notice.window == next.key && s.notice.opens == NoticeOpens::Window),
+        "{sent:?}"
+    );
+    assert!(sent.iter().all(|s| open.iter().all(|w| w.key != s.notice.window)), "{sent:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_without_permission_blocks_and_still_records_missed_windows() {
+    const LEAD: u32 = 12 * 60;
+    let planning = Planning::new().await;
+    let night = night_ahead();
+    planning.subscribe(&planning.ngc, open_sky(), LEAD).await;
+    planning.activated_before(&planning.ngc, night, 0).await;
+    let set = windows_at(&planning.ngc, &planning.backyard, open_sky(), night, 2);
+    let ended = first_window(&set, night);
+    let open = first_window(&set, night.next_day().unwrap());
+    let now = due_at(&open, LEAD);
+    assert!(ended.end_utc <= now);
+
+    let notifier = Recording::new(PermissionState::Denied, Answer::Accept);
+    let scheduler = ReminderScheduler::start_up(
+        Arc::clone(&planning.catalog),
+        notifier.clone(),
+        Controlled::at(now),
+    );
+    eventually("the scheduler to end", || async { !scheduler.is_running() }).await;
+    scheduler.stop().await;
+
+    let target = planning.ngc.candidate.id;
+    let blocked = planning.catalog.reminder_subscription(target).await.unwrap().unwrap();
+    assert_eq!(
+        (blocked.state, blocked.block_reason),
+        (SubscriptionState::Blocked, Some(BlockReason::PermissionDenied))
+    );
+    assert!(notifier.submissions().is_empty(), "{:?}", notifier.submissions());
+    let deliveries = planning.catalog.reminder_deliveries(0, 0).await.unwrap();
+    assert!(deliveries.iter().all(|d| d.state == DeliveryState::Missed), "{deliveries:?}");
+    assert!(deliveries.iter().any(|d| d.window_key == ended.key), "{deliveries:?}");
+    assert!(deliveries.iter().all(|d| d.window_key != open.key), "{deliveries:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_after_a_thirty_night_closure_records_every_missed_window_once() {
+    const LEAD: u32 = 60;
+    const CLOSED_NIGHTS: i64 = 30;
+    let planning = Planning::new().await;
+    let night = night_ahead();
+    planning.subscribe(&planning.ngc, open_sky(), LEAD).await;
+    planning.activated_before(&planning.ngc, night, 0).await;
+    let last_night = night + Duration::days(CLOSED_NIGHTS - 1);
+    let set = windows_at(&planning.ngc, &planning.backyard, open_sky(), night, 31);
+    // Start-up a minute after the last closed night's window ended, before the
+    // next one is due: nothing is open, so nothing may be sent.
+    let last = set.windows().filter(|w| w.night == last_night).last().cloned().expect("a window");
+    let now = last.end_utc + Duration::minutes(1);
+    assert!(set.windows().all(|w| w.end_utc <= now || due_at(w, LEAD) > now), "nothing is open");
+    let ended: Vec<&ObservingWindow> = set.windows().filter(|w| w.end_utc <= now).collect();
+    let oldest = ended.first().copied().expect("an ended window");
+    assert_eq!(oldest.night, night, "the oldest miss is {CLOSED_NIGHTS} nights back");
+
+    let notifier = Recording::new(PermissionState::Granted, Answer::Accept);
+    let (clock, mut sleeps) = Stepped::at(now);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), notifier.clone(), clock.clone());
+    next_sleep(&mut sleeps).await.resume.send(()).expect("the scheduler is waiting");
+    next_sleep(&mut sleeps).await;
+    scheduler.stop().await;
+    assert!(notifier.submissions().is_empty(), "{:?}", notifier.submissions());
+
+    let deliveries = planning.catalog.reminder_deliveries(0, 0).await.unwrap();
+    for window in &ended {
+        let recorded: Vec<_> = deliveries.iter().filter(|d| d.window_key == window.key).collect();
+        assert_eq!(recorded.len(), 1, "{window:?}");
+        assert_eq!(recorded[0].state, DeliveryState::Missed, "{window:?}");
+    }
+    assert!(deliveries.iter().all(|d| d.state == DeliveryState::Missed), "{deliveries:?}");
+
+    // Started again later, nothing is recorded twice and nothing is sent.
+    let recorded = deliveries.len();
+    let planning = planning.reopen().await;
+    clock.wall.set(now + Duration::minutes(1));
+    let again = Recording::new(PermissionState::Granted, Answer::Accept);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), again.clone(), clock.clone());
+    next_sleep(&mut sleeps).await;
+    scheduler.stop().await;
+    assert!(again.submissions().is_empty(), "{:?}", again.submissions());
+    assert_eq!(planning.catalog.reminder_deliveries(0, 0).await.unwrap().len(), recorded);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_startup_read_is_retried_and_the_started_window_still_gets_its_notice() {
+    const LEAD: u32 = 12 * 60;
+    let planning = Planning::new().await;
+    let night = night_ahead();
+    planning.subscribe(&planning.ngc, open_sky(), LEAD).await;
+    planning.activated_before(&planning.ngc, night, 0).await;
+    let set = windows_at(&planning.ngc, &planning.backyard, open_sky(), night, 2);
+    let started = first_window(&set, night);
+    let now = started.start_utc + Duration::minutes(5);
+    assert!(now < started.end_utc);
+
+    // The first start-up read of the site fails.
+    Catalog::fail_site_reads_for_test(planning.backyard.id, 1);
+    let notifier = Recording::new(PermissionState::Granted, Answer::Accept);
+    notifier.observe(&planning.catalog);
+    let (clock, mut sleeps) = Stepped::at(now);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), notifier.clone(), clock);
+    for _ in 0..2 {
+        next_sleep(&mut sleeps).await.resume.send(()).expect("the scheduler is waiting");
+    }
+    next_sleep(&mut sleeps).await;
+    scheduler.stop().await;
+
+    let submissions = notifier.submissions();
+    assert_eq!(submissions.len(), 1, "{submissions:?}");
+    assert_eq!(submissions[0].notice.window, started.key);
+    assert_eq!(submissions[0].notice.opens, NoticeOpens::TargetsTonight);
+    assert_eq!(submissions[0].claimed_as, Some(DeliveryState::Sending));
+    let deliveries = planning.catalog.reminder_deliveries(0, 0).await.unwrap();
+    let delivered = deliveries.iter().find(|d| d.window_key == started.key).expect("recorded");
+    assert_eq!(delivered.state, DeliveryState::Submitted);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_missed_record_is_not_skipped_by_the_next_start_up() {
+    const LEAD: u32 = 60;
+    const CLOSED_NIGHTS: i64 = 30;
+    let planning = Planning::new().await;
+    let night = night_ahead();
+    planning.subscribe(&planning.ngc, open_sky(), LEAD).await;
+    planning.activated_before(&planning.ngc, night, 0).await;
+    let last_night = night + Duration::days(CLOSED_NIGHTS - 1);
+    let set = windows_at(&planning.ngc, &planning.backyard, open_sky(), night, 31);
+    let last = set.windows().filter(|w| w.night == last_night).last().cloned().expect("a window");
+    let now = last.end_utc + Duration::minutes(1);
+    let ended: Vec<&ObservingWindow> = set.windows().filter(|w| w.end_utc <= now).collect();
+    let oldest = ended.first().copied().expect("an ended window");
+    assert_eq!(oldest.night, night, "the oldest miss is {CLOSED_NIGHTS} nights back");
+
+    // Only the oldest night's record fails, once; the run stops before any retry.
+    Catalog::fail_missed_records_for_test(oldest.key, 1);
+    let notifier = Recording::new(PermissionState::Granted, Answer::Accept);
+    let (clock, mut sleeps) = Stepped::at(now);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), notifier.clone(), clock.clone());
+    next_sleep(&mut sleeps).await;
+    scheduler.stop().await;
+
+    // Started again, the oldest window is recorded with every other one.
+    let planning = planning.reopen().await;
+    clock.wall.set(now + Duration::minutes(1));
+    let again = Recording::new(PermissionState::Granted, Answer::Accept);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), again.clone(), clock.clone());
+    next_sleep(&mut sleeps).await;
+    scheduler.stop().await;
+    assert!(notifier.submissions().is_empty() && again.submissions().is_empty());
+    let deliveries = planning.catalog.reminder_deliveries(0, 0).await.unwrap();
+    for window in &ended {
+        let recorded: Vec<_> = deliveries.iter().filter(|d| d.window_key == window.key).collect();
+        assert_eq!(recorded.len(), 1, "{window:?}");
+        assert_eq!(recorded[0].state, DeliveryState::Missed, "{window:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_startup_read_still_gives_one_notice_for_every_open_window() {
+    const LEAD: u32 = 12 * 60;
+    let planning = Planning::new().await;
+    let night = night_ahead();
+    let targets = five_targets(&planning).await;
+    for (order, target) in (0..).zip(&targets) {
+        planning.subscribe(target, open_sky(), LEAD).await;
+        planning.activated_before(target, night, order).await;
+    }
+    let tonight = night.next_day().unwrap();
+    let sets: Vec<WindowSet> = targets
+        .iter()
+        .map(|target| windows_at(target, &planning.backyard, open_sky(), night, 3))
+        .collect();
+    let started = first_window(&sets[0], tonight);
+    let now = started.start_utc + Duration::minutes(5);
+    let mut open: Vec<&ObservingWindow> = sets
+        .iter()
+        .flat_map(WindowSet::windows)
+        .filter(|w| due_at(w, LEAD) <= now && now < w.end_utc)
+        .collect();
+    open.sort_by_key(|w| (w.start_utc, w.key));
+    let names = designations_by_start(&targets, &open);
+    assert_eq!(names.len(), 5, "each Target has an open window: {open:?}");
+
+    // One of the five start-up site reads fails.
+    Catalog::fail_site_reads_for_test(planning.backyard.id, 1);
+    let notifier = Recording::new(PermissionState::Granted, Answer::Accept);
+    notifier.observe(&planning.catalog);
+    let (clock, mut sleeps) = Stepped::at(now);
+    let scheduler =
+        ReminderScheduler::start_up(Arc::clone(&planning.catalog), notifier.clone(), clock);
+    for _ in 0..2 {
+        next_sleep(&mut sleeps).await.resume.send(()).expect("the scheduler is waiting");
+    }
+    next_sleep(&mut sleeps).await;
+    scheduler.stop().await;
+
+    let submissions = notifier.submissions();
+    assert_eq!(submissions.len(), 1, "one notice for every open window: {submissions:?}");
+    assert_eq!(submissions[0].notice.window, open[0].key);
+    assert_eq!(submissions[0].notice.body, format!("{}, 2 more", names[..3].join(", ")));
+    let deliveries = planning.catalog.reminder_deliveries(0, 0).await.unwrap();
+    for window in &open {
+        let delivered = deliveries.iter().find(|d| d.window_key == window.key).expect("recorded");
+        assert_eq!(delivered.state, DeliveryState::Submitted, "{window:?}");
+    }
 }

@@ -348,7 +348,7 @@ async fn a_version_35_catalog_takes_the_geometry_its_rigs_agree_on() {
             .await
             .unwrap();
     conn.close().await.unwrap();
-    assert_eq!((version, SCHEMA_VERSION), (36, SCHEMA_VERSION));
+    assert_eq!(version, SCHEMA_VERSION, "upgraded to the current version");
 
     let fresh = Fixture::new();
     Catalog::open(&fresh.db).await.unwrap().close().await.unwrap();

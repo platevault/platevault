@@ -69,7 +69,7 @@ afterEach(() => {
 const NGC7000 = { id: "t-ngc7000", designation: "NGC 7000", aliases: [], commonName: "North America Nebula", objectType: "HII", coordinates: null, provenance: { source: "user" as const }, providerId: null }
 const SEARCH: TargetsSearchResults = { results: [{ target: NGC7000 as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }
 // The built-in shapes of crates/platevault-model/src/project.rs (`builtin_goal_templates`): HOO kept bare here, OSC broadband on the no-filter channel and OSC dual-band on Dual-band, both with the Usable bar.
-const builtin = (id: string, name: string, goals: GoalTemplate["goals"]): GoalTemplate => ({ id, name, builtin: true, revision: 1, goals })
+const builtin = (id: string, name: string, goals: GoalTemplate["goals"]): GoalTemplate => ({ id, name, builtin: true, revision: 1, goals, deadline: null })
 const HOO = builtin("hoo", "HOO", [
   { kind: "integration", channel: "Ha", goalSeconds: 36_000 },
   { kind: "integration", channel: "OIII", goalSeconds: 36_000 },

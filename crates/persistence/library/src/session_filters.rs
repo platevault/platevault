@@ -282,6 +282,17 @@ pub async fn filter_counts(
     })
 }
 
+/// The sessions of `listed` the Needs target and Not in any Project filters
+/// list, in order.
+pub async fn filter_sessions(
+    conn: &mut SqliteConnection,
+    listed: &[Uuid],
+) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
+    let standing = Standing::read(conn, listed).await?;
+    let of = |filter| listed.iter().copied().filter(|id| standing.holds(filter, *id)).collect();
+    Ok((of(SessionFilter::NeedsTarget), of(SessionFilter::NotInAnyProject)))
+}
+
 /// Which of the listed sessions have a Target and which are in a Project:
 /// read once per request, then shared by every filter and count.
 #[derive(Default)]
