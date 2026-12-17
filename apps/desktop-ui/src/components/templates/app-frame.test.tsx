@@ -23,7 +23,7 @@ const sidebar = {
 
 function Frame({ announcement = "" }: { announcement?: string }) {
   return (
-    <AppFrame brand={{ name: m.app_name(), icon: House }} sidebar={sidebar} collapsed={false} onToggleCollapsed={() => undefined} toolbar={{}} statusBar={<StatusBar label={m.status_bar()} announcement={announcement} />}>
+    <AppFrame brand={{ name: m.app_name(), icon: House }} sidebar={sidebar} collapsed={false} onToggleCollapsed={() => undefined} toolbar={{}} statusBar={<StatusBar label={m.status_bar()} landmark announcement={announcement} />}>
       <h1>{m.nav_home()}</h1>
     </AppFrame>
   )

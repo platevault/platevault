@@ -379,7 +379,7 @@ export function StepFooter({ flow, viewing = flow.current, status }: StepFooterP
       ref={root}
       data-chrome
       data-step-footer={access}
-      className="flex h-11 shrink-0 items-center gap-3 border-t border-separator bg-chrome px-3"
+      className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-separator bg-chrome px-3 py-1"
       onFocus={() => {
         hadFocus.current = true
       }}

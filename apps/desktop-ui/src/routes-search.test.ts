@@ -22,6 +22,7 @@ const URLS: readonly [href: string, route: string, search: Record<string, string
   ["/design-system?review=s1&reviewStep=target", "/app/design-system", { review: "s1", reviewStep: "target" }],
   ["/sessions?filter=needs-target", "/app/sessions", { filter: "needs-target" }],
   ["/sessions?filter=needs-review&issues=with-issues&q=m42&group=night", "/app/sessions", { filter: "needs-review", issues: "with-issues", q: "m42", group: "night" }],
+  ["/sessions?issues=with-issues&severity=warning&library=1", "/app/sessions", { issues: "with-issues", severity: "warning", library: "1" }],
   ["/sessions?pending=1", "/app/sessions", { pending: "1" }],
   ["/sessions/s1?step=target", "/app/sessions/$sessionId", { step: "target" }],
   ["/sessions/s1?step=rig", "/app/sessions/$sessionId", { step: "rig" }],
