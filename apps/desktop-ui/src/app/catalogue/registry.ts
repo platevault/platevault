@@ -54,7 +54,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "status", components: ["StatusBadge", "StatusBadges", "Pill", "CountBadge"], Entry: StatusCatalogue },
   { id: "data", components: ["KeyValueList", "Stat", "PathText", "DigestText", "DateText", "ChannelCoverage", "FilterChips", "EvidenceList", "UnknownValue"], Entry: DataCatalogue },
   { id: "operation", components: ["OperationPanel", "Label", "Select", "SelectContent", "SelectItem", "SelectTrigger", "SelectValue"], Entry: OperationCatalogue },
-  { id: "page", components: ["PageBody", "Section"], Entry: PageCatalogue },
+  { id: "page", components: ["PageBody", "Section", "ScrollRegion"], Entry: PageCatalogue },
   { id: "previews", components: ["HoverCard", "HoverCardTrigger", "HoverCardContent", "Preview", "BlockersPreview", "BlockersBody", "Blockable", "UsedByPreview", "MasterPreview"], Entry: PreviewsCatalogue },
   { id: "dialogs", components: ["ConfirmDialog", "FileTable", "FileReview", "FormDialog", "DialogFooter"], Entry: DialogsCatalogue },
   { id: "pickers", components: ["NightPicker", "SitePicker", "SiteLocationField", "TargetPicker", "DisplayMenu"], Entry: PickersCatalogue },

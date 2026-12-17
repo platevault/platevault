@@ -19,6 +19,7 @@ import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { Section } from "@/components/app/page"
+import { ScrollRegion } from "@/components/app/scroll-region"
 import { StatusBadge } from "@/components/app/status"
 import { fileName } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -110,6 +111,8 @@ export function FrameTypeSuggestions({ sessionId, assets }: { sessionId: string;
       actions={<ActionBar actions={[suggest]} />}
     >
       {requested ? (
+        // Bounded, so a long list scrolls here and leaves the review workspace below it reachable.
+        <ScrollRegion label={m.frame_suggest_title()}>
         <BoxTable
           label={m.frame_suggest_title()}
           rows={rows}
@@ -119,6 +122,7 @@ export function FrameTypeSuggestions({ sessionId, assets }: { sessionId: string;
           error={result.error ? { message: readError(m, result.error), onRetry: () => void result.refetch() } : undefined}
           empty={m.review_empty_none()}
         />
+        </ScrollRegion>
       ) : null}
     </Section>
   )
