@@ -11,7 +11,7 @@ Path keys: `M` = `crates/platevault-model/src`, `C` = `crates/platevault-core/sr
 | Verdict | FR | AC | Total |
 |---|---|---|---|
 | Built | 3 | 7 | 10 |
-| Partial | 15 | 18 | 33 |
+| Partial | 17 | 18 | 35 |
 | Missing | 3 | 4 | 7 |
 
 Withdrawn ids (CAL-FR-10, 11, 12, 18; CAL-AC-11, 13, 22) are not counted.
@@ -78,6 +78,8 @@ Backend gaps and test gaps carry a gap id (G1 to G8, below). "UI" means a page i
 | CAL-FR-22 | `P/calibration/sessions.rs:754-776`; `CT/session_calibration.rs` `a_cameras_dont_use_darks_settles_new_sessions_as_no_darks` | override test over a camera-default No (G7); Reassign… UI | astro_plan-9rh9k, astro-plan-fd7y7 |
 | CAL-FR-24 | route `UI/routes.tsx:108`; `UI/features/settings/matching-page.tsx`; `settings.test.tsx` matching cases | Setting / Value / Unit table; Darks and Bias split; dark/bias check rows (G8) | astro_plan-cyqxw, astro_plan-8ftd1 |
 | CAL-FR-25 | `P/calibration/sessions.rs:355-464`; `CT/session_calibration.rs` `a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin` (also asserts an equal-ranked set is not better, lines 712-724) | Better match hint UI; import and restore paths | astro-plan-1dhpb, astro-plan-fd7y7 |
+| CAL-FR-26 | `C/calibration_process/mod.rs` `begin_stack`, `cancel`, `retry`, `recover`, `detect`; `C/calibration_process/library.rs` `calibration_stack`, `calibration_detect_now`, `calibration_cancel_stack`, `calibration_retry`, `calibration_watch`; tests `CT/calibration_process.rs`, `CT/calibration_process_library.rs` | The Calibration page with the Process rows (J36 S1 failed on 2026-12-11: no `/calibration` route) | astro-plan-fd7y7 |
+| CAL-FR-27 | `C/calibration_process/mod.rs` `advance` (Kept or pending review, Raws after Register); `UI/features/settings/matching-page.tsx` Raw frames group | Moving reviewed raws to the OS Trash (confirmed raw retirement) | astro-plan-1dhpb |
 | CAL-AC-01 | automatic pins test (FR-02) | Why this match on a page | astro-plan-fd7y7 |
 | CAL-AC-02 | `the_flat_window_counts_nights_either_way_and_is_a_setting`; admission refusal `CT/project_inputs.rs` | confirm or choose action | astro-plan-fd7y7 |
 | CAL-AC-03 | confirm writes only the session's pin (`P/calibration/sessions.rs:204-211`) | test (G7) | astro_plan-9rh9k |
