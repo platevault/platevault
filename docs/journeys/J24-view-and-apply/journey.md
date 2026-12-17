@@ -82,21 +82,21 @@ Done means:
 - **Do:** Open **Apply…** and inspect the proposed inputs, calibration and layout.
 - **Expect:** The sheet names the Project, Siril, Symlinks mode, all 208 light entries, pinned calibration, source paths, counts, footprint, free space and the exact first-Apply changes. Its folder tree puts lights and assigned flats in `NIGHT_2026-09-28/Lights/Ha_300s/` and `NIGHT_2026-09-28/Flats/Ha/`. With one group the `NIGHT_` folders and one-camera `Darks/` and `Bias/` sit at the top level, with no `GROUP_` level. The sheet does not count unknown or omitted inputs as placed.
 - **Expect (negative):** Opening the sheet creates no files, changes no original and makes no calibration assignment. The sheet has no per-Project calibration matching controls.
-- **Trace:** VSEL-FR-14, VSEL-FR-16 · PREP-FR-08, PREP-FR-16 · CAL-FR-09 · D-W99, D-W100, D-W101
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-16 · PREP-FR-08, PREP-FR-16 · CAL-FR-09 · D-W99, D-W100, D-W101
 
 ### S8a — Refuse Apply while an original is offline {#S8a}
 
 - **Do:** Close the sheet, take one named original needed by the View offline, and open **Apply…** again.
 - **Expect:** The sheet names the offline original and Apply is disabled. After the original is back online, reopening the sheet lists it as available.
 - **Expect (negative):** The View and `View (previous)/` remain unchanged while the original is offline. Apply never omits it silently.
-- **Trace:** VSEL-FR-14 · PREP-FR-06 · D-W100
+- **Trace:** VSEL-FR-14 (primary) · PREP-FR-06 · D-W100
 
 ### S8b — Refuse Apply while a pinned flat file changed {#S8b}
 
 - **Do:** Close the sheet. Outside PlateVault, overwrite the 28 Sep session's pinned master flat with its P9 variant and restore its mtime. Open the 28 Sep session in Sessions and read the **Needs calibration** filter, then open **Apply…** again. Restore the flat's P9 backup, read **Needs calibration** again and reopen **Apply…**.
 - **Expect:** The session still shows the master flat pinned and reads it as changed, with **Reassign…**, and **Needs calibration** lists it. The sheet names the changed flat with a link to reassign it on the session, and Apply is refused. After the backup is restored, the session leaves **Needs calibration**, the reopened sheet names no changed flat, and Apply is available.
 - **Expect (negative):** No other flat is pinned or placed by itself, and the pin is not removed. The View and `View (previous)/` stay unchanged while the flat differs, and the Project keeps the session.
-- **Trace:** VSEL-FR-14 · CAL-FR-08 · LIB-FR-17, LIB-FR-23 · VSEL-AC-35, CAL-AC-29, LIB-AC-33 · D-W113
+- **Trace:** VSEL-FR-14 (primary) · CAL-FR-08 · LIB-FR-17, LIB-FR-23 · VSEL-AC-35, CAL-AC-29, LIB-AC-33 · D-W113
 
 ### S9 — Build the first View {#S9}
 
@@ -131,21 +131,21 @@ Done means:
 - **Do:** In Sessions, split the RedCat group and move its 28 Sep session into the new group. Keep the suggested name `RedCat · 2`.
 - **Expect:** Sessions shows the new group and the session's new group assignment. The group move and new group are pending Project changes.
 - **Expect (negative):** The folder tree and current View do not change before Apply.
-- **Trace:** VSEL-FR-12 · PRJ-FR-31 · D-W95, D-W100
+- **Trace:** VSEL-FR-12 (primary) · PRJ-FR-31 · D-W95, D-W100
 
 ### S13 — Switch the Project to Copies {#S13}
 
 - **Do:** In the View step, switch the Project input mode from Symlinks to Copies.
 - **Expect:** The mode switch is pending and the current View remains Symlinks until Apply. The View step shows Copies' storage requirements.
 - **Expect (negative):** PlateVault does not fall back between modes, create copies early or alter the Settings default.
-- **Trace:** PREP-FR-04 · VSEL-FR-12, VSEL-FR-16 · D-W98, D-W100
+- **Trace:** PREP-FR-04 (primary) · VSEL-FR-12, VSEL-FR-16 · D-W98, D-W100
 
 ### S14 — Review the group and mode changes {#S14}
 
 - **Do:** Open **Apply…** and inspect the changes and proposed folder tree.
 - **Expect:** The sheet lists the session move with its from and to groups and the Copies mode switch. It shows the additional `GROUP_` level, the new tree, the note "re-add View in your tool", and the space needed for two full Views while Copies is built.
 - **Expect (negative):** No group move or file change occurs until Apply is confirmed.
-- **Trace:** VSEL-FR-14 · PREP-FR-08, PREP-FR-16 · D-W99, D-W100
+- **Trace:** VSEL-FR-14 (primary) · PREP-FR-08, PREP-FR-16 · D-W99, D-W100
 
 ### S15 — Wait for a file in use on Windows {#S15}
 

@@ -82,14 +82,14 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Do:** On the 24 Sep session, choose **Reassign…** for flats and confirm `MasterFlat_2026-09-26.xisf` despite its unknown optical-train evidence.
 - **Expect:** The 24 Sep session now has the 26 Sep flat pinned, with the unknown criterion recorded on the confirmation. The Calibration library still shows the flat's optical train as unknown, and other sessions keep their own assignments.
 - **Expect (negative):** PlateVault asks for no exception reason, does not make the master universally compatible, and does not change the flat pinned on another session.
-- **Trace:** CAL-FR-05, LIB-FR-23, LIB-FR-25 · CAL-AC-03 · D-W102, D-W106
+- **Trace:** CAL-FR-05 (primary), LIB-FR-23, LIB-FR-25 · CAL-AC-03 · D-W102, D-W106
 
 ### S7 — Review the pending Project change {#S7}
 
 - **Do:** Return to Project `NGC 7000 HOO` and inspect Calibrate and the pending changes after the session reassignment.
 - **Expect:** The Project labels the calibration reassignment as a pending change from the session. Calibrate still has no assignment control. The existing View stays unchanged until Apply.
 - **Expect (negative):** A session reassignment does not silently rewrite the View or change a Closed or Archived Project.
-- **Trace:** CAL-FR-09 · LIB-FR-25 · VSEL-FR-12 · D-W100, D-W106
+- **Trace:** CAL-FR-09 (primary) · LIB-FR-25 · VSEL-FR-12 · D-W100, D-W106
 
 ### S7a — Inspect dated master versions and age {#S7a}
 
@@ -103,7 +103,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Do:** Choose **Hide** on `MasterFlat_2026-09-26.xisf` after it is pinned on the 24 Sep session.
 - **Expect:** Hide is refused and names Project `NGC 7000 HOO`, which uses the master through its session.
 - **Expect (negative):** The master and its versions remain in the Calibration library, the session keeps its pinned assignment, and no file moves.
-- **Trace:** CAL-FR-16 · LIB-FR-23 · D-W106
+- **Trace:** CAL-FR-16 (primary) · LIB-FR-23 · D-W106
 
 ### S7c — Hide and restore an unused master {#S7c}
 
@@ -117,7 +117,7 @@ The user checks the pinned calibration for the sessions in Project `NGC 7000 HOO
 - **Do:** Choose **Import masters**, pick `MasterDark_2026-09-25.xisf` from P7, read the import review, leave its **Better for: …** choice unticked and finish the import. Open the details of the 24 Sep and 18 Sep sessions.
 - **Expect:** The review lists no session under **Used for:**, because none waits for a dark. It lists the 24, 26, 28 and 30 Sep sessions under the unticked **Better for: …** choice: 25 Sep is closer to their capture than the pinned 20 Sep dark. The 18 Sep session is not listed, because 20 Sep stays closer to it. After the import, the 24 Sep session's darks row shows **Better match available** beside **Reassign…**. The 18 Sep session's darks row shows no hint.
 - **Expect (negative):** Every session keeps `MasterDark_2026-09-20.xisf` pinned. No session enters Needs calibration, no issue or counter changes, and Project `NGC 7000 HOO` gets no pending change.
-- **Trace:** LIB-FR-25, LIB-FR-29, LIB-AC-41 · CAL-FR-21, CAL-FR-25 · D-W106, D-W165
+- **Trace:** LIB-FR-25 (primary), LIB-FR-29, LIB-AC-41 · CAL-FR-21, CAL-FR-25 · D-W106, D-W165
 
 ### S7e — Restore and hide again an unused closer flat {#S7e}
 
