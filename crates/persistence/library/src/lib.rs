@@ -147,14 +147,18 @@ const SCHEMA: &str = schema_modules![
 /// (`session_edit::upgrade_from_34`), every name and note unset. Version 36
 /// stores a camera's Mono or OSC kind and sensor geometry on the camera, so a
 /// camera no rig mounts keeps them (J15 S2); a version 35 catalog is upgraded
-/// to it (`rigs::cameras::upgrade_from_35`). Every schema
+/// to it (`rigs::cameras::upgrade_from_35`). Version 37 stores a subject's
+/// optional deadline and a goal template's deadline rule
+/// (`project_subjects.deadline`, `goal_templates.deadline`, PRJ-FR-23); a
+/// version 36 catalog is upgraded to it (`projects::upgrade_from_36`), with
+/// no deadline anywhere. Every schema
 /// change takes the next version, and an older catalog is upgraded one
 /// version at a time ([`upgrade_step`]); a version
 /// before [`UPGRADE_FROM`] or after this one is refused.
 /// Bump it with any DDL change that `IF NOT EXISTS` would leave stale in an
 /// existing catalog, and with any stored JSON shape an existing catalog's rows
 /// can't be read as.
-pub const SCHEMA_VERSION: i64 = 36;
+pub const SCHEMA_VERSION: i64 = 37;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
@@ -2924,6 +2928,7 @@ async fn upgrade_step(conn: &mut SqliteConnection, from: i64) -> Result<()> {
         }
         34 => session_edit::upgrade_from_34(conn).await?,
         35 => rigs::cameras::upgrade_from_35(conn).await?,
+        36 => projects::upgrade_from_36(conn).await?,
         _ => {
             return Err(LibraryError::InvalidInput(format!(
                 "unsupported catalog schema version {from}"
