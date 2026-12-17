@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type {
   Equipment,
   HomeDashboard_Serialize,
-  ImportItem,
+  ImportItem_Serialize,
   ImportOperation_Serialize,
   LibrarySession_Serialize,
   NativePathWire,
@@ -59,6 +59,7 @@ function importOp(over: Partial<ImportOperation_Serialize> = {}): ImportOperatio
     destinations: [{ role: "captures", locationId: "loc-1", name: "Captures", path: encode("/Astro/Captures"), chosen: true, items: 2, bytes: 2048, freeBytes: 1 << 30, writability: { state: "writable" } }],
     summary: { ready: 2, imported: 0, duplicates: 0, unclassified: 0, settling: 0, blocked: 0, excluded: 0, pending: 0, failed: 0, failedVerification: 0, sourcesTrashed: 0, sourcesKept: 0, uncertain: 0 },
     sessions: [],
+    receiving: [],
     splitLimits: { maxCentreOffsetArcmin: null, maxRotationDeg: null },
     splitOverridden: false,
     createdAt: "2026-10-29T10:00:00Z",
@@ -407,7 +408,7 @@ describe("Import", () => {
   })
 
   it("shows the destination of each file with the naming tokens it left out (STO-IMP-FR-07)", async () => {
-    const item = (seq: number, file: string, into: string, omitted?: string[]): ImportItem => ({
+    const item = (seq: number, file: string, into: string, omitted?: string[]): ImportItem_Serialize => ({
       seq,
       sourcePath: encode(`/Volumes/Card-1/${file}`),
       relativePath: encode(file),
@@ -421,7 +422,8 @@ describe("Import", () => {
       destinationLocationId: "loc-1",
       destinationPath: encode(into),
       fallbacks: [],
-      ...(omitted ? { omitted } : {}),
+      omitted: omitted ?? [],
+      framingLabel: null, targetChoice: null, cameraChoice: null, camera: null, calibrationChoice: [], repinOptIns: [], targetId: null,
       rig: null,
       unknownFilter: null,
       phase: "ready",
@@ -448,7 +450,7 @@ describe("Import", () => {
   })
 
   it("names the left-out tokens on a row held because its template names no folder (STO-IMP-FR-07)", async () => {
-    const held: ImportItem = {
+    const held: ImportItem_Serialize = {
       seq: 1,
       sourcePath: encode("/Volumes/Card-1/d.fits"),
       relativePath: encode("d.fits"),
@@ -463,6 +465,7 @@ describe("Import", () => {
       destinationPath: null,
       fallbacks: [],
       omitted: ["filter", "gain"],
+      framingLabel: null, targetChoice: null, cameraChoice: null, camera: null, calibrationChoice: [], repinOptIns: [], targetId: null,
       rig: null,
       unknownFilter: null,
       phase: "blocked",
@@ -1106,6 +1109,33 @@ describe("Home", () => {
     expect(within(dialog).queryByText(m.form_field_refused())).toBeNull()
   })
 
+  it("names the OBJECT header on each Needs a Target row, or No OBJECT when no frame has one (PRJ-FR-19)", async () => {
+    const read = (id: string, object: string | null) => {
+      const base = librarySession()
+      const summary = { ...base.detail.summary, session: { ...base.detail.summary.session, id } }
+      const asset = { id: `a-${id}`, effective: { raw: {}, object } }
+      return { sessionId: id, read: { ...base, detail: { ...base.detail, summary, assets: [asset] } } }
+    }
+    const withObject = read("22222222-2222-2222-2222-222222222222", "Cygnus field")
+    const without = read("33333333-3333-3333-3333-333333333333", null)
+    const row = (r: typeof withObject) => ({ session: r.read.detail.summary, actions: [{ kind: "choose_target" }] })
+    eventHost((command, args) => {
+      if (command === "home_dashboard") {
+        const base = dashboard(tonight())
+        return { ...base, topLine: { ...base.topLine, needsTarget: 2 }, newSessions: { ...base.newSessions, needsTarget: [row(withObject), row(without)] } }
+      }
+      if (command === "planning_home_criteria") return { criteria: CRITERIA, revision: 1 }
+      if (command === "library_session") {
+        const asked = JSON.stringify(args)
+        return [withObject, without].find((r) => asked.includes(r.sessionId))?.read
+      }
+      return emptyHome(command)
+    })
+    renderAt("/")
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_object_is({ object: "Cygnus field" }) }))).toBeInTheDocument()
+    expect(await screen.findByText(m.home_needs_object({ group: m.sessions_filter_needs_target(), object: m.session_no_object() }))).toBeInTheDocument()
+  })
+
   it("renders the dashboard's sections once the criteria are set", async () => {
     eventHost((command) => {
       if (command === "home_dashboard") return dashboard(tonight())
@@ -1140,6 +1170,59 @@ describe("Home", () => {
     renderAt("/")
     expect(await screen.findByText(m.home_everything_imported())).toBeInTheDocument()
     expect(asked).toContainEqual({ states: ["running", "interrupted", "failed", "partial"] })
+  })
+
+  // A full scan a restart stopped: its interrupted scope is the location root, and it
+  // also left a failed subtree. Retry rescans the interrupted scope once, which
+  // covers the subtree; the catalog refuses a second scan while the first runs.
+  const root = encode("")
+  const failedSubtree = encode("night2")
+  const interruptedScan = { ...completedScan, state: "partial", interruptedScope: root, incompleteScopes: [failedSubtree, root] }
+  const BUSY = { ...PERSISTENCE, code: "invalid_input", retry: "none" }
+  function serveInterrupted(retry: (scope: unknown, running: boolean) => unknown) {
+    const calls: { command: string; args: unknown }[] = []
+    let running = false
+    mockIPC((command, args) => {
+      calls.push({ command, args })
+      if (command === "import_list") return []
+      if (command === "library_list_locations") return [homeLocation("loc-1", "Captures")]
+      if (command === "library_new_captures") return { locations: [{ locationId: "loc-1", newFiles: 0, live: true }] }
+      if (command === "library_list_operations") return [running ? { ...interruptedScan, state: "running" } : interruptedScan]
+      if (command === "library_retry_scope") {
+        const reply = retry((args as { scope: unknown }).scope, running)
+        running = true
+        return reply
+      }
+      return null
+    })
+    return calls
+  }
+
+  it("reads an interrupted scan as Interrupted and Retry rescans its interrupted root once, not each scope (FR-039)", async () => {
+    const calls = serveInterrupted((_scope, running) => {
+      if (running) throw BUSY
+      return { ...interruptedScan, state: "running" }
+    })
+    renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    expect(await within(section).findByText(m.home_scan_interrupted())).toBeInTheDocument()
+    expect(within(section).queryByText(m.home_scan_unfinished())).toBeNull()
+    await userEvent.click(within(section).getByRole("button", { name: m.verb_retry() }))
+    await waitFor(() => expect(calls.filter((c) => c.command === "library_retry_scope").map((c) => c.args)).toEqual([{ locationId: "loc-1", scope: root }]))
+    await waitFor(() => expect(within(section).queryByText(m.home_scan_interrupted())).toBeNull())
+    expect(calls.filter((c) => c.command === "library_retry_scope")).toHaveLength(1)
+    expect(screen.queryByText(m.action_failure_invalid_input())).toBeNull()
+    expect(calls.some((c) => c.command === "library_start_scan")).toBe(false)
+  })
+
+  it("shows a refused Retry of the interrupted root instead of hiding it (FR-039)", async () => {
+    serveInterrupted(() => {
+      throw BUSY
+    })
+    renderAt("/")
+    const section = await screen.findByRole("table", { name: m.home_ingestions() })
+    await userEvent.click(await within(section).findByRole("button", { name: m.verb_retry() }))
+    expect(await screen.findByText(m.action_failure_invalid_input())).toBeInTheDocument()
   })
 
   it("never says everything is imported while the import list can't be read", async () => {

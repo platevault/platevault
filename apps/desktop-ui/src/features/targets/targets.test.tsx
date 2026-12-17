@@ -108,6 +108,23 @@ afterEach(() => {
 
 describe("Targets list", () => {
   it(
+    "lets the Suitable filters column give up width, so Projects, Sessions and Captured stay inside the frame (dyp25)",
+    async () => {
+      host({ planning_target_rows: () => targetsPage([row(M31)]) })
+      renderAt("/targets")
+      const table = await screen.findByRole("table", { name: m.nav_targets() })
+      const strip = [
+        { band: "L", grade: "good" },
+        { band: "Ha", grade: "marginal" },
+        { band: "OIII", grade: "poor" },
+      ] as const
+      const strong = await within(table).findByRole("img", { name: gradeStripLabel(m, strip) })
+      expect(strong.closest(".truncate")).toHaveClass("truncate")
+    },
+    TEST_MS,
+  )
+
+  it(
     "opens each recommendation in place with the Moon, the row separation and the required separation per band",
     async () => {
       const bands = (grade: "marginal" | "poor") => [{ band: "Ha" as const, grade, clearMinutes: 120 }]

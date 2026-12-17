@@ -1813,6 +1813,17 @@ describe("Settings › Goal templates editor (PRJ-FR-03, D-W90)", () => {
   )
 
   it(
+    "shows the built-in OSC template by its translated name",
+    async () => {
+      act(() => setLocale("pt-BR"))
+      serve(catalog({ templates: [OSC] }))
+      renderAt("/settings/goal-templates")
+      expect(await screen.findByRole("rowheader", { name: m.domain_template_osc_broadband() })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
     "duplicating the OSC template shows its OSC (broadband) goal with its FWHM field",
     async () => {
       const dialog = await duplicate(OSC)

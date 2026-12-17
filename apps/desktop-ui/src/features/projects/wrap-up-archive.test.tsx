@@ -338,6 +338,27 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(sent("project_close")).toHaveLength(0)
   })
 
+  it("shows the empty archive location state and links to add one", async () => {
+    host({ archive_destinations: () => [] })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    expect(await within(dialog).findByRole("link", { name: "Add a location" })).toHaveAttribute("href", "/settings/locations")
+    expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toBeDisabled()
+    expect(within(dialog).getByText(m.wrapup_no_archive_location())).toBeInTheDocument()
+  })
+
+  it("hides the volume rows while the destination is offline and unchecked", async () => {
+    host({
+      archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true, "offline")],
+      project_wrap_up_archive_review: () => review("loc-a", { destinationCheck: { volume: VOLUME, identityMatches: null, freeBytes: null, writability: { state: "unknown", detail: "" } } }),
+    })
+    renderAt(`/projects/${P}`)
+    const dialog = await openArchive()
+    await within(dialog).findByText("Archive/NGC7000 can't take the archive: it isn't connected")
+    expect(within(dialog).queryByText("Volume identity")).not.toBeInTheDocument()
+    expect(within(dialog).queryByText("Not checked")).not.toBeInTheDocument()
+  })
+
   it("shows the destination's volume, identity, free space against the checked sessions, and writability", async () => {
     host({
       archive_destinations: () => [dest("loc-a", "Archive/NGC7000", true)],
