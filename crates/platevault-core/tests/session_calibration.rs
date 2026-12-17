@@ -1552,7 +1552,13 @@ async fn reassign_replaces_a_camera_default_no() {
     let dark = world.raw_set(DARKS[0]).await;
     let reassigned = world
         .library
-        .reassign_calibration(world.light().await.id, InputKind::Dark, dark, status.generation)
+        .reassign_calibration(
+            world.light().await.id,
+            InputKind::Dark,
+            dark,
+            status.generation,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(pinned(&reassigned.dark), Some((dark, PinOrigin::Reassigned)));
@@ -1577,7 +1583,7 @@ async fn a_rematch_never_overrides_a_reassigned_pin() {
     let farther = world.raw_set(FARTHER_DARKS[0]).await;
     let reassigned = world
         .library
-        .reassign_calibration(light, InputKind::Dark, farther, matched.generation)
+        .reassign_calibration(light, InputKind::Dark, farther, matched.generation, None)
         .await
         .unwrap();
     assert_eq!(pinned(&reassigned.dark), Some((farther, PinOrigin::Reassigned)));

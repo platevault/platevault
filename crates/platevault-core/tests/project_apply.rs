@@ -2805,7 +2805,10 @@ async fn switching_a_session_from_its_master_flat_to_raw_flats_places_the_raw_fl
                 .unwrap()
                 .calibration
                 .generation;
-            world.library.reassign_calibration(session, InputKind::Flat, input, generation).await
+            world
+                .library
+                .reassign_calibration(session, InputKind::Flat, input, generation, None)
+                .await
         }
     };
     reassign(InputRef::Master { master_id: master.id, revision: master.revision }).await.unwrap();
