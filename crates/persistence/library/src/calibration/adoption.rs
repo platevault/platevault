@@ -81,7 +81,8 @@ impl Catalog {
                 .await?
                 .remove(0);
             require_unadopted(&mut snapshot, asset.id, &asset.relative_path).await?;
-            let listed = inventory::list_inputs(&mut snapshot, rules).await?;
+            let listed =
+                inventory::list_inputs(&mut snapshot, rules, &self.master_checks()).await?;
             let source_location = load_location(&mut snapshot, asset.location_id).await?;
             let target = load_location(&mut snapshot, destination.location_id).await?;
             snapshot.rollback().await?;
