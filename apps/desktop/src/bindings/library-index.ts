@@ -67,6 +67,12 @@ export const commands = {
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -93,6 +99,18 @@ export const commands = {
 	 *  `NotFound` for an unknown session.
 	 */
 	librarySession: (sessionId: string) => typedError<LibrarySession_Serialize, ErrorResponse>(__TAURI_INVOKE("library_session", { sessionId })),
+	/**
+	 *  Set a session's name and notes (LIB-FR-28): a blank value clears it, and the
+	 *  name then reads as the derived label. Works whichever Project holds the
+	 *  session, a Closed or Archived one included; only a Trashed session is
+	 *  refused. The edit does not change the session's decision revision.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision or a superseded session; `NotFound` for an
+	 *  unknown session; `InvalidInput` for a Trashed session or a name or notes
+	 *  text past its limit.
+	 */
+	librarySessionUpdate: (sessionId: string, expectedDecisionRevision: number, name: string | null, notes: string | null) => typedError<Session, ErrorResponse>(__TAURI_INVOKE("library_session_update", { sessionId, expectedDecisionRevision, name, notes })),
 	/**
 	 *  Durable correction plan setting `field` to `value` on every expected asset;
 	 *  proposed sessions/lineage are computed without changing the catalog.
@@ -2510,6 +2528,8 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const BOOT_READY_EVENT = "library_boot_ready" as const;
+
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
@@ -2521,6 +2541,10 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
+
+export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
+
+export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
 
 /* Types */
 /**  A committed settings edit's value before and after, each as JSON text. */
@@ -6980,11 +7004,23 @@ export type LibrarySession = LibrarySession_Serialize | LibrarySession_Deseriali
 export type LibrarySession_Deserialize = {
 	detail: SessionDetail_Deserialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 export type LibrarySession_Serialize = {
 	detail: SessionDetail_Serialize,
 	targetAssessments: TargetAssessment[],
+	/**
+	 *  The Target the session resolves to now: the one a membership add must
+	 *  name (a confirmation, else the one Target holding every pointing).
+	 *  `None` where it has none or several candidates.
+	 */
+	currentTarget: string | null,
 };
 
 /**  One lifecycle move from a Project's current state. */
@@ -10259,6 +10295,10 @@ export type Session = {
 	dateBasis: string | null,
 	/**  The framing the session was split by at intake; `None` without pointing. */
 	framing?: SessionFraming | null,
+	/**  The user's name for the session (LIB-FR-28); `None` reads as the derived label. */
+	name?: string | null,
+	/**  The user's notes; `None` is no notes. */
+	notes?: string | null,
 };
 
 /**  A new-sessions row's one-click action (PRJ-FR-17 section 2, PRJ-FR-19). */
@@ -10418,6 +10458,12 @@ export type SessionFilter =
  */
 "needs_target" | 
 /**
+ *  The review queue: sessions with a confirmed Target and rig whose
+ *  review is not finished, as their readiness reads (LIB-FR-17,
+ *  LIB-FR-20).
+ */
+"needs_review" | 
+/**
  *  Sessions with a confirmed Target, or one associated by agreeing
  *  evidence, that are neither a Project's candidate nor a member of any
  *  Project's run.
@@ -10430,11 +10476,16 @@ export type SessionFilter =
 "needs_calibration";
 
 /**
- *  The lengths of the "Needs a Target", "Not in any Project" and "Needs
- *  calibration" lists, which Home's top line and Pending work report.
+ *  The lengths of the "Needs a Target", "Needs review", "Not in any Project"
+ *  and "Needs calibration" lists, which Home's top line and Pending work report.
  */
 export type SessionFilterCounts = {
 	needsTarget: number,
+	/**
+	 *  The review queue: sessions with a confirmed Target and rig whose
+	 *  review is not finished (LIB-FR-17, LIB-FR-20).
+	 */
+	needsReview: number,
 	notInAnyProject: number,
 	/**
 	 *  Sessions whose calibration is not settled, or whose pinned file
@@ -10843,10 +10894,20 @@ export type StarState = "fitted" | "failed" | "not_fitted";
 /**  Fit warnings (R8). */
 export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" | "blended" | "saturation_unknown";
 
-/**  The Status facet's five options' counts. */
+/**  A real startup stage, in the order they happen. */
+export type StartupStage = 
+/**  The library is open; its window is being created. */
+"opening_window" | 
+/**  The library window is loading the interface. */
+"loading_interface" | 
+/**  The interface has loaded and is drawing its first page. */
+"starting_interface";
+
+/**  The Status facet's six options' counts. */
 export type StatusCounts = {
 	all: number,
 	needsTarget: number,
+	needsReview: number,
 	notInAnyProject: number,
 	needsCalibration: number,
 	trashed: number,

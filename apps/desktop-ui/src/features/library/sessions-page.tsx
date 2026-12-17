@@ -27,12 +27,12 @@ import { StatusBadge } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatDateTime, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { AddToProjectDialog } from "./add-to-project"
+import { AddSessionsToProjectDialog, AddToProjectDialog, type NewProjectSheet } from "./add-to-project"
 import { readError } from "./parts"
 import { useReviewQueue } from "./review-queue"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
-import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, lastScanQuery, locationsQuery, SESSION_PAGE, type SessionFilter, sessionsQuery, trashedAssetsQuery } from "./queries"
+import { allSessionsQuery, dashboardQuery, filterCountsQuery, issuesQuery, lastScanQuery, locationsQuery, SESSION_PAGE, type SessionFilter, sessionQuery, sessionsQuery, trashedAssetsQuery } from "./queries"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 /** The Status facet's values, as `?filter=` carries them. */
@@ -80,7 +80,7 @@ function emptyTitle(m: Messages, filter: FilterParam): string {
 
 type Search = { filter?: string; issues?: string; q?: string; group?: string; pending?: string }
 
-export function SessionsPage() {
+export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const m = useMessages()
   const follow = useFollowLink()
   const navigate = useNavigate()
@@ -90,7 +90,12 @@ export function SessionsPage() {
   const query = search.q ?? ""
   const [selected, setSelected] = useState<string[]>([])
   const [archiving, setArchiving] = useState<string[] | null>(null)
-  const [adding, setAdding] = useState<{ session: ExpectedSession; name: string } | null>(null)
+  const [adding, setAdding] = useState<string[] | null>(null)
+  // Add to Project names each session's Target, so the selected sessions are read once for it.
+  const addReads = useQueries({ queries: (adding ?? []).map((id) => sessionQuery(id)) })
+  const addFailed = addReads.find((r) => r.error)
+  const addUnread = addFailed ? readError(m, addFailed.error) : addReads.some((r) => r.isPending) ? m.home_reading() : undefined
+  const [addingOne, setAddingOne] = useState<{ session: ExpectedSession; name: string } | null>(null)
   const [report, setReport] = useState<ArchiveProgress | null>(null)
   const reportNotice = useArchiveReport(report, () => setReport(null))
   // `?group=night` shows the same rows under one header per observing night; sessions and counts do not change (J19 S8).
@@ -212,13 +217,13 @@ export function SessionsPage() {
         rowLabel: (s) => sessionLabel(m, s.session),
         rowActions: (s) => [
           ...(filter === "needs-target" ? [{ id: "choose-target", label: m.session_choose_target(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "target" } }) }] : []),
-          ...(filter === "not-in-project" ? [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding({ session: { sessionId: s.session.id, groupingRevision: s.session.groupingRevision, decisionRevision: s.session.decisionRevision }, name: sessionLabel(m, s.session) }) }] : []),
+          ...(filter === "not-in-project" ? [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAddingOne({ session: { sessionId: s.session.id, groupingRevision: s.session.groupingRevision, decisionRevision: s.session.decisionRevision }, name: sessionLabel(m, s.session) }) }] : []),
           { id: "open", label: m.project_open_session(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }) },
           { id: "review", label: m.session_review_frames(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id }, search: { step: "review" } }) },
           { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving([s.session.id]) },
         ],
         selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
-        batchActions: (ids) => [{ id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
+        batchActions: (ids) => [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(ids) }, { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
         onRowClick: (s) => follow({ to: "/sessions/$sessionId", params: { sessionId: s.session.id } }),
         groups: byNight
           ? {
@@ -255,7 +260,11 @@ export function SessionsPage() {
         empty: <EmptyState icon={Layers} title={emptyText} action={emptyAction} />,
       }}
     />
-    {adding ? <AddToProjectDialog session={adding.session} target={null} sessionName={adding.name} open onOpenChange={(open) => !open && setAdding(null)} /> : null}
+    {adding ? <AddSessionsToProjectDialog sessions={adding.map((sessionId, i) => {
+      const read = addReads[i]?.data
+      return { sessionId, targetId: read?.currentTarget ?? null }
+    })} unread={addUnread} newProject={newProject} onClose={() => setAdding(null)} /> : null}
+    {addingOne ? <AddToProjectDialog session={addingOne.session} target={null} sessionName={addingOne.name} open onOpenChange={(open) => !open && setAddingOne(null)} /> : null}
     {archiving ? <ArchiveSessionsDialog sessionIds={archiving} open onOpenChange={(open) => !open && setArchiving(null)} onReport={setReport} /> : null}
     </>
   )
