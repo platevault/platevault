@@ -470,6 +470,14 @@ jobs:
         if: runner.os == 'Linux' && needs.changes.outputs.frontend == 'true'
         run: pnpm --filter @astro-plan/desktop run lint
 
+      # Unused exports fail here; circular imports already fail in `lint`
+      # (check-circular.mjs). knip needs the generated paraglide modules.
+      - name: Unused exports (knip)
+        if: needs.changes.outputs.frontend == 'true'
+        run: |
+          pnpm --filter @astro-plan/desktop run i18n:compile
+          pnpm --filter @astro-plan/desktop run knip
+
       # `tests/` is outside the pnpm workspace globs (`apps/*`, `packages/*`),
       # so `pnpm -r lint` never reaches it and `apps/desktop/biome.json` scopes
       # itself to `src/**`. Without this step the E2E suite is unlinted and
@@ -924,6 +932,22 @@ jobs:
           echo "rust=$RUST frontend=$FRONTEND docs_only=$DOCS_ONLY"
           echo "Reporting the required context for $LEG so the PR is mergeable."
           echo "No tests ran, and none were applicable."
+
+  # Copy lint (spec 063 FR-030): slopvac over the en-GB UI catalogue. Fails the
+  # pull request on a finding. Runs whenever the frontend lane is active.
+  catalog-copy:
+    name: Catalogue copy (slopvac)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install slopvac
+        run: python3 -m pip install --user slopvac==3.0.0rc3
+      - name: Lint en-GB catalogue copy
+        run: scripts/check-catalog-copy.sh
+      - name: Self-test the copy check
+        run: scripts/check-catalog-copy.test.sh
 
   # Supply-chain gate: license compliance, duplicate-version policy, and security
   # advisories via cargo-deny. Runs on the Rust lane only (deny.toml + Cargo.lock

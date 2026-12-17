@@ -2,18 +2,22 @@
  * Settings › Matching (CAL-FR-24, J41 S16b): the thresholds read as one
  * table of Setting, Value and Unit, grouped Framing, Flats, Darks and Bias,
  * a threshold with no value reads "–" with its unit, and the default View
- * mode is not here (it moved to Settings › Applications, PREP-FR-04).
+ * mode is not here (it moved to Settings › Applications, PREP-FR-04). Moon
+ * limits read and save the library planning criteria (D-W175), never the
+ * workflow settings.
  */
 import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
+import { numberText } from "@/lib/format"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { WORKFLOW, catalog, settingsHost } from "./__fixtures__/settings-host"
+import { LIBRARY_CRITERIA, WORKFLOW, catalog, settingsHost } from "./__fixtures__/settings-host"
 
 const TEST_MS = 30_000
 
@@ -37,9 +41,11 @@ afterEach(() => {
 })
 
 function renderMatching(workflow = WORKFLOW) {
-  mockIPC(settingsHost(catalog({ workflow })).handler)
+  const host = settingsHost(catalog({ workflow }))
+  mockIPC(host.handler)
   const history = createMemoryHistory({ initialEntries: ["/settings/matching"] })
   render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+  return host
 }
 
 /** A row's cells as text: Setting, Value, Unit. */
@@ -87,6 +93,31 @@ describe("Settings › Matching", () => {
       renderMatching({ ...WORKFLOW, settings: { ...WORKFLOW.settings, framing: { ...WORKFLOW.settings.framing, maxRotationDeg: null } } })
       const table = await screen.findByRole("table", { name: m.settings_label_matching() })
       expect(cells(within(table).getByRole("row", { name: new RegExp(m.equipment_matching_rotation()) }))).toEqual([m.equipment_matching_rotation(), "–", m.criteria_unit_degrees()])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows the library criteria's Moon curves and saves a Moon limits edit as the library criteria at their revision",
+    async () => {
+      const user = userEvent.setup()
+      const host = renderMatching()
+      const section = (await screen.findByRole("heading", { name: m.tonight_moon_limits() })).closest("section") as HTMLElement
+      const ha = LIBRARY_CRITERIA.criteria.moon.Ha
+      expect(within(section).getByText(m.tonight_avoidance({ separation: numberText(ha.distanceDeg), width: numberText(ha.widthDays) }))).toBeInTheDocument()
+
+      await user.click(screen.getByRole("button", { name: new RegExp(`^${m.tonight_moon_limits()}`) }))
+      const dialog = await screen.findByRole("dialog", { name: m.tonight_moon_limits() })
+      const oiii = within(dialog).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "OIII", field: m.tonight_curve_separation() }) })
+      await user.clear(oiii)
+      await user.type(oiii, "90")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+
+      await waitFor(() => expect(host.sent("planning_save_library_criteria")).toHaveLength(1))
+      const moon = { ...LIBRARY_CRITERIA.criteria.moon, OIII: { distanceDeg: 90, widthDays: LIBRARY_CRITERIA.criteria.moon.OIII.widthDays } }
+      expect(host.sent("planning_save_library_criteria")).toEqual([{ criteria: { ...LIBRARY_CRITERIA.criteria, moon }, expectedRevision: LIBRARY_CRITERIA.revision }])
+      expect(host.sent("workflow_settings_save")).toEqual([])
+      expect(host.state.libraryCriteria).toEqual({ criteria: { ...LIBRARY_CRITERIA.criteria, moon }, revision: LIBRARY_CRITERIA.revision + 1 })
     },
     TEST_MS,
   )

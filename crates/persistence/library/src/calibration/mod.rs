@@ -14,6 +14,7 @@ mod contained_write;
 mod custody;
 pub use custody::{pinned_assets, pinned_calibration_kinds};
 mod inventory;
+pub use inventory::{MasterChecks, MasterChecksState};
 mod process;
 mod sessions;
 
@@ -35,10 +36,10 @@ use super::{
     path_from_key, revision, Catalog, Result, MAX_PAGE,
 };
 
-pub use adoption::recover_adoptions;
+pub use adoption::{recover_adoptions, OfferRead};
 pub use process::StoredMaster;
 pub use sessions::{
-    calibration_arrived, calibration_queue, master_adopted, read_health, rig_recorded,
+    calibration_arrived, calibration_queue, master_adopted, read_observations, rig_recorded,
     session_ingested, session_needs, sessions_needs, HeldLight, ProjectDarkBasis,
 };
 
@@ -147,6 +148,22 @@ pub struct CalibrationInputDetail {
 // ---------------------------------------------------------------------------
 
 impl Catalog {
+    /// The last rehash of the adopted masters' copies, as a snapshot.
+    pub(crate) fn master_checks(&self) -> MasterChecks {
+        self.master_checks_at().0
+    }
+
+    /// [`Self::master_checks`] with the revision it was read at.
+    pub(crate) fn master_checks_at(&self) -> (MasterChecks, u64) {
+        let state = self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.checks.clone().unwrap_or_default(), state.revision)
+    }
+
+    /// The revision of the last rehash that changed a master's check.
+    pub(crate) fn master_revision(&self) -> u64 {
+        self.master_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).revision
+    }
+
     /// Raw sets, adopted masters and detected candidates from indexed Active
     /// locations, in group order. Retired copies are omitted; offline members
     /// are counted with their last-observed state. Hashes and writes nothing.
@@ -160,7 +177,7 @@ impl Catalog {
     ) -> Result<Vec<CalibrationInputSummary>> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let listed = inventory::list_inputs(&mut snapshot, rules).await?;
+        let listed = inventory::list_inputs(&mut snapshot, rules, &self.master_checks()).await?;
         snapshot.rollback().await?;
         let limit = if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) };
         Ok(listed
@@ -186,7 +203,7 @@ impl Catalog {
     ) -> Result<CalibrationInputDetail> {
         let mut conn = self.reader().await?;
         let mut snapshot = conn.begin().await?;
-        let listed = inventory::list_inputs(&mut snapshot, rules).await?;
+        let listed = inventory::list_inputs(&mut snapshot, rules, &self.master_checks()).await?;
         snapshot.rollback().await?;
         let listed = listed
             .into_iter()
@@ -270,8 +287,9 @@ pub async fn confirmed_equipment(
 macro_rules! master_sql {
     () => {
         "SELECT m.*, (SELECT a.id FROM assets a WHERE a.location_id = m.location_id \
-         AND a.path_key = m.path_key AND a.content_sha256 = m.content_sha256) AS asset_id \
-         FROM adopted_masters m"
+         AND a.path_key = m.path_key AND a.content_sha256 = m.content_sha256) AS asset_id, \
+         (SELECT v.master_id FROM adopted_master_versions v WHERE v.version_id = m.id) \
+         AS version_of FROM adopted_masters m"
     };
 }
 
@@ -309,5 +327,13 @@ pub fn master_from_row(row: &SqliteRow) -> Result<AdoptedMaster> {
             .map(parse_uuid)
             .transpose()?,
         hidden: row.try_get::<Option<String>, _>("hidden_at")?.is_some(),
+        version_of: row
+            .try_get::<Option<String>, _>("version_of")?
+            .as_deref()
+            .map(parse_uuid)
+            .transpose()?,
     })
 }
+
+// After `master_sql!`, which it uses.
+mod versions;
