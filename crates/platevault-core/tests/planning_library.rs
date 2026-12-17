@@ -1148,3 +1148,280 @@ async fn the_night_sky_at_a_saved_site_is_read_only() {
     assert_eq!(worked.library_state().await, state);
     worked.assert_originals();
 }
+
+// ---------------------------------------------------------------------------
+// Review round 2 of #2412 (x12sk)
+// ---------------------------------------------------------------------------
+
+/// An open Project holding NGC 7000, no rigs, and a 50 degree minimum
+/// altitude override over the library's.
+async fn overriding_project(worked: &Worked, min_altitude_deg: f64) -> Uuid {
+    let catalog = worked.library.catalog();
+    let rig = Equipment {
+        id: Uuid::new_v4(),
+        name: "Esprit 100".into(),
+        camera: Some("ASI2600MM".into()),
+        telescope: Some("Esprit 100".into()),
+        focal_length_mm: Some(250.0),
+        pixel_size_um: Some(3.76),
+        sensor_width_px: None,
+        sensor_height_px: None,
+        color_kind: None,
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    };
+    let rig = catalog.save_equipment(&rig, None).await.unwrap().id;
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Override".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: worked.target.candidate.id, name: None }],
+            rig_ids: vec![rig],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let override_ =
+        PlanCriteriaOverride { min_altitude_deg: Some(min_altitude_deg), ..Default::default() };
+    catalog.save_project_plan_criteria(project.id, 0, &override_).await.unwrap();
+    project.id
+}
+
+/// A rig selection names bands only: criteria come from `projectId`, or the
+/// library's. Windows and the plan export used to infer the criteria Project
+/// from `moonCurves`, so Targets and Windows disagreed for one input.
+#[tokio::test]
+async fn criteria_come_from_the_project_id_and_never_from_the_rig_selection() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let project = overriding_project(&worked, 50.0).await;
+    let mut query = worked.query(&backyard, 2, criteria());
+    query.criteria = None;
+    query.moon_curves = Some(RigSelection::Project { project_id: project });
+
+    let by_rig = library.compute_windows(&query).await.unwrap();
+    assert_eq!(by_rig.basis.criteria.values.min_altitude_deg, 30.0, "the library's");
+    assert_eq!(by_rig.basis.criteria.project_id, None);
+    query.project_id = Some(project);
+    let by_project = library.compute_windows(&query).await.unwrap();
+    assert_eq!(by_project.basis.criteria.values.min_altitude_deg, 50.0, "the Project's");
+    assert_eq!(by_project.basis.criteria.project_id, Some(project));
+
+    // The batch header and every snapshot name the same criteria.
+    let first = date!(2026 - 10 - 21);
+    let plan = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: first,
+        nights: 2,
+        criteria: None,
+        moon_curves: Some(RigSelection::Project { project_id: project }),
+    };
+    library.catalog().set_night_planned(worked.target.candidate.id, first, true, 0).await.unwrap();
+    let review = library.review_plan_calendar_export(&plan).await.unwrap();
+    assert!(!review.snapshots.is_empty(), "a window at the library's minimum altitude");
+    assert_eq!(review.criteria.values.min_altitude_deg, 30.0);
+    for snapshot in &review.snapshots {
+        assert_eq!(snapshot.criteria, review.criteria, "header and snapshots agree");
+    }
+}
+
+/// The export digest covers `{criteria, snapshots}`: a Target with no window
+/// added to a night's plan after review leaves the review valid.
+#[tokio::test]
+async fn a_planned_target_without_windows_does_not_stale_the_export_review() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    let (backyard, _athens) = worked.sites().await;
+    let south = library.catalog().save_target(&galaxy("Octans", 90.0, -85.0), None).await.unwrap();
+    let (first, second) = (date!(2026 - 10 - 21), date!(2026 - 10 - 22));
+    let query = PlanCalendarQuery {
+        site_id: backyard.id,
+        first_night: first,
+        nights: 2,
+        criteria: Some(criteria()),
+        moon_curves: None,
+    };
+    let target = worked.target.candidate.id;
+    library.catalog().set_night_planned(target, first, true, 0).await.unwrap();
+    library.catalog().set_night_planned(south.candidate.id, first, true, 1).await.unwrap();
+    let review = library.review_plan_calendar_export(&query).await.unwrap();
+    assert_eq!(review.snapshots.len(), 1, "the circumpolar-south Target has no window");
+    assert_eq!(review.planned.len(), 2);
+
+    library.catalog().set_night_planned(south.candidate.id, second, true, 0).await.unwrap();
+    let prepared = library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await;
+    assert!(prepared.is_ok(), "{:?}", prepared.err());
+
+    // The criteria are part of the digest: a library save makes it stale.
+    let saved = library.catalog().library_plan_criteria().await.unwrap();
+    let changed = PlanCriteriaValues { min_duration_minutes: 90, ..saved.criteria };
+    library.catalog().save_library_plan_criteria(saved.revision, &changed).await.unwrap();
+    let query = PlanCalendarQuery { criteria: None, ..query };
+    let error =
+        library.prepare_plan_calendar_export(&query, &review.snapshot_digest).await.unwrap_err();
+    assert_eq!(kind(&error), "conflict", "{error}");
+    worked.assert_originals();
+}
+
+/// What the notification adapter saves while its permission prompt is open.
+enum SavesDuringPrompt {
+    Library,
+    Override(Uuid),
+}
+
+struct Prompting {
+    catalog: Arc<persistence_library::Catalog>,
+    saves: SavesDuringPrompt,
+}
+
+impl Notifier for Prompting {
+    fn permission(&self) -> NotifierFuture<'_, PermissionState> {
+        Box::pin(async { PermissionState::NotDetermined })
+    }
+
+    fn request_permission(&self) -> NotifierFuture<'_, PermissionState> {
+        Box::pin(async move {
+            match self.saves {
+                SavesDuringPrompt::Library => {
+                    let saved = self.catalog.library_plan_criteria().await.unwrap();
+                    let changed = PlanCriteriaValues { min_duration_minutes: 45, ..saved.criteria };
+                    self.catalog
+                        .save_library_plan_criteria(saved.revision, &changed)
+                        .await
+                        .unwrap();
+                }
+                SavesDuringPrompt::Override(project) => {
+                    let saved = self.catalog.project_plan_criteria(project).await.unwrap();
+                    let override_ =
+                        PlanCriteriaOverride { min_altitude_deg: Some(55.0), ..Default::default() };
+                    self.catalog
+                        .save_project_plan_criteria(project, saved.revision, &override_)
+                        .await
+                        .unwrap();
+                }
+            }
+            PermissionState::Granted
+        })
+    }
+
+    fn submit<'a>(&'a self, _notice: &'a ReminderNotice) -> NotifierFuture<'a, SubmitOutcome> {
+        Box::pin(async { SubmitOutcome::Submitted })
+    }
+}
+
+/// A criteria save during the OS permission prompt moves a reviewed
+/// revision: the activation is a Conflict and stores no subscription.
+#[tokio::test]
+async fn a_criteria_save_during_the_permission_prompt_refuses_the_activation() {
+    for project in [false, true] {
+        let worked = Worked::new().await;
+        let library = &worked.library;
+        let (backyard, _athens) = worked.sites().await;
+        let settings = worked.default_site(&backyard).await;
+        let project_id = if project { Some(overriding_project(&worked, 50.0).await) } else { None };
+        let saves = project_id.map_or(SavesDuringPrompt::Library, SavesDuringPrompt::Override);
+        let catalog = library.catalog_shared();
+        library
+            .attach_notifier(Arc::new(Prompting { catalog, saves }), Arc::new(Fixed))
+            .await
+            .unwrap();
+        let reviewed = library.catalog().effective_plan_criteria(project_id, None).await.unwrap();
+        let mut reminder = worked.reminder(60);
+        reminder.project_id = project_id;
+        let rows = worked.planning_rows().await;
+        let error = library
+            .enable_reminders(&EnableReminders {
+                reminder,
+                site_id: backyard.id,
+                site_revision: backyard.revision,
+                settings_revision: settings.revision,
+                library_revision: reviewed.library_revision,
+                override_revision: reviewed.override_revision,
+                expected_revision: None,
+            })
+            .await
+            .unwrap_err();
+        let expected_id = project_id.unwrap_or(persistence_library::LIBRARY_CRITERIA_ID);
+        assert!(
+            matches!(&error, LibraryError::Conflict { id, .. } if *id == expected_id),
+            "project={project}: {error:?}"
+        );
+        assert_eq!(worked.planning_rows().await, rows, "project={project}: nothing stored");
+    }
+}
+
+fn fixed_criteria(min_separation_deg: f64) -> PlanCriteria {
+    PlanCriteria {
+        min_altitude_deg: 30.0,
+        darkness: Darkness::Astronomical,
+        moon: MoonCriterion::MinSeparation { min_separation_deg },
+        min_duration_minutes: 30,
+    }
+}
+
+/// A legacy subscription keeps the Moon separation it was activated with:
+/// status plans it under that separation, whatever the library's curves say.
+#[tokio::test]
+async fn a_legacy_fixed_moon_subscription_is_planned_under_its_stored_separation() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    library.attach_notifier(Recording::granted(), Arc::new(Fixed)).await.unwrap();
+    let (backyard, _athens) = worked.sites().await;
+    let settings = worked.default_site(&backyard).await;
+    let put = |separation: f64, expected| {
+        let write = persistence_library::SubscriptionWrite {
+            target_id: worked.target.candidate.id,
+            site_id: backyard.id,
+            site_revision: backyard.revision,
+            settings_revision: settings.revision,
+            criteria: ReminderCriteria::FixedMoon { criteria: fixed_criteria(separation) },
+            lead_minutes: 60,
+            expected,
+            state: SubscriptionState::Enabled,
+            block_reason: None,
+            reviewed: None,
+        };
+        async move { library.catalog().put_reminder_subscription(&write).await.unwrap() }
+    };
+    let open = put(1.0, None).await;
+    let status = worked.status().await;
+    assert_ne!(status.upcoming, [] as [UpcomingReminder; 0], "no Moon limit leaves windows");
+    assert_eq!(
+        status.subscriptions[0].criteria,
+        ReminderCriteria::FixedMoon { criteria: fixed_criteria(1.0) }
+    );
+    put(179.0, Some(open.revision)).await;
+    let status = worked.status().await;
+    assert_eq!(
+        status.upcoming,
+        [] as [UpcomingReminder; 0],
+        "a 179 degree separation leaves no window, under any library curve"
+    );
+    assert_eq!(
+        status.subscriptions[0].criteria,
+        ReminderCriteria::FixedMoon { criteria: fixed_criteria(179.0) }
+    );
+}
+
+/// A curves subscription keeps the sources and revisions the user reviewed:
+/// a later library save changes neither them nor its upcoming reminders.
+#[tokio::test]
+async fn a_reminder_subscription_keeps_its_reviewed_criteria_after_a_library_save() {
+    let worked = Worked::new().await;
+    let library = &worked.library;
+    library.attach_notifier(Recording::granted(), Arc::new(Fixed)).await.unwrap();
+    let (backyard, _athens) = worked.sites().await;
+    worked.default_site(&backyard).await;
+    worked.enable(&backyard, None).await;
+    let before = worked.status().await;
+    assert_ne!(before.upcoming, [] as [UpcomingReminder; 0]);
+
+    let saved = library.catalog().library_plan_criteria().await.unwrap();
+    let changed = PlanCriteriaValues { min_duration_minutes: 1_440, ..saved.criteria };
+    library.catalog().save_library_plan_criteria(saved.revision, &changed).await.unwrap();
+    let after = worked.status().await;
+    assert_eq!(after.subscriptions[0].criteria, before.subscriptions[0].criteria);
+    assert_eq!(after.upcoming, before.upcoming, "planned under the stored criteria");
+}

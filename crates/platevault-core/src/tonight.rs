@@ -34,9 +34,9 @@ use crate::planning::{self, NightContext};
 use crate::targets_list::library_band_curves;
 use crate::{
     Band, DarknessWindow, EffectivePlanCriteria, GoalProgress, LibraryError, LibraryPlanCriteria,
-    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite,
-    ObservingWindow, PlanCriteriaValues, Project, ProjectBadge, RigSelection, SiteBasis,
-    TargetRecord, WindowQuery,
+    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, NightMoonLimit,
+    ObservingSite, ObservingWindow, PlanCriteriaValues, Project, ProjectBadge, Revision,
+    RigSelection, SiteBasis, TargetRecord, WindowQuery,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -100,6 +100,9 @@ pub struct Tonight {
     /// Tonight's darkness at the criteria's level; absent on a night that is
     /// never that dark.
     pub darkness: Option<DarknessWindow>,
+    /// The Moon limit of each of the seven bands for `night`, in band order;
+    /// empty without a night. A goal's grade is under its band's entry.
+    pub moon_limits: Vec<NightMoonLimit>,
     pub method: String,
     pub unavailable_reason: Option<HomePlanningUnavailable>,
 }
@@ -196,6 +199,7 @@ async fn tonight_from(
         windows: Vec::new(),
         moon: None,
         darkness: None,
+        moon_limits: Vec::new(),
         method: planning::METHOD.into(),
         unavailable_reason: Some(reason),
     };
@@ -209,7 +213,7 @@ async fn tonight_from(
         }
     };
     let night = query.night;
-    let (night, sky, best, graded, next) = blocking(move || {
+    let (night, sky, best, graded, next, moon_limits) = blocking(move || {
         let night = night_at(night, &site)?;
         let flat = criteria.values.with_moon(MoonCriterion::None);
         let sky = planning::night_sky(&site, night, flat.darkness)?;
@@ -224,7 +228,7 @@ async fn tonight_from(
         } else {
             next_good_night(&goals, &site, night, &flat, &avoidance)?
         };
-        Ok((night, sky, best, graded, next))
+        Ok((night, sky, best, graded, next, planning::night_moon_limits(&context, &curves)))
     })
     .await?;
     let mut windows: Vec<TonightWindow> = best
@@ -258,6 +262,7 @@ async fn tonight_from(
         windows,
         moon: Some(sky.moon),
         darkness: sky.darkness,
+        moon_limits,
         method: sky.method,
         unavailable_reason: None,
     })
@@ -326,7 +331,9 @@ async fn home_planning(snapshot: &mut ReadSnapshot) -> Result<HomePlanning, Libr
     let Some(site) = snapshot.default_site().await? else {
         let criteria = match snapshot.effective_plan_criteria(None, None).await {
             Ok(criteria) => criteria,
-            Err(_) => unreadable_criteria(),
+            Err(_) => {
+                unreadable_criteria(snapshot.library_plan_criteria_revision().await.unwrap_or(0))
+            }
         };
         return Ok(HomePlanning::Unavailable(HomePlanningUnavailable::NoSite, None, criteria));
     };
@@ -334,12 +341,12 @@ async fn home_planning(snapshot: &mut ReadSnapshot) -> Result<HomePlanning, Libr
 }
 
 /// What a reply reports as its criteria when the library's recorded criteria
-/// are unreadable: the seed at revision 0, a placeholder. Nothing is planned
+/// are unreadable: the seed at the row's revision, a placeholder. Nothing is planned
 /// under it; the reply's `unavailableReason` names the cause.
-pub(crate) fn unreadable_criteria() -> EffectivePlanCriteria {
+pub(crate) fn unreadable_criteria(revision: Revision) -> EffectivePlanCriteria {
     EffectivePlanCriteria::library(&LibraryPlanCriteria {
         criteria: PlanCriteriaValues::SEED,
-        revision: 0,
+        revision,
     })
 }
 

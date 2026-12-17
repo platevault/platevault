@@ -53,13 +53,14 @@ const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.
 /** `planning_target_rows` scoped to the Project: the night's basis, Moon and darkness at `siteId`, or `no_site` without one. */
 function nightPage(siteId: string | null): TargetsPage_Serialize {
   const base = { needsCatalogueOrPreset: false, total: 0, rows: [], rigs: [], bands: [], criteria: EFFECTIVE }
-  if (!siteId) return { ...base, basis: null, moon: null, darkness: null, bandSeparations: [], planningUnavailable: "no_site" }
+  if (!siteId) return { ...base, basis: null, moon: null, moonLimits: [], darkness: null, bandSeparations: [], planningUnavailable: "no_site" }
   return {
     ...base,
     basis: { site: site(siteId), timeZone: TZ, night: "2026-12-09", nightStartUtc: "2026-12-09T12:00:00Z", nightEndUtc: "2026-12-10T12:00:00Z", method: "m" },
     moon: { illumination: 0.42, phase: "waxing_crescent", ageDays: 6.8, riseUtc: null, setUtc: "2026-12-09T21:00:00Z" },
     darkness: { startUtc: "2026-12-09T17:30:00Z", endUtc: "2026-12-10T05:30:00Z", startLocal: "", endLocal: "" },
     bandSeparations: [],
+    moonLimits: [],
     planningUnavailable: null,
   }
 }
@@ -82,6 +83,7 @@ function planning(siteId: string): ProjectPlanning_Serialize {
     projectId: P,
     projectName: "NGC 7000 HOO",
     criteria: EFFECTIVE,
+    moonLimits: [],
     revision: 4,
     site: site(siteId),
     timeZone: TZ,
@@ -108,9 +110,10 @@ function planning(siteId: string): ProjectPlanning_Serialize {
           basis: { targetId: "t-ngc7000", targetRevision: 1, designation: "NGC 7000", site: site(siteId), timeZone: TZ, criteria: EFFECTIVE, method: "m" },
           unavailableReason: null,
           nights: [
-            { night: "2026-12-09", windows: [win("2026-12-09", "2026-12-09T17:40:00Z", "2026-12-09T21:10:00Z", 210, 71)], noWindowReason: null },
-            { night: "2026-12-10", windows: [win("2026-12-10", "2026-12-10T17:40:00Z", "2026-12-10T21:00:00Z", 200, 70)], noWindowReason: null },
+            { night: "2026-12-09", windows: [win("2026-12-09", "2026-12-09T17:40:00Z", "2026-12-09T21:10:00Z", 210, 71)], noWindowReason: null, visible: true },
+            { night: "2026-12-10", windows: [win("2026-12-10", "2026-12-10T17:40:00Z", "2026-12-10T21:00:00Z", 200, 70)], noWindowReason: null, visible: true },
           ],
+          moonLimits: [],
         },
       },
       {
@@ -125,9 +128,10 @@ function planning(siteId: string): ProjectPlanning_Serialize {
           basis: { targetId: "t-m31", targetRevision: 1, designation: "M 31", site: site(siteId), timeZone: TZ, criteria: EFFECTIVE, method: "m" },
           unavailableReason: null,
           nights: [
-            { night: "2026-12-09", windows: [], noWindowReason: "moon_excluded" },
-            { night: "2026-12-10", windows: [], noWindowReason: "moon_excluded" },
+            { night: "2026-12-09", windows: [], noWindowReason: "moon_excluded", visible: true },
+            { night: "2026-12-10", windows: [], noWindowReason: "moon_excluded", visible: true },
           ],
+          moonLimits: [],
         },
       },
     ],
@@ -427,10 +431,11 @@ describe("Planning box after the owner's review (B3, B4, B5)", { timeout: TEST_M
     basis,
     unavailableReason: null,
     nights: [
-      { night: "2026-12-09", windows: [], noWindowReason: reason },
-      { night: "2026-12-10", windows: [], noWindowReason: laterReason },
-      { night: "2026-12-11", windows: [], noWindowReason: laterReason },
+      { night: "2026-12-09", windows: [], noWindowReason: reason, visible: true },
+      { night: "2026-12-10", windows: [], noWindowReason: laterReason, visible: true },
+      { night: "2026-12-11", windows: [], noWindowReason: laterReason, visible: true },
     ],
+    moonLimits: [],
   })
   const cells = (row: HTMLElement) => within(row).getAllByRole("cell")
 
@@ -444,7 +449,7 @@ describe("Planning box after the owner's review (B3, B4, B5)", { timeout: TEST_M
   })
 
   it("gives Tonight its reason as plain text, with no unexplained ? icon", async () => {
-    host({ planning_project_windows: () => withWindows("backyard", [nights("moon_excluded"), { basis, unavailableReason: null, nights: [] }]) })
+    host({ planning_project_windows: () => withWindows("backyard", [nights("moon_excluded"), { basis, unavailableReason: null, nights: [], moonLimits: [] }]) })
     renderPicked("backyard")
     const planningBox = await box()
     const moon = await within(planningBox).findByRole("row", { name: /Subject 0/ })
@@ -457,7 +462,7 @@ describe("Planning box after the owner's review (B3, B4, B5)", { timeout: TEST_M
   it("says No windows only when the object never rises above the limit, and the short reason otherwise", async () => {
     host({
       planning_project_windows: () =>
-        withWindows("backyard", [nights("target_never_above"), nights("moon_excluded"), nights("target_never_above", "never_dark"), { basis, unavailableReason: "target_coordinates_unknown", nights: [] }, null]),
+        withWindows("backyard", [nights("target_never_above"), nights("moon_excluded"), nights("target_never_above", "never_dark"), { basis, unavailableReason: "target_coordinates_unknown", nights: [], moonLimits: [] }, null]),
     })
     renderPicked("backyard")
     const planningBox = await box()

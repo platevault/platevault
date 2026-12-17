@@ -54,6 +54,18 @@ impl Catalog {
         read_library(&mut conn).await
     }
 
+    /// The library criteria's revision alone, 0 before any is recorded. It
+    /// reads whether or not the recorded values are valid, so a repairing
+    /// save can be checked against it.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog or a revision that is
+    /// not valid.
+    pub async fn library_plan_criteria_revision(&self) -> Result<Revision> {
+        let mut conn = self.reader().await?;
+        library_revision(&mut conn).await
+    }
+
     /// Save the library's criteria over revision `expected`.
     ///
     /// # Errors
@@ -336,6 +348,8 @@ pub enum LibraryRow {
     Missing,
     /// The row's revision is valid and its values are not: the repairable case.
     Invalid {
+        /// The row's valid revision: what a repairing save is checked against.
+        revision: Revision,
         /// Why the values are not valid, as a `PersistenceFailure`.
         error: LibraryError,
     },
@@ -363,7 +377,7 @@ pub async fn library_row(conn: &mut SqliteConnection) -> Result<LibraryRow> {
     let revision = revision(row.try_get("revision")?)?;
     Ok(match library_values(&row) {
         Ok(criteria) => LibraryRow::Valid(LibraryPlanCriteria { criteria, revision }),
-        Err(error) => LibraryRow::Invalid { error },
+        Err(error) => LibraryRow::Invalid { revision, error },
     })
 }
 
@@ -380,7 +394,7 @@ fn library_values(row: &SqliteRow) -> Result<PlanCriteriaValues> {
     Ok(criteria)
 }
 
-async fn override_revision(conn: &mut SqliteConnection, project: Uuid) -> Result<Revision> {
+pub async fn override_revision(conn: &mut SqliteConnection, project: Uuid) -> Result<Revision> {
     let value: Option<i64> = sqlx::query_scalar(
         "SELECT revision FROM project_plan_criteria_override WHERE project_id = ?1",
     )
@@ -427,6 +441,36 @@ pub async fn read_project(
     project: Uuid,
 ) -> Result<ProjectPlanCriteria> {
     let library = read_library(conn).await?;
+    read_project_over(conn, project, &library).await
+}
+
+/// [`read_project`] for a Project read that is not itself a planning read: a
+/// library row whose values are not valid reads as the seed at the row's
+/// revision, so the Project still opens and the library's repair stays
+/// reachable. Planning reads keep failing on such a row.
+///
+/// # Errors
+/// `PersistenceFailure` for a missing library row, an unreadable catalog or
+/// an override that is not valid.
+pub async fn read_project_for_display(
+    conn: &mut SqliteConnection,
+    project: Uuid,
+) -> Result<ProjectPlanCriteria> {
+    let library = match library_row(conn).await? {
+        LibraryRow::Valid(library) => library,
+        LibraryRow::Invalid { revision, .. } => {
+            LibraryPlanCriteria { criteria: PlanCriteriaValues::SEED, revision }
+        }
+        LibraryRow::Missing => read_library(conn).await?,
+    };
+    read_project_over(conn, project, &library).await
+}
+
+async fn read_project_over(
+    conn: &mut SqliteConnection,
+    project: Uuid,
+    library: &LibraryPlanCriteria,
+) -> Result<ProjectPlanCriteria> {
     let row = sqlx::query("SELECT * FROM project_plan_criteria_override WHERE project_id = ?1")
         .bind(project.to_string())
         .fetch_optional(&mut *conn)
@@ -439,7 +483,7 @@ pub async fn read_project(
         project_id: project,
         r#override: stored,
         revision: override_revision,
-        effective: EffectivePlanCriteria::merge(&library, project, &stored, override_revision),
+        effective: EffectivePlanCriteria::merge(library, project, &stored, override_revision),
     })
 }
 

@@ -87,9 +87,9 @@ async fn a_corrupt_row_is_a_typed_reason_and_never_the_seed() {
 
     let home = library.home_dashboard(&tonight).await.unwrap();
     assert_eq!(home.tonight.unavailable_reason, Some(HomePlanningUnavailable::CriteriaUnreadable));
-    // Nothing is computed under the placeholder: it names library revision 0,
-    // which no stored row has.
-    assert_eq!(home.tonight.criteria.library_revision, 0, "no stored row was read");
+    // Nothing is computed under the placeholder: it names the corrupt row's
+    // revision, which a repairing save is checked against.
+    assert_eq!(home.tonight.criteria.library_revision, 1, "the corrupt row's revision");
     assert!(home.tonight.goals.is_empty() && home.tonight.moon.is_none());
     assert!(home.tonight.site.is_some() && home.tonight.windows.is_empty());
 }

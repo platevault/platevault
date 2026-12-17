@@ -211,7 +211,12 @@ fn compute_with(
         Ok(position) => position,
         Err(reason) => {
             return Ok((
-                WindowSet { basis, nights: Vec::new(), unavailable_reason: Some(reason) },
+                WindowSet {
+                    basis,
+                    nights: Vec::new(),
+                    unavailable_reason: Some(reason),
+                    moon_limits: Vec::new(),
+                },
                 Vec::new(),
                 Vec::new(),
             ))
@@ -241,7 +246,52 @@ fn compute_with(
         };
         nights.push(plan);
     }
-    Ok((WindowSet { basis, nights, unavailable_reason: None }, limits, bands))
+    let moon_limits = limits.clone();
+    Ok((WindowSet { basis, nights, unavailable_reason: None, moon_limits }, limits, bands))
+}
+
+/// The Moon limit of each of `curves`' bands on the context's night, in
+/// `curves` order: the band's saved curve at the night's Moon age. It depends
+/// on nothing else, so every reply reporting limits (Targets, Tonight, the
+/// calendar, Project planning) takes them from here.
+#[must_use]
+pub fn night_moon_limits(
+    context: &NightContext,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Vec<NightMoonLimit> {
+    let age = context.moon_age_days();
+    curves
+        .iter()
+        .map(|(band, curve)| NightMoonLimit {
+            night: context.night(),
+            band: *band,
+            moon: curve_criterion(*curve, age),
+        })
+        .collect()
+}
+
+/// [`night_moon_limits`] for each of `nights` nights from `first_night` at
+/// `site`, in night then `curves` order.
+///
+/// # Errors
+/// `InvalidInput` for invalid criteria, an unbundled zone, an invalid site
+/// position or a night outside the supported calendar.
+pub fn moon_limits_over(
+    site: &ObservingSite,
+    first_night: Date,
+    nights: u32,
+    criteria: &PlanCriteria,
+    curves: &[(Band, MoonAvoidanceCurve)],
+) -> Result<Vec<NightMoonLimit>, LibraryError> {
+    let mut limits = Vec::new();
+    let mut night = first_night;
+    for index in 0..nights {
+        if index > 0 {
+            night = night.next_day().ok_or_else(|| out_of_range(night))?;
+        }
+        limits.extend(night_moon_limits(&NightContext::new(site, night, criteria)?, curves));
+    }
+    Ok(limits)
 }
 
 /// The night's plan under the curve, of `curves`, that leaves the most
@@ -1036,7 +1086,8 @@ fn plan_night(
             NoWindowReason::ShorterThanMinimum
         }
     });
-    Ok(NightPlan { night: spans.night, windows, no_window_reason })
+    let visible = !intersect(&spans.dark, &spans.visible).is_empty();
+    Ok(NightPlan { night: spans.night, windows, no_window_reason, visible })
 }
 
 /// Round a span inward to whole minutes, then step each boundary inward until

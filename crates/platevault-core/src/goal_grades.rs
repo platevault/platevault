@@ -257,7 +257,7 @@ pub(crate) async fn unfinished_goals(
 /// The bands a channel captures on `rigs`, by [`rig_bands`]: a FILTER value
 /// passes the bands of every filter it names; without one, a one-shot-colour
 /// rig captures R, G and B and a mono rig nothing.
-fn captured_bands(channel: Option<&str>, rigs: &[&Rig]) -> Vec<Band> {
+pub(crate) fn captured_bands(channel: Option<&str>, rigs: &[&Rig]) -> Vec<Band> {
     let mut bands: Vec<Band> = rigs
         .iter()
         .flat_map(|rig| match channel {

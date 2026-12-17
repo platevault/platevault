@@ -338,6 +338,45 @@ describe("Target page", () => {
   )
 
   it(
+    "opens the review on Retry of a legacy fixed-Moon subscription instead of enabling over the library's curves",
+    async () => {
+      const user = userEvent.setup()
+      const legacy = subscription({
+        state: "blocked",
+        blockReason: "permission_denied",
+        actions: ["settings", "retry"],
+        criteria: { kind: "fixed_moon", criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 } },
+      })
+      const lib = host({
+        targets_get: detail,
+        planning_reminder_status: () => status([legacy]),
+        planning_enable_reminders: () => legacy,
+        planning_review_reminders: (args) => ({
+          targetId: "t-m31",
+          designation: "M 31",
+          site: SITE,
+          timeZone: "Europe/Amsterdam",
+          settingsRevision: 5,
+          criteria: { kind: "moon_curves", criteria: EFFECTIVE },
+          leadMinutes: (args.reminder as { leadMinutes: number }).leadMinutes,
+          permission: { state: "denied" },
+          appClosedDelivery: { available: false, reason: "no_installed_scheduler" },
+          subscriptionRevision: 4,
+          upcoming: [],
+        }),
+      })
+      renderTarget()
+      expect(await screen.findByText(m.targets_notifications_blocked({ reason: m.plan_reason_notifications_denied() }))).toBeInTheDocument()
+      await user.click(await screen.findByRole("button", { name: `${m.verb_retry()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      expect(await within(dialog).findByText(m.targets_permission_denied())).toBeInTheDocument()
+      expect(lib.sent("planning_enable_reminders")).toEqual([])
+      expect(lib.sent("planning_library_criteria")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "refuses a stale subscription revision and reads the reminders again",
     async () => {
       const user = userEvent.setup()

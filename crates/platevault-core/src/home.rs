@@ -121,6 +121,7 @@ impl Library {
     /// other sections still render.
     async fn criteria_unreadable_tonight(&self) -> Result<Tonight, LibraryError> {
         let catalog = self.catalog();
+        let revision = catalog.library_plan_criteria_revision().await?;
         let site = catalog.default_site().await?;
         let reason = if site.is_some() {
             HomePlanningUnavailable::CriteriaUnreadable
@@ -131,12 +132,13 @@ impl Library {
             site: site.as_ref().map(ObservingSite::basis),
             time_zone: site.as_ref().map(|site| site.time_zone.clone()),
             night: None,
-            criteria: crate::tonight::unreadable_criteria(),
+            criteria: crate::tonight::unreadable_criteria(revision),
             goals: Vec::new(),
             next_good_night: None,
             windows: Vec::new(),
             moon: None,
             darkness: None,
+            moon_limits: Vec::new(),
             method: crate::planning::METHOD.into(),
             unavailable_reason: Some(reason),
         })

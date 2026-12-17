@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use persistence_library::{Catalog, ReadSnapshot, SubscriptionWrite, LIBRARY_CRITERIA_ID};
+use persistence_library::{
+    Catalog, ReadSnapshot, ReviewedCriteria, SubscriptionWrite, LIBRARY_CRITERIA_ID,
+};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
@@ -24,8 +26,8 @@ use crate::{
     EnableReminders, ExportSelection, LibraryError, NativePath, NightMoonLimit, NightSky,
     ObservingSite, ObservingWindow, PermissionState, PlanCalendarQuery, PlanCalendarReview,
     PlanNight, PlannedBands, PlannedTarget, PlanningSites, ReminderCriteria, ReminderInput,
-    ReminderLeadTime, ReminderReview, ReminderStatus, ReminderSubscription, Revision, RigSelection,
-    SiteInput, SiteRemoved, SiteSaved, SubscriptionState, UnavailableReason, WindowMoonSeparation,
+    ReminderLeadTime, ReminderReview, ReminderStatus, ReminderSubscription, Revision, SiteInput,
+    SiteRemoved, SiteSaved, SubscriptionState, UnavailableReason, WindowMoonSeparation,
     WindowQuery, WindowSet,
 };
 use sha2::{Digest as _, Sha256};
@@ -222,8 +224,8 @@ impl Library {
     /// Each night's Moon limit comes from the effective Moon-avoidance curves
     /// of that rig selection's Filters strip bands (all seven without
     /// `moon_curves`), as the Targets list's Img time does (PLAN-FR-02). The
-    /// criteria are the query's, else the effective criteria of its Project,
-    /// else the library's.
+    /// criteria are the query's, else the effective criteria of
+    /// `project_id` (never the rig selection's Project), else the library's.
     ///
     /// # Errors
     /// `InvalidInput` for an invalid query; `NotFound` for an unknown Target,
@@ -299,6 +301,13 @@ impl Library {
             blocking(move || reminders::compute_for(&target, &site, &query, &reminder_criteria))
                 .await?
         };
+        let upcoming =
+            reminders::prospective_reminders(input, &reminder_criteria, &site, &windows, now);
+        let moon_limits = windows
+            .moon_limits
+            .into_iter()
+            .filter(|limit| upcoming.iter().any(|reminder| reminder.night == limit.night))
+            .collect();
         Ok(ReminderReview {
             target_id: input.target_id,
             designation,
@@ -310,13 +319,8 @@ impl Library {
             permission,
             app_closed_delivery: AppClosedDelivery::UNAVAILABLE,
             subscription_revision: subscription.map(|subscription| subscription.revision),
-            upcoming: reminders::prospective_reminders(
-                input,
-                &reminder_criteria,
-                &site,
-                &windows,
-                now,
-            ),
+            upcoming,
+            moon_limits,
         })
     }
 
@@ -378,6 +382,10 @@ impl Library {
                 expected: request.expected_revision,
                 state,
                 block_reason,
+                reviewed: Some(ReviewedCriteria {
+                    library_revision: request.library_revision,
+                    project: request.reminder.project_id.zip(request.override_revision),
+                }),
             })
             .await?;
         self.sync_reminders().await;
@@ -532,8 +540,9 @@ impl Library {
     /// the query's site and nights, as [`Self::review_calendar_export`]
     /// reviews one Target's. A Target gets the windows of the nights whose
     /// plan holds it, no others; one with no such window has no snapshot.
-    /// The digest covers each night's plan, so a plan changed after review
-    /// refuses the export. Writes nothing.
+    /// The digest covers the batch's criteria and the snapshots, so a plan
+    /// changed after review that leaves the snapshots equal keeps the review
+    /// valid. Writes nothing.
     ///
     /// # Errors
     /// `InvalidInput` for a night range outside the supported calendar; the
@@ -558,10 +567,15 @@ impl Library {
         let mut snapshots: Vec<CalendarSnapshot> = Vec::new();
         let mut planned = Vec::new();
         let mut bands = Vec::new();
+        // The batch's criteria are resolved once; every Target is planned
+        // under these values, so header and snapshots cannot disagree.
+        let criteria =
+            self.catalog().effective_plan_criteria(None, query.criteria.as_ref()).await?;
         for (target, nights) in &members {
             let designation = self.catalog().target(*target).await?.candidate.designation;
             planned.push(PlannedTarget { target_id: *target, designation });
-            let windows = query.for_target(*target);
+            let mut windows = query.for_target(*target);
+            windows.criteria = Some(criteria.values);
             // shortcut: computes each Target's windows twice (here and in the
             // review); share the computation if a long plan makes it slow.
             let (set, _, banded) = self.compute_windows_limited(&windows).await?;
@@ -582,13 +596,8 @@ impl Library {
             let selection = ExportSelection { query: windows, window_keys: keys };
             snapshots.push(self.review_calendar_export(&selection).await?.snapshot);
         }
-        let criteria =
-            self.catalog().effective_plan_criteria(None, query.criteria.as_ref()).await?;
-        let snapshot_digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
-            plans.iter().collect::<Vec<_>>(),
-            &criteria,
-            &snapshots,
-        ))?));
+        let snapshot_digest =
+            hex::encode(Sha256::digest(serde_json::to_vec(&(&criteria, &snapshots))?));
         let site_record = self.catalog().site(query.site_id).await?;
         let mut moon_separations = Vec::new();
         for snapshot in &snapshots {
@@ -805,18 +814,15 @@ fn suggested_file_name(snapshot: &CalendarSnapshot) -> String {
 
 /// The effective criteria and the Filters strip bands a window query is
 /// planned under, read in `snapshot`: the query's criteria over the
-/// effective criteria of its Project (or the Project its rig selection
-/// names), else over the library's; the strip's bands, or all seven without
-/// a rig selection.
+/// effective criteria of `query.project_id` alone, else over the library's;
+/// the strip's bands, or all seven without a rig selection. The rig
+/// selection names bands only, never a criteria Project.
 async fn window_context(
     snapshot: &mut ReadSnapshot,
     query: &WindowQuery,
 ) -> Result<(EffectivePlanCriteria, Vec<crate::Band>), LibraryError> {
-    let project = query.project_id.or(match query.moon_curves {
-        Some(RigSelection::Project { project_id }) => Some(project_id),
-        _ => None,
-    });
-    let criteria = snapshot.effective_plan_criteria(project, query.criteria.as_ref()).await?;
+    let criteria =
+        snapshot.effective_plan_criteria(query.project_id, query.criteria.as_ref()).await?;
     let bands = match query.moon_curves {
         Some(selection) => strip_bands_in(snapshot, selection).await?,
         None => {

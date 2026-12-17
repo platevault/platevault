@@ -22,14 +22,17 @@ use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
+use crate::goal_grades::captured_bands;
 use crate::library::{blocking, Library};
 use crate::planning;
+use crate::rig::rig_in;
 use crate::targets_list::{curves_of, strip_bands_in};
 use crate::{
     Band, EffectivePlanCriteria, FramingEvidence, GoalProgress, GoalSpec, GoalTally, GroupName,
-    LibraryError, MeasurementMethod, Microseconds, MoonAvoidanceCurve, ObservingSite,
-    PlanCriteriaValues, PlanningUnknownReason, Project, ProjectDesired, ProjectGoal,
-    ProjectSubject, Revision, RigSelection, SiteBasis, TargetRecord, WindowQuery, WindowSet,
+    LibraryError, MeasurementMethod, Microseconds, MoonAvoidanceCurve, MoonCriterion,
+    NightMoonLimit, ObservingSite, PlanCriteriaValues, PlanningUnknownReason, Project,
+    ProjectDesired, ProjectGoal, ProjectSubject, Revision, Rig, RigSelection, SiteBasis,
+    TargetRecord, WindowQuery, WindowSet,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -181,6 +184,9 @@ pub struct ProjectPlanning {
     /// The criteria the windows were planned under, with each field's source.
     #[cfg_attr(feature = "wire", specta(type = platevault_model::plan_criteria_ts::Effective))]
     pub criteria: EffectivePlanCriteria,
+    /// The Moon limit of each band the Project's goals capture on its rigs,
+    /// for each planned night; empty without a site.
+    pub moon_limits: Vec<NightMoonLimit>,
     /// In subject order.
     pub subjects: Vec<SubjectPlanning>,
     pub planner: PlannerContext,
@@ -225,16 +231,27 @@ impl Library {
         let mut snapshot = self.catalog().read_snapshot().await?;
         let inputs = planning_inputs(&mut snapshot, query).await;
         snapshot.release().await?;
-        let PlanningInputs { site, project, subjects, targets, curves, criteria } = inputs?;
-        let windows = match &site {
+        let PlanningInputs { site, project, subjects, targets, curves, goal_curves, criteria } =
+            inputs?;
+        let (windows, moon_limits) = match &site {
             Some(site) => {
                 let (site, query) = (site.clone(), query.clone());
-                Some(
-                    blocking(move || subject_windows(&targets, &site, &query, &criteria, &curves))
-                        .await?,
-                )
+                let (windows, limits) = blocking(move || {
+                    let windows = subject_windows(&targets, &site, &query, &criteria, &curves)?;
+                    let flat = criteria.values.with_moon(MoonCriterion::None);
+                    let limits = planning::moon_limits_over(
+                        &site,
+                        query.first_night,
+                        query.nights,
+                        &flat,
+                        &goal_curves,
+                    )?;
+                    Ok((windows, limits))
+                })
+                .await?;
+                (Some(windows), limits)
             }
-            None => None,
+            None => (None, Vec::new()),
         };
         let mut windows = windows.map(Vec::into_iter);
         let subjects = subjects
@@ -250,6 +267,7 @@ impl Library {
             revision: project.revision,
             unavailable_reason: site.is_none().then_some(PlanningUnknownReason::NoSite),
             criteria,
+            moon_limits,
             site: site.as_ref().map(ObservingSite::basis),
             time_zone: site.map(|site| site.time_zone),
             subjects,
@@ -299,6 +317,8 @@ struct PlanningInputs {
     subjects: Vec<SubjectGaps>,
     targets: Vec<TargetRecord>,
     curves: Vec<(Band, MoonAvoidanceCurve)>,
+    /// The curves of the bands the Project's goals capture, for the limits.
+    goal_curves: Vec<(Band, MoonAvoidanceCurve)>,
     criteria: EffectivePlanCriteria,
 }
 
@@ -318,15 +338,42 @@ async fn planning_inputs(
     let criteria =
         snapshot.effective_plan_criteria(Some(project.id), query.criteria.as_ref()).await?;
     // The curves only compute windows, which need a site.
-    let curves = match site {
+    let (curves, goal_curves) = match site {
         Some(_) => {
             let bands =
                 strip_bands_in(snapshot, RigSelection::Project { project_id: project.id }).await?;
-            curves_of(&criteria.values.moon, &bands)
+            let goal_bands = goal_bands_in(snapshot, &project).await?;
+            (
+                curves_of(&criteria.values.moon, &bands),
+                curves_of(&criteria.values.moon, &goal_bands),
+            )
         }
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
-    Ok(PlanningInputs { site, project, subjects, targets, curves, criteria })
+    Ok(PlanningInputs { site, project, subjects, targets, curves, goal_curves, criteria })
+}
+
+/// The bands the goals of `project` capture on its rigs, in band order, read
+/// in `snapshot`.
+async fn goal_bands_in(
+    snapshot: &mut ReadSnapshot,
+    project: &Project,
+) -> Result<Vec<Band>, LibraryError> {
+    let method = MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version);
+    let basis = snapshot.project_progress_basis(project.id, &method).await?;
+    let mut rigs = Vec::with_capacity(project.rig_ids.len());
+    for id in &project.rig_ids {
+        rigs.push(rig_in(snapshot, *id).await?);
+    }
+    let rigs: Vec<&Rig> = rigs.iter().collect();
+    let mut bands: Vec<Band> = basis
+        .goals
+        .iter()
+        .flat_map(|progress| captured_bands(progress.goal.goal.channel(), &rigs))
+        .collect();
+    bands.sort_unstable();
+    bands.dedup();
+    Ok(bands)
 }
 
 /// Each open Project with `target_id` as a subject, with its subjects' gaps,

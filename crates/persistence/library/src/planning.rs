@@ -53,6 +53,19 @@ pub struct SubscriptionWrite {
     /// `Enabled`, or `Blocked` with its reason.
     pub state: SubscriptionState,
     pub block_reason: Option<BlockReason>,
+    /// The criteria revisions the user reviewed, checked inside the write's
+    /// transaction; `None` skips the check (a write with no reviewed
+    /// criteria).
+    pub reviewed: Option<ReviewedCriteria>,
+}
+
+/// The criteria revisions an activation was reviewed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewedCriteria {
+    pub library_revision: Revision,
+    /// The Project and its override revision when the criteria were the
+    /// Project's effective ones.
+    pub project: Option<(Uuid, Revision)>,
 }
 
 /// A window identity to take before its reminder is submitted.
@@ -555,6 +568,20 @@ impl Catalog {
             let site = load_site(conn, write.site_id).await?;
             if site.revision != write.site_revision {
                 return Err(conflict(site.id, site.revision));
+            }
+            // The reviewed criteria must still be current at the write: a save
+            // during the permission prompt advances a revision.
+            if let Some(reviewed) = write.reviewed {
+                let current = plan_criteria::library_revision(conn).await?;
+                if current != reviewed.library_revision {
+                    return Err(conflict(plan_criteria::LIBRARY_CRITERIA_ID, current));
+                }
+                if let Some((project, expected)) = reviewed.project {
+                    let current = plan_criteria::override_revision(conn, project).await?;
+                    if current != expected {
+                        return Err(conflict(project, current));
+                    }
+                }
             }
             let current: Option<i64> = sqlx::query_scalar(
                 "SELECT revision FROM reminder_subscriptions WHERE target_id = ?1",
@@ -1321,6 +1348,7 @@ mod tests {
             expected: None,
             state: SubscriptionState::Enabled,
             block_reason: None,
+            reviewed: None,
         };
         catalog.put_reminder_subscription(&write).await.unwrap();
         catalog.limit_writer_pages_for_test().await.unwrap();

@@ -45,7 +45,7 @@ async fn default_site(library: &Library, name: &str) -> Uuid {
     let id = site(library, name).await;
     let settings = library.catalog().list_sites().await.unwrap().settings_revision;
     library.set_default_site(Some(id), settings).await.unwrap();
-    save_criteria(&library, &criteria()).await;
+    save_criteria(library, &criteria()).await;
     id
 }
 

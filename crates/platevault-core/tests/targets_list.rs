@@ -1673,7 +1673,8 @@ async fn project_subject_windows_take_the_project_band_curves() {
         let query = one_night(andromeda, backyard, night);
         let below = fixed_windows(&library, &query, &stored).await;
         let rigs = RigSelection::Project { project_id: project.id };
-        let target_page = WindowQuery { moon_curves: Some(rigs), ..query };
+        let target_page =
+            WindowQuery { moon_curves: Some(rigs), project_id: Some(project.id), ..query };
         let target_page = library.compute_windows(&target_page).await.unwrap();
         assert_eq!(planning.subjects[0].windows.as_ref(), Some(&target_page), "{night}");
         found |= below.windows().next().is_none() && target_page.windows().next().is_some();

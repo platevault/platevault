@@ -90,22 +90,20 @@ impl Library {
         let activity = self.catalog().target_activity().await?;
         let curves = curves_of(&criteria.values.moon, &strip);
         let night = context.night;
-        let (sky, (record, planned)) = blocking(move || {
+        let (sky, (record, planned), moon_limits) = blocking(move || {
             let (site, flat) = match planning {
                 Ok(planning) => planning,
-                Err(reason) => return Ok((None, (record, Err(reason)))),
+                Err(reason) => return Ok((None, (record, Err(reason)), Vec::new())),
             };
             let (context, sky) = night_plan(&site, night, flat)?;
             let planned = graded_night(&context, &record, &site, &curves)?;
-            Ok((Some(sky), (record, planned)))
+            let limits = planning::night_moon_limits(&context, &curves);
+            Ok((Some(sky), (record, planned), limits))
         })
         .await?;
         let row = listed(record, planned, &marks, &activity, &rigs, true).row;
-        let (basis, moon, darkness) = match sky {
-            Some((basis, moon, darkness)) => (Some(basis), Some(moon), darkness),
-            None => (None, None, None),
-        };
-        Ok(TargetDetail { row, criteria, basis, moon, darkness, planning_unavailable })
+        let (basis, moon, darkness) = split_sky(sky);
+        Ok(TargetDetail { row, criteria, basis, moon, darkness, planning_unavailable, moon_limits })
     }
 
     /// One Targets list page: the rows of the Show mode, catalogues and preset
@@ -149,6 +147,7 @@ impl Library {
                 rigs,
                 bands: strip,
                 band_separations: Vec::new(),
+                moon_limits: Vec::new(),
             });
         }
         let marks = self.catalog().my_target_marks().await?;
@@ -160,19 +159,20 @@ impl Library {
         let curves = curves_of(&criteria.values.moon, &strip);
         let night = query.night;
         let planned_curves = curves.clone();
-        let (sky, computed) = blocking(move || {
+        let (sky, computed, moon_limits) = blocking(move || {
             let (site, flat) = match planning {
                 Ok(planning) => planning,
                 Err(reason) => {
                     let rows: Vec<Computed> =
                         records.into_iter().map(|r| (r, Err(reason))).collect();
-                    return Ok((None, rows));
+                    return Ok((None, rows, Vec::new()));
                 }
             };
             let (context, sky) = night_plan(&site, night, flat)?;
             let nights = nights_of(&context, &records, &site, &planned_curves)?;
             let rows: Vec<Computed> = records.into_iter().zip(nights).collect();
-            Ok((Some(sky), rows))
+            let limits = planning::night_moon_limits(&context, &planned_curves);
+            Ok((Some(sky), rows, limits))
         })
         .await?;
         let mut rows: Vec<Listed> = computed
@@ -203,10 +203,7 @@ impl Library {
         let offset = usize::try_from(query.offset).unwrap_or(usize::MAX);
         let limit =
             query.limit.map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
-        let (basis, moon, darkness) = match sky {
-            Some((basis, moon, darkness)) => (Some(basis), Some(moon), darkness),
-            None => (None, None, None),
-        };
+        let (basis, moon, darkness) = split_sky(sky);
         let band_separations = band_separations(moon.as_ref(), &curves);
         Ok(TargetsPage {
             basis,
@@ -220,6 +217,7 @@ impl Library {
             rigs,
             bands: strip,
             band_separations,
+            moon_limits,
         })
     }
 
@@ -613,6 +611,16 @@ fn band_separations(
 
 type Sky = (TargetsBasis, NightMoon, Option<DarknessWindow>);
 
+/// A page's basis, Moon and darkness window, each absent without a planned night.
+fn split_sky(
+    sky: Option<Sky>,
+) -> (Option<TargetsBasis>, Option<NightMoon>, Option<DarknessWindow>) {
+    match sky {
+        Some((basis, moon, darkness)) => (Some(basis), Some(moon), darkness),
+        None => (None, None, None),
+    }
+}
+
 /// The planning night (the request's, else tonight at the site), its
 /// context under the criteria, and its sky.
 fn night_plan(
@@ -714,6 +722,7 @@ fn listed(
         lunar_separation_deg: None,
         img_time_minutes: None,
         img_time_zero_reason: None,
+        visible: None,
         bands: Vec::new(),
         altitude_samples_deg: Vec::new(),
         recommendation: None,
@@ -743,6 +752,7 @@ fn listed(
             row.lunar_separation_deg = Some(night.lunar_separation_deg);
             row.img_time_minutes = Some(night.img_time_minutes);
             row.img_time_zero_reason = night.img_time_zero_reason;
+            row.visible = Some(night.plan.visible);
             row.next_opposition = Some(night.next_opposition);
             band_moon = moon;
             rule_down = rule_moon_down;

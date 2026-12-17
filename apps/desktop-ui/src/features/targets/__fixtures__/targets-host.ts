@@ -42,6 +42,7 @@ export function row(target: TargetCandidate, over: Partial<TargetRow_Serialize> 
     recommendation: "broadband_ok",
     nextOpposition: "2026-11-02",
     unknownReason: null,
+    visible: true,
     sessions: 3,
     captured: [{ channel: "L", seconds: 7200, frames: 24 }],
     fit: [],
@@ -58,6 +59,7 @@ export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPa
     basis: BASIS,
     moon: { illumination: 0.42, phase: "waxing_crescent", ageDays: 6.8, riseUtc: "2026-10-29T12:10:00Z", setUtc: "2026-10-29T21:40:00Z" },
     darkness: DARKNESS,
+    moonLimits: [],
     planningUnavailable: null,
     needsCatalogueOrPreset: false,
     total: rows.length,
@@ -72,8 +74,8 @@ export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPa
 
 /** One Target's `targets_get` answer: its row with the night `targetsPage` carries. */
 export function targetDetail(row: TargetRow_Serialize, over: Partial<TargetDetail_Serialize> = {}): TargetDetail_Serialize {
-  const { basis, criteria, moon, darkness, planningUnavailable } = targetsPage([row])
-  return { row, criteria, basis, moon, darkness, planningUnavailable, ...over }
+  const { basis, criteria, moon, moonLimits, darkness, planningUnavailable } = targetsPage([row])
+  return { row, criteria, basis, moon, moonLimits, darkness, planningUnavailable, ...over }
 }
 
 export type Answer = (args: Record<string, unknown>) => unknown

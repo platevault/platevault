@@ -1210,7 +1210,9 @@ describe("Targets filter bar", () => {
     "starts the criteria at the stored ones and sends edits, the chosen darkness level too, to the library without saving",
     async () => {
       const user = userEvent.setup()
-      const lib = host({ planning_target_rows: library((q) => (q.criteria?.minAltitudeDeg === 50 ? targetsPage([row(M31), row(NGC7000)]) : three())) })
+      // The library answers with the criteria it planned under: the 50° the caller sent, not the stored 30°.
+      const echoed = (q: Sent) => (q.criteria ? { ...EFFECTIVE, values: { ...EFFECTIVE.values, ...q.criteria } } : EFFECTIVE)
+      const lib = host({ planning_target_rows: library((q) => (q.criteria?.minAltitudeDeg === 50 ? targetsPage([row(M31), row(NGC7000)], { criteria: echoed(q) as never }) : three())) })
       renderAt("/targets")
       await listed()
       const altitude = within(await bar()).getByRole("spinbutton", { name: new RegExp(m.criteria_min_altitude()) })
@@ -1219,6 +1221,10 @@ describe("Targets filter bar", () => {
       await user.type(altitude, "50")
       await waitFor(async () => expect(await listed()).toEqual(["M 31", "NGC 7000"]))
       expect(within(await bar()).getByText(count(2))).toBeInTheDocument()
+      // The filtered response must not become the baseline: the field stays edited, Clear filters stays and the request keeps its criteria.
+      expect(altitude).toHaveValue(50)
+      expect(within(await bar()).getByRole("button", { name: m.filters_clear() })).toBeInTheDocument()
+      expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, minAltitudeDeg: 50 })
       await user.click(within(await bar()).getByRole("combobox", { name: new RegExp(m.criteria_darkness()) }))
       await user.click(await screen.findByRole("option", { name: m.criteria_darkness_civil() }))
       await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, minAltitudeDeg: 50, darkness: "civil" }))

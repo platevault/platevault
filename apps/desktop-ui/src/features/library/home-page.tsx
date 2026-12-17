@@ -42,7 +42,7 @@ import { formatCount } from "@/lib/format"
 import { AddToProjectDialog } from "./add-to-project"
 import { GoalsCell, ProjectCell, StageCell, waitsText } from "@/components/domain/open-work-cells"
 import { STAGES, stageOf, summariseGoals, waitsOf } from "@/components/domain/open-work"
-import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
+import { homeCriteriaQuery, SEED_CRITERIA } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
@@ -74,7 +74,9 @@ export function HomePage() {
   const data = dashboard.data ?? null
   const ingestions = useIngestions()
   const locations = useQuery(locationsQuery())
-  const editCriteria = criteria.data ? () => setEditing(true) : undefined
+  // An unreadable stored row opens the dialog on the seed over the row's own revision, which Tonight's placeholder criteria carry; no old values are needed.
+  const record = data?.tonight.unavailableReason === "criteria_unreadable" ? { criteria: SEED_CRITERIA, revision: data.tonight.criteria.libraryRevision } : (criteria.data ?? null)
+  const editCriteria = record ? () => setEditing(true) : undefined
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
     dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
@@ -148,9 +150,9 @@ export function HomePage() {
   return (
     <>
       <DetailPage title={m.nav_home()} sections={arranged.sections} aside={arranged.aside} alignColumns />
-      {criteria.data ? (
+      {record ? (
         <PlanCriteriaDialog
-          record={criteria.data}
+          record={record}
           open={editing}
           onOpenChange={setEditing}
           save={(next, expectedRevision) => homeWrite(client, () => library.planningSaveLibraryCriteria(next, expectedRevision))}

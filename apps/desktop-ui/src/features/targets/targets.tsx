@@ -126,7 +126,7 @@ export function TargetsPage() {
   // The Planned view reads the page too, for its site, night and criteria.
   // The bar's search, Catalogues and edited criteria filter in the library, before it pages (PLAN-TGT-FR-15).
   const criteriaEdits = useCriteriaFilter()
-  // The criteria the bar last started from: edits equal to them filter nothing.
+  // The criteria the bar started from, from the last unedited response: edits equal to them filter nothing.
   const startedFrom = useRef<PlanCriteria | null>(null)
   // The values the page planned under: edited criteria change the bar's three fields and keep the Moon curves.
   const pageValues = useRef<PlanCriteriaValues | null>(null)
@@ -174,9 +174,10 @@ export function TargetsPage() {
   const data: TargetsPage_Serialize | undefined = page.data
   const rows = data?.rows ?? []
   const initial = initialCriteria({ page: data ?? null })
-  startedFrom.current = initial
+  // Only an unedited, current response names the starting criteria: a filtered one echoes the edits and would pass them off as the baseline.
+  if (initial && listQuery.criteria === null && !page.isPlaceholderData) startedFrom.current = initial
   pageValues.current = data?.criteria.values ?? null
-  const criteria = criteriaEdits.bind(initial)
+  const criteria = criteriaEdits.bind(startedFrom.current)
   const searchBox = useSearchBox(search.q ?? "", (q) => setParams({ q: q || undefined }))
   const shown: RowView[] = rows.map((row, position) => ({ row, position }))
   const projectId = state.projectId
@@ -261,7 +262,7 @@ export function TargetsPage() {
     </>
   )
 
-  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned)
+  const planNotice = usePlanNotificationsNotice(plan.data?.planned.map((t) => t.targetId) ?? [], planned, () => setDialog("plan-reminders"))
   const notice = pageNotice(m, {
     result,
     presetFailure: writes.failure,

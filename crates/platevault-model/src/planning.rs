@@ -584,6 +584,11 @@ pub struct NightPlan {
     pub night: Date,
     pub windows: Vec<ObservingWindow>,
     pub no_window_reason: Option<NoWindowReason>,
+    /// Whether the Target is above the site's obstruction floor at some
+    /// point of the night's darkness. It ignores the criteria's minimum
+    /// altitude, Moon rule and minimum duration, so a visible night can have
+    /// no window.
+    pub visible: bool,
 }
 
 /// What a window set was computed from.
@@ -609,6 +614,10 @@ pub struct WindowSet {
     pub basis: WindowBasis,
     pub nights: Vec<NightPlan>,
     pub unavailable_reason: Option<WindowUnavailableReason>,
+    /// The Moon limit each planned night was planned under: the band in
+    /// context that left the most window time that night. Empty with no band
+    /// in context.
+    pub moon_limits: Vec<NightMoonLimit>,
 }
 
 impl WindowSet {
@@ -979,6 +988,8 @@ pub struct ReminderReview {
     /// The Target's current subscription revision, when one exists.
     pub subscription_revision: Option<Revision>,
     pub upcoming: Vec<UpcomingReminder>,
+    /// As [`WindowSet::moon_limits`], for the nights `upcoming` covers.
+    pub moon_limits: Vec<NightMoonLimit>,
 }
 
 /// Reminder state read in one call; reading it writes nothing.

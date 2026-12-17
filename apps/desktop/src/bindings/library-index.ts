@@ -4009,6 +4009,8 @@ export type CalendarNight_Deserialize = {
 	moonRuledOutGoals: GoalGrade_Deserialize[],
 	/**  The Targets in the night's plan, in schedule order (D-W151). */
 	plannedTargets: string[],
+	/**  The Moon limit of each of the seven bands this night, in band order. */
+	moonLimits: NightMoonLimit_Deserialize[],
 };
 
 /**  One night of Home's calendar. */
@@ -4029,6 +4031,8 @@ export type CalendarNight_Serialize = {
 	moonRuledOutGoals: GoalGrade_Serialize[],
 	/**  The Targets in the night's plan, in schedule order (D-W151). */
 	plannedTargets: string[],
+	/**  The Moon limit of each of the seven bands this night, in band order. */
+	moonLimits: NightMoonLimit_Serialize[],
 };
 
 /**
@@ -8252,6 +8256,13 @@ export type NightPlan_Deserialize = {
 	night: string,
 	windows: ObservingWindow_Deserialize[],
 	noWindowReason: NoWindowReason | null,
+	/**
+	 *  Whether the Target is above the site's obstruction floor at some
+	 *  point of the night's darkness. It ignores the criteria's minimum
+	 *  altitude, Moon rule and minimum duration, so a visible night can have
+	 *  no window.
+	 */
+	visible: boolean,
 };
 
 /**
@@ -8262,6 +8273,13 @@ export type NightPlan_Serialize = {
 	night: string,
 	windows: ObservingWindow_Serialize[],
 	noWindowReason: NoWindowReason | null,
+	/**
+	 *  Whether the Target is above the site's obstruction floor at some
+	 *  point of the night's darkness. It ignores the criteria's minimum
+	 *  altitude, Moon rule and minimum duration, so a visible night can have
+	 *  no window.
+	 */
+	visible: boolean,
 };
 
 /**  Why a night has no window. */
@@ -9859,6 +9877,11 @@ export type ProjectPlanning_Deserialize = {
 	unavailableReason: PlanningUnknownReason | null,
 	/**  The criteria the windows were planned under, with each field's source. */
 	criteria: EffectivePlanCriteria,
+	/**
+	 *  The Moon limit of each band the Project's goals capture on its rigs,
+	 *  for each planned night; empty without a site.
+	 */
+	moonLimits: NightMoonLimit_Deserialize[],
 	/**  In subject order. */
 	subjects: SubjectPlanning_Deserialize[],
 	planner: PlannerContext,
@@ -9878,6 +9901,11 @@ export type ProjectPlanning_Serialize = {
 	unavailableReason: PlanningUnknownReason | null,
 	/**  The criteria the windows were planned under, with each field's source. */
 	criteria: EffectivePlanCriteria,
+	/**
+	 *  The Moon limit of each band the Project's goals capture on its rigs,
+	 *  for each planned night; empty without a site.
+	 */
+	moonLimits: NightMoonLimit_Serialize[],
 	/**  In subject order. */
 	subjects: SubjectPlanning_Serialize[],
 	planner: PlannerContext,
@@ -10459,6 +10487,8 @@ export type ReminderReview_Deserialize = {
 	/**  The Target's current subscription revision, when one exists. */
 	subscriptionRevision: number | null,
 	upcoming: UpcomingReminder_Deserialize[],
+	/**  As [`WindowSet::moon_limits`], for the nights `upcoming` covers. */
+	moonLimits: NightMoonLimit_Deserialize[],
 };
 
 /**  A read-only review of reminder activation against the default site. */
@@ -10475,6 +10505,8 @@ export type ReminderReview_Serialize = {
 	/**  The Target's current subscription revision, when one exists. */
 	subscriptionRevision: number | null,
 	upcoming: UpcomingReminder_Serialize[],
+	/**  As [`WindowSet::moon_limits`], for the nights `upcoming` covers. */
+	moonLimits: NightMoonLimit_Serialize[],
 };
 
 /**  Reminder state read in one call; reading it writes nothing. */
@@ -12063,6 +12095,8 @@ export type TargetDetail_Deserialize = {
 	moon: NightMoon_Deserialize | null,
 	darkness: DarknessWindow_Deserialize | null,
 	planningUnavailable: PlanningUnknownReason | null,
+	/**  As [`TargetsPage::moon_limits`], under the same context. */
+	moonLimits: NightMoonLimit_Deserialize[],
 };
 
 /**
@@ -12078,6 +12112,8 @@ export type TargetDetail_Serialize = {
 	moon: NightMoon_Serialize | null,
 	darkness: DarknessWindow_Serialize | null,
 	planningUnavailable: PlanningUnknownReason | null,
+	/**  As [`TargetsPage::moon_limits`], under the same context. */
+	moonLimits: NightMoonLimit_Serialize[],
 };
 
 /**
@@ -12124,6 +12160,13 @@ export type TargetRow_Deserialize = {
 	lunarSeparationDeg: number | null,
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
+	/**
+	 *  Whether the Target is above the site's obstruction floor during the
+	 *  night's darkness, whatever the criteria's minimum altitude and
+	 *  duration: a visible Target can have no usable minute. Absent exactly
+	 *  when `unknownReason` is set.
+	 */
+	visible: boolean | null,
 	/**  The Filters strip's bands (the page's `bands`); empty when unknown. */
 	bands: BandState[],
 	/**
@@ -12163,6 +12206,13 @@ export type TargetRow_Serialize = {
 	lunarSeparationDeg: number | null,
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
+	/**
+	 *  Whether the Target is above the site's obstruction floor during the
+	 *  night's darkness, whatever the criteria's minimum altitude and
+	 *  duration: a visible Target can have no usable minute. Absent exactly
+	 *  when `unknownReason` is set.
+	 */
+	visible: boolean | null,
 	/**  The Filters strip's bands (the page's `bands`); empty when unknown. */
 	bands: BandState[],
 	/**
@@ -12283,6 +12333,11 @@ export type TargetsPage_Deserialize = {
 	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
 	 */
 	bandSeparations: BandSeparation[],
+	/**
+	 *  The Moon limit of each band in `bands` on `basis.night`, in `bands`
+	 *  order; empty while the night is unplanned.
+	 */
+	moonLimits: NightMoonLimit_Deserialize[],
 };
 
 /**
@@ -12322,6 +12377,11 @@ export type TargetsPage_Serialize = {
 	 *  night's Moon age, in `bands` order; empty while the night is unplanned.
 	 */
 	bandSeparations: BandSeparation[],
+	/**
+	 *  The Moon limit of each band in `bands` on `basis.night`, in `bands`
+	 *  order; empty while the night is unplanned.
+	 */
+	moonLimits: NightMoonLimit_Serialize[],
 };
 
 /**  The built-ins, then the saved presets by name. */
@@ -12684,6 +12744,11 @@ export type Tonight_Deserialize = {
 	 *  never that dark.
 	 */
 	darkness: DarknessWindow_Deserialize | null,
+	/**
+	 *  The Moon limit of each of the seven bands for `night`, in band order;
+	 *  empty without a night. A goal's grade is under its band's entry.
+	 */
+	moonLimits: NightMoonLimit_Deserialize[],
 	method: string,
 	unavailableReason: HomePlanningUnavailable | null,
 };
@@ -12723,6 +12788,11 @@ export type Tonight_Serialize = {
 	 *  never that dark.
 	 */
 	darkness: DarknessWindow_Serialize | null,
+	/**
+	 *  The Moon limit of each of the seven bands for `night`, in band order;
+	 *  empty without a night. A goal's grade is under its band's entry.
+	 */
+	moonLimits: NightMoonLimit_Serialize[],
 	method: string,
 	unavailableReason: HomePlanningUnavailable | null,
 };
@@ -13261,6 +13331,12 @@ export type WindowSet_Deserialize = {
 	basis: WindowBasis,
 	nights: NightPlan_Deserialize[],
 	unavailableReason: WindowUnavailableReason | null,
+	/**
+	 *  The Moon limit each planned night was planned under: the band in
+	 *  context that left the most window time that night. Empty with no band
+	 *  in context.
+	 */
+	moonLimits: NightMoonLimit_Deserialize[],
 };
 
 /**  Windows for one Target and site, one entry per night. */
@@ -13268,6 +13344,12 @@ export type WindowSet_Serialize = {
 	basis: WindowBasis,
 	nights: NightPlan_Serialize[],
 	unavailableReason: WindowUnavailableReason | null,
+	/**
+	 *  The Moon limit each planned night was planned under: the band in
+	 *  context that left the most window time that night. Empty with no band
+	 *  in context.
+	 */
+	moonLimits: NightMoonLimit_Serialize[],
 };
 
 /**

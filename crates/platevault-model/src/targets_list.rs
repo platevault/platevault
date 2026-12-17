@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::{
     Band, BandGrade, Catalogue, DarknessWindow, EffectivePlanCriteria, FieldOfView, LibraryError,
-    NightMoon, PlanCriteriaValues, Revision, SiteBasis, TargetCandidate, TargetRecord,
+    NightMoon, NightMoonLimit, PlanCriteriaValues, Revision, SiteBasis, TargetCandidate,
+    TargetRecord,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -413,6 +414,11 @@ pub struct TargetRow {
     pub lunar_separation_deg: Option<f64>,
     pub img_time_minutes: Option<u32>,
     pub img_time_zero_reason: Option<ImgTimeZeroReason>,
+    /// Whether the Target is above the site's obstruction floor during the
+    /// night's darkness, whatever the criteria's minimum altitude and
+    /// duration: a visible Target can have no usable minute. Absent exactly
+    /// when `unknownReason` is set.
+    pub visible: Option<bool>,
     /// The Filters strip's bands (the page's `bands`); empty when unknown.
     pub bands: Vec<BandState>,
     /// Geometric altitude at [`ALTITUDE_SAMPLES`] instants evenly spaced from
@@ -587,6 +593,9 @@ pub struct TargetsPage {
     /// The Moon separation each Filters-strip band's saved curve asks at the
     /// night's Moon age, in `bands` order; empty while the night is unplanned.
     pub band_separations: Vec<BandSeparation>,
+    /// The Moon limit of each band in `bands` on `basis.night`, in `bands`
+    /// order; empty while the night is unplanned.
+    pub moon_limits: Vec<NightMoonLimit>,
 }
 
 /// The least Moon separation a band's curve asks on the planned night.
@@ -614,6 +623,8 @@ pub struct TargetDetail {
     pub moon: Option<NightMoon>,
     pub darkness: Option<DarknessWindow>,
     pub planning_unavailable: Option<PlanningUnknownReason>,
+    /// As [`TargetsPage::moon_limits`], under the same context.
+    pub moon_limits: Vec<NightMoonLimit>,
 }
 
 // ---------------------------------------------------------------------------

@@ -161,7 +161,7 @@ async fn project_planning_lists_only_its_subjects() {
             first_night: NIGHT,
             nights: 2,
             criteria: Some(criteria()),
-            project_id: None,
+            project_id: Some(summer.id),
             moon_curves: Some(RigSelection::Project { project_id: summer.id }),
         };
         let plan_area = library.compute_windows(&query).await.unwrap();

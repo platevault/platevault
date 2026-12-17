@@ -55,7 +55,7 @@ async fn default_site(library: &Library) -> ObservingSite {
 /// Backyard as the default site, with Home's criteria set.
 async fn home_site(library: &Library) -> ObservingSite {
     let site = default_site(library).await;
-    save_criteria(&library, &criteria()).await;
+    save_criteria(library, &criteria()).await;
     site
 }
 

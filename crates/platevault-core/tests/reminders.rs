@@ -307,6 +307,7 @@ impl Planning {
                 expected: None,
                 state: SubscriptionState::Enabled,
                 block_reason: None,
+                reviewed: None,
             })
             .await
             .unwrap()

@@ -188,6 +188,14 @@ impl ReadSnapshot {
         read_library(&mut self.tx).await
     }
 
+    /// As [`Catalog::library_plan_criteria_revision`].
+    ///
+    /// # Errors
+    /// As [`Catalog::library_plan_criteria_revision`].
+    pub async fn library_plan_criteria_revision(&mut self) -> Result<Revision> {
+        crate::plan_criteria::library_revision(&mut self.tx).await
+    }
+
     /// As [`Catalog::project_plan_criteria`].
     ///
     /// # Errors

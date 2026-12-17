@@ -20,9 +20,11 @@ use crate::goal_grades::{
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
+use crate::targets_list::library_band_curves;
 use crate::{
-    DarknessWindow, EffectivePlanCriteria, GoalProgress, LibraryError, MoonCriterion, NightMoon,
-    ObservingSite, PlanCriteria, Project, SiteBasis, MAX_NIGHTS,
+    DarknessWindow, EffectivePlanCriteria, GoalProgress, LibraryError, MoonAvoidance,
+    MoonCriterion, NightMoon, NightMoonLimit, ObservingSite, PlanCriteria, Project, SiteBasis,
+    MAX_NIGHTS,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -61,6 +63,8 @@ pub struct CalendarNight {
     pub moon_ruled_out_goals: Vec<GoalGrade>,
     /// The Targets in the night's plan, in schedule order (D-W151).
     pub planned_targets: Vec<Uuid>,
+    /// The Moon limit of each of the seven bands this night, in band order.
+    pub moon_limits: Vec<NightMoonLimit>,
 }
 
 /// Home's calendar at the default site under the library criteria. Without
@@ -163,7 +167,9 @@ impl Library {
                 let context = NightContext::new(&site, night, &flat)?;
                 let graded = grade_night(&goals, &site, &context, &avoidance)?;
                 let targets = planned.remove(&night).unwrap_or_default();
-                listed.push(calendar_night(&site, &context, night, flat, graded, targets)?);
+                listed.push(calendar_night(
+                    &site, &context, night, flat, graded, targets, &avoidance,
+                )?);
             }
             Ok(listed)
         })
@@ -192,6 +198,7 @@ fn calendar_night(
     criteria: PlanCriteria,
     graded: Vec<NightGrade>,
     planned_targets: Vec<Uuid>,
+    avoidance: &MoonAvoidance,
 ) -> Result<CalendarNight, LibraryError> {
     let sky = planning::night_sky(site, night, criteria.darkness)?;
     let dark_seconds = context.dark_seconds();
@@ -212,6 +219,7 @@ fn calendar_night(
         suited_goals,
         moon_ruled_out_goals,
         planned_targets,
+        moon_limits: planning::night_moon_limits(context, &library_band_curves(avoidance)),
     })
 }
 

@@ -24,7 +24,7 @@
  *   Target's windows; the Planned view's header exports every Planned
  *   Target's windows in one file (`planning_review_plan_calendar_export`).
  */
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { BellOff, BellRing, CalendarArrowDown, RotateCw, Settings } from "lucide-react"
 import type { ReactNode } from "react"
 import { useState } from "react"
@@ -289,7 +289,7 @@ export function NotificationsPanel({ targetId, onEnable }: { targetId: string; o
   if (sub.state === "needs_reconfirmation") {
     return <Notice tone="warning" title={m.targets_notifications_reconfirm({ summary })} actions={<ActionBar actions={[{ ...enable, label: m.view_apply_review_again() }, disable]} />} />
   }
-  const retry: Action = { id: "retry-notifications", label: m.verb_retry(), icon: RotateCw, run: () => targetsWrite(client, () => retryEnable(sub)) }
+  const retry = retryAction(m, client, [sub], onEnable)
   const openSettings: Action = {
     id: "notification-settings",
     label: m.targets_notification_settings(),
@@ -313,7 +313,7 @@ export function NotificationsPanel({ targetId, onEnable }: { targetId: string; o
  * subscription the library recorded as blocked shows why, with Settings and
  * Retry (as a Target's own panel does).
  */
-export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean): PageNotice | null {
+export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean, onReview: () => void): PageNotice | null {
   const m = useMessages()
   const client = useQueryClient()
   const status = useQuery({ ...reminderStatusQuery(), enabled })
@@ -324,14 +324,7 @@ export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean
     const on = enabled ? status.data?.subscriptions.find((s) => s.state === "enabled" && targetIds.includes(s.targetId)) : undefined
     return on ? { tone: "info", title: m.targets_notifications_on({ summary: `${on.siteName} · ${leadText(m, on.leadMinutes)}` }) } : null
   }
-  const retry: Action = { id: "retry-notifications", label: m.verb_retry(), icon: RotateCw, run: () => targetsWrite(client, async () => {
-    let result: Awaited<ReturnType<typeof retryEnable>> | undefined
-    for (const sub of blocked) {
-      result = await retryEnable(sub)
-      if (!result.ok) return result
-    }
-    return result!
-  }) }
+  const retry = retryAction(m, client, blocked, onReview)
   const openSettings: Action = {
     id: "notification-settings",
     label: m.targets_notification_settings(),
@@ -351,19 +344,29 @@ export function usePlanNotificationsNotice(targetIds: string[], enabled: boolean
   }
 }
 
-/** Retry: the same request with the values and revisions the user confirmed; the library asks the OS again. */
-async function retryEnable(sub: ReminderSubscription) {
-  const stored = sub.criteria
-  if (stored.kind === "moon_curves") {
-    const { values, projectId, libraryRevision, overrideRevision } = stored.criteria
-    return library.planningEnableReminders({ targetId: sub.targetId, projectId, criteria: values, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, libraryRevision, overrideRevision, sub.revision)
+/**
+ * Retry: the same request with the values and revisions the user confirmed; the library asks the OS again.
+ * A legacy fixed-Moon subscription has no curves to repeat, so its Retry opens the review, which shows the library's current ones.
+ */
+function retryAction(m: Messages, client: QueryClient, subs: ReminderSubscription[], review: () => void): Action {
+  const id = "retry-notifications"
+  if (subs.some((s) => s.criteria.kind !== "moon_curves")) return { id, label: m.verb_retry(), icon: RotateCw, opensDialog: true, run: review }
+  return {
+    id,
+    label: m.verb_retry(),
+    icon: RotateCw,
+    run: () =>
+      targetsWrite(client, async () => {
+        let result: Awaited<ReturnType<typeof library.planningEnableReminders>> | undefined
+        for (const sub of subs) {
+          if (sub.criteria.kind !== "moon_curves") continue
+          const { values, projectId, libraryRevision, overrideRevision } = sub.criteria.criteria
+          result = await library.planningEnableReminders({ targetId: sub.targetId, projectId, criteria: values, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, libraryRevision, overrideRevision, sub.revision)
+          if (!result.ok) return result
+        }
+        return result!
+      }),
   }
-  // A subscription from before criteria sources were recorded keeps one flat Moon limit; retrying confirms its other fields over the library's curves.
-  const libraryRead = await library.planningLibraryCriteria()
-  if (!libraryRead.ok) return libraryRead
-  const { minAltitudeDeg, darkness, minDurationMinutes } = stored.criteria
-  const criteria = { minAltitudeDeg: minAltitudeDeg ?? libraryRead.data.criteria.minAltitudeDeg, darkness, minDurationMinutes, moon: libraryRead.data.criteria.moon }
-  return library.planningEnableReminders({ targetId: sub.targetId, projectId: null, criteria, leadMinutes: sub.leadMinutes }, sub.siteId, sub.siteRevision, sub.settingsRevision, libraryRead.data.revision, null, sub.revision)
 }
 
 function blockText(m: Messages, sub: ReminderSubscription): string {

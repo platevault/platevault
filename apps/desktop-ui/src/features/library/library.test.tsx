@@ -37,6 +37,7 @@ import { SessionPage } from "./session-page"
 import { SessionsPage } from "./sessions-page"
 import { deviceKind, deviceNote } from "./words"
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
+import { SEED_CRITERIA } from "@/components/domain/plan-criteria"
 
 const encode = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 /** A mount point whose name is not UTF-8: the display text cannot rebuild these bytes. */
@@ -977,6 +978,7 @@ function tonight(): Tonight_Serialize {
     nextGoodNight: { state: "no_gradable_goal" },
     windows: [{ targetId: "t-m31", designation: "M 31", favourite: true, projects: [], window }],
     moon: null,
+    moonLimits: [],
     darkness: null,
     method: "skymath",
     unavailableReason: null,
@@ -1036,6 +1038,26 @@ describe("Home", () => {
     await user.type(altitude, "95")
     expect(await within(dialog).findByText(m.criteria_error_altitude())).toBeInTheDocument()
     expect(host.calls).not.toContain("planning_save_library_criteria")
+  })
+
+  it("repairs an undecodable stored row from the unreadable reason: seed draft, saved over the placeholder's revision, with no readable criteria", async () => {
+    const saved: { criteria: unknown; expectedRevision: unknown }[] = []
+    eventHost((command, args) => {
+      if (command === "home_dashboard") return dashboard({ ...tonight(), night: null, criteria: { ...EFFECTIVE, libraryRevision: 9 }, windows: [], nextGoodNight: null, unavailableReason: "criteria_unreadable" })
+      if (command === "planning_library_criteria") throw PERSISTENCE
+      if (command === "planning_save_library_criteria") {
+        saved.push({ criteria: args.criteria, expectedRevision: args.expectedRevision })
+        return { criteria: args.criteria, revision: 10 }
+      }
+      return emptyHome(command)
+    })
+    const { user } = renderAt("/")
+    await user.click(await screen.findByRole("button", { name: m.home_set_criteria() }))
+    const dialog = await screen.findByRole("dialog", { name: m.home_criteria_title() })
+    expect(within(dialog).getByLabelText(m.fields_label_unit({ label: m.criteria_min_altitude(), unit: m.criteria_unit_degrees() }))).toHaveValue(30)
+    await user.click(within(dialog).getByRole("button", { name: m.home_save_criteria() }))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0]).toEqual({ criteria: SEED_CRITERIA, expectedRevision: 9 })
   })
 
   it("draws Open work as stages: pips, a goals bar in the goal's unit, waits and the next step as a button", async () => {

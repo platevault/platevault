@@ -94,6 +94,7 @@ const TONIGHT: Tonight_Serialize = {
     },
   ],
   moon: null,
+  moonLimits: [],
   darkness: null,
   method: "skymath",
   unavailableReason: null,
@@ -123,8 +124,8 @@ const CALENDAR: PlanningCalendar_Serialize = {
   timeZone: "Europe/Amsterdam",
   criteria: EFFECTIVE,
   nights: [
-    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
-    { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: NIGHT, moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: "2026-10-29T13:05:00Z", setUtc: null }, moonLimits: [], darkness: DARKNESS, darkSeconds: 38_100, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
+    { night: "2026-10-30", moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null }, moonLimits: [], darkness: null, darkSeconds: 0, suitedGoals: [], moonRuledOutGoals: [], plannedTargets: [] },
   ],
   method: "skymath",
   unavailableReason: null,
@@ -133,9 +134,10 @@ const CALENDAR: PlanningCalendar_Serialize = {
 const WINDOWS: WindowSet_Serialize = {
   basis: { targetId: TARGET_ID, targetRevision: 1, designation: "M 31", site: SITE, timeZone: "Europe/Amsterdam", criteria: EFFECTIVE, method: "skymath" },
   nights: [
-    { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null },
-    { night: "2026-10-30", windows: [], noWindowReason: "never_dark" },
+    { night: NIGHT, windows: [TONIGHT.windows[0]!.window], noWindowReason: null, visible: true },
+    { night: "2026-10-30", windows: [], noWindowReason: "never_dark", visible: true },
   ],
+  moonLimits: [],
   unavailableReason: null,
 }
 
@@ -201,6 +203,7 @@ const ANSWERS: LibraryAnswers = {
     timeZone: "Europe/Amsterdam",
     unavailableReason: null,
     criteria: EFFECTIVE,
+    moonLimits: [],
     planner: { projectId: PROJECT_ID, projectName: PROJECT.name, targetIds: [TARGET_ID], rigIds: [] },
     subjects: [],
   }),

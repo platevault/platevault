@@ -86,6 +86,7 @@ function tonight(over: Partial<Tonight_Serialize> = {}): Tonight_Serialize {
     nextGoodNight: { state: "tonight" },
     windows: [],
     moon: null,
+    moonLimits: [],
     darkness: null,
     method: "skymath",
     unavailableReason: null,
@@ -112,6 +113,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
   {
     night: TONIGHT,
     moon: { illumination: 0.42, phase: "waxing_gibbous", ageDays: 10.2, riseUtc: MOONRISE, setUtc: null },
+    moonLimits: [],
     darkness: { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" },
     darkSeconds: 38_100,
     suitedGoals: [NGC_HA, M31_L],
@@ -121,6 +123,7 @@ const NIGHTS: CalendarNight_Serialize[] = [
   {
     night: "2026-10-30",
     moon: { illumination: null, phase: "full", ageDays: 0, riseUtc: null, setUtc: null },
+    moonLimits: [],
     darkness: null,
     darkSeconds: 0,
     suitedGoals: [],

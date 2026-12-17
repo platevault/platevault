@@ -140,6 +140,7 @@ fn write(target: &TargetRecord, site: &ObservingSite, settings: Revision) -> Sub
         expected: None,
         state: SubscriptionState::Enabled,
         block_reason: None,
+        reviewed: None,
     }
 }
 
