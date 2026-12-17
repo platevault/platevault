@@ -27,7 +27,7 @@ Project counts those sessions "in project" and its matching suggestions as
 - P1: J20 completed through S9. Project `NGC 7000 HOO` has subject NGC 7000, rigs `RedCat` and `Esprit`, goals Ha 10h and OIII 12h (if J20/S9 changed the goals, J20/G9, the validator sets them back to these values first), and no held sessions. It suggests the five RedCat sessions 12, 18, 24, 26 and 28 Sep and the other-camera Esprit session. Ha reads `0h00 in project · 12h35 captured · goal 10h` and OIII reads `0h00 in project · 6h35 captured · goal 12h`. No View exists yet.
 - P2: The J19 catalog holds the five Ready, fully reviewed RedCat sessions 12, 18, 24, 26 and 28 Sep with settled calibration, confirmed Target NGC 7000 and confirmed rig `RedCat`. The 30 Sep session reads Needs review with its 48 frames Unreviewed, so the Project doesn't suggest it (J20/P1). `Cold-1` is offline, so 12 Sep reads Offline with 24 last-observed OIII frames. The Ready, reviewed and calibrated other-camera session holds 40 Ha 300 s lights with confirmed Target NGC 7000 and rig `Esprit`.
 - P3: No frame measurement has been computed for any fixture frame.
-- P4: Fixture values for S9a: a variant of the J19 library for the RedCat camera. It holds one dark master of 120 s with the gain, offset and temperature of the 300 s lights, and no 300 s dark master. The four selected sessions' lights are 300 s.
+- P4: Fixture values for S9a: a variant of the J19 library for the RedCat camera. It holds one dark master of 120 s with the gain, offset and temperature of the 300 s lights, and no 300 s dark master. The lights of the four selected sessions are 300 s.
 
 ## Steps
 
@@ -135,4 +135,4 @@ Project counts those sessions "in project" and its matching suggestions as
   Evidence: D-W78, D-W93 to D-W106 (F4 Project model, owner's answers of 2026-10-14) in PR #1804, FR-033 to FR-035, CAL-FR-09, LIB-FR-17, LIB-FR-20, LIB-FR-23, PRJ-FR-04, PRJ-FR-07 to PRJ-FR-09, PRJ-FR-27, PRJ-FR-31, VSEL-FR-02 to VSEL-FR-09, VSEL-FR-12, VSEL-FR-14, VSEL-FR-16 · by: SpecF4Writer2 (intent-gated)
 - **Δ6** 2026-12-17 · +S9a, +P4 · behavior-change
   The Project's Sessions step warns when a channel's lights and the only matching darks differ in exposure. The warning blocks nothing.
-  Evidence: PRJ-FR-11, conductor ruling of 2026-12-17 on PR #2403 (astro_plan-4d3i1), `crates/platevault-core/src/calibration.rs` `exposure_mismatch` · by: agent (intent-gated)
+  Evidence: PRJ-FR-11, conductor ruling of 2026-12-17 (astro_plan-4d3i1), `crates/platevault-core/src/calibration.rs` `exposure_mismatch` · by: agent (intent-gated)

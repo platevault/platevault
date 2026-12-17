@@ -67,9 +67,9 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - **Trace:** VSEL-FR-12 (primary), VSEL-FR-15 · PRJ-FR-14, PRJ-FR-15 · STO-FR-14, STO-FR-15 · D-W97, D-W100
 
 ### S7 — Move an Unusable frame through the library clean-up {#S7}
-- **Do:** In Sessions, open **Clean up library…**. Read the Unusable frames group and the refused list. Tick U-1 only, read the review, confirm **Move to Trash**, and read the result.
-- **Expect:** The dialog lists the library's Unusable frames and its duplicate copies as two groups, with nothing preselected, and **Move to Trash** is unavailable with the reason `Nothing to trash` until a frame is ticked. The Unusable group offers U-1 and U-2. The refused list names F-dup, because one of its copies is on `Scratch`, which has no OS Trash, and C-x, because `Cold-1 captures` is Offline, each with its reason. Ticking U-1 lists its file in the review. After the confirmation U-1 is in the OS Trash and the page notice names it as moved. U-2 stays at its path, and the Trashed filter lists 12 frames.
-- **Expect (negative):** The offer holds no Trashed frame, no ChangedContent frame and no frame that the View of an open Project links or copies. Nothing moves before the confirmation, and U-2, F-dup and C-x keep their bytes and paths. Nothing is permanently deleted.
+- **Do:** In Sessions, open **Clean up library…**. Read the Unusable frames group and the refused list. Tick U-1 only and read the review. Confirm **Move to Trash** and read the result.
+- **Expect:** The dialog lists the library's Unusable frames and its duplicate copies as two groups, with nothing preselected. **Move to Trash** is unavailable with the reason `Nothing to trash` until the user ticks a frame. The Unusable group offers U-1 and U-2. The refused list names F-dup and C-x, each with its reason. One copy of F-dup is on `Scratch`, which has no OS Trash, and `Cold-1 captures` is Offline for C-x. Ticking U-1 lists its file in the review. After the confirmation, U-1 is in the OS Trash and the page notice names it as moved. U-2 stays at its path, and the Trashed filter lists 12 frames.
+- **Expect (negative):** The offer holds no Trashed frame, no ChangedContent frame and no frame that the View of an open Project links or copies. Nothing moves before the confirmation, and U-2, F-dup and C-x keep their bytes and paths. PlateVault deletes nothing permanently.
 - **Trace:** STO-FR-18 (primary), STO-FR-15 · LIB-FR-18 · D-W43, D-W156 · `apps/desktop-ui/src/features/library/library-cleanup.tsx` · `crates/platevault-core/src/wrap_up/library_cleanup.rs`
 
 ## Success criteria
@@ -80,7 +80,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - SC4: After S2, nine frames appear in Sessions' Trashed filter, count nowhere else and are not Missing after rescan (S3, S4).
 - SC5: Restoring MX-2 and rescanning returns it as Unusable; the filter then lists eight and Wrap up Trash offers exactly MX-2 and F-drift (S5).
 - SC6: After the other Project Applies its pending Library removal, Trash offers exactly three frames, refuses two, and the Trashed filter lists 11 (S6).
-- SC7: Sessions › Clean up library… refuses F-dup and C-x with their reasons, offers U-1 and U-2, and moves exactly U-1 to the OS Trash, so the Trashed filter lists 12 frames (S7).
+- SC7: Sessions › Clean up library… refuses F-dup and C-x with their reasons and offers U-1 and U-2. It moves exactly U-1 to the OS Trash, so the Trashed filter lists 12 frames (S7).
 
 ## Known gaps
 
@@ -90,7 +90,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
 - G4: (dissolved 2026-10-15): D-W93 puts Result lineage out of scope, so F-res is eligible without tool-recorded lineage (S1, J34/G4).
 - G5: (dissolved 2026-10-12): answered by Round 8 P-TRASH2. S1 refuses F-prep while the view of `Ha deep` links it, S2 counts and moves the 4 links of the kept views of `NGC7000-HOO-Siril` and `Ha deep v1` with their frames, and S6 moves F-prep once `Ha deep` is prepared again.
 - G6: (dissolved 2026-10-15): D-W100 builds every View from the originals and keeps no superseded run folder, so the guard reads only the other Project's current View (S1, S6).
-- G7: Out of scope for this journey: the library clean-up's duplicates group, and its refusal of a frame that the View of an open Project links or copies or a session's calibration pin holds, are not exercised in S7 (astro_plan-o72aw). Blocks readiness until covered by a step or a journey.
+- G7: Out of scope for this journey (astro_plan-o72aw): S7 does not exercise two parts of the library clean-up. The first is the duplicates group. The second is its refusal of a frame that the View of an open Project links or copies, or that a session's calibration pin holds. Blocks readiness until covered by a step or a journey.
 
 ## Delta log
 - **Δ2** 2026-10-12 · S1 · behavior-change
@@ -104,7 +104,7 @@ The user moves library-Unusable frames belonging to Project `NGC 7000 HOO` to th
   Evidence: D-W93 to D-W106 (F4 Project model, owner's answers of 2026-10-14) in PR #1804, PRJ-FR-14 to PRJ-FR-16, LIB-FR-18, VSEL-FR-12, VSEL-FR-15, STO-FR-14, STO-FR-15 · by: SpecF4Writer2 (intent-gated)
 - **Δ5** 2026-12-17 · +S7 · behavior-change
   Sessions has a reviewed library clean-up, **Clean up library…**, for Unusable frames and duplicate copies outside any Project. S7 reads its refusals.
-  Evidence: PR #2346 (63b79328e, STO-FR-18), D-W156 · by: agent (intent-gated)
+  Evidence: commit 63b79328e (STO-FR-18), D-W156 · by: agent (intent-gated)
 - **Δ6** 2026-12-17 · P7, S7, SC7, title · behavior-change
   S7 now ticks and moves a library-Unusable frame that belongs to no Project, with fixture frames U-1 and U-2 (P7). The title covers the Project Wrap up and the library clean-up.
-  Evidence: conductor ruling of 2026-12-17 on PR #2403 (astro_plan-o72aw), `apps/desktop-ui/src/features/library/library-cleanup.tsx` · by: agent (intent-gated)
+  Evidence: conductor ruling of 2026-12-17 (astro_plan-o72aw), `apps/desktop-ui/src/features/library/library-cleanup.tsx` · by: agent (intent-gated)

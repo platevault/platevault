@@ -36,7 +36,7 @@ moves or trashes no source file.
 - P5: For one named 18 Sep Ha frame, a backup of its original bytes and nanosecond mtime, and a replacement file of identical size with different pixel bytes, both kept outside PlateVault.
 - P6: For one named 26 Sep OIII frame that P3 names, a backup of its original bytes and nanosecond mtime and a same-size variant with different pixel bytes, both kept outside PlateVault.
 - P7: Two named 28 Sep Ha frames, F1 and F2, adjacent in the default list order.
-- P8: Fixture values for S7c: one named 24 Sep Ha frame, F-nan, has 12 NaN samples and a masked region of 40 samples, each at a recorded pixel position. Its other samples are valid. It is in the P4 manifest.
+- P8: Fixture values for S7c. One 24 Sep Ha frame, F-nan, has 12 NaN samples and a masked region of 40 samples, each at a recorded pixel position. Its other samples are valid. The P4 manifest lists it.
 
 ## Steps
 
@@ -119,7 +119,7 @@ moves or trashes no source file.
 ### S7c — Inspect a frame with invalid and masked samples {#S7c}
 
 - **Do:** Open F-nan (P8) in frame review. Press **Z** to zoom to 1:1 at each recorded position of its invalid samples and of its masked region, and read the frame's measurements.
-- **Expect:** F-nan's invalid and masked samples stay inspectable at their recorded positions. No measurement of F-nan is computed from a sample that was replaced with a plausible value.
+- **Expect:** F-nan's invalid and masked samples stay inspectable at their recorded positions. No measurement of F-nan comes from a plausible value that replaced a sample.
 - **Expect (negative):** Opening F-nan changes no quality state or membership, and the source bytes still match P4.
 - **Trace:** PIX-FR-09 (primary) · PIX-AC-08 · D03
 
@@ -275,5 +275,5 @@ moves or trashes no source file.
   A frame whose bytes change after review puts its session back to Needs review, and the holding Project's Apply waits, with no pending change, until the frame is reconfirmed or its reviewed bytes return. S15b observes the bytes returning, and G11 records reconfirmation as not observed.
   Evidence: D-W140 (owner's answer, 2026-10-20) in PR #1855, LIB-FR-09, LIB-AC-36 · by: Main (intent-gated)
 - **Δ9** 2026-12-17 · +S7c, +P8 · behavior-change
-  A frame with NaN and masked samples keeps them inspectable, and none is replaced by a plausible value.
-  Evidence: PIX-FR-09, PIX-AC-08, conductor ruling of 2026-12-17 on PR #2403 (astro_plan-4d3i1) · by: agent (intent-gated)
+  A frame with NaN and masked samples keeps them inspectable. PlateVault replaces none of them with a plausible value.
+  Evidence: PIX-FR-09, PIX-AC-08, conductor ruling of 2026-12-17 (astro_plan-4d3i1) · by: agent (intent-gated)

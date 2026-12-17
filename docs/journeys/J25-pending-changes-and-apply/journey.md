@@ -127,7 +127,7 @@ Done means: the Project shows the addition, group and calibration changes as pen
 - **Do:** On the Sessions step, restore the frame excluded at S7c. Open **Apply…**, read it, then close it without applying.
 - **Expect:** The sheet lists the restored frame as a change. Its list of `View (previous)/` files to review doesn't name the user note kept at S7c, and the note shows no keep, move or Trash choice.
 - **Expect (negative):** Opening and closing the sheet changes nothing in the View or `View (previous)/`, and the note's bytes are unchanged.
-- **Trace:** VSEL-FR-14 (primary), VSEL-FR-10 (an excluded frame can be restored) · VSEL-AC-34 · STO-FR-10 · D-W110
+- **Trace:** VSEL-FR-14 (primary), VSEL-FR-10 (the user can restore an excluded frame) · VSEL-AC-34 · STO-FR-10 · D-W110
 
 ### S7e — Open the next Apply after the kept note has gone {#S7e}
 

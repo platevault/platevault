@@ -33,7 +33,7 @@ Done means:
 - P7: On the Windows `desktop-ui` lane, Developer Mode is off initially and can be enabled in Windows Settings. The macOS lane has no Developer Mode prerequisite.
 - P8: A Windows file-handle fixture can hold one current View entry in use and release it on demand.
 - P9: The master flat pinned on the 28 Sep session has a backup of its bytes and mtime and a same-size variant with different bytes, both kept outside PlateVault.
-- P10: Fixture values for S18: after the S16 Apply, `View (previous)/` holds `note.txt`, a user file kept at that Apply (J25 S7c), with a recorded SHA-256. A helper outside PlateVault can delete it and restore it.
+- P10: Fixture values for S18, a separate scenario that does not continue from S16 or S17. A Project's `View (previous)/` holds `note.txt`, a file PlateVault did not place, with a recorded SHA-256. The user chose to keep it when reviewing an earlier Apply (J25 S7c), and the Project records that keep decision. A helper outside PlateVault can delete the file and restore it.
 
 ## Steps
 
@@ -178,10 +178,10 @@ Done means:
 
 ### S18 — Lose a kept file while the Apply sheet is open {#S18}
 
-- **Do:** Open **Apply…** and leave the sheet open. With the P10 helper, delete `View (previous)/note.txt`. Read the sheet. Then restore the file with the helper and read the sheet again.
+- **Do:** Start from the P10 Project, not from the View S17 verified. Open **Apply…** and leave the sheet open. With the P10 helper, delete `View (previous)/note.txt`. Read the sheet. Then restore the file with the helper and read the sheet again.
 - **Expect:** The sheet re-reads and names `View (previous)/note.txt` in its Kept files not found table, without refusing: **Apply** stays available. After the restore the table is gone.
 - **Expect (negative):** The View and `View (previous)/` stay unchanged, and the note keeps its recorded SHA-256 after the restore.
-- **Trace:** VSEL-FR-21 (primary), VSEL-FR-14 · STO-FR-10 · STO-AC-30 · D-W137 · `apps/desktop-ui/src/features/projects/apply-sheet.tsx`, `pending-and-leftovers.test.tsx` (PR #2396, open)
+- **Trace:** STO-FR-10 (primary), VSEL-FR-14 · STO-AC-30 · D-W137 · `apps/desktop-ui/src/features/projects/apply-sheet.tsx`, `pending-and-leftovers.test.tsx` (PR #2396, open)
 
 ## Success criteria
 
@@ -194,7 +194,7 @@ Done means:
 - SC7: While Windows holds a View entry, Apply waits after building; cancel keeps the current View, and releasing the file allows a later Apply to swap in the complete new View (S15, S15a, S16).
 - SC8: Copies on the clone-capable volume read as cloned; old entries are not reused, symlinks are removed without following targets, and no original changes (S16, S17).
 - SC9: A changed pinned flat refuses Apply with a link to reassign it, 0 other flats are pinned, and the pin stays (S8b).
-- SC10: A kept file that goes missing while the sheet is open is named in the sheet and does not disable Apply (S18).
+- SC10: When a kept file goes missing while the sheet is open, the sheet names it and Apply stays enabled (S18).
 
 ## Known gaps
 
@@ -210,7 +210,7 @@ Done means:
 - G10: (dissolved 2026-10-15): D-W94 removes runs and their saved and prepared revisions. A library rejection becomes a labelled pending change on every open Project that holds the frame (D-W100, VSEL-FR-12), so there is no other run's revision to define.
 - G11: Unresolved implementation qualification: the Windows file-handle fixture of P8 does not exist in the rebuilt application yet, and S15, S15a and S16 depend on it. Blocks readiness.
 - G12: Rests on provisional F4 items, pending the owner's confirmation in PR #1804: D-W100's rule that the first Apply builds the View with no separate Start processing (S8, S9), the "Use copies for this Project" refusal copy of PREP-FR-15 and the Siril refusal that omits it (PREP-FR-17, S1a), D-W95's "re-add View in your tool" layout note (S14), and D-W108's exposure part that ends every light folder name, `Ha_300s` (S8, S17). If the owner changes one, the steps that cite it change.
-- G13: Out of scope for this journey: the stale half of VSEL-FR-21 is not exercised. When the Project's revision or plan moves under an open sheet, the sheet reads `The Project changed since this opened`, lists what changed and disables Apply until **Show latest changes** (`apply-sheet.tsx` `staleReasons`, PR #2396). No step says what moves the plan while the sheet is open; S18 covers only a kept file going missing, which the sheet names without refusing. Blocks readiness until covered by a step or a journey.
+- G13: Out of scope for this journey: VSEL-FR-21 is not exercised. When the Project's revision or plan moves under an open sheet, the sheet reads `The Project changed since this opened` and lists what changed. Apply stays disabled until **Show latest changes** (`apply-sheet.tsx` `staleReasons`). S18 observes a missing kept file, which does not refuse Apply, so it does not cover that refusal. No step says what moves the plan while the sheet is open. Blocks readiness until covered by a step or a journey.
 
 ## Delta log
 - **Δ2** 2026-10-06 · S1, S4, S6, S7, S8, S9, S10, S12, S13, S14, S15, +S17 · behavior-change
@@ -238,4 +238,4 @@ Done means:
   Evidence: D-W108 and D-W113 as amended by the owner's second batch of 2026-10-16 in PR #1804, PREP-FR-16, LIB-FR-17, LIB-FR-23, LIB-AC-33, CAL-AC-29 · by: EncodeOwnerAnswers2 (intent-gated)
 - **Δ9** 2026-12-17 · +S18, +P10, +SC10 · behavior-change
   An open Apply sheet re-reads and names a kept file that goes missing, without refusing Apply.
-  Evidence: PR #2396 (open, astro_plan-bmt16: `apply-sheet.tsx`, `pending-and-leftovers.test.tsx`), VSEL-FR-21, D-W137, conductor ruling of 2026-12-17 on PR #2403 (astro_plan-4d3i1) · by: agent (intent-gated)
+  Evidence: PR #2396 (open, astro_plan-bmt16: `apply-sheet.tsx`, `pending-and-leftovers.test.tsx`), STO-FR-10, D-W137, conductor ruling of 2026-12-17 (astro_plan-4d3i1) · by: agent (intent-gated)
