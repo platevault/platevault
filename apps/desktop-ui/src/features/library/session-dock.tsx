@@ -58,7 +58,7 @@ export function useSessionDetail(sessionId: string | null, fallbackTitle: string
       {error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null}
       <KeyValueList items={sessionFacts(m, read.session)} />
       <Section title={m.nav_calibration()} level={3} id={`${ids}-calibration`} className="mt-4">
-        <SessionCalibration session={read.session} admission={read.admission} label={label} />
+        <SessionCalibration session={read.session} admission={read.admission} label={label} tableLabel={label} />
       </Section>
       <Section title={m.newproject_notes()} level={3} id={`${ids}-notes`} className="mt-4">
         {summary?.session.notes ?? "–"}

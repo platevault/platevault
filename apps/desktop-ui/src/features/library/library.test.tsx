@@ -24,10 +24,11 @@ import type {
   Tonight_Serialize,
 } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
+import { AppRoot } from "@/app/root"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
 import { formatBytes, formatList, formatNight } from "@/lib/format"
-import { importRoute } from "@/routes"
+import { createAppRouter, importRoute } from "@/routes"
 import { LOCALES, m } from "@/lib/i18n"
 import { AddToProjectDialog } from "./add-to-project"
 import { HomePage } from "./home-page"
@@ -699,7 +700,7 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
     return read
   }
   const WRITES = /update|correct|apply|archive|add|associate|confirm/
-  function host(read: LibrarySession_Serialize, commands: string[], update?: (args: Record<string, unknown>) => unknown) {
+  function host(read: LibrarySession_Serialize, commands: string[], update?: (args: Record<string, unknown>) => unknown, shell?: (command: string, args: unknown) => unknown) {
     mockIPC((command, args) => {
       commands.push(command)
       if (command === "library_list_sessions") return [read.detail.summary]
@@ -707,7 +708,7 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
       if (command === "library_session") return read
       if (command === "pix_session_intake") return admission()
       if (command === "library_session_update" && update) return update(args as Record<string, unknown>)
-      return null
+      return shell ? shell(command, args) : null
     })
   }
   async function openRow(user: ReturnType<typeof userEvent.setup>, read: LibrarySession_Serialize) {
@@ -723,9 +724,12 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
     host(read, commands)
     const { user, router } = renderAt("/sessions")
     const panel = await openRow(user, read)
+    const label = sessionLabel(m, read.detail.summary.session)
     expect(router.state.location.pathname).toBe("/sessions")
     expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
-    expect(screen.getAllByRole("table").some((table) => !panel.contains(table))).toBe(true)
+    expect(within(panel).getByRole("table", { name: label })).toBeInTheDocument()
+    const sessions = screen.getByRole("table", { name: (name) => name.startsWith(m.sessions_table_label({ filter: "" }).trim()) })
+    expect(panel.contains(sessions)).toBe(false)
     expect(panel).toHaveAttribute("data-detail-panel", "bottom")
     await user.click(within(panel).getByRole("button", { name: m.display_menu_label() }))
     await user.click(await screen.findByRole("menuitemradio", { name: m.dock_right() }))
@@ -735,6 +739,43 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
     expect(router.state.location.pathname).toBe("/sessions")
     expect(router.state.location.search).not.toHaveProperty("open")
     expect(commands.filter((c) => WRITES.test(c))).toEqual([])
+  })
+
+  describe("in the production route tree, where search is strict", () => {
+    const scrollIntoView = Element.prototype.scrollIntoView
+    beforeAll(() => {
+      Element.prototype.scrollIntoView = () => {}
+    })
+    afterAll(() => {
+      Element.prototype.scrollIntoView = scrollIntoView
+    })
+    /** What the shell's status bar reads around the page: no locations, no issues. */
+    const shellReads = (command: string): unknown => (command === "library_list_locations" ? [] : command === "library_issues" ? { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] } : command === "plugin:event|listen" ? 0 : null)
+    function renderStrict(url: string) {
+      const router = createAppRouter(createMemoryHistory({ initialEntries: [url] }))
+      render(<AppRoot router={router} client={createQueryClient()} />)
+      return { router, user: userEvent.setup() }
+    }
+
+    it("a row click keeps `open` in the URL and docks the detail, and Escape closes it", async () => {
+      const read = docked()
+      host(read, [], undefined, shellReads)
+      const { user, router } = renderStrict("/sessions")
+      await openRow(user, read)
+      expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("complementary", { name: sessionLabel(m, read.detail.summary.session) })).toBeNull())
+      expect(router.state.location.search).not.toHaveProperty("open")
+    })
+
+    it("opening the URL with `open` docks that session's detail and keeps the key", async () => {
+      const read = docked()
+      host(read, [], undefined, shellReads)
+      const { router } = renderStrict(`/sessions?open=${SESSION_ID}`)
+      const panel = await screen.findByRole("complementary", { name: sessionLabel(m, read.detail.summary.session) })
+      expect(await within(panel).findByText("Thin cloud after 02:00")).toBeInTheDocument()
+      expect(router.state.location.search).toMatchObject({ open: SESSION_ID })
+    })
   })
 
   it("shows the session's facts: values with their source, Unresolved where one is missing, a dash where one does not apply", async () => {
