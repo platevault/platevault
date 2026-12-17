@@ -102,6 +102,14 @@ pub struct CapabilityEvidence {
     pub input_behavior: InputBehavior,
     #[serde(default)]
     pub proofs: Vec<CapabilityProof>,
+    /// How Apply delivers corrected header values to this application
+    /// (PREP-FR-03). `Configuration` needs a recorded `Configuration` proof.
+    #[serde(default)]
+    pub correction_route: CorrectionRoute,
+    /// Capabilities known not to work with this application, for the Apply
+    /// sheet to name (PREP-AC-07). A capability with a proof is not here.
+    #[serde(default)]
+    pub unsupported: Vec<Capability>,
 }
 
 impl CapabilityEvidence {
@@ -131,6 +139,21 @@ impl CapabilityEvidence {
             return Err(LibraryError::invalid_field(
                 "inputBehavior",
                 "read-only input needs recorded input-behaviour evidence",
+            ));
+        }
+        if self.correction_route == CorrectionRoute::Configuration
+            && !self.proves(Capability::Configuration)
+        {
+            return Err(LibraryError::invalid_field(
+                "correctionRoute",
+                "the configuration route needs recorded configuration evidence",
+            ));
+        }
+        if let Some(index) = self.unsupported.iter().position(|capability| self.proves(*capability))
+        {
+            return Err(LibraryError::invalid_field(
+                &format!("unsupported.{index}"),
+                "a capability with recorded evidence is not unsupported",
             ));
         }
         Ok(())
@@ -212,16 +235,18 @@ impl ProfileInput {
     }
 }
 
-/// How corrected header values reach an application (PREP-FR-03). Apply
-/// plans isolated patched copies for every profile: a Configuration proof
-/// only says the application can load the View, not that it takes corrected
-/// values from its settings.
+/// How corrected header values reach an application (PREP-FR-03). Every
+/// profile reports `PatchedCopies` until `Configuration` evidence is recorded
+/// for it. Apply plans isolated patched copies on either route: no
+/// configuration delivery is built, and a Configuration proof only says the
+/// application can load the View.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum CorrectionRoute {
     #[default]
     PatchedCopies,
+    Configuration,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -233,8 +258,8 @@ pub struct Profile {
     pub kind: ProfileKind,
     pub executable: Option<NativePath>,
     pub args: Vec<String>,
-    /// How Apply delivers this profile's corrected values. Read by the
-    /// Applications page; Apply matches on the same enum.
+    /// How Apply delivers this profile's corrected values: the route in
+    /// `capability_evidence`, read by the Applications page and by Apply.
     pub correction_route: CorrectionRoute,
     pub capability_evidence: CapabilityEvidence,
     pub revision: Revision,

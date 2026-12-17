@@ -67,6 +67,7 @@ fn read_only() -> CapabilityEvidence {
             capability: Capability::Input,
             evidence: "opens View/ read-only".into(),
         }],
+        ..CapabilityEvidence::default()
     }
 }
 
@@ -359,6 +360,7 @@ async fn lose_read_only_evidence(world: &World, profile: &Profile) {
         capability_evidence: CapabilityEvidence {
             input_behavior: InputBehavior::WriteProne,
             proofs: Vec::new(),
+            ..CapabilityEvidence::default()
         },
         ..profile_input(
             &profile.name,
@@ -559,6 +561,7 @@ async fn a_changed_launch_configuration_drops_the_old_input_proof() {
                 capability: Capability::Input,
                 evidence: "observed again with the new program".into(),
             }],
+            ..CapabilityEvidence::default()
         },
         ..profile_input("Siril", Some(&other))
     };
@@ -860,7 +863,11 @@ async fn a_changed_launch_with_other_evidence_edits_does_not_renew_the_input_pro
     let input = read_only().proofs[0].clone();
     let with = |proofs: Vec<CapabilityProof>, args: &[&str]| ProfileInput {
         args: args.iter().map(|a| (*a).to_owned()).collect(),
-        capability_evidence: CapabilityEvidence { input_behavior: InputBehavior::ReadOnly, proofs },
+        capability_evidence: CapabilityEvidence {
+            input_behavior: InputBehavior::ReadOnly,
+            proofs,
+            ..CapabilityEvidence::default()
+        },
         ..profile_input("Siril", Some(&program))
     };
 
@@ -916,7 +923,11 @@ async fn removing_or_relabelling_input_proofs_does_not_renew_them_for_a_new_laun
     let with =
         |behavior: InputBehavior, proofs: Vec<CapabilityProof>, args: &[&str]| ProfileInput {
             args: args.iter().map(|a| (*a).to_owned()).collect(),
-            capability_evidence: CapabilityEvidence { input_behavior: behavior, proofs },
+            capability_evidence: CapabilityEvidence {
+                input_behavior: behavior,
+                proofs,
+                ..CapabilityEvidence::default()
+            },
             ..profile_input("Siril", Some(&program))
         };
     let launch = ["--dir", "{view}", "two words"];

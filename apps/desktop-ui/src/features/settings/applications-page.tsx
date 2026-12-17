@@ -98,6 +98,8 @@ export function correctionsText(m: Messages, profile: Profile): string {
   switch (profile.correctionRoute) {
     case "patched_copies":
       return m.apps_corrections_copies()
+    case "configuration":
+      return m.apps_corrections_configuration()
   }
 }
 

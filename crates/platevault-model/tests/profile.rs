@@ -59,6 +59,7 @@ fn capability_evidence_carries_no_input_list() {
             capability: Capability::Input,
             evidence: "Siril 1.4.4 opens View/ read-only".to_owned(),
         }],
+        ..CapabilityEvidence::default()
     };
     evidence.validate().unwrap();
     assert_eq!(
@@ -66,14 +67,19 @@ fn capability_evidence_carries_no_input_list() {
         serde_json::json!({
             "inputBehavior": "read_only",
             "proofs": [{ "capability": "input", "evidence": "Siril 1.4.4 opens View/ read-only" }],
+            "correctionRoute": "patched_copies",
+            "unsupported": [],
         }),
     );
 }
 
 #[test]
 fn read_only_input_still_needs_its_proof() {
-    let evidence =
-        CapabilityEvidence { input_behavior: InputBehavior::ReadOnly, proofs: Vec::new() };
+    let evidence = CapabilityEvidence {
+        input_behavior: InputBehavior::ReadOnly,
+        proofs: Vec::new(),
+        ..CapabilityEvidence::default()
+    };
     let refused = evidence.validate().unwrap_err();
     assert_eq!(refused.field().map(FieldPath::as_str), Some("inputBehavior"), "{refused:?}");
 }

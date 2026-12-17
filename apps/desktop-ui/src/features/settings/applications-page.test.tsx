@@ -218,7 +218,10 @@ describe("Settings › Applications", () => {
 
   it("reads the route from the profile's correctionRoute, the field Apply plans by", () => {
     // Record<CorrectionRoute, …> fails typecheck when the wire enum gains a route this page doesn't name.
-    const shown: Record<CorrectionRoute, string> = { patched_copies: m.apps_corrections_copies() }
+    const shown: Record<CorrectionRoute, string> = {
+      patched_copies: m.apps_corrections_copies(),
+      configuration: m.apps_corrections_configuration(),
+    }
     const base = catalog().profiles[0]!
     for (const [route, text] of Object.entries(shown) as [CorrectionRoute, string][]) {
       expect(correctionsText(m, { ...base, correctionRoute: route })).toBe(text)

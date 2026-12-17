@@ -2667,6 +2667,7 @@
   "apps_badge_write_prone": "Writes into inputs",
   "apps_corrected_values": "Corrected values",
   "apps_corrections_copies": "As patched copies",
+  "apps_corrections_configuration": "Through its configuration",
   "apps_not_located": "No application located",
   "apps_use_this": "Use this application",
   "apps_check_again": "Check again",
